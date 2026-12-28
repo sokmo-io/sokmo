@@ -1,5 +1,4 @@
 import { previewDeploy } from '@/components/deploy/DeployDialog';
-import { Menu } from '@/components/Menu';
 import { usePermissions } from '@/hooks/usePermissions';
 import { router } from '@inertiajs/react';
 import { Fragment, useEffect, useRef, useState } from 'react';
@@ -13,6 +12,7 @@ import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { Roll } from '@/components/charts';
 import { DeploySteps, type TouchedRelease } from '@/components/deploy/DeploySteps';
+import { DeployAgain, LiveDeployMenu } from '@/components/deploy/DeployMenus';
 import { Elapsed } from '@/components/deploy/Elapsed';
 import { ChangesCard, LiveBanner, ReleasePath, SinceLiveCard, StepsCard } from '@/components/deploy/WentLive';
 import { goToLines, LOG_LINES_EVENT, lineNumber, LogViewer, parseLineHash } from '@/components/deploy/LogViewer';
@@ -471,47 +471,15 @@ export default function DeploymentsShow({
         ].filter((part) => part !== null);
         const layout = changesLayout(changes);
         const menu = (
-            <Menu
-                size="md"
-                label="More deployment actions"
-                items={[
-                    ...(roomy
-                        ? []
-                        : [
-                              {
-                                  label: 'View site',
-                                  icon: ExternalLink,
-                                  detail: site.domain,
-                                  onSelect: () => void window.open(`https://${site.domain}`, '_blank', 'noopener'),
-                              },
-                              ...(wayBack
-                                  ? [
-                                        {
-                                            label: 'Roll back',
-                                            icon: 'rollback' as const,
-                                            detail: `Put ${shortSha(rollback_sha)} live again`,
-                                            onSelect: () => router.visit(wayBack),
-                                        },
-                                    ]
-                                  : []),
-                          ]),
-                    ...(canDeploy
-                        ? [
-                              {
-                                  label: 'Deploy again',
-                                  icon: 'rocket' as const,
-                                  detail: `Run ${deployment.sha} once more`,
-                                  onSelect: redeploy,
-                              },
-                          ]
-                        : []),
-                    {
-                        label: `Open ${site.name}`,
-                        icon: 'site',
-                        detail: 'Its page in Sokmo',
-                        onSelect: () => router.visit(`/sites/${site.id}`),
-                    },
-                ]}
+            <LiveDeployMenu
+                deployment={deployment}
+                site={site}
+                build={build}
+                roomy={roomy}
+                canDeploy={canDeploy}
+                wayBack={wayBack}
+                rollbackSha={rollback_sha}
+                onRedeploy={redeploy}
             />
         );
         const wide = layout === 'stack' ? 'always' : 'below-xl';
@@ -529,6 +497,7 @@ export default function DeploymentsShow({
                     }}
                     onSelect={showStep}
                     hasLog={(position) => slices.has(position)}
+                    packages={build?.packages}
                     wide={wide}
                 />
             </>
@@ -663,27 +632,15 @@ export default function DeploymentsShow({
                                 Stop
                             </Button>
                         )}
-                        {canDeploy &&
-                            !live &&
-                            !noRelease &&
-                            (broken ? (
-                                <Menu
-                                    size="md"
-                                    label="More deployment actions"
-                                    items={[
-                                        {
-                                            label: 'Deploy again',
-                                            icon: 'rocket',
-                                            detail: `Retry ${deployment.sha}`,
-                                            onSelect: redeploy,
-                                        },
-                                    ]}
-                                />
-                            ) : (
-                                <Button icon="rocket" onClick={redeploy}>
-                                    Deploy again
-                                </Button>
-                            ))}
+                        {canDeploy && !live && (
+                            <DeployAgain
+                                deployment={deployment}
+                                build={build}
+                                broken={broken}
+                                noRelease={noRelease}
+                                onRedeploy={redeploy}
+                            />
+                        )}
                     </>
                 }
             />
@@ -737,6 +694,7 @@ export default function DeploymentsShow({
                     )}
                     onSelect={showStep}
                     hasLog={(position) => slices.has(position)}
+                    packages={build?.packages}
                 />
             )}
 

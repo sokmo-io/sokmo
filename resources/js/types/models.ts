@@ -528,6 +528,8 @@ export interface ServerOption {
     frontend_refusal?: string | null;
     /** It can build a frontend, and has too little memory for it. */
     too_small?: string | null;
+    /** The same for Vue and Svelte, whose builds need more. */
+    too_small_for_heavy?: string | null;
     composer?: BuildComposer | null;
 }
 
@@ -593,6 +595,18 @@ export interface DeploymentBuild {
     offer: BuildOffer | null;
     /** The file that asks for a Node.js version that does not exist. Null when somebody chose the version. */
     node_file?: string | null;
+    packages?: PackagesOrigin[];
+    /** The reader can build the same commit again without the packages that the server keeps. */
+    can_build_fresh?: boolean;
+}
+
+/** Where the packages of a build came from. An older agent says nothing about it. */
+export interface PackagesOrigin {
+    kind: 'php' | 'frontend';
+    /** They are those of an earlier build. */
+    kept: boolean;
+    /** A whole sentence from the panel. */
+    text: string;
 }
 
 export type BuildCommandKey = 'install' | 'before_live' | 'after_live';
@@ -616,6 +630,7 @@ export interface LastBuild {
             number | null
         >
     >;
+    packages?: PackagesOrigin[];
 }
 
 /** What a package manager does with the code of a site. */
@@ -676,6 +691,8 @@ export interface SiteBuild {
     /** The two that count only for an app with a frontend: its server cannot, or it has little memory for it. */
     frontend_refusal: string | null;
     too_small: string | null;
+    /** The same for Vue and Svelte, whose builds need more. */
+    too_small_for_heavy: string | null;
     commands: Record<BuildCommandKey, BuildCommand>;
     /** A sign-in for private packages is there. The panel never sends it. */
     has_composer_auth: boolean;

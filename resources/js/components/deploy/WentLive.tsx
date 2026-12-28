@@ -2,6 +2,7 @@ import { tile } from '@/components/Tile';
 import { Link } from '@inertiajs/react';
 import { useState, type ReactNode } from 'react';
 
+import { PackagesUsed } from '@/components/build/PackagesUsed';
 import { Button } from '@/components/Button';
 import { AnswerHead, Card, CardHeader } from '@/components/Card';
 import { Icon } from '@/components/Icon';
@@ -25,7 +26,7 @@ import {
 } from '@/lib/deployChanges';
 import { formatDuration, formatLatency, formatSpan, plural, pluralWord } from '@/lib/format';
 import { stepName, type IconName } from '@/lib/status';
-import type { DeployChanges, DeploymentDetail, DeploymentStep, HealthSide } from '@/types/models';
+import type { DeployChanges, DeploymentDetail, DeploymentStep, HealthSide, PackagesOrigin } from '@/types/models';
 
 const look: Record<LiveNews['tone'], { box: string; ink: string; icon: IconName }> = {
     ok: { box: 'card-face', ink: 'bg-success-muted text-success-fg', icon: 'badge-up' },
@@ -555,6 +556,7 @@ export function StepsCard({
     onLog,
     onSelect,
     hasLog,
+    packages,
     wide,
 }: {
     steps: DeploymentStep[];
@@ -563,6 +565,7 @@ export function StepsCard({
     onLog: () => void;
     onSelect: (position: number) => void;
     hasLog: (position: number) => boolean;
+    packages?: PackagesOrigin[];
     /** On the whole row the steps stand beside each other. */
     wide: Wide;
 }) {
@@ -658,6 +661,7 @@ export function StepsCard({
                     )}
                 </div>
             </div>
+            <PackagesUsed packages={packages} />
         </Card>
     );
 }

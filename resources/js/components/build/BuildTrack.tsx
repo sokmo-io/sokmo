@@ -18,6 +18,8 @@ import { cn } from '@/lib/cn';
 import { shortSha } from '@/lib/format';
 import type { DeploymentBuild, DeploymentDetail, DeploymentStep, SiteDetail } from '@/types/models';
 
+import { PackagesUsed } from './PackagesUsed';
+
 const said: Record<StationState, string> = {
     pending: 'not started',
     running: 'running',
@@ -183,6 +185,7 @@ export function BuildTrack({
                     </ol>
                 </div>
             </div>
+            <PackagesUsed packages={build.packages} />
             {buildEnded(build) && !newest && <p className="sr-only">A newer deploy came after this one.</p>}
         </Card>
     );

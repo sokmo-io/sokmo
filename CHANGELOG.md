@@ -14,6 +14,12 @@ steps with their times, and a failed build says the one thing to do. Values that
 and the Environment page says which ones every visitor can read. The server needs sokmo-agent 0.19.0 and 1 GB of
 memory for a build ([#1082](https://github.com/sokmo-io/sokmo/issues/1082)).
 
+**The page of a deploy says why its build was quick or not.** One sentence each for PHP and JavaScript packages: the
+server used those of an earlier build, or this build had to install all of them, and why. When a package is missing
+or acts oddly, **Build without kept packages** in the **⋯** menu installs them all again. The memory that Sokmo names for a
+build now follows the last five good builds, not only the last one. Before the first build of a Vue or Svelte app, a
+server with 1 GB says that such an app needs 2 GB ([#1082](https://github.com/sokmo-io/sokmo/issues/1082)).
+
 **The page of a site says first how it is.** Its first card has the typical answer time of the last hour, whether that
 is as usual, and a bar for each check. When the site is down, it says for how long and what the check got. The words
 p50 and p95 are gone. On Overview, "Needs a look" shows whether it is a site, a server or a database, and "Answer

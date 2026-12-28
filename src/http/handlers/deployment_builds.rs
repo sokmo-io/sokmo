@@ -10,10 +10,11 @@ use sokmo_engine::php::extensions::Extension;
 
 use crate::actions::build_memory::Memory;
 use crate::actions::deployments::{Actor, NotSetUp, ReleaseChanged, SiteBusy};
+use crate::actions::kept_packages::{NothingToLeaveOut, PackagesUsed};
 use crate::actions::php_extensions::Ask;
 use crate::actions::php_versions;
-use crate::actions::server_builds::{self, Help};
-use crate::actions::{build_frontends, build_settings};
+use crate::actions::server_builds::{self, Help, SiteChanged};
+use crate::actions::{build_frontends, build_settings, kept_packages};
 use crate::http::handlers::deployments;
 use crate::models::{
     BuildState, BuildTrouble, Deployment, DeploymentPolicy, Release, Server, Site, SiteBuild, SitePolicy, Trigger,
@@ -28,6 +29,8 @@ pub struct BuildAgain {
     pub memory_mib: Option<u32>,
     #[validate(max_length(32))]
     pub extension: Option<String>,
+    /// Installs all packages again. It is a way of its own, so it goes with neither of the others.
+    pub fresh: Option<bool>,
 }
 
 /// Builds the same commit once more, with what the last build lacked.
@@ -41,6 +44,22 @@ pub async fn store(
         user.authorize(SitePolicy::update, &site).await?;
     }
     let build = SiteBuild::of(deployment.id).await?;
+    if input.fresh == Some(true) {
+        if input.memory_mib.is_some() || input.extension.is_some() {
+            invalid!(build => "A build without kept packages changes nothing else. Start one of the two.");
+        }
+        let possible = match &build {
+            Some(build) => {
+                let server = Server::find_or_fail(site.server_id).await?;
+                kept_packages::can_do_without(build, &deployment, &site, &server).await?
+            }
+            None => false,
+        };
+        if !possible {
+            invalid!(build => NothingToLeaveOut.to_string());
+        }
+        return begin(&user, &site, &deployment, Help::Fresh).await;
+    }
     let Some(build) = build.filter(|build| matches!(build.state, BuildState::Failed | BuildState::Stopped)) else {
         invalid!(build => "Only a build that failed or was stopped can run again.");
     };
@@ -80,10 +99,20 @@ pub async fn store(
         }
         help = Help::Extension;
     }
+    begin(&user, &site, &deployment, help).await
+}
+
+async fn begin(user: &User, site: &Site, deployment: &Deployment, help: Help) -> laravel::Result<Redirect> {
     let release = Release::find_or_fail(deployment.release_id).await?;
-    let begun = server_builds::again(&site, &release, Trigger::Manual, Actor::User(&user), help);
+    let begun = server_builds::again(site, &release, Trigger::Manual, Actor::User(user), help);
     let next = match Box::pin(begun).await {
-        Err(error) if error.is::<SiteBusy>() || error.is::<NotSetUp>() || error.is::<ReleaseChanged>() => {
+        Err(error)
+            if error.is::<SiteBusy>()
+                || error.is::<NotSetUp>()
+                || error.is::<ReleaseChanged>()
+                || error.is::<SiteChanged>()
+                || error.is::<NothingToLeaveOut>() =>
+        {
             invalid!(build => error.to_string())
         }
         begun => begun?,
@@ -124,6 +153,9 @@ pub struct DeploymentBuild {
     offer: Option<Offer>,
     /// The file that asks for a Node.js version that does not exist. Automatic would take the same one again.
     node_file: Option<String>,
+    packages: Vec<PackagesUsed>,
+    /// The reader can build the same commit again without the packages that the server keeps.
+    can_build_fresh: bool,
 }
 
 #[derive(Serialize)]
@@ -172,9 +204,13 @@ impl DeploymentBuild {
             Some(trouble) => offer(trouble, &build, site, Memory::of(build.server_id).await?),
             None => None,
         };
+        let server = Server::find_or_fail(site.server_id).await?;
         let no_such_node = problem.as_ref().and_then(|trouble| trouble.said) == Some(JobProblem::NodeVersion);
         Ok(Some(Self {
             node_file: build_frontends::node_file(&build, deployment).filter(|_| no_such_node),
+            packages: kept_packages::used(build.state, build.packages.as_deref()),
+            can_build_fresh: kept_packages::can_do_without(&build, deployment, site, &server).await?
+                && user.can(SitePolicy::deploy, site).await?,
             can_stop: build.is_open() && user.can(SitePolicy::deploy, site).await?,
             state: build.state,
             waits_for,

@@ -1,7 +1,7 @@
 /* Builds on the server of a site: the choice for a new site, and a deploy in each way a build can go. */
 
 import { full } from './deployChanges.mjs';
-import { createPages, frontendFailures, frontendSteps, settingsPages } from './frontendStates.mjs';
+import { createPages, frontendFailures, frontendSteps, origins, settingsPages } from './frontendStates.mjs';
 
 const ago = (seconds) => new Date(Date.now() - seconds * 1000).toISOString();
 const longServer = 'acme-logistics-eu-central-production-app-server-01';
@@ -62,7 +62,7 @@ export function buildCreatePages(chosen, project, server) {
             repo: `acme-logistics-europe/${longSite}`,
             from: { name: longServer },
         }),
-        ...createPages(page, longServer),
+        ...createPages(page, longServer, server.databases),
     ];
 }
 
@@ -153,7 +153,7 @@ const failures = {
     'server-memory': [
         problem(
             'server_memory',
-            'fra-app-1 has 210 MB of free memory, and the last build needed 340 MB. Try again when it is quieter, or build with GitHub Actions.',
+            'fra-app-1 has 210 MB of free memory, and a build of this site needs 340 MB. Try again when it is quieter, or build with GitHub Actions.',
             { needed_mib: 340, free_mib: 210 },
         ),
         again,
@@ -237,9 +237,10 @@ const failures = {
 
 export function buildDeployPages(id) {
     /** The times are read when the page is opened, so a step that runs has just begun. */
-    const page = (name, build, stepsNow, more = {}) => ({
+    const page = (name, build, stepsNow, more = {}, open = {}) => ({
         name: `deployment-build-${name}`,
         path: `/deployments/${id}`,
+        ...open,
         get props() {
             return pageProps(build, stepsNow(), more);
         },
@@ -403,12 +404,38 @@ export function buildDeployPages(id) {
                 },
             },
         ),
+        ...packagesPages(page, tried),
         ...[null, full].map((changes) =>
             page(`after-live${changes ? '-changes' : ''}`, { state: 'built' }, afterLive, {
                 changes,
                 warnings: ['The command after going live failed. The release went live. The log says why.'],
                 deployment: { status: 'succeeded', release_id: 1 },
             }),
+        ),
+    ];
+}
+
+/** What a build says about its packages, and the second way to build again. */
+function packagesPages(page, tried) {
+    const live = { changes: full, deployment: { status: 'succeeded', release_id: 1 } };
+    const all = () => stepsTo('rollback', 'skipped', 0, true, withFrontend)();
+    const menu = { press: ['More deployment actions'] };
+    const built = { state: 'built', can_build_fresh: true, packages: origins.kept };
+    const failed = { state: 'failed', problem: memory, offer: failures.memory[1], can_build_fresh: true };
+    return [
+        page('packages-kept', built, all, live),
+        page('packages-kept-menu', built, all, live, menu),
+        page('packages-changed', { ...built, packages: origins.changed }, all, live),
+        page('packages-longest', { state: 'built', packages: origins.longest }, all, live),
+        page('packages-no-changes', built, all, { ...live, changes: null }),
+        page('packages-try', built, stepsTo('try_release', 'failed', 800, true, withFrontend), tried),
+        page('packages-failed', { ...failed, packages: origins.changed }, stepsTo('build_frontend', 'failed')),
+        page(
+            'packages-failed-menu',
+            { ...failed, packages: origins.changed },
+            stepsTo('build_frontend', 'failed'),
+            {},
+            menu,
         ),
     ];
 }

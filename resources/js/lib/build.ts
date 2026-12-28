@@ -15,10 +15,20 @@ export function buildRefusal(detection: Detection | undefined, server: ServerOpt
     return server?.build_problem ?? (app?.frontend && server?.frontend_refusal) ?? null;
 }
 
+/** The sentence about too little memory that fits the library of an app. */
+export function tooSmall(
+    library: string | null | undefined,
+    place: { too_small?: string | null; too_small_for_heavy?: string | null } | undefined,
+): string | null {
+    const heavy = library === 'vue' || library === 'svelte';
+    return (heavy ? place?.too_small_for_heavy : place?.too_small) ?? null;
+}
+
 /** What to know before a build of its frontend on this server. A person can still choose the server. */
 export function buildWarning(detection: Detection | undefined, server: ServerOption | undefined): string | null {
-    if (buildRefusal(detection, server) || !detection?.server_build?.frontend) return null;
-    return server?.too_small ?? null;
+    const frontend = detection?.server_build?.frontend;
+    if (!frontend || buildRefusal(detection, server)) return null;
+    return tooSmall(frontend.library, server);
 }
 
 /** A repository with a build file goes on with it. */

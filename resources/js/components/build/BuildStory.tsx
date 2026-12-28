@@ -1,5 +1,4 @@
 import { tile } from '@/components/Tile';
-import { router } from '@inertiajs/react';
 import { useState, type ReactNode } from 'react';
 
 import { Button } from '@/components/Button';
@@ -8,7 +7,6 @@ import { CircleCheck, CircleX, Package, Stop, Warning } from '@/components/icons
 import { PartMark } from '@/components/icons/Chips';
 import { GuideLink } from '@/components/GuideLink';
 import { StepButton } from '@/components/SiteStoryBanner';
-import { visitToast } from '@/components/Toast';
 import { formatMib } from '@/lib/build';
 import { buildReason, buildRepair, type Repair } from '@/lib/buildStory';
 import { buildEnded } from '@/lib/buildTrack';
@@ -17,6 +15,8 @@ import { formatList, shortSha } from '@/lib/format';
 import { siteTabHref } from '@/lib/siteParts';
 import { isFine, siteState, type DeployStory, type StoryStep } from '@/lib/siteStory';
 import type { DeploymentBuild, DeploymentDetail, DeploymentStep, SiteDetail } from '@/types/models';
+
+import { startBuild, type BuildWish } from './startBuild';
 
 const headings: Partial<Record<StoryStep['kind'], string>> = {
     'log-line': 'Look at the error, then push again',
@@ -183,17 +183,10 @@ function BuildRepair({
     onLogLine: (line: number) => void;
 }) {
     const [busy, setBusy] = useState<'main' | 'again' | null>(null);
-    function start(which: 'main' | 'again', body: { memory_mib?: number; extension?: string }) {
+    function start(which: 'main' | 'again', wish: BuildWish) {
         if (busy) return;
         setBusy(which);
-        const toast = visitToast({ loading: 'Starting the build', failed: 'The build did not start.' });
-        router.post(`/deployments/${deployment.id}/build`, body, {
-            ...toast,
-            onFinish: () => {
-                setBusy(null);
-                toast.onFinish();
-            },
-        });
+        startBuild(deployment.id, wish, () => setBusy(null));
     }
     const { does, again } = repair;
     return (
@@ -331,7 +324,7 @@ function pictureOf(build: DeploymentBuild, sha: string, server = 'the server'): 
                 <Bar label={`Free on ${server}`} value={formatMib(problem.free_mib)}>
                     <i className="rounded-full bg-cell-bad" style={{ width: `${(problem.free_mib / most) * 100}%` }} />
                 </Bar>
-                <Bar label="The last build needed" value={formatMib(problem.needed_mib)}>
+                <Bar label="Needed for a build" value={formatMib(problem.needed_mib)}>
                     <i
                         className="rounded-full bg-cell-info"
                         style={{ width: `${(problem.needed_mib / most) * 100}%` }}

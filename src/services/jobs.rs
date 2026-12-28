@@ -14,7 +14,7 @@ use sokmo_engine::restore::Download;
 use sokmo_engine::{RemoteCommand, RunnerError, ValidationError};
 
 use super::{commands, remote::Connection};
-use crate::models::{BuildCommands, Site};
+use crate::models::{BuildCommands, Site, SiteBuild};
 
 /// Someone watches, so [`watch`] looks often, up to the minute's check, which starts it again.
 const LOOKS: usize = 28;
@@ -211,13 +211,13 @@ pub fn remove_redis(id: &str, site: &Site) -> JobRequest {
 }
 
 /// The job that builds a release of the site from the code at this address, which ends after a few minutes.
-/// `used_mib` is what the last build needed. Without a `frontend` the server installs no Node.js.
+/// `used_mib` is the most that one of the last good builds needed. Without a `frontend` the server installs no Node.js.
 pub fn build(
     id: &str,
     site: &Site,
     commands: Option<&BuildCommands>,
     code: &str,
-    memory_mib: u32,
+    build: &SiteBuild,
     used_mib: Option<u32>,
     frontend: Option<Frontend>,
 ) -> JobRequest {
@@ -231,10 +231,10 @@ pub fn build(
             install: commands.and_then(|commands| commands.install.clone()),
             used_mib,
             frontend,
-            fresh: false,
+            fresh: build.without_kept,
         }),
         limits: JobLimits {
-            memory_mib,
+            memory_mib: build.memory_mib.try_into().unwrap_or(build::MEMORY),
             ..JobLimits::BUILD
         },
     }

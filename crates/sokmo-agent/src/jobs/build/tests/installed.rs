@@ -43,17 +43,11 @@ impl Machine {
 fn the_next_build_with_the_same_files_unpacks_what_the_last_good_one_installed() {
     let machine = Machine::real();
     assert_eq!(machine.good(), FIRST);
-    assert_eq!(
-        (machine.said("npm ci"), machine.said("Used the installed packages")),
-        (2, 0)
-    );
+    assert_eq!((machine.said("npm ci"), machine.said("Used the packages kept")), (2, 0));
     assert_eq!(machine.installed("").len(), 4, "{:?}", machine.left("installed/7"));
 
     assert_eq!(machine.good(), BOTH);
-    assert_eq!(
-        (machine.said("npm ci"), machine.said("Used the installed packages")),
-        (0, 2)
-    );
+    assert_eq!((machine.said("npm ci"), machine.said("Used the packages kept")), (0, 2));
     // So the one that nobody uses goes first.
     let about = machine.dir.path().join("installed/7/frontend.json");
     let read = || serde_json::from_slice::<serde_json::Value>(&fs::read(&about).unwrap()).unwrap();
@@ -354,7 +348,7 @@ fn kept_packages_that_do_not_work_are_installed_again_in_the_same_build() {
     assert_eq!(machine.good(), (Packages::Unusable, Packages::Unusable));
     assert_eq!(machine.said("because the kept packages did not work"), 2);
     // Nobody was told before that they were used.
-    assert_eq!(machine.said("Used the installed packages"), 0, "{:?}", machine.log());
+    assert_eq!(machine.said("Used the packages kept"), 0, "{:?}", machine.log());
     assert_eq!(machine.good(), BOTH);
 }
 
@@ -494,7 +488,7 @@ fn a_step_that_never_began_used_no_kept_packages() {
         let (code, for_good) = (Some(226), false);
         machine.real.refuses.set(Some(Refuses { call, code, for_good }));
         assert_eq!(machine.good(), packages_after, "{part}");
-        assert_eq!(machine.said("Used the installed packages"), 1, "{part}");
+        assert_eq!(machine.said("Used the packages kept"), 1, "{part}");
     }
 }
 
@@ -517,7 +511,7 @@ fn a_step_that_is_cut_off_before_it_unpacked_says_nothing_of_kept_packages() {
         let status = machine.deploy();
         assert_eq!(status.problem, Some(problem), "{:?}", machine.log());
         assert_eq!(status.build.unwrap().php_packages, None, "{problem:?}");
-        assert_eq!(machine.said("installed packages"), 0, "{problem:?}");
+        assert_eq!(machine.said(Packages::Kept.message()), 0, "{problem:?}");
         assert_eq!(machine.installed("php").len(), if memory { 2 } else { 0 });
         assert_eq!(machine.said("composer install"), 0, "{problem:?}");
     }

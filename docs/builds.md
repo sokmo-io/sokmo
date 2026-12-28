@@ -66,6 +66,29 @@ Your sites come first. A build gets the processor and the disk when they leave s
 When memory or disk gets short, the build ends and no site does. The page says what was missing and has one button for it,
 such as more memory and the same commit again.
 
+**Settings → Build** says the most memory that one of the last five good builds used. A build with kept packages takes less
+than one that installs them all, so the last build alone would say too little.
+
+### Why one build is quicker than another
+
+Your app uses packages: code that other people wrote, such as Laravel or React. Installing them takes most of the time of a
+build. So the server keeps the packages of a good build, and later builds use them again when nothing about them changed.
+
+There is nothing to set. The page of each deploy says what happened, under its steps, for PHP packages and for JavaScript
+packages:
+
+| The page says | What it means |
+|---|---|
+| Used the packages kept from an earlier build | You pushed new code, and the list of packages is the same. This is the quick way |
+| This build had to install all packages, and a reason | For example, you added a package, or the site got another PHP version. It is no fault. The next build can be quick again |
+
+It says nothing when the server has a sokmo-agent before 0.19.0.
+
+Is a package missing, or does one act oddly, although your code is right? Open the page of the last deploy, press **⋯** and
+then **Build without kept packages**. Sokmo removes the kept packages of the site and builds the same commit again with all
+of them installed. When that build fails or you stop it, **Build again** leaves the kept packages out too. The entry is
+only there when the last build used kept packages.
+
 ## The frontend
 
 A frontend is the part of your app that is written in JavaScript, for example with React, Vue or Svelte. A browser cannot
@@ -105,8 +128,9 @@ When your code has a lock file, Sokmo fills in `npm ci`, or the same for pnpm, Y
 
 ### A server with little memory
 
-A frontend needs about 1 GB of memory to build, beside what your sites use. A server with 1 GB in all is too small for it.
-Sokmo says so before the build. Build with GitHub Actions then, or use a server with 2 GB.
+A frontend needs about 1 GB of memory to build, beside what your sites use. A server with 1 GB in all is too small for it,
+above all for Vue and Svelte. Sokmo says so before the first build. Build with GitHub Actions then, or use a server with
+2 GB. You can still choose the server and try it: when the memory is not enough, the build ends and the live site stays.
 
 ## What a build cannot reach
 
@@ -197,6 +221,7 @@ A Composer that you installed yourself is not used and not changed.
 | This version of Node.js does not exist | Correct it in your code, or choose another one in **Settings → Build** |
 | Node.js needs a small package that the server does not have | Run `apt install libatomic1` on the server, then deploy again |
 | Sokmo could not read the frontend from GitHub | **Build again** |
+| Nothing, but a package is missing or acts oddly | **⋯**, then **Build without kept packages** |
 | It was cut off | **Build again**. A restart of the server ends a build |
 | The server has a user `sokmo-build` that Sokmo did not make | Rename or remove that user on the server |
 | A site on the server has the name `sokmo-build` | Build with GitHub Actions. Only sites from before builds existed can have it |

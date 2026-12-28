@@ -17,6 +17,7 @@ mod frontend_commits;
 mod frontend_settings;
 mod frontend_values;
 mod github;
+mod kept_packages;
 mod missed_builds;
 mod next_build;
 mod recovery;

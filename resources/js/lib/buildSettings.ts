@@ -2,7 +2,7 @@ import type { ServerBuild } from '@/lib/findings';
 import { formatDuration } from '@/lib/format';
 import type { BuildCommand, BuildCommandKey, BuildsOn, LastBuild, SiteBuild, SiteDetail } from '@/types/models';
 
-import { formatMib } from './build';
+import { formatMib, tooSmall } from './build';
 import {
     frontendChanges,
     keptFrontend,
@@ -170,14 +170,18 @@ export function buildParts({ steps, total_ms }: LastBuild): { packages: number; 
     return { packages, other: Math.max(0, Math.max(total_ms ?? 0, known) - packages) };
 }
 
+/** The most of a few good builds: one with kept packages can need less than the next one. */
 export const memoryUsed = ({ memory }: SiteBuild) =>
-    memory.peak_mib === null ? 'No build was measured yet.' : `The last one used ${formatMib(memory.peak_mib)}`;
+    memory.peak_mib === null ? 'No build was measured yet.' : `Recent builds used up to ${formatMib(memory.peak_mib)}`;
 
 /** What speaks against a build on the server, and the place to suggest. */
 export function placeAdvice(build: SiteBuild, fits?: ServerBuild | null) {
     const frontend = build.frontend?.state === 'found' || Boolean(fits?.frontend);
     const refusal = build.refusal ?? (frontend ? build.frontend_refusal : null);
-    const said = refusal ?? (frontend ? build.too_small : null);
+    // The branch as it is now, and else what the last build found.
+    const found = build.frontend?.state === 'found' ? build.frontend.library : null;
+    const library = fits?.frontend ? fits.frontend.library : found;
+    const said = refusal ?? (frontend ? tooSmall(library, build) : null);
     // Without an answer about the repository, neither is suggested.
     const suggested: BuildsOn | undefined = said || fits?.reason ? 'github' : fits?.possible ? 'server' : undefined;
     return { refused: refusal !== null, said, suggested };

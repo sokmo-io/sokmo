@@ -156,6 +156,17 @@ it('gives more memory and builds again with one press', () => {
     expect(mock.post).toHaveBeenCalledWith('/deployments/run/build', { memory_mib: 1200 }, expect.anything());
 });
 
+it('names what a build needs free, which can be more than the last one used', () => {
+    show({
+        state: 'failed',
+        problem: { code: 'server_memory', text: 'Too little.', missing: [], needed_mib: 900, free_mib: 600 },
+        offer: { kind: 'again' },
+    });
+    expect(text()).toContain('Free on ');
+    expect(text()).toContain('Needed for a build');
+    expect(text()).not.toContain('last build');
+});
+
 it('leads to the page where the PHP version is changed', () => {
     show({
         state: 'failed',
@@ -209,6 +220,65 @@ it('warns about a failed command after going live, and the release is live', () 
     expect(text()).not.toContain('Stopped at');
     expect(text()).not.toContain('The site is still live on');
     expect(button('See the log')).toBeDefined();
+});
+
+const packages: DeploymentBuild['packages'] = [
+    {
+        kind: 'php',
+        kept: false,
+        text: 'This build had to install all packages, because the files that list them changed.',
+    },
+    { kind: 'frontend', kept: true, text: 'Used the packages kept from an earlier build.' },
+];
+const wentLive = { status: 'succeeded' as const, steps: steps(undefined, 'ok'), newest: true };
+const said = () =>
+    [...document.querySelectorAll('dl > div')].map((row) =>
+        [row.querySelector('dt')!.lastChild!, row.querySelector('dd')!].map((part) => part.textContent),
+    );
+
+it.each([
+    ['failed', { state: 'failed' as const }, {}],
+    ['live', { state: 'built' as const }, wentLive],
+    ['rolled back', { state: 'built' as const }, { ...wentLive, status: 'rolled_back' as const }],
+])('says for each kind where the packages of a build came from: %s', (_, of, more) => {
+    show({ ...of, packages }, more);
+    expect(said()).toEqual([
+        ['PHP packages', packages[0].text],
+        ['JavaScript packages', packages[1].text],
+    ]);
+    // It is no fault to install them, so nothing has the colour of one.
+    expect(document.querySelector('dl')!.outerHTML).not.toMatch(/attention|danger|warn/);
+    // An older agent says nothing, and neither does the page.
+    show({ ...of, packages: [] }, more);
+    expect(document.querySelector('dl')).toBeNull();
+    show(of, more);
+    expect(document.querySelector('dl')).toBeNull();
+});
+
+const actions = () => document.querySelector<HTMLElement>('[aria-label="More deployment actions"]');
+const second = () =>
+    [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((one) =>
+        one.textContent!.startsWith('Build without kept packages'),
+    );
+
+it.each([
+    ['failed', { state: 'failed' as const }, {}],
+    ['live', { state: 'built' as const }, wentLive],
+])('keeps the build without kept packages behind the menu: %s', (_, of, more) => {
+    show({ ...of, can_build_fresh: true }, more);
+    expect(text()).not.toContain('kept packages');
+    act(() => actions()!.click());
+    expect(second()!.textContent).toContain('If a package is missing or acts oddly.');
+    act(() => second()!.click());
+    expect(mock.post).toHaveBeenCalledExactlyOnceWith('/deployments/run/build', { fresh: true }, expect.anything());
+});
+
+it('has no such way when the last build used none, and no empty menu', () => {
+    show({ state: 'failed' });
+    expect(actions()).toBeNull();
+    show({ state: 'built', can_build_fresh: false }, wentLive);
+    expect(actions()).toBeNull();
+    expect(button('Deploy again')).toBeDefined();
 });
 
 it('offers nothing on a deploy that a newer one replaced', () => {

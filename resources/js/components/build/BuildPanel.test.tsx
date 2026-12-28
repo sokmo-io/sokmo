@@ -37,6 +37,7 @@ const build: SiteBuild = {
     frontend: null,
     frontend_refusal: null,
     too_small: null,
+    too_small_for_heavy: null,
     commands: {
         install: { value: 'composer install', suggestion: 'composer install', custom: false },
         before_live: none,
@@ -301,6 +302,28 @@ it('links the last build that failed', () => {
     );
     expect(text()).toContain('The last build did not finish.');
     expect(named('See why')!.getAttribute('href')).toBe('/deployments/d');
+});
+
+it('says about the last good build why it was quick or not', async () => {
+    const one = {
+        deployment_id: 'd',
+        sha: 'b7e21d0',
+        state: 'built' as const,
+        at: '2026-12-28T10:00:00Z',
+        total_ms: 12_000,
+        peak_mib: 340,
+        steps: {},
+    };
+    const kept = { ...one, packages: [{ kind: 'php' as const, kept: true, text: 'Used the packages kept.' }] };
+    const other = {
+        ...one,
+        packages: [{ kind: 'php' as const, kept: false, text: 'This build had to install all packages.' }],
+    };
+    await show({ last: [{ ...one, state: 'failed' as const }, kept, other] });
+    expect(text()).toContain('Used the packages kept.');
+    expect(text()).not.toContain('had to install all packages');
+    await show({ last: [one] });
+    expect(document.querySelector('dl')).toBeNull();
 });
 
 it('stands below Settings: Back goes there and Settings stays marked', () => {

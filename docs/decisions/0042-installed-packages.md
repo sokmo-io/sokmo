@@ -72,7 +72,7 @@ The report has one word for it, for each of the two kinds, and `Packages::messag
 - Before each build, what is kept also goes until the largest build has its room. A server short of disk keeps nothing, so this is never the reason that a build does not begin.
 - Nor is it one that a build fails. The agent looks at the free disk again after the install, and packs only when 250 MB more are free. When the disk gets short later, what was packed goes first, and the build goes on.
 - The packages of a site go with the site.
-- **`fresh`** in the request: the build uses nothing that is kept, and first removes it, also the downloads. It is the way out when somebody doubts it.
+- **`fresh`** in the request: the build uses nothing that is kept, and first removes it, also the downloads. It is the way out when somebody doubts it. The panel offers it in a menu, and only when the last build used kept packages. It checks that again when it holds the site. Another try of such a build is `fresh` too until one is good, because a build that ended early may have removed nothing.
 
 ## Less memory on a small server
 

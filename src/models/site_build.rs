@@ -5,6 +5,7 @@ use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use sokmo_engine::build::Packages;
 use sokmo_engine::job::JobProblem;
 
 use crate::models::{Deployment, FoundFrontend, FrontendChoice, Site};
@@ -107,6 +108,17 @@ pub enum TroubleCode {
     Server,
 }
 
+/// Where the packages of a build came from, as the agent said it. An older agent says nothing, and an app without a
+/// frontend has only those of PHP.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BuildPackages {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub php: Option<Packages>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frontend: Option<Packages>,
+}
+
 /// One build of a site on its own server. It belongs to the deploy that takes its release.
 #[model]
 pub struct SiteBuild {
@@ -117,6 +129,10 @@ pub struct SiteBuild {
     #[default]
     pub state: BuildState,
     pub memory_mib: i32,
+    /// Somebody asked for a build that uses none of the packages that the server keeps.
+    #[default]
+    pub without_kept: bool,
+    pub packages: Option<Json<BuildPackages>>,
     /// What the code of its commit says about the frontend. `None` until the build is sent, and when GitHub did not say
     /// it: then nobody knows, and what another commit had is no answer.
     pub frontend: Option<Json<FoundFrontend>>,
