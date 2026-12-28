@@ -78,6 +78,37 @@ async fn existing_teams_and_remote_databases_survive_migration(_app: Application
 }
 
 #[laravel::test]
+async fn the_diary_links_to_a_site_for_every_access_with_an_ssh_key(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let site = Site::factory()
+        .recycle(&team)
+        .create()
+        .domain("shop.example.com")
+        .await?;
+    for action in [
+        "ssh_access.grant",
+        "ssh_access.revoke",
+        "ssh_key.delete",
+        "ssh_key.create",
+    ] {
+        AuditLog::user(&user, action, &site.domain, "succeeded", None).await?;
+    }
+    let page = format!("/sites/{}", site.public_id);
+    app.get("/audit")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        // The target of this one is the name of the key.
+        .equals("entries.0.action", "ssh_key.create")
+        .equals("entries.0.target_url", Value::Null)
+        .equals("entries.1.target_url", &page)
+        .equals("entries.2.target_url", &page)
+        .equals("entries.3.target_url", &page)
+        .etc();
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_project_named_like_a_site_does_not_link_to_it_in_the_diary(app: Application) -> laravel::Result<()> {
     let (user, team) = support::owner().await?;
     let site = Site::factory()
