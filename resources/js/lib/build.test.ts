@@ -37,6 +37,8 @@ const site = {
     branch: 'main',
     server_name: 'fra-app-1',
     status: 'up',
+    builds_on: 'server',
+    builds_frontend: true,
     release_sha: '4c1f9aa',
     health_path: '/up',
 } as SiteDetail;
@@ -297,6 +299,22 @@ describe('a build without a release', () => {
             'package.json asks for it. Correct it there and push, or ask an owner or admin of the team to choose one.',
         );
         expect(repair({ problem: said }).text).toContain('Automatic takes the newest one');
+
+        // An older commit was built again, and the newest one has no frontend: the settings have no version to choose.
+        const old = (node_file: string | null) =>
+            buildRepair({
+                build: build({ state: 'failed', problem: said, node_file }),
+                sha: 'b7e21d0ffff',
+                site: { ...site, builds_frontend: false },
+                canDeploy: true,
+                canManage: true,
+            });
+        expect(old('.nvmrc')).toEqual({
+            title: 'Correct the Node.js version',
+            text: '.nvmrc asks for it. Correct it there and push.',
+            does: { kind: 'log' },
+        });
+        expect(old(null).does).toEqual({ kind: 'log' });
     });
 
     it('gives more memory with one press, and says when it comes from the disk', () => {

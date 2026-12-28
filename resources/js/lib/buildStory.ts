@@ -36,8 +36,9 @@ export interface Repair {
 }
 
 /** `file` asks for the version that does not exist, so Automatic would take the same one again. */
-function nodeVersionText(file: string | null | undefined, canManage: boolean): string {
+function nodeVersionText(file: string | null | undefined, inSettings: boolean, canManage: boolean): string {
     if (file) {
+        if (!inSettings) return `${file} asks for it. Correct it there and push.`;
         const choose = canManage
             ? 'choose a version in the build settings and build again'
             : 'ask an owner or admin of the team to choose one';
@@ -54,19 +55,23 @@ function frontendRepair(
     {
         server,
         file,
+        inSettings,
         canDeploy,
         canManage,
-    }: { server: string; file?: string | null; canDeploy: boolean; canManage: boolean },
+    }: { server: string; file?: string | null; inSettings: boolean; canDeploy: boolean; canManage: boolean },
 ): Repair | null {
     switch (said) {
         case 'node_version':
+            // An older commit had a frontend, and the site has none now.
+            if (!inSettings && !file) return null;
             return {
                 title: file ? 'Correct the Node.js version' : 'Choose another Node.js version',
-                text: nodeVersionText(file, canManage),
-                does: canManage
-                    ? { kind: 'settings', label: 'Open the build settings', tab: 'build' }
-                    : { kind: 'log' },
-                again: canDeploy,
+                text: nodeVersionText(file, inSettings, canManage),
+                does:
+                    canManage && inSettings
+                        ? { kind: 'settings', label: 'Open the build settings', tab: 'build' }
+                        : { kind: 'log' },
+                ...(inSettings && { again: canDeploy }),
             };
         case 'node_library':
             return {
@@ -95,7 +100,7 @@ export function buildRepair({
 }: {
     build: DeploymentBuild;
     sha: string;
-    site: Pick<SiteDetail, 'server_name' | 'builds_on'>;
+    site: Pick<SiteDetail, 'server_name' | 'builds_on' | 'builds_frontend'>;
     canDeploy: boolean;
     canManage: boolean;
 }): Repair {
@@ -153,7 +158,13 @@ export function buildRepair({
             does: canManage ? { kind: 'settings', label: 'Open the build settings', tab: 'build' } : null,
         };
     }
-    const known = frontendRepair(problem?.said, { server, file: build.node_file, canDeploy, canManage });
+    const known = frontendRepair(problem?.said, {
+        server,
+        file: build.node_file,
+        inSettings: Boolean(site.builds_frontend),
+        canDeploy,
+        canManage,
+    });
     if (known) return known;
     if (problem?.code === 'php') {
         return {

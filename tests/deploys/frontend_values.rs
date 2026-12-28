@@ -241,3 +241,41 @@ async fn a_value_with_another_type_waits_for_the_next_build(app: Application) ->
     }
     Ok(())
 }
+
+/// The page has it with the type from before: the live JavaScript has the value still.
+#[laravel::test]
+async fn a_value_that_became_secret_was_public_in_the_live_build(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, team) = team().await?;
+    for made_here in [true, false] {
+        let mut site = shop(&team).await?;
+        update!(site {
+            environment: "VITE_NAME=Shop\nVITE_LABEL=\"${VITE_NAME}\"\nVITE_CODE=1\nVITE_HIDDEN=1\n",
+            environment_config_keys: ["VITE_NAME", "VITE_LABEL", "VITE_CODE"].map(str::to_owned).to_vec(),
+        })
+        .await?;
+        has_a_frontend(&mut site, made_here).await?;
+        built(&site, made_here).await?;
+        let save = async |key: &str, value: &str, kind: &str| {
+            app.post(format!("/sites/{}/environment", site.public_id))
+                .signed_in_as(&user)
+                .json(json!({ "key": key, "value": value, "type": kind }))
+                .await
+                .assert_redirect();
+            let site = Site::find_or_fail(site.id).await.unwrap();
+            page(&app, &user, &site).await["env_next_build"].clone()
+        };
+        let name = json!({ "key": "VITE_NAME", "type": "config" });
+        // An empty one keeps the value. The label has the same text in the next build.
+        assert_eq!(save("VITE_NAME", "", "secret").await, json!([name]), "{made_here}");
+        // With another value at the same time.
+        let code = json!({ "key": "VITE_CODE", "type": "config" });
+        assert_eq!(save("VITE_CODE", "2", "secret").await, json!([code, name]));
+        // This one was never in a build of the server.
+        let hidden = json!({ "key": "VITE_HIDDEN", "type": "secret" });
+        assert_eq!(save("VITE_HIDDEN", "2", "secret").await, json!([code, hidden, name]));
+        // And back, as it is in the live build.
+        assert_eq!(save("VITE_NAME", "Shop", "config").await, json!([code, hidden]));
+    }
+    Ok(())
+}

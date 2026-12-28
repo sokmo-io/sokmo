@@ -17,7 +17,7 @@ use super::build_memory::memory_limit;
 use super::server_builds::{self, BUILD_STEPS, build_steps, builds_here};
 use crate::models::{
     AskedNode, BuildState, BuildTrouble, Deployment, DeploymentStep, FoundFrontend, FrontendChoice, Release, Site,
-    SiteBuild, StepStatus, Trigger, TroubleCode,
+    SiteBuild, StepStatus, TroubleCode,
 };
 use crate::services::github::GitHub;
 use crate::services::recognise::node::{Wanted, node_for};
@@ -229,7 +229,8 @@ pub(super) async fn learn(
             frontend: Some(Json(found.clone()))
         })
         .await?;
-        if is_newest(site, deployment, release).await? {
+        // Somebody can build an old release again, also one of a branch that the site no longer follows.
+        if !release.outdated && release.branch.as_ref().is_none_or(|branch| *branch == site.branch) {
             update!(site {
                 frontend_found: Some(Json(found.clone()))
             })
@@ -242,28 +243,6 @@ pub(super) async fn learn(
         memory_mib: memory_limit(site, frontend).await?
     })
     .await
-}
-
-/// Whether the pages of the site can follow this commit. Somebody can build an older one again, also one of a branch that
-/// the site no longer follows. A push is always the newest.
-async fn is_newest(site: &Site, deployment: &Deployment, release: &Release) -> laravel::Result<bool> {
-    if release.branch.as_ref().is_some_and(|branch| *branch != site.branch) {
-        return Ok(false);
-    }
-    if deployment.trigger == Trigger::Push {
-        return Ok(true);
-    }
-    let known = || {
-        let of_the_branch = Release::branch.eq(site.branch.as_str()) & Release::outdated.eq(false);
-        site.releases().filter(of_the_branch)
-    };
-    // Each build has a release of its own, so the first one says when the commit came.
-    let first = known()
-        .filter(Release::sha.eq(release.sha.as_str()))
-        .order_by(Release::id);
-    let came = first.value(Release::id).await?.unwrap_or(release.id);
-    let newer = known().filter(Release::sha.ne(release.sha.as_str()) & Release::id.gt(came));
-    Ok(!newer.exists().await?)
 }
 
 /// The frontend that this build makes, as far as its own commit says it.

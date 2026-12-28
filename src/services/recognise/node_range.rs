@@ -39,8 +39,12 @@ impl Span {
 
     fn and(self, other: Self) -> Self {
         let (low, named) = (self.low, self.named).max((other.low, other.named));
-        let (high, last) = (self.high, self.last).min((other.high, other.last));
-        Self { low, high, named, last }
+        Self {
+            low,
+            named,
+            high: self.high.min(other.high),
+            last: self.last.into_iter().chain(other.last).min(),
+        }
     }
 
     /// The oldest release that is surely there and in it. Only a border that no release has to have gives none: then it
@@ -49,7 +53,7 @@ impl Span {
         let [major, minor, _] = self.low;
         let first = if self.named { self.low } else { [major, minor + 1, 0] };
         let first = (first < self.high && self.low != [0; 3]).then_some(first);
-        first.or(self.last.filter(|last| *last >= self.low))
+        first.or(self.last.filter(|last| self.low <= *last && *last < self.high))
     }
 }
 

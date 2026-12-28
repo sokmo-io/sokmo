@@ -134,8 +134,8 @@ on GitHub, at the step that builds the JavaScript. In a file from Sokmo it is **
 
 Sokmo warns about a key that is marked **Secret** and leaves it out of the lines to copy. A new key is Secret when its name
 sounds like one, unless a service made it for the browser, such as `VITE_GOOGLE_MAPS_API_KEY`. If the warning is wrong, save
-the key as **Config**. After you remove a Secret key, a warning stays until the next release: if the value was in the build,
-it is still in the live JavaScript.
+the key as **Config**. After you remove a Secret key, or mark a key as Secret, a warning stays until the next release: if the
+value was in the build, it is still in the live JavaScript.
 
 ```yaml
 - name: Build frontend

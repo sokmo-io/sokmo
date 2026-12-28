@@ -27,6 +27,7 @@ pub async fn read_frontend(repository: &impl Repository) -> laravel::Result<Foun
             Some(Found::File(Some(text))) => {
                 files.texts.insert(path, text);
             }
+            Some(Found::File(None)) => files.unread.push(path),
             _ => {}
         }
     }
@@ -54,9 +55,13 @@ pub(super) fn found(files: &Files) -> Option<FoundFrontend> {
     let node = node(files, Some(&package));
     // Without its words when nobody can read them: that is not the same as an app that asks for nothing.
     let unread = || {
-        node_words(files, Some(&package))
-            .next()
-            .map(|(file, _)| (String::new(), file.to_owned()))
+        let cut = NODE_FILES
+            .into_iter()
+            .filter(|file| files.unread.iter().any(|unread| unread == file));
+        let file = cut
+            .chain(node_words(files, Some(&package)).map(|(file, _)| file))
+            .next();
+        file.map(|file| (String::new(), file.to_owned()))
     };
     Some(FoundFrontend {
         // An empty one builds nothing. The agent has the same rule.
@@ -219,6 +224,16 @@ mod tests {
         let found = read_frontend(&whole).await.unwrap();
         assert_eq!(found.node.unwrap().text, "24");
         assert_eq!(found.locks, ["yarn.lock"]);
+
+        // GitHub cuts a file that is too long, and then nobody knows what it asks for.
+        let cut = Says(|path| match path {
+            "" => top(&["package.json", ".nvmrc"]),
+            "package.json" => Some(Found::File(Some(r#"{"scripts":{"build":"vite"}}"#.into()))),
+            ".nvmrc" => Some(Found::File(None)),
+            _ => None,
+        });
+        let node = read_frontend(&cut).await.unwrap().node.unwrap();
+        assert_eq!((node.text.as_str(), node.file.as_str()), ("", ".nvmrc"));
 
         let nothing = Says(|_| None);
         assert!(read_frontend(&nothing).await.is_err());

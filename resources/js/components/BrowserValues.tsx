@@ -136,7 +136,7 @@ function WhatToDo({ builder, changed, kept, removed }: Changed & { builder: Buil
 interface NextBuildProps {
     site: SiteDetail;
     keys: EnvKey[];
-    /** The keys that changed after the live release was built. A removed one has the type from before. */
+    /** The keys that changed after the live release was built. One that is gone or has another type has the one from before. */
     changed: EnvKey[];
     /** The keys that a build on the server does not take. The list says why. */
     leftOut?: Record<string, LeftOut>;
@@ -152,7 +152,10 @@ export function NextBuild({ site, keys, changed: all, leftOut = {}, canDeploy = 
     const changed = all.filter((entry) => !isPrivate(entry) && !(entry.key in leftOut)).map(({ key }) => key);
     const kept = changed.filter((name) => types.has(name));
     const removed = changed.filter((name) => !types.has(name));
-    const exposed = all.filter((entry) => !types.has(entry.key) && isPrivate(entry)).map(({ key }) => key);
+    const becameSecret = ({ key, type }: EnvKey) => type === 'config' && types.get(key) === 'secret';
+    const exposed = all
+        .filter((entry) => becameSecret(entry) || (!types.has(entry.key) && isPrivate(entry)))
+        .map(({ key }) => key);
     const one = changed.length === 1;
     const them = exposed.length === 1 ? 'it' : 'them';
     const builder = builderOf(site);

@@ -312,7 +312,7 @@ function browserValues(site) {
     const long = 'VITE_THE_ADDRESS_OF_THE_PAYMENT_PROVIDER_FOR_THE_STAGING_SHOP_01';
     const names = ['VITE_API_URL', 'VITE_MAPS_KEY', 'VITE_STRIPE_SECRET', long];
     const many = [...names, ...Array.from({ length: 26 }, (_, at) => `VITE_VALUE_${at + 1}`)];
-    const typed = (key) => ({ key, type: /SECRET/.test(key) ? 'secret' : 'config' });
+    const typed = (key) => (typeof key === 'string' ? { key, type: /SECRET/.test(key) ? 'secret' : 'config' } : key);
     const state = (name, changed, more = {}, kept = changed, leftOut = {}) => ({
         name: `browser-values-${name}`,
         path: `/sites/${site}/environment`,
@@ -335,6 +335,13 @@ function browserValues(site) {
             [long]: 'name',
         }),
         state('30', many),
+        state(
+            'became-secret',
+            [{ key: 'VITE_PARTNER_CODE', type: 'config' }],
+            { builds_on: 'server', builds_frontend: true },
+            [{ key: 'VITE_PARTNER_CODE', type: 'secret' }],
+            { VITE_PARTNER_CODE: 'secret' },
+        ),
         // One is still there, one was taken out, and so was a secret.
         state('removed', ['VITE_API_URL', 'VITE_OLD_ADDRESS', 'VITE_STRIPE_SECRET'], {}, ['VITE_API_URL']),
     ];

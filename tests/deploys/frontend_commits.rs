@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use app::actions::deployments::Actor;
 use app::actions::server_builds::{self, Help};
-use app::models::{BuildState, BuildsOn, DeploymentStep, FoundFrontend, Release, Site, SiteBuild, Trigger};
+use app::models::{BuildState, BuildsOn, DeploymentStep, FoundFrontend, NextPush, Release, Site, SiteBuild, Trigger};
 use app::services::jobs::Next;
 use laravel::db::Json;
 use laravel::model::{create, update};
@@ -332,6 +332,21 @@ async fn a_newer_commit_does_not_get_the_log_of_the_one_before(app: Application)
     Ok(())
 }
 
+/// Its steps can have words from before the panel took them back itself.
+#[laravel::test]
+async fn a_commit_that_takes_the_place_begins_with_an_empty_log(_app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = team().await?;
+    let mut site = shop(&team).await?;
+    had(&mut site, json!({ "builds": true })).await?;
+    let build = queued(&site, FIRST).await?;
+    let steps = async || -> laravel::Result<_> { Ok(deploy_of(&build).await?.steps()) };
+    update!(steps().await?.filter(DeploymentStep::key.eq("build_node")) { output: "exactly 24.11.0\n" }).await?;
+    assert_eq!(queued(&site, SECOND).await?.id, build.id);
+    assert_eq!(steps().await?.pluck(DeploymentStep::output).await?.concat(), "");
+    Ok(())
+}
+
 /// The pages of the site are about the newest commit of its branch, whatever somebody builds again.
 #[laravel::test]
 async fn a_build_of_an_older_commit_does_not_change_the_site(app: Application) -> laravel::Result<()> {
@@ -380,25 +395,45 @@ async fn a_build_of_an_older_commit_does_not_change_the_site(app: Application) -
         .await?;
         build_of(&site).await
     };
+    let deploy_now = async |sha: &str| -> laravel::Result<SiteBuild> {
+        let site = Site::find_or_fail(site.id).await?;
+        let commit = NextPush {
+            sha: sha.to_owned(),
+            message: "A change".to_owned(),
+            unsure_since: None,
+        };
+        Box::pin(server_builds::deploy(
+            &site,
+            commit,
+            Trigger::Manual,
+            Actor::User(&user),
+        ))
+        .await?;
+        build_of(&site).await
+    };
     let first = Box::pin(queued(&site, FIRST)).await?;
     assert_eq!(Box::pin(fails(&first, Some(false))).await?, Some(false));
     let second = Box::pin(queued(&site, SECOND)).await?;
     assert_eq!(Box::pin(fails(&second, None)).await?, Some(false));
 
-    // The newest commit, once more.
+    // The older one once more, before GitHub said what is in the newest one.
+    let first = Box::pin(again(&first)).await?;
+    assert_eq!(Box::pin(fails(&first, Some(false))).await?, Some(false));
     let second = Box::pin(again(&second)).await?;
     assert_eq!(Box::pin(fails(&second, Some(true))).await?, Some(true));
-    // The older one, twice.
     let first = Box::pin(again(&first)).await?;
     assert_eq!(Box::pin(fails(&first, Some(false))).await?, Some(true));
-    let first = Box::pin(again(&first)).await?;
-    assert_eq!(Box::pin(fails(&first, Some(false))).await?, Some(true));
+    // Its own steps are the ones of its commit.
     assert_eq!(keys(&first).await?.len(), 4);
-    // Its own steps are the ones of its commit, and the newest one is still that after them.
-    let second = Box::pin(again(&second)).await?;
-    assert_eq!(Box::pin(fails(&second, Some(true))).await?, Some(true));
-    // A push puts the branch back to it.
+
+    // The branch goes back to it: by a push, or without a message about that.
     let back = Box::pin(queued(&site, FIRST)).await?;
+    assert_eq!(Box::pin(fails(&back, Some(false))).await?, Some(false));
+    let second = Box::pin(again(&second)).await?;
+    assert_eq!(Box::pin(fails(&second, Some(true))).await?, Some(false));
+    let forward = Box::pin(deploy_now(SECOND)).await?;
+    assert_eq!(Box::pin(fails(&forward, Some(true))).await?, Some(true));
+    let back = Box::pin(deploy_now(FIRST)).await?;
     assert_eq!(Box::pin(fails(&back, Some(false))).await?, Some(false));
     Ok(())
 }

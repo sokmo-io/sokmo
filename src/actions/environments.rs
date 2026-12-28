@@ -575,7 +575,7 @@ async fn save_checked(
                 let secret = !latest.environment_config_keys.contains(&input.key);
                 let changed = input.store(&mut latest).await?;
                 let secret = (secret, !latest.environment_config_keys.contains(&input.key));
-                noted.add(input, changed.then_some(known), secret);
+                noted.add(input, known, changed, secret);
                 if changed && !keys.contains(&input.key) {
                     keys.push(input.key.clone());
                 }
@@ -753,20 +753,21 @@ struct Noted<'a> {
     kinds: BTreeMap<&'a str, KeyChange>,
     /// Which of the removed ones were Secret. Nothing else says it afterwards.
     secrets: Vec<&'a str>,
-    /// Those that became Secret or Config and kept their value.
+    /// Those that became Secret or Config.
     types: Vec<&'a str>,
 }
 
 impl<'a> Noted<'a> {
-    /// `changed` says whether the key was there before, when its line is another one now. `secret` is before and now.
-    fn add(&mut self, input: &'a UpdateEnvironment, changed: Option<bool>, secret: (bool, bool)) {
+    /// `known`: the key was there before. `secret` is before and now.
+    fn add(&mut self, input: &'a UpdateEnvironment, known: bool, changed: bool, secret: (bool, bool)) {
         let key = input.key.as_str();
-        if let Some(known) = changed {
+        if changed {
             self.kinds.insert(key, input.kind_of_change(known));
             if input.remove && secret.0 {
                 self.secrets.push(key);
             }
-        } else if secret.0 != secret.1 {
+        }
+        if known && !input.remove && secret.0 != secret.1 {
             self.types.push(key);
         }
     }

@@ -268,6 +268,7 @@ export function buildDeployPages(id) {
             repeated_releases: [],
             server_name: 'fra-app-1',
             builds_on: 'server',
+            builds_frontend: true,
             ...more.site,
         },
         deployment: {

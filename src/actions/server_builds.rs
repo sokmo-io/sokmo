@@ -398,6 +398,7 @@ async fn replace(
         frontend: None::<Json<FoundFrontend>>,
     })
     .await?;
+    build_frontends::take_back(deployment.id).await?;
     // Nothing was ever made of it.
     Release::query().filter(Release::id.eq(before)).delete().await?;
     Ok(release.id)
@@ -538,7 +539,13 @@ async fn place(server: &Server, mut site: Site, want: Want<'_>) -> laravel::Resu
         })
         .await?;
     }
-    let release = new_release(&site, &want.commit, want.branch).await?;
+    let of_the_branch = Release::branch.eq(site.branch.as_str()) & Release::outdated.eq(false);
+    let newest = site.releases().filter(of_the_branch).order_by(Release::id.desc());
+    let newest = newest.value(Release::sha).await?;
+    let mut release = new_release(&site, &want.commit, want.branch).await?;
+    if !want.newest && newest.is_some_and(|sha| sha != release.sha) {
+        update!(release { outdated: true }).await?;
+    }
     let deployment = create!(Deployment {
         team_id: site.team_id,
         site: &site,
