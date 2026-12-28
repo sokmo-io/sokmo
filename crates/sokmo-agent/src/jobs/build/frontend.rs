@@ -13,8 +13,11 @@ use sokmo_engine::job::{JobProblem, JobStep};
 
 use super::running::{Ended, Place, Running, Tools};
 use super::sandbox::Step;
-use super::{BIN, text_of};
+use super::{BIN, small, text_of};
 use crate::host::Host;
+use clean::Install;
+
+mod clean;
 
 const NODE: &str = "/var/build/node";
 /// The package manager, when Node.js does not bring it. It is new in each build and never in the release.
@@ -24,19 +27,24 @@ const KEPT: &str = "/var/build/frontend";
 /// How the installing script says that it did not come to the packages.
 const NO_MANAGER: i32 = 90;
 
-/// Gets the package manager and installs the packages. Its arguments: the package and the command, then the same
-/// two for a newer Yarn. The command that somebody wrote comes on standard input. It gets no arguments, and a
-/// subshell gives it an exit code of its own.
-const INSTALL: &str = r#"own=$(cat)
-package=$1 command=$2
-if grep -qs '^__metadata:' yarn.lock; then package=$3 command=$4; fi
-set --
-if [ -n "$package" ]; then
+/// The same in a script.
+const INSTALL_ENDS: &str = "exit 90";
+
+/// Gets the package manager `$package`, when it is named.
+const GET: &str = r#"if [ -n "$package" ]; then
     echo "Getting $package"
     (cd / && exec npm install --global --prefix /var/build/manager --allow-scripts=pnpm,bun --loglevel=error "$package") || exit 90
     hash -r
-fi
-name=${command%% *}
+fi"#;
+
+/// Installs the packages with [`GET`] in the middle. Its arguments: the package and the command, then the same two
+/// for a newer Yarn. The command that somebody wrote comes on standard input. It gets no arguments, and a subshell
+/// gives it an exit code of its own.
+const CHOOSE: &str = r#"own=$(cat)
+package=$1 command=$2
+if grep -qs '^__metadata:' yarn.lock; then package=$3 command=$4; fi
+set --"#;
+const INSTALL: &str = r#"name=${command%% *}
 version=$(cd / && "$name" --version) || exit 90
 echo "$name $version"
 if [ "$name" = yarn ] && [ "${version%%.*}" = 1 ]; then export YARN_CACHE_FOLDER=/var/build/frontend/classic; fi
@@ -72,12 +80,22 @@ impl<H: Host> Running<'_, '_, H> {
         };
         self.log.borrow_mut().say(&format!("Node.js {version}"));
         let program = node.program(&version);
-        self.report().node = Some(version);
+        self.report().node = Some(version.clone());
 
         let manager = place.folder.join("manager");
         super::make_for_builds(self.build.host, &manager)?;
         let kept = super::kept::frontend(self.build.root, place.site, frontend.manager);
         let folders = [(text_of(&manager), MANAGER), (text_of(&kept), KEPT)];
+        let install = Install {
+            frontend,
+            place,
+            tools,
+            node: &version,
+            program: program.clone(),
+            manager: folders[0].0.clone(),
+            kept: folders[1].0.clone(),
+            begun,
+        };
 
         // Nobody but its author knows what an own command goes by.
         let lock = if frontend.install.is_some() {
@@ -90,11 +108,16 @@ impl<H: Host> Running<'_, '_, H> {
             self.report().lock_file = Some(lock.unwrap_or_default().to_owned());
             lock
         };
-        let mut install = tools.step(&install_command(frontend, lock.is_some()), vec![place.app()]);
-        with_node(&mut install, &program, frontend.manager);
-        install.write.extend(folders.clone());
-        let own = frontend.install.as_deref().unwrap_or_default();
-        let ended = self.step_since(begun, &install, place.sandbox, place.watch, own.as_bytes())?;
+        let ended = match self.clean_packages(&install)? {
+            Some(ended) => ended,
+            None => {
+                let mut install = tools.step(&install_command(frontend, lock.is_some()), vec![place.app()]);
+                with_node(&mut install, &program, frontend.manager);
+                install.write.extend(folders.clone());
+                let own = frontend.install.as_deref().unwrap_or_default();
+                self.step_since(begun, &install, place.sandbox, place.watch, own.as_bytes())?
+            }
+        };
         if ended.code != Some(0) {
             return Ok(Some(install_problem(&ended)));
         }
@@ -108,6 +131,7 @@ impl<H: Host> Running<'_, '_, H> {
         self.log.borrow_mut().say(&line);
         let mut build = tools.step(&build_command(), vec![place.app()]);
         with_node(&mut build, &program, frontend.manager);
+        build.environment.extend(small::values(self.build.host, &version)?);
         // The code of the app changes nothing that the next build uses.
         build
             .read
@@ -136,7 +160,8 @@ pub(super) fn install_command(frontend: &Frontend, locked: bool) -> Vec<String> 
             manager.install(version, locked).to_owned(),
         ]
     };
-    ["/bin/bash", "-o", "pipefail", "-c", INSTALL, "bash"]
+    let script = [CHOOSE, GET, INSTALL].join("\n");
+    ["/bin/bash", "-o", "pipefail", "-c", &script, "bash"]
         .map(String::from)
         .into_iter()
         .chain(two(version))

@@ -15,7 +15,10 @@ use crate::host::Room;
 use crate::listen::{self, Hear};
 
 mod frontend;
+mod installed;
 mod node;
+mod really;
+mod small;
 
 const ID: &str = "019b4d3c-7a00-7c3e-9b1a-0123456789ab";
 const GIB: u64 = 1024 * MIB;
@@ -60,6 +63,9 @@ struct Machine {
     save: Cell<Save>,
     nodejs: node::Site,
     told: RefCell<Vec<u8>>,
+    /// The scripts of the steps run as they are, for this app.
+    app: Cell<bool>,
+    real: really::App,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -87,7 +93,7 @@ const GOOD: [Act; 4] = [
 impl Machine {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        for folder in ["jobs", "work", "packages", "ready", "composer"] {
+        for folder in ["jobs", "work", "packages", "installed", "ready", "composer"] {
             fs::create_dir(dir.path().join(folder)).unwrap();
         }
         Self {
@@ -118,6 +124,8 @@ impl Machine {
             save: Cell::new(Save::Works),
             nodejs: node::Site::default(),
             told: RefCell::default(),
+            app: Cell::default(),
+            real: really::App::default(),
         }
     }
 
@@ -144,6 +152,7 @@ impl Machine {
             install: None,
             used_mib: None,
             frontend: None,
+            fresh: false,
         };
         edit(&mut work);
         let request = JobRequest {
@@ -243,6 +252,12 @@ impl Host for Machine {
     /// A step changes it with a file of its own, in MiB.
     fn room(&self, _: &str) -> Result<Room> {
         let mut room = self.room.get();
+        let work = self.dir.path().join("work").join(ID);
+        let packed = |part: &str| work.join(format!("keep-{part}/packages.tar.zst")).exists();
+        if self.dir.path().join("free-later").exists() && !packed("vendor") && !packed("node_modules") {
+            // What was packed for the next build is gone, and gave its room back.
+            fs::rename(self.dir.path().join("free-later"), self.dir.path().join("free"))?;
+        }
         if let Ok(free) = fs::read_to_string(self.dir.path().join("free")) {
             room.free = free.trim().parse::<u64>()? * MIB;
         }
@@ -257,6 +272,8 @@ impl Host for Machine {
             return Ok(self.mark.borrow().clone());
         }
         Ok(match path.strip_prefix(GROUP) {
+            // A step says with this file that the kernel ended it.
+            Some("/memory.events") if self.dir.path().join("killed").exists() => Some("oom 1\noom_kill 1\n".into()),
             Some("/memory.events") => Some(self.events.get().into()),
             Some("/memory.current") => Some(format!("{}\n", 300 * MIB)),
             Some("/memory.stat") => Some(format!("anon 1\ninactive_file {}\nactive_file {MIB}\n", 99 * MIB)),
@@ -270,6 +287,12 @@ impl Host for Machine {
         self.inputs
             .borrow_mut()
             .push(String::from_utf8(input.to_vec()).unwrap());
+        if let Some(code) = self.refused(&format!("{program} {}", args.join(" ")))? {
+            return Ok(Some(code));
+        }
+        if self.app.get() {
+            return self.run_really(args, input, hear);
+        }
         let act = self.steps.borrow_mut().pop_front().unwrap();
         let mut command = std::process::Command::new("/bin/sh");
         command
@@ -297,6 +320,13 @@ impl Host for Machine {
             self.inputs
                 .borrow_mut()
                 .push(String::from_utf8(input.to_vec()).unwrap());
+        }
+        if program == "/usr/bin/chown" {
+            self.refused(&format!("{program} {}", args.join(" ")))?;
+        }
+        if args == ["stop", SLICE] {
+            // The kernel counts for the group, which goes with it.
+            let _ = fs::remove_file(self.dir.path().join("killed"));
         }
         Ok(match (program, args[0]) {
             ("/usr/bin/getent", _) => self.user.borrow().clone(),
@@ -941,6 +971,7 @@ fn a_disk_that_gets_short_ends_the_step_and_not_a_database() {
         install: None,
         used_mib: None,
         frontend: None,
+        fresh: false,
     };
     let request = JobRequest {
         id: ID.into(),
@@ -1642,6 +1673,7 @@ fn a_site_that_is_not_here_is_never_built() {
         install: None,
         used_mib: None,
         frontend: None,
+        fresh: false,
     };
     assert!(known(&machine, &work(7, "owner-7")).is_ok());
     assert!(known(&machine, &work(7, "owner-8")).is_err() && known(&machine, &work(8, "owner-7")).is_err());

@@ -7,16 +7,17 @@ use std::path::Path;
 use std::time::Instant;
 
 use anyhow::Result;
-use sokmo_engine::build::{BuildReport, BuildWork, BuiltRelease, INSTALL, StepTime};
+use sokmo_engine::build::{BuildReport, BuildWork, BuiltRelease, INSTALL, Packages, StepTime};
 use sokmo_engine::job::{JobProblem, JobStatus, JobStep};
-use sokmo_engine::laravel_php::MAX_MISSING;
 
+use super::installed::Installed;
+use super::installed::steps::Ready;
 use super::log::Log;
 use super::sandbox::{self, Sandbox, Step};
 use super::{
-    APP, BIN, Build, COMMAND, COMPOSER, DISK_RESERVE, DOWNLOAD, DROP_PACKAGES, KEPT, MIB, OUT, PACK, Php, RELEASE,
-    Short, Watch, code, composer, give, kept, make_for_builds, needs, out_of_memory, plain_file, remove_folder, sha256,
-    short, text_of,
+    APP, BIN, Build, COMMAND, COMPOSER, DROP_PACKAGES, KEPT, MIB, OUT, PACK, Php, RELEASE, Short, Watch, code,
+    composer, give, kept, make_for_builds, needs, out_of_memory, plain_file, remove_folder, reserve, sha256, short,
+    text_of,
 };
 use crate::host::Host;
 
@@ -24,6 +25,8 @@ pub(super) struct Running<'a, 'b, H> {
     pub build: &'a Build<'b, H>,
     pub status: &'a mut JobStatus,
     pub log: RefCell<Log>,
+    /// Installed packages that wait for the end of the build.
+    pub ready: Vec<Ready>,
 }
 
 /// Where the steps of one build work.
@@ -36,6 +39,10 @@ pub(super) struct Place<'a, H> {
     pub folder: &'a Path,
     /// What Composer keeps for the site.
     pub kept: &'a Path,
+    /// The installed packages of its last good build.
+    pub installed: &'a Installed,
+    /// The request wants nothing of an earlier build.
+    pub fresh: bool,
 }
 
 impl<H> Place<'_, H> {
@@ -80,6 +87,8 @@ impl Tools<'_> {
 pub(super) struct Ended {
     pub code: Option<i32>,
     pub said: String,
+    /// It said that kept packages are in their place, which its script does right after that and never else.
+    pub unpacked: bool,
 }
 
 impl<H: Host> Running<'_, '_, H> {
@@ -92,7 +101,7 @@ impl<H: Host> Running<'_, '_, H> {
         // Nothing is touched before the server has room for all of it.
         let needs = needs(work);
         let room = host.room(&root.to_string_lossy())?;
-        let reserve = (room.size / 10).clamp(DISK_RESERVE.0, DISK_RESERVE.1);
+        let reserve = reserve(&room);
         if let Some(short) = short(&room, reserve + needs.disk, needs.files) {
             return Ok(Some(self.disk(short)));
         }
@@ -130,12 +139,14 @@ impl<H: Host> Running<'_, '_, H> {
             (memory, swap),
             self.build.limits.file_mib,
         )?;
+        let installed = Installed::new(root, work.site);
         let watch = Watch {
             host,
             folder: root.to_string_lossy().into_owned(),
             reserve,
             peak: Cell::new(0),
             short: Cell::new(None),
+            spare: RefCell::default(),
         };
         let place = Place {
             site: work.site,
@@ -144,6 +155,8 @@ impl<H: Host> Running<'_, '_, H> {
             watch: &watch,
             folder: &folder,
             kept: &kept,
+            installed: &installed,
+            fresh: work.fresh,
         };
         let problem = self.steps(work, &place)?;
         if let Some(short) = watch.short.get() {
@@ -163,6 +176,9 @@ impl<H: Host> Running<'_, '_, H> {
             report.needed_mib = Some(limit);
             return Ok(Some(JobProblem::ServerMemory));
         }
+        if problem.is_none() {
+            self.keep_installed(&installed);
+        }
         Ok(problem)
     }
 
@@ -171,8 +187,8 @@ impl<H: Host> Running<'_, '_, H> {
             return Ok(Some(problem));
         }
         self.begin(JobStep::InstallingPackages)?;
-        let composer = match self.get_composer(place)? {
-            Ok(program) => program,
+        let (composer, version) = match self.get_composer(place)? {
+            Ok(ready) => ready,
             Err(problem) => return Ok(Some(problem)),
         };
         let tools = Tools {
@@ -180,7 +196,7 @@ impl<H: Host> Running<'_, '_, H> {
             bin: text_of(&place.folder.join("bin")),
             composer,
         };
-        if let Some(problem) = self.install_packages(work, place, &tools)? {
+        if let Some(problem) = self.install_packages(work, place, &tools, &version)? {
             return Ok(Some(problem));
         }
         if let Some(problem) = self.prepare_app(work, place, &tools)? {
@@ -212,8 +228,8 @@ impl<H: Host> Running<'_, '_, H> {
         Ok((ended.code != Some(0)).then(|| code::problem(ended.code)))
     }
 
-    /// The path of the Composer that builds.
-    fn get_composer(&mut self, place: &Place<'_, H>) -> Result<Result<String, JobProblem>> {
+    /// The path of the Composer that builds, and its version.
+    fn get_composer(&mut self, place: &Place<'_, H>) -> Result<Result<(String, String), JobProblem>> {
         let ready = self.build.composer().ready(&mut |line| self.log.borrow_mut().say(line));
         let (version, versions) = match ready {
             Ok(ready) => ready,
@@ -225,30 +241,11 @@ impl<H: Host> Running<'_, '_, H> {
         let line = format!("Composer {version}, PHP {}", place.php.version);
         self.log.borrow_mut().say(&line);
         let program = text_of(&self.build.composer().program(&version));
-        self.report().composer = Some(version);
+        self.report().composer = Some(version.clone());
         self.status.composer = Some(versions);
         // A build that is cut off from now on still says it. With a full disk, the next step names the reason.
         let _ = self.build.jobs.write(self.status);
-        Ok(Ok(program))
-    }
-
-    fn install_packages(
-        &mut self,
-        work: &BuildWork,
-        place: &Place<'_, H>,
-        tools: &Tools<'_>,
-    ) -> Result<Option<JobProblem>> {
-        let download = tools.step(
-            &["/bin/sh", "-c", DOWNLOAD].map(String::from),
-            vec![place.app(), (text_of(place.kept), KEPT)],
-        );
-        let sign_in = format!("{}\n", work.sign_in.as_deref().unwrap_or_default());
-        let ended = self.step(&download, place.sandbox, place.watch, sign_in.as_bytes())?;
-        if ended.code == Some(0) {
-            return Ok(None);
-        }
-        self.status.missing = missing(&ended.said);
-        Ok(Some(composer_problem(&ended, &self.status.missing)))
+        Ok(Ok((program, version)))
     }
 
     fn prepare_app(&mut self, work: &BuildWork, place: &Place<'_, H>, tools: &Tools<'_>) -> Result<Option<JobProblem>> {
@@ -353,7 +350,10 @@ impl<H: Host> Running<'_, '_, H> {
     pub fn took(&mut self, begun: Instant) {
         let step = self.status.step;
         let ms = u64::try_from(begun.elapsed().as_millis()).unwrap_or(u64::MAX);
-        self.report().steps.push(StepTime { step, ms });
+        let steps = &mut self.report().steps;
+        // It has more than one program, and began with the first.
+        steps.retain(|time| time.step != step);
+        steps.push(StepTime { step, ms });
     }
 
     /// For a step that began before its program, because something had to be got for it.
@@ -369,12 +369,16 @@ impl<H: Host> Running<'_, '_, H> {
             return Ok(Ended {
                 code: None,
                 said: String::new(),
+                unpacked: false,
             });
         }
         let said = RefCell::new(String::new());
+        let unpacked = Cell::new(false);
         let hear = |line: Option<&str>| match line {
             Some(line) => {
                 self.log.borrow_mut().say(line);
+                // Not from `said`, which loses its start.
+                unpacked.set(unpacked.get() || line == Packages::Kept.message());
                 let mut said = said.borrow_mut();
                 // The reasons that are known stand at the end, and all of them fit.
                 if said.len() > 256 * 1024 {
@@ -401,52 +405,7 @@ impl<H: Host> Running<'_, '_, H> {
         Ok(Ended {
             code: code.filter(|_| !short),
             said: said.into_inner(),
+            unpacked: unpacked.get(),
         })
-    }
-}
-
-/// The extensions that Composer asks for, in its own words: "requires PHP extension ext-gmp * but it is
-/// missing from your system", or "requires ext-gmp * -> it is missing from your system".
-fn missing(said: &str) -> Vec<String> {
-    let mut names: Vec<String> = Vec::new();
-    for line in said.lines().filter(|line| line.contains("missing from your system")) {
-        let Some((_, rest)) = line.split_once(" ext-") else {
-            continue;
-        };
-        let name: String = rest
-            .chars()
-            .take_while(|char| char.is_ascii_lowercase() || char.is_ascii_digit() || matches!(char, '_' | '-'))
-            .collect();
-        if (1..=32).contains(&name.len()) && !names.contains(&name) && names.len() < MAX_MISSING {
-            names.push(name);
-        }
-    }
-    names
-}
-
-/// Only what Composer says in so many words. Everything else is for a person who reads the log.
-fn composer_problem(ended: &Ended, missing: &[String]) -> JobProblem {
-    let says = |words: &[&str]| words.iter().any(|words| ended.said.contains(words));
-    if !missing.is_empty() {
-        JobProblem::MissingExtensions
-    } else if ended.code == Some(4) || says(&["is not present in the lock file", "does not satisfy your constraint"]) {
-        JobProblem::LockMismatch
-    } else if says(&["your php version ("]) {
-        JobProblem::PackagesNeedOtherPhp
-    } else if says(&[
-        "Missing or incorrect username / password combination",
-        "Could not authenticate against",
-        "(HTTP 401)",
-        "(HTTP 403)",
-        "HTTP/2 401",
-        "HTTP/2 403",
-        "HTTP/1.1 401",
-        "HTTP/1.1 403",
-    ]) {
-        JobProblem::PackageSignIn
-    } else if says(&["curl error ", "Could not resolve host"]) {
-        JobProblem::PackagesUnreachable
-    } else {
-        JobProblem::ComposerFailed
     }
 }

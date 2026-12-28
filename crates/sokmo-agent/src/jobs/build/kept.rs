@@ -1,5 +1,6 @@
 //! What a site keeps from one build to the next, so that packages are downloaded once: those of Composer in
-//! `packages/<site>`, and those of the frontend in `frontend/<site>/<package manager>`.
+//! `packages/<site>`, and those of the frontend in `frontend/<site>/<package manager>`. What was made of them is
+//! in [`installed`].
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -10,7 +11,9 @@ use anyhow::{Context, Result};
 use sokmo_engine::build::frontend::KEPT_FRONTEND;
 use sokmo_engine::build::{BuildWork, KEPT_PACKAGES, PackageManager};
 
-use super::{MIB, known, list, make_for_builds, node, remove_folder, there};
+use super::{
+    DISK_NEEDED, FRONTEND_DISK, MIB, installed, known, list, make_for_builds, node, remove_folder, reserve, there,
+};
 use crate::host::{self, Host};
 
 /// At the front of the name of a folder that is being removed.
@@ -49,6 +52,10 @@ pub fn tidy(host: &impl Host, root: &Path) -> Result<()> {
             }
         }
     }
+    let room = host.room(&root.to_string_lossy())?;
+    // The largest build finds its room, so what is kept is never the reason that one does not begin.
+    let needed = reserve(&room) + DISK_NEEDED + FRONTEND_DISK;
+    installed::tidy(root, &room, needed, &gone)?;
     node::tidy(&root.join("node"))
 }
 
@@ -56,6 +63,13 @@ pub fn tidy(host: &impl Host, root: &Path) -> Result<()> {
 pub fn keep(host: &impl Host, root: &Path, work: &BuildWork) -> Result<()> {
     let _lock = host::configure_lock(host)?;
     known(host, work)?;
+    if work.fresh {
+        forget(root, work.site)?;
+    }
+    let installed = installed::folder(root, work.site);
+    if !installed.is_dir() {
+        fs::create_dir(installed)?;
+    }
     let kept = root.join("packages").join(work.site.to_string());
     make_for_builds(host, &kept)?;
     let Some(wanted) = &work.frontend else {
@@ -81,10 +95,11 @@ pub fn frontend(root: &Path, site: u64, manager: PackageManager) -> PathBuf {
 /// With the site goes what it kept.
 pub fn forget(root: &Path, site: u64) -> Result<()> {
     remove_folder(&root.join("packages").join(site.to_string()))?;
-    discard(&root.join("frontend").join(site.to_string()))
+    discard(&root.join("frontend").join(site.to_string()))?;
+    discard(&installed::folder(root, site))
 }
 
-fn is_old(folder: &Path) -> bool {
+pub(super) fn is_old(folder: &Path) -> bool {
     folder
         .file_name()
         .and_then(|name| name.to_str())
@@ -93,7 +108,7 @@ fn is_old(folder: &Path) -> bool {
 
 /// Removes a folder that is broken as soon as a part of it is missing. It gets another name first, so a cut in
 /// the middle leaves nothing that looks like a smaller one. The next build removes the rest.
-fn discard(folder: &Path) -> Result<()> {
+pub(super) fn discard(folder: &Path) -> Result<()> {
     if is_old(folder) {
         return remove_folder(folder);
     }

@@ -7,7 +7,8 @@
 //! Folders in `/var/lib/sokmo/builds`: `jobs` with the status and the log of each build, `work/<build>`
 //! while one runs, `packages/<site>` with what Composer keeps, `ready/<build>` until the deploy took the
 //! release, and `composer`. For apps with a frontend also `node` with each version of Node.js, and
-//! `frontend/<site>` with what the package manager keeps.
+//! `frontend/<site>` with what the package manager keeps. And `installed/<site>` with the installed packages of
+//! its last good build, see [`installed`].
 
 use std::cell::{Cell, RefCell};
 use std::fs::{self, File, OpenOptions};
@@ -34,14 +35,18 @@ use node::Node;
 use running::Running;
 pub use sandbox::USER;
 
+mod archive;
 pub mod code;
 mod composer;
 mod frontend;
+pub mod installed;
 mod kept;
 pub mod log;
 mod node;
+mod packages;
 mod running;
 pub(super) mod sandbox;
+mod small;
 mod source;
 
 const SYSTEMD_RUN: &str = "/usr/bin/systemd-run";
@@ -135,7 +140,10 @@ pub fn prepare(host: &impl Host, root: &Path, frontend: bool) -> Result<()> {
         sandbox::make_user(host)?;
     }
     let more: &[_] = if frontend { &["node", "frontend"] } else { &[] };
-    for folder in ["work", "packages", "ready", "composer"].iter().chain(more) {
+    for folder in ["work", "packages", "installed", "ready", "composer"]
+        .iter()
+        .chain(more)
+    {
         private_dir(root.join(folder).to_str().context("Bad path")?)?;
     }
     // Left by a build whose end nobody saw, such as before a restart of the server.
@@ -229,7 +237,11 @@ fn sha256(path: &Path) -> Result<String> {
             read => sum.update(&buffer[..read]),
         }
     }
-    Ok(sum.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
+    Ok(hex(sum.finalize()))
+}
+
+fn hex(sum: impl AsRef<[u8]>) -> String {
+    sum.as_ref().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// Whether the kernel ended a part of the build. `true` in it: because the build reached its own limit, and
@@ -258,6 +270,11 @@ pub fn composer_changed(host: &impl Host, root: &Path, status: &mut JobStatus) -
     wanted.is_some() && wanted == status.composer
 }
 
+/// What stays free on this disk whatever a build does.
+fn reserve(room: &Room) -> u64 {
+    (room.size / 10).clamp(DISK_RESERVE.0, DISK_RESERVE.1)
+}
+
 /// What a site's PHP is.
 struct Php {
     version: PhpVersion,
@@ -280,6 +297,8 @@ struct Watch<'a, H> {
     reserve: u64,
     peak: Cell<u64>,
     short: Cell<Option<Short>>,
+    /// Folders that the build can do without. They go before it fails for want of room.
+    spare: RefCell<Vec<PathBuf>>,
 }
 
 /// What the disk has too little of.
@@ -305,6 +324,22 @@ fn short(room: &Room, needed: u64, files: u64) -> Option<Short> {
 }
 
 impl<H: Host> Watch<'_, H> {
+    /// For a step that the build can do without: a disk that gets short meanwhile ends only that step.
+    fn apart(&self) -> Self {
+        Watch {
+            host: self.host,
+            folder: self.folder.clone(),
+            reserve: self.reserve,
+            peak: Cell::new(0),
+            short: Cell::new(None),
+            spare: RefCell::default(),
+        }
+    }
+
+    fn can_go(&self, folder: PathBuf) {
+        self.spare.borrow_mut().push(folder);
+    }
+
     fn look(&self) {
         self.peak.set(self.peak.get().max(used_memory(self.host)));
         // When the disk does not answer or the step does not end, the next look tries again.
@@ -317,7 +352,14 @@ impl<H: Host> Watch<'_, H> {
     /// The build then ends with that reason, so this is for what it cannot do without.
     fn is_short(&self, more: u64) -> Result<bool> {
         if self.short.get().is_none() {
-            self.short.set(self.lacks(more)?);
+            let mut short = self.lacks(more)?;
+            let spare = if short.is_some() { self.spare.take() } else { Vec::new() };
+            if !spare.is_empty() {
+                // What does not go changes nothing, and the second look says so.
+                spare.iter().for_each(|folder| drop(remove_folder(folder)));
+                short = self.lacks(more)?;
+            }
+            self.short.set(short);
         }
         Ok(self.short.get().is_some())
     }
@@ -369,6 +411,7 @@ impl<H: Host> Build<'_, H> {
             build: self,
             status,
             log: RefCell::new(log),
+            ready: Vec::new(),
         };
         let problem = running.all(work)?;
         running.log.borrow_mut().end();
