@@ -629,7 +629,7 @@ async fn the_alert_names_a_change_of_the_last_half_hour(app: Application) -> lar
         .filter(|fact| fact.label == "Recent change")
         .map(|fact| fact.value.as_str())
         .collect();
-    assert_eq!(changes, ["The database got a new password by Jo, 2 minutes before"]);
+    assert_eq!(changes, ["The database got a new password (Jo, 2 minutes before)"]);
     Ok(())
 }
 

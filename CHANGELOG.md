@@ -10,10 +10,18 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 **Going back to a backup clears the old update report.** A restored panel can no longer mistake that
 report for proof that the newer version is running ([#634](https://github.com/sokmo-io/sokmo/issues/634)).
 
+**An alert in Telegram is easier to read on a phone.** The title is bold, one link opens the page in Sokmo, and
+a path such as `/up` is no longer a link. In every channel, an alert names who made a recent change and when at its
+end, in brackets ([#1149](https://github.com/sokmo-io/sokmo/issues/1149)).
+
 **A Servers page that stays open says when the health checks stopped.** So does the page of one server. Before,
 both went on showing every site as healthy. The bar of a server with many sites now counts the ones that nobody
 checks, and a server that does not answer no longer says that its site is not down when nobody knows
 ([#668](https://github.com/sokmo-io/sokmo/issues/668)).
+
+**Two servers with the same name keep their own changes.** "What changed" shows who asked for each change,
+and the Diary links to the right server. Older entries with only a name count when just one server in the team
+has that name ([#1063](https://github.com/sokmo-io/sokmo/issues/1063)).
 
 **The list of servers says less, and what it says is for you.** A card speaks of updates only when you have
 to act. A server in setup shows where its site and numbers will be. The top bar no longer repeats the title

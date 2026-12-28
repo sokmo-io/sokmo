@@ -96,6 +96,10 @@ async fn provisioning_bootstraps_root_and_verifies_the_agent(app: Application) -
         json!({ "action": "server.provision", "result": "succeeded", "target": server.name }),
     )
     .await;
+    let entry = AuditLog::first_where(AuditLog::action.eq("server.provision"))
+        .await?
+        .or_abort(404)?;
+    assert_eq!(entry.meta.unwrap()["server_id"], server.id);
 
     Ok(())
 }
@@ -246,6 +250,10 @@ async fn owners_start_provisioning_from_the_server_page(app: Application) -> lar
 
     queue.assert_pushed_where::<ProvisionServer>(|job| job.queue() == "maintenance" && job.server.id == server.id);
 
+    let entry = AuditLog::first_where(AuditLog::action.eq("server.provision"))
+        .await?
+        .or_abort(404)?;
+    assert_eq!(entry.meta.unwrap()["server_id"], server.id);
     Ok(())
 }
 

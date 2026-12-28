@@ -209,6 +209,7 @@ async fn save(
                 target: &server.name,
                 result: "succeeded",
                 meta: json!({
+                    "server_id": server.id,
                     "installed": row.said_programs(),
                     "answered": row.said_sites(),
                 }),

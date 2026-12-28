@@ -550,7 +550,8 @@ async fn save(
     Ok(Some(helper.version))
 }
 
-async fn record(server: &Server, action: &str, succeeded: bool, meta: serde_json::Value) -> laravel::Result<()> {
+async fn record(server: &Server, action: &str, succeeded: bool, mut meta: serde_json::Value) -> laravel::Result<()> {
+    meta["server_id"] = server.id.into();
     once(create!(AuditLog {
         team_id: server.team_id,
         actor_type: ActorType::Sokmo,

@@ -595,6 +595,7 @@ async fn a_rolled_back_deployment_explains_the_cause(app: Application) -> larave
 async fn the_agents_and_audit_pages_render(app: Application) -> laravel::Result<()> {
     let owner = demo_owner(&app).await?;
     let sg2 = Server::first_where(Server::name.eq("sg-prod-2")).await?.or_abort(404)?;
+    Server::factory().create().team_id(sg2.team_id).name(&sg2.name).await?;
 
     app.get("/agents")
         .acting_as(&owner)

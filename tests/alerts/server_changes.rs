@@ -254,6 +254,7 @@ async fn an_update_that_harms_nothing_is_one_quiet_line(app: Application) -> lar
     assert_eq!(
         diary[0].meta,
         Some(json!({
+            "server_id": fleet.server.id,
             "installed": "Nginx was updated from 1.30.1 to 1.30.2, with one other program",
             "answered": "All 3 sites answered",
         }))

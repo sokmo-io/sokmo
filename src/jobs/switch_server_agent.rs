@@ -51,7 +51,7 @@ impl SwitchServerAgent {
         let (result, meta) = match Box::pin(server_agents::enroll(&*remote, &mut server)).await {
             Ok(()) => {
                 laravel::db::transaction(async |_| server_agents::finish(&mut server).await).await?;
-                ("succeeded", json!({}))
+                ("succeeded", json!({ "server_id": server.id }))
             }
             Err(error) => {
                 let reason = error.to_string();
@@ -63,7 +63,7 @@ impl SwitchServerAgent {
                     maintenance_claimed: false,
                 })
                 .await?;
-                ("failed", json!({"reason":reason}))
+                ("failed", json!({ "server_id": server.id, "reason": reason }))
             }
         };
         once(create!(AuditLog {

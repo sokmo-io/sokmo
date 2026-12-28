@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use app::actions::agent_updates::keep_current;
 use app::jobs::{ServerUpkeep, SyncSiteKeys};
-use app::models::{Server, Site};
+use app::models::{AuditLog, Server, Site};
 use app::services::remote::Remote;
 use app::services::ssh_keys;
 use laravel::model::update;
@@ -74,6 +74,10 @@ async fn an_old_helper_is_updated_and_the_diary_says_so(app: Application) -> lar
         serde_json::json!({ "action": "agent.update", "result": "succeeded" }),
     )
     .await;
+    let entry = AuditLog::first_where(AuditLog::action.eq("agent.update"))
+        .await?
+        .or_abort(404)?;
+    assert_eq!(entry.meta.unwrap()["server_id"], server.id);
 
     Ok(())
 }

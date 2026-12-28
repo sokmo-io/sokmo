@@ -54,7 +54,7 @@ impl DiaryEntry {
                 meta: entry
                     .meta
                     .filter(|_| !entry.action.starts_with("oauth."))
-                    .map(without_people),
+                    .map(for_a_page),
                 target,
             })
             .collect())
@@ -62,11 +62,13 @@ impl DiaryEntry {
 }
 
 /// Every member sees the overview, but only owners and admins see whom an invitation is for, and the
-/// addresses of visitors.
-fn without_people(mut meta: Value) -> Value {
+/// addresses of visitors. The number of a server means nothing outside the panel.
+fn for_a_page(mut meta: Value) -> Value {
     if let Some(meta) = meta.as_object_mut() {
         meta.remove("email");
         meta.remove("values");
+        meta.remove("server_id");
+        meta.remove("server_ids");
     }
     meta
 }

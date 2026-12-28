@@ -212,8 +212,11 @@ fn webhook_body(channel: &Channel, delivery: &Delivery) -> Value {
     })
 }
 
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
 fn slack_body(message: &Message) -> Value {
-    let escape = |text: &str| text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     let mut text = format!("*{}*\n{}", escape(&message.title), escape(&message.text));
     for fact in message.facts.iter().filter(|fact| !fact.data_only) {
         text.push_str(&format!("\n• {}: {}", escape(&fact.label), escape(&fact.value)));
@@ -254,12 +257,45 @@ fn discord_body(message: &Message) -> Value {
     })
 }
 
+/// Telegram takes 4,096 characters and refuses a message with half a tag. So the parts are cut, never the whole.
 fn telegram_body(chat_id: &str, message: &Message) -> Value {
+    let mut text = format!(
+        "<b>{}</b>\n\n{}",
+        escape(&truncate(&message.title, 256)),
+        telegram_text(&truncate(&message.text, 2000))
+    );
+    let facts: Vec<_> = message.facts.iter().filter(|fact| !fact.data_only).take(10).collect();
+    if !facts.is_empty() {
+        text.push('\n');
+    }
+    for fact in facts {
+        let (label, value) = (truncate(&fact.label, 40), truncate(&fact.value, 120));
+        text.push_str(&format!("\n{}: {}", escape(&label), telegram_text(&value)));
+    }
+    if let Some(url) = &message.url {
+        let url = escape(url).replace('"', "&quot;");
+        text.push_str(&format!("\n\n<a href=\"{url}\">Open in Sokmo</a>"));
+    }
+
     json!({
         "chat_id": chat_id,
-        "text": truncate(&plain_text(message), 4000),
-        "disable_web_page_preview": true,
+        "parse_mode": "HTML",
+        "text": text,
+        "link_preview_options": { "is_disabled": true },
     })
+}
+
+/// Telegram makes a link of a word such as `/up` and sends it to the bot when somebody taps it. Code stays code.
+fn telegram_text(text: &str) -> String {
+    let words = text.split(' ').map(|word| {
+        let path = word.trim_end_matches(['.', ',', ':', ';', ')']);
+        if path.len() > 1 && path.starts_with('/') {
+            format!("<code>{}</code>{}", escape(path), escape(&word[path.len()..]))
+        } else {
+            escape(word)
+        }
+    });
+    words.collect::<Vec<_>>().join(" ")
 }
 
 pub(super) fn plain_text(message: &Message) -> String {
