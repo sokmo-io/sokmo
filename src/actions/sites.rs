@@ -499,6 +499,10 @@ pub(crate) fn reserved_on_server(sites: &[Site]) -> Vec<String> {
 /// from being queued, and then this brings the changes to the server: the end of that setup or
 /// [`super::recovery`] sends it again.
 pub(crate) async fn changes_wait(site: &mut Site) -> laravel::Result<()> {
+    // From now on a setup can bring it to the server, also one that fails later.
+    if site.horizon && !site.horizon_there {
+        update!(site { horizon_there: true }).await?;
+    }
     if site.setup_status != SetupStatus::Pending && site.setup_waiting_at.is_none() {
         update!(site {
             setup_waiting_at: laravel::now()

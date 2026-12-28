@@ -100,7 +100,7 @@ export function redisCreatePages(chosen, project, server) {
     const asks = (name) => ({ ...project, redis: found(name, 'composer.json') });
     const horizon = {
         ...asks('laravel/horizon'),
-        running: [{ feature: 'horizon', certainty: 'found', file: 'composer.json', supported: false }],
+        running: [{ feature: 'horizon', certainty: 'found', file: 'composer.json', supported: true }],
     };
     const page = (name, app, { redis = {}, ...more } = {}) =>
         chosen(
@@ -204,6 +204,9 @@ export function redisPages(site) {
         page('works-all', works({ cache: true, queue: true, sessions: true }), answer(62, none)),
         page('works-horizon', works({ cache: true, queue: true, sessions: false }, { horizon: true }), answer(62)),
         page('horizon', works(usual, { horizon: true }), answer(62)),
+        page('horizon-on', works({ cache: true, queue: true, sessions: false }, { horizon: true }), answer(62), {
+            site: { horizon: true },
+        }),
         page('works-own-data', works(nothing), answer(9)),
         page('jobs', works(), answer(62, jobs(18))),
         page('jobs-unknown', works(), answer(62, { state: 'unknown', why: 'other_database' })),
@@ -248,10 +251,8 @@ export function redisPages(site) {
         page('removal-failed', works(), answer(62), {
             redis_change: change('remove', 'failed', 'server', { error: removal }),
         }),
-        page('stopped', works(), {
-            status: { running: false, version: null, used_bytes: null, limit_bytes: 128 * MIB, jobs: null },
-            waiting: none,
-        }),
+        page('stopped', works(), without(none, { stopped: true, limit_bytes: 128 * MIB })),
+        page('silent', works(), without(none, { limit_bytes: 128 * MIB })),
         page(
             'unsure',
             works(nothing, {

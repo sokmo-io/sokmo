@@ -40,6 +40,7 @@ pub mod favicons;
 pub mod found_programs;
 pub mod frontend_choice;
 pub mod health;
+pub mod horizon;
 pub mod incidents;
 pub mod invitation_codes;
 pub mod kept_databases;

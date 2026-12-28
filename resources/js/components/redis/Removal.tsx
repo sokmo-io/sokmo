@@ -47,17 +47,19 @@ export function Bottom({
             </Button>
             {page.redis && canManage && (
                 <div className="flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1 max-sm:ml-auto">
-                    {jobs > 0 && (
+                    {(site.horizon || jobs > 0) && (
                         <span className="text-[12.5px] leading-[18px] text-fg-muted">
-                            {jobs === 1
-                                ? 'Wait for the last job to finish before removing Redis.'
-                                : `Wait for all ${plural(jobs, 'job')} to finish before removing Redis.`}
+                            {site.horizon
+                                ? 'Horizon needs Redis. Choose the usual workers in Settings first.'
+                                : jobs === 1
+                                  ? 'Wait for the last job to finish before removing Redis.'
+                                  : `Wait for all ${plural(jobs, 'job')} to finish before removing Redis.`}
                         </span>
                     )}
                     <Button
                         variant="danger"
                         icon={Trash}
-                        disabled={locked || jobs > 0 || Boolean(page.agent)}
+                        disabled={locked || jobs > 0 || site.horizon || Boolean(page.agent)}
                         aria-haspopup="dialog"
                         onClick={removing.ask}
                     >

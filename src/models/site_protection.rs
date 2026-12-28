@@ -239,6 +239,9 @@ pub struct LiveCode {
     pub pages: Option<Vec<Check>>,
     /// Its forms are made with Livewire.
     pub livewire: bool,
+    /// It has Laravel Horizon. `None` when Sokmo cannot tell, and from before Sokmo kept it here.
+    #[serde(default)]
+    pub horizon: Option<bool>,
 }
 
 /// A check that refuses far more than usual. It stays here until a whole day was calm, so that it is told once.

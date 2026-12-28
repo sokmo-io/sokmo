@@ -1,6 +1,8 @@
 mod tabs;
+mod workers;
 
 use tabs::{SiteAddress, SiteTab, moved};
+use workers::{daemons, refuse_workers};
 
 use std::collections::{BTreeSet, HashMap};
 use std::slice::from_mut;
@@ -23,6 +25,7 @@ use crate::actions::database_answers::SiteDatabaseStopped;
 use crate::actions::database_programs::{NewProgram, Refusals, guest_refusals};
 use crate::actions::environments::PlainSettings;
 use crate::actions::health::Unchecked;
+use crate::actions::horizon::{HorizonChoice, HorizonNow};
 use crate::actions::log_channels::AppOutput;
 use crate::actions::php_extensions::SiteExtensions;
 use crate::actions::php_settings::PhpValues;
@@ -65,10 +68,9 @@ use crate::http::server_programs::{DatabaseHost, SetupDatabase};
 use crate::http::site_protection::SiteProtection;
 use crate::jobs::SetUpSite;
 use crate::models::{
-    AuditLog, Daemon, DaemonKind, Deployment, DeploymentStatus, GitHubApp, HealthCheck, KeptDatabase, OUT_OF_REACH,
-    PULSE_LENGTH, Project, Runtime, Server, ServerComposer, ServerMetric, ServerPair, ServerStatus, SetupStatus, Site,
-    SiteDatabaseLogin, SitePolicy, SiteStatus, StorageOption, Team, TeamRole, Trigger, User, VisitorAnswer, short_sha,
-    shown_teams,
+    AuditLog, Deployment, DeploymentStatus, GitHubApp, HealthCheck, KeptDatabase, OUT_OF_REACH, PULSE_LENGTH, Project,
+    Runtime, Server, ServerComposer, ServerMetric, ServerPair, ServerStatus, SetupStatus, Site, SiteDatabaseLogin,
+    SitePolicy, SiteStatus, StorageOption, Team, TeamRole, Trigger, User, VisitorAnswer, short_sha, shown_teams,
 };
 use crate::support::writes::boxed_transaction;
 
@@ -113,6 +115,8 @@ pub struct SiteSettings {
         )
     )]
     pub queues: Sometimes<Vec<String>>,
+    /// Laravel Horizon in the place of the workers. See [`horizon`].
+    pub horizon: Sometimes<bool>,
 }
 
 #[derive(Serialize)]
@@ -292,17 +296,6 @@ struct DeploymentRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     went_back_at: Option<Timestamp>,
     created_at: Timestamp,
-}
-
-#[derive(Serialize)]
-struct DaemonRow {
-    kind: DaemonKind,
-    unit_name: String,
-    status: crate::models::DaemonStatus,
-    last_run_at: Option<Timestamp>,
-    last_run_failed: Option<bool>,
-    checked_at: Option<Timestamp>,
-    stopped_at: Option<Timestamp>,
 }
 
 fn watch_removal(session: &Session, site: &Site) {
@@ -929,6 +922,8 @@ pub async fn show(
                 SiteTab::Redis => RedisChangeRow::load(site_id).await,
                 _ => Ok(None),
             }),
+            horizon => inertia::lazy(page.callback(async move |page| page.horizon(tab).await)),
+            horizon_now => inertia::optional(page.callback(async |page| HorizonNow::load(page.with_server().await?).await)),
             redis_now => inertia::optional(page.callback(async |page| RedisNow::load(page.with_server().await?).await)),
             build => inertia::lazy(page.callback(async move |page| {
                 if !matches!(tab, SiteTab::Build) {
@@ -1070,6 +1065,13 @@ impl SitePage {
         }
     }
 
+    async fn horizon(&self, tab: SiteTab) -> laravel::Result<Option<HorizonChoice>> {
+        match tab {
+            SiteTab::Settings | SiteTab::Queue => HorizonChoice::load(self.with_server().await?).await,
+            _ => Ok(None),
+        }
+    }
+
     /// Which buttons the page shows comes from one look at the role. Each action asks its policy again.
     async fn role(&self) -> laravel::Result<Option<TeamRole>> {
         self.role
@@ -1104,26 +1106,6 @@ async fn recent_deployments(site_id: u64) -> laravel::Result<Arc<Vec<Deployment>
         .get()
         .await?;
     Ok(Arc::new(recent))
-}
-
-async fn daemons(site_id: u64) -> laravel::Result<Vec<DaemonRow>> {
-    let daemons: Vec<DaemonRow> = Daemon::query()
-        .filter(Daemon::site_id.eq(site_id))
-        .order_by(Daemon::id)
-        .get()
-        .await?
-        .into_iter()
-        .map(|daemon| DaemonRow {
-            kind: daemon.kind,
-            unit_name: daemon.unit_name,
-            status: daemon.status,
-            last_run_at: daemon.last_run_at,
-            last_run_failed: daemon.last_run_failed,
-            checked_at: daemon.checked_at,
-            stopped_at: daemon.stopped_at,
-        })
-        .collect();
-    Ok(daemons)
 }
 
 async fn pulse(site_id: u64) -> laravel::Result<Vec<PulseCheck>> {
@@ -1190,16 +1172,13 @@ pub async fn update(
             || aliases != &site.aliases.0
             || www_redirect != site.www_redirect
             || input.workers.present().is_some_and(|workers| *workers != site.workers)
-            || input.queues.present().is_some_and(|queues| queues != &site.queues.0);
+            || input.queues.present().is_some_and(|queues| queues != &site.queues.0)
+            || input.horizon.present().is_some_and(|horizon| *horizon != site.horizon);
 
         if reconfigure || input.port.is_some() {
             check_port(port)?;
         }
-        if let Some(queues) = input.queues.present().filter(|queues| *queues != &site.queues.0)
-            && let Some(reason) = sites::queues_refusal(&server, queues)
-        {
-            invalid!(queues => reason);
-        }
+        refuse_workers(&input, &site, &server).await?;
         if reconfigure {
             check_hostnames(
                 Some(site.id),
@@ -1241,6 +1220,7 @@ pub async fn update(
                     "www_redirect": site.www_redirect,
                     "workers": site.workers,
                     "queues": site.queues,
+                    "horizon": site.horizon,
                 })),
             )
             .await?;

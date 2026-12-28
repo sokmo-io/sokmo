@@ -30,6 +30,13 @@ const daemonLabel: Record<Daemon['kind'], string> = {
     scheduler: 'Scheduler (timer)',
 };
 
+/** One worker is Horizon, and it looks after the others. */
+const labelOf = ({ kind }: Daemon, site: SiteDetail) =>
+    kind === 'worker' && site.horizon ? 'Horizon' : (daemonLabel[kind] ?? kind);
+
+const countOf = ({ kind }: Daemon, { horizon, workers = 1 }: SiteDetail) =>
+    kind === 'worker' && !horizon && workers > 1 ? `×${workers}` : null;
+
 /** When `schedule:run` last ran, as the last server check saw it. */
 function SchedulerDetail({ daemon, onOpenLog }: { daemon: Daemon; onOpenLog: () => void }) {
     const lastRun = daemon.last_run_at;
@@ -79,12 +86,11 @@ function ProcessRow({
     onOpenLog: () => void;
 }) {
     const { label, tone } = daemonLook(daemon);
-    const count = daemon.kind === 'worker' && (site.workers ?? 1) > 1 ? ` ×${site.workers}` : '';
     return (
         <li>
             <SettingRow
                 mark={<StatusMark tone={tone} />}
-                name={(daemonLabel[daemon.kind] ?? daemon.kind) + count}
+                name={[labelOf(daemon, site), countOf(daemon, site)].filter(Boolean).join(' ')}
                 value={label}
                 bad={tone === 'bad'}
                 about={
@@ -176,12 +182,14 @@ function ProcessLine({
                 <StatusMark tone={daemonLook(daemon).tone} label={daemonLook(daemon).label} />
                 <span className="flex min-w-0 flex-auto flex-col gap-0.5">
                     <span className="text-[13px] font-medium">
-                        {daemonLabel[daemon.kind] ?? daemon.kind}
+                        {labelOf(daemon, site)}
                         {daemon.kind === 'web' && site.port && (
                             <span className="ml-1.5 text-[12px] font-normal text-fg-muted">port {site.port}</span>
                         )}
-                        {daemon.kind === 'worker' && (site.workers ?? 1) > 1 && (
-                            <span className="num ml-1.5 text-[11px] font-normal text-fg-muted">×{site.workers}</span>
+                        {countOf(daemon, site) && (
+                            <span className="num ml-1.5 text-[11px] font-normal text-fg-muted">
+                                {countOf(daemon, site)}
+                            </span>
                         )}
                     </span>
                     <Ident kind="unit" value={daemon.unit_name} className="font-mono text-[10.5px] text-fg-subtle" />

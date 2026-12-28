@@ -130,7 +130,7 @@ const run = (...names: AppFeature[]) =>
         feature,
         certainty: 'found' as const,
         file: 'composer.json',
-        supported: feature === 'queue' || feature === 'scheduler',
+        supported: feature === 'queue' || feature === 'scheduler' || feature === 'horizon',
     }));
 
 const parts = (of: Project) => atAGlance(of).parts.map(({ id, guess }) => (guess ? `${id}?` : id));
@@ -161,7 +161,7 @@ it('keeps a guess a guess there, and leaves out what it cannot run', () => {
         running: run('horizon', 'scheduler'),
     };
     expect(atAGlance(php).name).toBe('Laravel 13.4');
-    expect(parts(php)).toEqual(['livewire', 'npm', 'postgresql', 'scheduler']);
+    expect(parts(php)).toEqual(['livewire', 'npm', 'postgresql', 'horizon', 'scheduler']);
 });
 
 it('counts the keys and names what Sokmo cannot run', () => {
@@ -169,8 +169,8 @@ it('counts the keys and names what Sokmo cannot run', () => {
     expect(line(detection({ environment }), 'keys')).toMatchObject({ value: 'A, B, C, D and 5 more' });
     expect(keysToAdd({ ...project, environment })).toBe(9);
     expect(keysToAdd(project)).toBe(0);
-    expect(cannotRun({ ...project, running: run('scheduler', 'horizon', 'reverb') })).toBe(
-        'Sokmo cannot run Horizon and Reverb yet.',
+    expect(cannotRun({ ...project, running: run('scheduler', 'octane', 'reverb') })).toBe(
+        'Sokmo cannot run Octane and Reverb yet.',
     );
     expect(cannotRun({ ...project, running: run('queue') })).toBeUndefined();
 });

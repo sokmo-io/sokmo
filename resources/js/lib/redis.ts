@@ -26,6 +26,7 @@ export type RedisSite = Pick<
     | 'server_ip'
     | 'database_kind'
     | 'queues'
+    | 'horizon'
     | 'setup_status'
 >;
 
@@ -169,11 +170,18 @@ export const asLines = (lines: Array<RedisSetting | RedisWrote>) =>
         valueHidden: 'was' in line ? line.value_hidden : line.new_hidden,
     }));
 
-/** Who does the jobs of an app with Horizon in it. It would take the names of its queues from its own file. */
-export const horizonWords = (site: Pick<RedisSite, 'queues'>, where = 'in Settings') =>
-    `Sokmo does not start Horizon yet. The workers of Sokmo do the jobs, and look only at the queue ${formatList(
+/** Who does the jobs of an app with Horizon in it, while nobody chose that. */
+export const horizonWords = (site: Pick<RedisSite, 'queues'>, news = false) =>
+    `The usual workers do the jobs${news ? ' at first' : ''}, and look only at the queue ${formatList(
         site.queues?.length ? site.queues : ['default'],
-    )}. If your app uses more queues, name them ${where}.`;
+    )}. ${
+        news
+            ? 'If your app uses more, name them under Advanced. Once the site runs, you can choose Horizon in Settings.'
+            : 'In Settings you can name more, or choose Horizon.'
+    }`;
+
+/** Horizon needs the queue where it is. */
+export const HORIZON_HOLDS = 'Horizon does the jobs, and it needs them in Redis.';
 
 const uncountedWords: Record<RedisUncounted, string> = {
     other_redis: 'Its jobs may be in a Redis that Sokmo did not make, so Sokmo cannot count them.',
@@ -279,6 +287,20 @@ function halfDone({ page, change, now, site, clock }: Seen): Answer | null {
     return null;
 }
 
+/** One that gives no answer may only be busy. The server knows whether it runs. */
+const silent = ({ stopped }: NonNullable<RedisNow['status']>, site: Pick<RedisSite, 'name'>): Answer =>
+    stopped
+        ? {
+              tone: 'bad',
+              title: 'Redis does not run.',
+              text: `The server tries to start it again every second. Until it runs, ${site.name} cannot reach what it keeps there.`,
+          }
+        : {
+              tone: 'warn',
+              title: 'Redis does not answer.',
+              text: 'It may only be busy. Sokmo asks again by itself.',
+          };
+
 function works({ page, change, now, site, clock }: Seen): Answer {
     if (page.redis?.unsure)
         return {
@@ -295,12 +317,7 @@ function works({ page, change, now, site, clock }: Seen): Answer {
             title: 'Sokmo cannot read Redis now.',
             text: 'The server did not answer. Your site uses its Redis without Sokmo, so this alone breaks nothing.',
         };
-    if (!now.status.running)
-        return {
-            tone: 'bad',
-            title: 'Redis does not run.',
-            text: `The server tries to start it again every second. Until it runs, ${site.name} cannot reach what it keeps there.`,
-        };
+    if (!now.status.running) return silent(now.status, site);
     if (!page.connected)
         return {
             tone: 'warn',

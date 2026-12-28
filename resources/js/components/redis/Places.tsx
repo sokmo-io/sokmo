@@ -11,6 +11,7 @@ import { Picker } from '@/components/Picker';
 import { Skeleton } from '@/components/Skeleton';
 import {
     ELSEWHERE,
+    HORIZON_HOLDS,
     horizonWords,
     linesFor,
     placeLabel,
@@ -95,12 +96,12 @@ export function Places({ page, now, site, canManage, locked, down, quiet }: Prop
                                 Move to Redis
                             </Button>
                         ) : (
-                            choice('queue', !news?.moves)
+                            choice('queue', !news?.moves || site.horizon)
                         )
                     }
                 >
                     {news ? news.words : <Skeleton className="w-40" />}
-                    {page.horizon && page.places.queue && <span className="block pt-1">{horizonWords(site)}</span>}
+                    <HorizonNote page={page} site={site} />
                 </Row>
                 <Row icon={User} place="sessions" control={choice('sessions')}>
                     {page.places.sessions
@@ -110,6 +111,18 @@ export function Places({ page, now, site, canManage, locked, down, quiet }: Prop
             </ul>
             <Move place={asked} {...{ dialog, page, site }} />
         </Card>
+    );
+}
+
+/** Who does the jobs of an app with Horizon, once they are in Redis. */
+function HorizonNote({ page, site }: { page: SiteRedis; site: RedisSite }) {
+    if (!page.places.queue || !(site.horizon || page.horizon)) return null;
+    return (
+        <span className="block pt-1">
+            {site.horizon
+                ? `${HORIZON_HOLDS} To move them, choose the usual workers in Settings first.`
+                : horizonWords(site)}
+        </span>
     );
 }
 

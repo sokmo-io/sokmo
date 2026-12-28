@@ -132,7 +132,7 @@ impl ServerContents {
         let keeps = server.role == ServerRole::Database;
         let counts = db::query!(
             "WITH mine AS (
-                SELECT id, workers FROM sites
+                SELECT id, CASE WHEN horizon THEN 1 ELSE workers END AS workers FROM sites
                 WHERE team_id = {team_id}
                     AND CASE WHEN {keeps} THEN database_server_id = {id} AND database_network IS NOT NULL ELSE server_id = {id} END
             )

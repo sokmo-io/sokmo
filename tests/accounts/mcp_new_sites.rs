@@ -183,9 +183,10 @@ async fn an_agent_reads_what_the_app_in_a_repository_is(app: Application) -> lar
     let text = found["build"]["text"].as_str().unwrap_or_default();
     assert!(text.contains("branches: ['trunk']") && text.contains("8.4"), "{text}");
     let missing = found["missing"].to_string();
-    for part in ["no build workflow", "swoole", "Sokmo cannot run Horizon yet"] {
+    for part in ["no build workflow", "swoole"] {
         assert!(missing.contains(part), "{part}: {missing}");
     }
+    assert!(!missing.contains("Horizon"), "{missing}");
     app.assert_database_has(
         "audit_logs",
         json!({ "team_id": team.id, "action": "inspect_repository", "result": "succeeded" }),

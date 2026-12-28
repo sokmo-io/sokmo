@@ -157,6 +157,8 @@ pub struct SiteDetail {
     pub www_redirect_from: Option<String>,
     /// Queue worker processes, 1 to 8...
     pub workers: i16,
+    /// Horizon runs in their place.
+    pub horizon: bool,
     /// Queues in priority order; empty means the default queue...
     pub queues: Vec<String>,
     /// What its web server does with scanners and too many requests. `None`: its server cannot do that.
@@ -295,6 +297,7 @@ impl From<&Site> for SiteDetail {
             www_redirect: site.www_redirect,
             www_redirect_from: site.www_redirect.then(|| sokmo_engine::www_counterpart(&site.domain)),
             workers: site.workers,
+            horizon: site.horizon,
             queues: site.queues.0.clone(),
             protection: site_protection::shown_mode(site, &site.server),
             to_look_at: SiteToLookAt::default(),

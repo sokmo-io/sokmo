@@ -420,6 +420,7 @@ async fn the_sites_pages_list_and_show_sites(app: Application) -> laravel::Resul
                 .equals("redirects", json!([]))
                 .equals("www_redirect", false)
                 .equals("workers", 1)
+                .equals("horizon", false)
                 .equals("queues", json!([]))
                 .equals("protection", json!(null))
                 .has("to_look_at")

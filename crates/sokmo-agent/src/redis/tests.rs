@@ -920,6 +920,7 @@ fn a_removal_that_was_cut_off_says_so_until_it_is_over() {
     assert!(server.remove(1).0.is_err());
     server.revive();
     let left = RedisStatus {
+        stopped: true,
         limit_bytes: Some(64 * MIB),
         removing: true,
         ..RedisStatus::default()
@@ -1008,9 +1009,22 @@ fn a_redis_that_does_not_start_is_not_removed_unseen() {
     assert_eq!(server.remove(1).1, Some(1));
     server.live.borrow_mut().clear();
     server.packages.borrow_mut().clear();
-    assert_eq!(server.status(1).limit_bytes, Some(64 * MIB));
-    assert!(!server.status(1).running);
+    let status = server.status(1);
+    assert_eq!(status.limit_bytes, Some(64 * MIB));
+    assert_eq!((status.running, status.stopped), (false, true));
     assert_eq!(problem(server.remove(1).0), JobProblem::NotStarted);
+}
+
+/// It can only be busy for longer than the agent waits.
+#[test]
+fn a_redis_that_does_not_answer_is_not_called_stopped() {
+    let server = Server::new();
+    server.set(1, 64).unwrap();
+    server.silent.set("now");
+    let status = server.status(1);
+    assert_eq!((status.running, status.stopped), (false, false));
+    let status = server.status(1);
+    assert_eq!((status.running, status.stopped), (true, false));
 }
 
 #[test]

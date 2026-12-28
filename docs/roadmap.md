@@ -37,7 +37,6 @@
 - Deploys without a gap for Rust and Go apps too: the new release starts beside the old one ([#173](https://github.com/sokmo-io/sokmo/issues/173))
 - Restore MySQL and MariaDB from the panel ([#1004](https://github.com/sokmo-io/sokmo/issues/1004)), and move data in from another server ([#50](https://github.com/sokmo-io/sokmo/issues/50))
 - A check of all sites after an automatic update, with what changed ([#453](https://github.com/sokmo-io/sokmo/issues/453))
-- Laravel Horizon as the worker of a queue in Redis ([#49](https://github.com/sokmo-io/sokmo/issues/49))
 - Uploaded files in the backups, not only the database ([#265](https://github.com/sokmo-io/sokmo/issues/265))
 - Bring an existing app in step by step ([#454](https://github.com/sokmo-io/sokmo/issues/454)), from any Git address with a deploy key and a Webhook URL ([#287](https://github.com/sokmo-io/sokmo/issues/287))
 - An address with HTTPS for each site before its real domain points at the server ([#41](https://github.com/sokmo-io/sokmo/issues/41))

@@ -278,6 +278,12 @@ pub struct Site {
     /// The queues the workers take jobs from, in priority order. Empty: the default queue...
     #[default]
     pub queues: Json<Vec<String>>,
+    /// Laravel Horizon runs in the place of the workers. See [`crate::actions::horizon`].
+    #[default]
+    pub horizon: bool,
+    /// Horizon can run on the server: from the choice on, until a setup worked without it.
+    #[default]
+    pub horizon_there: bool,
     /// Raised on every SSH key grant or revoke.
     #[default]
     pub ssh_keys_version: i64,
@@ -558,7 +564,7 @@ impl Site {
             workers: Workers {
                 count: u8::try_from(self.workers).map_err(|_| ValidationError::Workers(0))?,
                 queues: self.queues.0.clone(),
-                horizon: false,
+                horizon: self.horizon,
             },
         };
         target.validate()?;

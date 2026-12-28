@@ -101,9 +101,28 @@ If you wrote its address into another setting of your own, such as `REPORTS_CACH
 
 ## Laravel Horizon
 
-Sokmo does not start Horizon yet. A site with `laravel/horizon` gets the usual workers, and its dashboard says "Inactive". They
-take jobs from the queue `default` only. If your app uses other queues, name them under **Queue workers** in the settings of the
-site. Otherwise those jobs wait.
+Horizon is a part of Laravel that runs the workers for you. It starts more when many jobs wait, and shows all of them on a page of
+your app. You do not need it: every site has the usual workers, and they stay until you choose something else.
+
+If the live release has `laravel/horizon` in its `composer.json`, **Settings** has the choice **Who does the jobs**, with **Usual
+workers** and **Laravel Horizon**. Horizon needs three things first, and the page leads you to the one that is missing:
+
+1. The server has sokmo-agent 0.19.0.
+2. The site has Redis.
+3. Its queue is in Redis.
+
+**Name your environment in `config/horizon.php`.** Horizon takes the part under `environments` that has the name of your `APP_ENV`,
+such as `production`. Without that part it runs and does nothing, so every job waits. The page **Queue** says so after a minute.
+
+**It needs memory.** Horizon takes about 90 MB, and 40 MB more for each process. As it comes, it starts up to 10 processes: about
+490 MB. On a small server, lower `maxProcesses`.
+
+The number of processes and their queues stand in `config/horizon.php`, not in Sokmo. If you go back to a release without Horizon,
+one usual worker does the jobs until a release has it again.
+
+Before you move the queue out of Redis, or remove Redis, choose the usual workers in **Settings**. Until the server has them,
+Sokmo also refuses a change on the page **Environment** that leads the queue elsewhere, such as another `QUEUE_CONNECTION` or
+`REDIS_HOST`. Every other setting can change at any time.
 
 ## When a server cannot have one
 

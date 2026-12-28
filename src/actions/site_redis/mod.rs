@@ -23,7 +23,8 @@ use serde_json::json;
 use sokmo_engine::redis::REDIS_AGENT;
 
 use super::php_versions::{agent_refusal, at_work, away};
-use super::{baseline, environments};
+use super::site_protection::live_code;
+use super::{baseline, environments, horizon};
 use crate::jobs::ChangeSiteRedis;
 use crate::models::{
     AuditLog, RedisChangeKind, RedisPlaces, RedisStep, Server, SetupStatus, Site, SiteAppReading, SiteRedis,
@@ -61,8 +62,8 @@ impl<'a> App<'a> {
 }
 
 impl AppNeeds {
-    /// From the reading of the code that is live. The last reading can be of a deploy that failed, and that says
-    /// nothing about the app that runs.
+    /// From what is known about the code that is live. The last reading can be of a deploy that failed, and that says
+    /// nothing about the app that runs. Whether that one has Horizon stays beside the site.
     pub async fn of(site: &Site) -> laravel::Result<Self> {
         let Live::Release(live) = Live::of(site) else {
             return Ok(Self::default());
@@ -70,10 +71,13 @@ impl AppNeeds {
         let read =
             SiteAppReading::first_where(SiteAppReading::site_id.eq(site.id) & SiteAppReading::release_id.eq(live))
                 .await?;
-        Ok(read.map_or_else(Self::default, |read| Self {
-            horizon: read.facts.horizon,
-            built_with_redis: read.facts.built_with_redis,
-        }))
+        let facts = read.map(|read| read.facts.0);
+        Ok(Self {
+            horizon: live_code(site)
+                .and_then(|code| code.horizon)
+                .or(facts.as_ref().map(|facts| facts.horizon)),
+            built_with_redis: facts.and_then(|facts| facts.built_with_redis),
+        })
     }
 }
 
@@ -85,6 +89,17 @@ pub fn places(site: &Site) -> RedisPlaces {
 /// Whether the app reaches the Redis that Sokmo made for it.
 pub fn is_connected(site: &Site) -> bool {
     App::of(site, AppNeeds::default()).is_connected()
+}
+
+/// Whether the jobs of a site go to the Redis that Sokmo made for it, as far as its settings say it.
+pub(super) fn queue_is_there(site: &Site) -> bool {
+    queue_would_be_there(site, environments::contents(site))
+}
+
+/// The same with this environment.
+pub(super) fn queue_would_be_there(site: &Site, environment: &str) -> bool {
+    let app = App::with(site, environment, AppNeeds::default());
+    app.places().queue && app.is_connected() && !app.names_own_queue_connection()
 }
 
 /// The places that a person wants to change. The others stay as they are at that moment, also when somebody else moved
@@ -293,6 +308,14 @@ async fn refusal(
     if !matches!(wish, Wish::Limit { .. })
         && let Some(reason) = Live::of(site).refusal()
     {
+        return Ok(Some(reason));
+    }
+    let queue_goes = match wish {
+        Wish::Remove { .. } => true,
+        Wish::Move { .. } => places(site).queue && !to.queue,
+        Wish::Add { .. } | Wish::Limit { .. } => false,
+    };
+    if queue_goes && let Some(reason) = horizon::keeps_redis(site) {
         return Ok(Some(reason));
     }
     if matches!(wish, Wish::Remove { .. })

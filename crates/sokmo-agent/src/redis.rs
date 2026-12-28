@@ -232,6 +232,7 @@ fn status(host: &impl Host, records: &[Record], id: u64, question: Option<&Redis
     };
     let Ok(told) = ask(host, site.slug(), record.uid) else {
         return Ok(RedisStatus {
+            stopped: !runs(host, site.slug()).unwrap_or(true),
             limit_bytes: Some(u64::from(kept.limit_mb) << 20),
             removing: kept.removing,
             horizon,
@@ -243,6 +244,7 @@ fn status(host: &impl Host, records: &[Record], id: u64, question: Option<&Redis
     let queues = jobs::by_queue(host, &socket, record.uid, jobs::For::Status { cache }, JOBS).ok();
     Ok(RedisStatus {
         running: true,
+        stopped: false,
         removing: kept.removing,
         version: Some(told.version),
         used_bytes: Some(told.used),

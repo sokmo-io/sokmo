@@ -5,6 +5,7 @@
 import type { PanelSecurity } from './shared';
 import type { SecurityFleet, SecurityReport } from './security';
 import type { RedisChange, RedisNow, SiteRedis } from './redis';
+import type { HorizonChoice, HorizonNow } from './horizon';
 import type { TuningReport } from './tuning';
 import type { PostgresChoice } from '@/components/PostgresVersion';
 import type { PhpDefaults } from '@/lib/findings';
@@ -1022,6 +1023,10 @@ export interface SiteShowPageProps {
     queue?: SiteQueue;
     queue_status?: QueueStatus | Locked | null;
     worker_states?: string[] | null;
+    /** Null when the app has no Laravel Horizon. Only the parts Queue and Settings ask for it. */
+    horizon?: HorizonChoice | null;
+    /** What the server says about it, asked for by the open tab. */
+    horizon_now?: HorizonNow | null;
     /** The domains, for the Settings tab. */
     domains?: SiteDomains;
     /** How visitors reach the site, and what stands in front of its domains. */

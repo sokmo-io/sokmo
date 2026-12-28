@@ -16,6 +16,7 @@ use sokmo_engine::arrival::ARRIVAL_AGENT;
 use sokmo_engine::build::BUILD_AGENT;
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::protection::PROTECTION_AGENT;
+use sokmo_engine::redis::REDIS_AGENT;
 
 use crate::actions::site_protection::needs_agent;
 use crate::models::{ActorType, AuditLog, Runtime, Server, ServerDatabase, Site};
@@ -191,28 +192,28 @@ fn needs(connection: &Connection, site: &Site) -> Option<(String, (u64, u64, u64
     // A server still on root renders the files with the panel's own templates.
     let web_server = connection.target.web_server;
     // The newest of them stands first: a site gets only one.
-    Some(
-        if let Some(version) = agent::agent_for_queues(&site.queues).filter(|_| connection.agent()) {
-            (
-                format!("Queue names over {} characters", agent::SHORT_QUEUE_NAME),
-                version,
-            )
-        } else if !site.arrival.is_direct() {
-            ("Sites behind a proxy".into(), ARRIVAL_AGENT)
-        } else if site.arrival_reset {
-            ("Sites that were behind a proxy".into(), ARRIVAL_AGENT)
-        } else if needs_agent(site) {
-            ("Protected sites".into(), PROTECTION_AGENT)
-        } else if !web_server.is_default() {
-            (format!("Servers with {}", web_server.name()), agent::WEB_SERVER_AGENT)
-        } else if !site.redirects.is_empty() && connection.agent() {
-            ("Domains that redirect".into(), agent::REDIRECTS_AGENT)
-        } else if site.runtime == Runtime::Php {
-            ("Laravel PHP sites".into(), agent::PHP_AGENT)
-        } else {
-            return None;
-        },
-    )
+    Some(if site.horizon {
+        ("Sites with Laravel Horizon".into(), REDIS_AGENT)
+    } else if let Some(version) = agent::agent_for_queues(&site.queues).filter(|_| connection.agent()) {
+        (
+            format!("Queue names over {} characters", agent::SHORT_QUEUE_NAME),
+            version,
+        )
+    } else if !site.arrival.is_direct() {
+        ("Sites behind a proxy".into(), ARRIVAL_AGENT)
+    } else if site.arrival_reset {
+        ("Sites that were behind a proxy".into(), ARRIVAL_AGENT)
+    } else if needs_agent(site) {
+        ("Protected sites".into(), PROTECTION_AGENT)
+    } else if !web_server.is_default() {
+        (format!("Servers with {}", web_server.name()), agent::WEB_SERVER_AGENT)
+    } else if !site.redirects.is_empty() && connection.agent() {
+        ("Domains that redirect".into(), agent::REDIRECTS_AGENT)
+    } else if site.runtime == Runtime::Php {
+        ("Laravel PHP sites".into(), agent::PHP_AGENT)
+    } else {
+        return None;
+    })
 }
 
 /// Somebody else can have installed or updated the agent since the panel last looked. Without an answer the

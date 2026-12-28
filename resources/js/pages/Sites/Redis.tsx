@@ -13,11 +13,9 @@ import { useRedisDialog } from '@/components/redis/useRedisDialog';
 import { useRedisSave } from '@/components/redis/useRedisSave';
 import { ActionBar } from '@/components/ActionBar';
 import { Dialog } from '@/components/Dialog';
-import { Spinner } from '@/components/Spinner';
-import { StatusMark } from '@/components/StatusLed';
+import { StateLine } from '@/components/StateLine';
 import { notify } from '@/components/Toast';
 import { useNow } from '@/hooks/useNow';
-import { cn } from '@/lib/cn';
 import {
     answerOf,
     changedPlaces,
@@ -114,29 +112,9 @@ export function RedisPanel({ page, change, now: read, site, access, canManage, w
 }
 
 function Head({ answer, children }: { answer: ReturnType<typeof answerOf>; children?: ReactNode }) {
-    const { tone, title, text } = answer;
     return (
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-            <p
-                role="status"
-                className="flex min-w-0 flex-[1_1_18rem] items-start gap-2.5 text-[14px] leading-5 text-fg-2"
-            >
-                <span className="grid h-5 w-4 shrink-0 place-items-center">
-                    {tone === 'busy' ? <Spinner size={16} /> : <StatusMark tone={tone} size={14} />}
-                </span>
-                <span className="min-w-0 text-pretty [overflow-wrap:anywhere]">
-                    <b
-                        className={cn(
-                            'font-semibold text-fg',
-                            tone === 'warn' && 'text-attention-fg',
-                            tone === 'bad' && 'text-danger-fg',
-                        )}
-                    >
-                        {title}
-                    </b>{' '}
-                    {text}
-                </span>
-            </p>
+            <StateLine {...answer} />
             {children}
         </div>
     );

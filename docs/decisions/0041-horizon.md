@@ -46,6 +46,20 @@ So Horizon takes about 90 MB for itself and 36 MB for each process. The file tha
 
 It also counts the jobs of each queue, and the keys that are not of the cache, the queues or Horizon. The names of those keys stay on the server. The names of queues do not, but only names that a worker of Sokmo could look at. A count has an end in time. When the time is up, or after a million other keys in one database, the answer says "at least".
 
+## In the panel
+
+**Only an app that has it hears of it.** The code of the live release says so. The usual workers stay the default, because most apps need nothing else. Sokmo keeps that answer with the site (`protection_code`), because the reading beside it is of the last deploy, and that can have failed. A release that nobody has read is "not known", never "has none".
+
+**Three things come first**, and the panel names the one that is missing: the agent, a Redis of the site, and the queue in it. The way back needs none of them.
+
+**The queue and Redis stay while Horizon does the jobs.** Without its queue, Horizon would only fail and start again. So a person chooses the usual workers first, and the server has to have them before anything moves. `sites.horizon_there` says that Horizon can still run on the server: it is true from the choice on, until a setup worked without it. A panel that is an older copy of itself learns it from the server when it asks about the Redis, and then sends a setup. A save of the environment asks for it too, in its own transaction, whichever key leads the queue away.
+
+**An agent before 0.19.0 never gets the word.** Horizon counts in the version that a setup and a server need. The usual workers need no newer agent than before.
+
+**A minute without a process is a warning.** Horizon needs a few seconds after a deploy. The panel keeps the time of the first look that saw nothing, for two minutes. It says which `APP_ENV` has no part in `config/horizon.php`, because that is the usual reason. A new `APP_ENV` that waits for a restart is not named, because Horizon still has the old one.
+
+**A Redis that does not answer is not called stopped.** The agent waits five seconds, and a busy Redis can take longer. `redis status` says `stopped` only when systemd says so.
+
 ## Turned down
 
 - **A unit of its own.** Every place that knows the workers would have to know it too, and two units can run at the same time.

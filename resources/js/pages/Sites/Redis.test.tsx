@@ -149,13 +149,26 @@ it('moves the queue only when nothing waits', () => {
 });
 
 it('says who does the jobs of an app with Horizon', () => {
-    const horizon = 'Sokmo does not start Horizon yet.';
+    const horizon = 'The usual workers do the jobs, and look only at the queue default.';
     show({ ...works, horizon: true });
     expect(text()).not.toContain(horizon);
     press('Move to Redis');
-    expect(text()).toContain(`${horizon} The workers of Sokmo do the jobs, and look only at the queue default.`);
+    expect(text()).toContain(`${horizon} In Settings you can name more, or choose Horizon.`);
     show({ ...works, horizon: true, places: { ...works.places, queue: true } });
     expect(text()).toContain(horizon);
+});
+
+it('keeps the queue and Redis while Horizon does the jobs', () => {
+    const queue = () => document.querySelector<HTMLButtonElement>('button[aria-label^="Queue"]')!;
+    const page = { ...works, horizon: true, places: { ...works.places, queue: true } };
+    show(page);
+    expect(queue().disabled).toBe(false);
+    expect((buttons('Remove Redis')[0] as HTMLButtonElement).disabled).toBe(false);
+    show(page, { site: { ...site, horizon: true } });
+    expect(queue().disabled).toBe(true);
+    expect((buttons('Remove Redis')[0] as HTMLButtonElement).disabled).toBe(true);
+    expect(text()).toContain('Horizon does the jobs, and it needs them in Redis.');
+    expect(text()).toContain('Choose the usual workers in Settings first.');
 });
 
 it('says that the data goes before the last press, and never removes jobs', () => {

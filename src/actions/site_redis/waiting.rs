@@ -226,7 +226,8 @@ async fn in_database(site: &Site) -> Waiting {
 async fn in_redis(remote: &dyn Remote, site: &Site, server: &Server) -> Waiting {
     match status(remote, site, server).await {
         Ok(RedisStatus { jobs: Some(jobs), .. }) => Waiting::of(jobs),
-        Ok(RedisStatus { running: false, .. }) => Waiting::unknown(Uncounted::RedisStopped),
+        Ok(RedisStatus { stopped: true, .. }) => Waiting::unknown(Uncounted::RedisStopped),
+        Ok(RedisStatus { running: false, .. }) => Waiting::unknown(Uncounted::NoAnswer),
         Ok(_) => Waiting::unknown(Uncounted::TooMany),
         Err(error) => {
             tracing::warn!(site_id = site.id, %error, "could not ask the Redis of a site");

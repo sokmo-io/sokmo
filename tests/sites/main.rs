@@ -14,6 +14,7 @@ mod environment;
 mod environment_imports;
 mod first_deploy;
 mod hidden_values;
+mod horizon;
 mod log_channels;
 mod missing_certificates;
 mod new_site_redis;
