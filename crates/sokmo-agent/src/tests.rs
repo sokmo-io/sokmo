@@ -1146,10 +1146,16 @@ fn php_sites_reload_the_web_server_where_others_restart_it() {
     unit(&host, &site, "reload", "web").unwrap();
     assert!(unit(&host, &site, "reload", "workers").is_err());
     assert!(unit(&host, &spec(1).target().unwrap(), "reload", "web").is_err());
+    // Nobody knows anything about this site, so PHP reloads.
+    unit(&host, &site, "refresh", "web").unwrap();
+    assert!(unit(&host, &site, "refresh", "workers").is_err());
+    assert!(unit(&host, &spec(1).target().unwrap(), "refresh", "web").is_err());
+    host.0.borrow_mut().retain(|call| call.contains("systemctl"));
     assert_eq!(
         *host.0.borrow(),
         [
             "/usr/bin/systemctl restart app-1-worker@1.service app-1-worker@2.service app-1-scheduler.timer",
+            "/usr/bin/systemctl reload-or-restart app-1-web.service",
             "/usr/bin/systemctl reload-or-restart app-1-web.service",
             "/usr/bin/systemctl reload-or-restart app-1-web.service",
         ]

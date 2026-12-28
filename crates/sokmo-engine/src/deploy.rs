@@ -82,6 +82,9 @@ pub struct DeployOptions {
     /// Whether the agent can try a release before visitors get it, see
     /// [`TRY_RELEASE_AGENT`](crate::trial::TRY_RELEASE_AGENT). Only for Laravel PHP.
     pub try_release: bool,
+    /// Whether the agent can say that PHP goes on without a reload, see
+    /// [`KEEPS_PHP_AGENT`](crate::php::cache::KEEPS_PHP_AGENT). Only for a release that is tried.
+    pub keeps_php: bool,
     /// The domain leads to another address than the server's own, so another server can answer for it.
     pub domain_elsewhere: bool,
     /// The site keeps its data in PostgreSQL on its own server. For all others a stopped PostgreSQL is no
@@ -116,6 +119,7 @@ impl Default for DeployOptions {
             health_passes: 3,
             ask_app: false,
             try_release: false,
+            keeps_php: false,
             domain_elsewhere: false,
             postgres_here: true,
             never_worked: Vec::new(),
@@ -401,10 +405,15 @@ impl DeployPlan {
         ))
     }
 
-    /// For PHP: empties the web server's cache of older releases, without losing a request.
+    /// For PHP: empties its cache of older releases, without losing a request. An agent that can leaves that out while
+    /// it is safe. A rollback and a saved environment always reload, because their files changed.
     fn reload_command(&self) -> Option<RemoteCommand> {
         self.scripts.site.php?;
-        let reload = self.scripts.unit("reload web");
+        let reload = self.scripts.unit(if self.scripts.keeps_php {
+            "refresh web"
+        } else {
+            "reload web"
+        });
         Some(
             self.scripts
                 .command("reload", reload.clone(), reload, crate::site::UNIT_RESTART_TIMEOUT),
@@ -1549,6 +1558,8 @@ struct Scripts {
     command_timeout: Duration,
     /// Whether a release is tried before its switch.
     tries: bool,
+    /// Whether the agent decides if PHP reloads after a deploy.
+    keeps_php: bool,
 }
 
 impl Scripts {
@@ -1561,8 +1572,10 @@ impl Scripts {
         if options.keep_releases < 2 {
             return Err(ValidationError::KeepReleases.into());
         }
+        let tries = options.try_release && site.php.is_some();
         Ok(Self {
-            tries: options.try_release && site.php.is_some(),
+            tries,
+            keeps_php: tries && options.keeps_php,
             site,
             web_server: server.web_server,
             root: !server.needs_sudo(),

@@ -71,13 +71,13 @@ pub struct Requests {
 
 /// What PHP-FPM says about itself. The highest number is since its start.
 #[derive(Debug, Deserialize)]
-struct Fpm {
+pub struct Fpm {
     #[serde(rename = "process manager")]
     manager: String,
     #[serde(rename = "start time")]
-    start: u64,
+    pub start: u64,
     #[serde(rename = "active processes")]
-    active: u64,
+    pub active: u64,
     #[serde(rename = "total processes")]
     total: u64,
     #[serde(rename = "max active processes")]
@@ -186,7 +186,7 @@ fn count(host: &impl Host, now: u64) -> Result<Vec<SiteUsage>> {
         kept.days.retain(|day, _| *day <= today && day + DAYS > today);
         kept.hours.retain(|at, _| *at <= now && at + HOURS_KEPT > now);
         // Nobody answers before the first deploy.
-        let fpm = fpm(host, slug, record);
+        let fpm = fpm(host, slug, record, STATUS);
         let values = record.site.php_settings.for_pages();
         if kept.values.is_none_or(|(before, _)| before != values) {
             if kept.values.is_some() {
@@ -306,9 +306,13 @@ fn add(day: &mut PhpUsage, new: Requests, at: u64) {
     }
 }
 
-fn fpm(host: &impl Host, slug: &str, record: &Record) -> Option<Fpm> {
+/// How long PHP-FPM has to say how busy it is.
+pub const STATUS: Duration = Duration::from_secs(1);
+
+/// `None` when PHP-FPM does not run or does not answer.
+pub fn fpm(host: &impl Host, slug: &str, record: &Record, limit: Duration) -> Option<Fpm> {
     let socket = format!("/run/{slug}-web/status.sock");
-    let text = host.fpm_status(&socket, record.uid, Duration::from_secs(1)).ok()?;
+    let text = host.fpm_status(&socket, record.uid, limit).ok()?;
     serde_json::from_str(&text).ok()
 }
 

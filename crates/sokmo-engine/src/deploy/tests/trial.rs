@@ -128,6 +128,40 @@ async fn a_release_answers_beside_the_live_one_before_the_switch() {
     assert!(!lab.marked(1));
 }
 
+/// Whether PHP reloads is then the agent's decision.
+#[tokio::test]
+async fn a_tried_release_ends_with_a_refresh_and_everything_else_with_a_reload() {
+    let ends = |try_release, keeps_php, name: &'static str| async move {
+        let lab = lab(name);
+        lab.trial_says(PASSED);
+        let options = || DeployOptions {
+            try_release,
+            keeps_php,
+            ..fast()
+        };
+        for n in [1, 2] {
+            let plan = lab.plan_as("sokmo", Runtime::Php, lab.php_release(n, |_| {}), options());
+            assert!(succeeded(&lab.run_php(&plan, 200).await.0));
+        }
+        let deploy = lab.asked().pop().unwrap();
+        // Its files changed, so nobody has to think.
+        let back = RollbackPlan::new(&server("sokmo"), lab.site(Runtime::Php), &sha(1), options()).unwrap();
+        let health = FakeHealthChecker::always(200);
+        let outcome = run_rollback(&back, &lab.runner(), &health, &mut |_| {}).await;
+        assert!(matches!(outcome, RollbackOutcome::Succeeded { .. }), "{outcome:?}");
+        let asked = lab.asked();
+        assert!(
+            asked.contains(&"reload web".into()) && !asked.contains(&"refresh web".into()),
+            "{asked:?}"
+        );
+        deploy
+    };
+    assert_eq!(ends(true, true, "keeps").await, "refresh web");
+    assert_eq!(ends(true, false, "keeps-old-agent").await, "reload web");
+    // Nobody tried it, so the agent gave it to nobody.
+    assert_eq!(ends(false, true, "keeps-no-trial").await, "reload web");
+}
+
 #[tokio::test]
 async fn a_release_that_does_not_answer_never_goes_live() {
     for (answer, says) in [(BROKEN, "/up answered 500"), (SILENT, "/up did not answer in time")] {

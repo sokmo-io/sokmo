@@ -403,7 +403,8 @@ fn main() -> Result<()> {
         // The lock of this site stays, and the others go on.
         drop(locks);
         let pace = change::trial::Pace::default();
-        let trial = change::trial::try_release(&System, record, &site, &files, folder, &[path], &pace);
+        let trial = change::trial::try_release(&System, record, &site, &files, folder, &[path], &pace)
+            .and_then(|trial| change::handover::before_switch(&System, record, &site, (folder, path), trial));
         let silent = match &trial {
             Ok(trial) if trial.failed().is_none() => change::BETWEEN_COMMANDS,
             _ => change::LAST_COMMAND,
@@ -551,7 +552,12 @@ fn loads_php(args: &[&str]) -> bool {
     matches!(
         args,
         ["site", "release" | "try" | "command", ..]
-            | ["unit", _, "start" | "restart" | "reload", "web" | "all" | "environment"]
+            | [
+                "unit",
+                _,
+                "start" | "restart" | "reload" | "refresh",
+                "web" | "all" | "environment"
+            ]
     )
 }
 
@@ -1715,6 +1721,7 @@ fn unit(host: &impl Host, site: &SiteTarget, verb: &str, kind: &str) -> Result<(
     };
     match (verb, kind) {
         ("reload", "web") if site.php.is_some() => return reload(host),
+        ("refresh", "web") if site.php.is_some() => return change::handover::refresh(host, site, || reload(host)),
         ("restart", "environment") if site.php.is_some() => {
             let mut units = site.worker_units();
             units.push(site.scheduler_timer());

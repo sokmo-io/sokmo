@@ -49,10 +49,11 @@ The workflow runs on GitHub (0005): `composer install --no-dev --prefer-dist --o
 3. Try the release beside the live one (agent 0.16.0). If it does not answer, stop here.
 4. Switch `current`. Caddy resolves the link for each request, so no answer mixed two releases.
 5. Restart the workers, `schedule:interrupt`, health check.
-6. Reload FPM, to empty OPcache of old releases.
+6. Reload FPM when it has to, to empty OPcache of old releases. An agent before 0.19.0 does it at each deploy.
 
 - **The reload** lost no request, also ten times in 20 seconds; the longest wait was about 1 second. Running requests get 10 seconds. A longer one is cut off with a 502, and others wait up to those 10 seconds.
 - **Why reload at all.** Each release adds about 13 MB to OPcache. When it is full, new code runs uncached: pages took 150 ms instead of 9.
+- **Why not at each deploy** ([#1108](https://github.com/sokmo-io/sokmo/issues/1108)). PHP then compiles the release twice while visitors wait: after the switch and again after the reload. See "Nobody waits for the compiler" below.
 - **Environment.** Laravel does not read `.env` once its configuration is cached. Saving the environment, and a rollback, run `optimize` again in the release that will serve, then reload.
 - **Compiled views** go in the release, not in shared `storage`: `view:cache` first deletes every compiled view.
 - **What `optimize` misses.** It stops on a bad config file or a double route name. A view with broken PHP, or a package's own step that fails, still ends as "DONE". The trial finds those that the health page meets, before visitors do.
@@ -61,7 +62,7 @@ The workflow runs on GitHub (0005): `composer install --no-dev --prefer-dist --o
 **The trial** is the second PHP-FPM of section 5, with one process and a socket of its own.
 
 - **What two releases share** is what they share in every deploy between the migration and the switch: the database, Redis, sessions and `storage`. The trial only asks for the health page. Compiled views, cached configuration and routes are inside each release. Workers and the scheduler stay on the live release.
-- **It warms nothing in the live PHP-FPM.** Two FPM masters do not share OPcache, so the first visitor still waits for the compiler. Only the files are already in the memory of the server.
+- **It warms nothing in the live PHP-FPM.** Two FPM masters do not share OPcache. That is a step of its own, below.
 - **What it costs,** measured with a small Laravel app under load in two runs on 25 December 2026. No visitor lost a request.
 
   | | Ubuntu 24.04, Caddy | Ubuntu 26.04, Nginx |
@@ -77,6 +78,33 @@ The workflow runs on GitHub (0005): `composer install --no-dev --prefer-dist --o
 - **What it does not see:** other pages than the health page, the web server, the public address and the workers. The health check after the switch stays for those.
 - **Deploying the live release again** runs `optimize` in the folder that serves, before the trial. A trial that fails then cannot bring the old cache back, and the deploy says so.
 - **Known:** when the agent was killed during a trial, the next command of the site ends that trial while it holds the lock of the server. Commands of other sites can wait up to 15 seconds then. A change of PHP has the same.
+
+### Nobody waits for the compiler
+
+From agent 0.19.0 on, `site try` ends in the PHP-FPM that visitors use, before `current` moves. It asks three times for the health page of the new release, by the release's own path. Then PHP compiles the files of the new release that it has from the live one: those are what visitors use, and the health page needs only a part of them. So the code is ready when the first visitor comes. At the end of the deploy, `unit <id> refresh web` lets PHP go on, or reloads it and says why.
+
+- **Only after a good trial.** Without one (too little memory, a second FPM that did not start) nobody knows what the release does, and in the PHP of the visitors it could take processes or memory from them. Such a deploy is as before: no question, and a reload.
+- **Not beside APCu or preloaded files.** The trial has its own of both. In the PHP of the visitors the new release would write into the APCu of the live one, and would get the classes that the old release loaded at the start. So with APCu switched on, also when it is empty, or with `opcache.preload`, such a deploy is as before too.
+- **Compiling runs nothing.** `/usr/lib/sokmo-php-cache/compile.php` uses `opcache_compile_file`. A file that cannot be compiled beside the others is left for the visitor who needs it, and the app's log says nothing about it. Compiled views are not in it, because their names differ in each release.
+- **Visitors come first.** One question at a time, each only while half of the processes are free, and compiling gives the process back after a quarter of a second. When PHP is busy the agent asks again after a tenth of a second. All of it has 5 seconds. Also the questions how busy PHP is and what it holds count for that. What goes wrong here fails no deploy: visitors then wait as before, and the log says so. When the time ends in the middle of the files, the log says that PHP has a part of the release.
+- **PHP says itself what it holds.** `look.php` beside it runs in the site's PHP-FPM and only the agent asks for it. The site could change the answer and would harm only itself. An answer that cannot be read means a reload.
+- **PHP reloads when**
+
+  | Reason | Why |
+  |---|---|
+  | It did not get the live release before its visitors, or started again since | Nobody knows what it holds |
+  | Settings, the pool or the unit are newer than its start, or an update replaced its files | Only a start reads them |
+  | OPcache is full, or has no room for twice the largest release | The next release must fit beside this one |
+  | Older releases take more than a tenth of the server's memory, shared by all PHP sites | 1 GB with one site: 95 MB, about 6 releases of a small app. 4 GB with 40 sites: 10 MB, so nearly each deploy reloads |
+  | A file outside of the releases changed, such as PHP code in `storage` | PHP does not look for changed files |
+  | The app loads code through `current` | PHP keeps where that led |
+  | Preload, JIT or APCu | They keep something of the old release |
+  | Anything cannot be read, or PHP stays busy | Not sure |
+
+- **A folder that comes back** (the same release again, one that was deleted, a kept one) is one that PHP can know with its old files. Then it reloads before the switch, so nobody gets them. A reload is only a signal, so the agent waits up to 2 seconds until PHP says a new start, and then goes on. When the reload fails, the release does not go live: it is the only thing here that ends a deploy. The agent keeps a list of the releases that PHP can know (`/var/lib/sokmo/sites/<id>.given`) until a reload that worked, for a PHP that is too busy to say it. Without such a list, as at the first deploy with this agent, a busy PHP reloads before the switch too. The live release again, a rollback and a saved environment always end with a reload.
+- **The limits** come from a small Laravel app with PHP 8.5: 13.2 MB and 887 names for each release, 18 releases in 256 MB. From the 19th on, pages took 95 to 212 ms instead of 8 to 10.
+- **Measured** with the login page of the React starter kit, 12 requests a second and ten deploys in a row, on servers with 4 GB. The longest wait from the switch on went from 1.3–2.6 s to 0.1–0.3 s with two processors, and from 2.9–6.1 s to 0.1–1.1 s with one. The step before the switch takes 0.6 s longer, or 1 s with one processor. One release took 16 MB, so PHP went on 12 times and reloaded at the 13th deploy. At a reload visitors wait once, as before. The first or second deploy after an update of the two scripts has one too, because to PHP they are changed files.
+- **Known:** code that itself asks where `current` leads can get the old release for up to 2 minutes, because PHP keeps the answer that long. Before, the reload ended that. The highest number of busy processes on the page of a site counts since the last reload, which can now be longer ago.
 
 ## 5. Changing the version of a live site
 
@@ -130,7 +158,7 @@ In this order, inside one `route`: a path with a dotfile (except `/.well-known` 
 - **Pool:** `pm = static`: 4 processes on 1 GB, 8 on 2 GB, 16 from 4 GB. With `ondemand` or `dynamic`, 15 slow requests at once left `/up` waiting 5 to 11 seconds with room to spare; with `static` it took 0.03. The role's 31 database connections cover 16, 8 workers and the scheduler.
 - **Many sites** ([#324](https://github.com/sokmo-io/sokmo/issues/324)): processes that always run are for as many sites as fit in half of the sites' memory: 2 on 1 GB, 6 on 2 GB, 8 on 4 GB, 17 on 8 GB. From one more on, all sites use `ondemand` with the same limit. On 4 GB, 40 quiet sites with 16 fixed processes each took 2.4 GB and 1.1 GB of swap, and one busy site answered 0.5 requests a second. With `ondemand` they took 1.2 GB, and it answered 62. The agent changes the pools when a PHP site comes or goes, with a reload: 1,655 requests during 12 changes, none lost.
 - **Full:** the panel warns before a site more than three quarters of that memory can hold: 6 sites on 1 GB, 19 on 2 GB, 41 on 4 GB, 84 on 8 GB. It does not refuse, because small apps need less.
-- **OPcache:** 256 MB and 20,000 files, given to PHP-FPM on its command line, because a pool file cannot set them. A visit does not look for changed files: a release never changes, and each deploy reloads.
+- **OPcache:** 256 MB and 20,000 files, given to PHP-FPM on its command line, because a pool file cannot set them. A visit does not look for changed files: a release never changes, and after a deploy PHP reloads when it has to (section 4).
 - **Memory:** 8 used processes took about 50 MB together, plus what each request holds. Real apps need more; PHP's own limit is 128 MB per request.
 - **When all are busy,** requests wait, and so does `/up`. A second status socket still answers. Its queue length is always 0 on a Unix socket, so the agent reads that from `ss`. The diagnosis can then say "Every PHP process is busy".
 

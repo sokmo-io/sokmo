@@ -27,6 +27,7 @@ use crate::protection::files;
 use crate::registry::{self, Record};
 use crate::{SYSTEMCTL, release, systemctl};
 
+pub mod handover;
 pub mod trial;
 
 const SYSTEMD_RUN: &str = "/usr/bin/systemd-run";
@@ -40,8 +41,8 @@ const ANSWER: Duration = Duration::from_secs(10);
 
 /// How long a deploy may be silent between two of its commands. Its health check takes up to 30 s.
 pub const BETWEEN_COMMANDS: Duration = Duration::from_secs(120);
-/// After a reload or a failed task a deploy is over, or it goes back to the release before. A
-/// rollback checks the health only after the reload.
+/// After a reload (or once PHP goes on without one) or a failed task a deploy is over, or it goes back to the
+/// release before. A rollback checks the health only after the reload.
 pub const LAST_COMMAND: Duration = Duration::from_secs(40);
 
 const REPAIR_NAME: &str = "sokmo-php-repair.service";
@@ -344,7 +345,7 @@ pub fn with_unit(host: &impl Host, id: u64, verb: &str, kind: &str, run: impl Fn
     let goes_on = deploying(host, id)?;
     let done = run();
     if goes_on {
-        let last = (verb, kind) == ("reload", "web");
+        let last = matches!((verb, kind), ("reload" | "refresh", "web"));
         // What the command said matters more.
         let _ = deploy_goes_on(host, id, if last { LAST_COMMAND } else { BETWEEN_COMMANDS });
     }
@@ -688,6 +689,7 @@ pub fn forget(host: &impl Host, site: &SiteTarget) -> Result<()> {
     host.install(&pool_path(&old_trial_name(site)), None)?;
     host.install(&registry::changing(site.id), None)?;
     files::reloaded(host, site.id);
+    host.install(&registry::given(site.id), None)?;
     host.install(&registry::deploying(site.id), None)
 }
 

@@ -72,6 +72,8 @@ if [ "${1:-}" = purge ]; then
     rm -f /usr/lib/sokmo-php /etc/sokmo-php
     rm -f /usr/lib/sokmo-php-jobs/memory.ini
     if [ -d /usr/lib/sokmo-php-jobs ]; then rmdir --ignore-fail-on-non-empty /usr/lib/sokmo-php-jobs; fi
+    rm -f /usr/lib/sokmo-php-cache/look.php /usr/lib/sokmo-php-cache/compile.php
+    if [ -d /usr/lib/sokmo-php-cache ]; then rmdir --ignore-fail-on-non-empty /usr/lib/sokmo-php-cache; fi
     if command -v nft >/dev/null; then
         nft destroy table inet sokmo_guard
         nft destroy table inet sokmo_builds

@@ -74,9 +74,27 @@ pub fn fpm_status(socket: &str, owner: u32, limit: Duration) -> Result<String> {
         ],
         limit,
     )?;
+    body(answer)
+}
+
+/// What a script of the agent prints in the PHP-FPM that visitors use, up to [`HEADERS`]. It is in no release.
+pub fn script(socket: &str, path: &str, values: &[(&str, &str)], limit: Duration) -> Result<String> {
+    let (folder, _) = path.rsplit_once('/').context("Not a whole path")?;
+    let mut params = vec![
+        ("REQUEST_METHOD", "GET"),
+        ("SCRIPT_NAME", path),
+        ("SCRIPT_FILENAME", path),
+        ("DOCUMENT_ROOT", folder),
+        ("QUERY_STRING", ""),
+    ];
+    params.extend(values);
+    body(get(socket, None, &params, limit)?)
+}
+
+fn body(answer: Vec<u8>) -> Result<String> {
     let text = String::from_utf8(answer)?;
-    let (_, json) = text.split_once("\r\n\r\n").context("An answer without headers")?;
-    Ok(json.to_owned())
+    let (_, body) = text.split_once("\r\n\r\n").context("An answer without headers")?;
+    Ok(body.to_owned())
 }
 
 fn get(socket: &str, owner: Option<u32>, params: &[(&str, &str)], limit: Duration) -> Result<Vec<u8>> {
