@@ -253,7 +253,7 @@ pub fn sizes_sql(program: DatabaseKind, names: &[&str]) -> Result<String, &'stat
 }
 
 /// MySQL remembers sizes for a day. MariaDB never does, and does not know the setting.
-fn fresh_sizes(program: DatabaseKind) -> &'static str {
+pub fn fresh_sizes(program: DatabaseKind) -> &'static str {
     if program == DatabaseKind::Mariadb {
         ""
     } else {

@@ -19,7 +19,7 @@ use sokmo_engine::agent::DatabaseIdentity;
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::job::{JobProblem, JobStatus, JobStep, plain_line};
 use sokmo_engine::laravel_php::MAX_MISSING;
-use sokmo_engine::mysql::{all_tables, main_version, sizes_sql};
+use sokmo_engine::mysql::{all_tables, fresh_sizes, main_version, sizes_sql};
 use sokmo_engine::restore::{Download, Restored, Space};
 
 use super::download::{Got, Object, open};
@@ -360,22 +360,21 @@ GRANT SHOW_ROUTINE ON *.* TO '{account}'@'localhost';
         if counts.len() != expected {
             return Ok(Err(JobProblem::RestoreIncomplete));
         }
-        let (files, others) = if self.mariadb() {
-            // It has no list of the files of its other engines.
-            let others = format!(
-                " + (SELECT COALESCE(SUM(data_length + index_length), 0) FROM information_schema.tables
-        WHERE table_schema = '{name}' AND engine <> 'InnoDB')"
-            );
-            ("innodb_sys_tablespaces", others)
+        let files = if self.mariadb() {
+            "innodb_sys_tablespaces"
         } else {
-            ("innodb_tablespaces", String::new())
+            "innodb_tablespaces"
         };
         let bytes = ask(
             self.host,
             &format!(
-                "SELECT CAST(COALESCE(SUM(file_size), 0){others} AS UNSIGNED) FROM information_schema.{files}
+                "{}SELECT CAST(COALESCE(SUM(file_size), 0)
+    + (SELECT COALESCE(SUM(data_length + index_length), 0) FROM information_schema.tables
+        WHERE table_schema = '{name}' AND engine NOT IN ('InnoDB', 'MEMORY')) AS UNSIGNED)
+    FROM information_schema.{files}
     WHERE name LIKE '{}/%';
 ",
+                fresh_sizes(self.database.kind),
                 name.replace('_', "\\_")
             ),
         )?;
