@@ -120,6 +120,8 @@ impl From<RedisPlaces> for Moves {
 #[derive(Clone, Debug)]
 pub enum Wish {
     Add {
+        /// The one that the page showed with a setup that was cut off. `None` for a site without a Redis.
+        unfinished: Option<u64>,
         limit: u32,
         places: Moves,
         /// The settings of theirs that the page named, and that get another value.
@@ -153,7 +155,7 @@ impl Wish {
     /// The Redis that it is about, when there is one already.
     fn redis(&self) -> Option<u64> {
         match self {
-            Self::Add { .. } => None,
+            Self::Add { unfinished, .. } => *unfinished,
             Self::Limit { redis, .. } | Self::Move { redis, .. } | Self::Remove { redis } => Some(*redis),
         }
     }
@@ -256,7 +258,26 @@ async fn refusal(
     }
     let to = wish.places(places(site));
     match (wish, has) {
-        (Wish::Add { .. }, Some(_)) => return Ok(Some(format!("{} has a Redis already.", site.name))),
+        (Wish::Add { .. }, Some(has)) if has.ever_ran() => {
+            return Ok(Some(format!("{} has a Redis already.", site.name)));
+        }
+        (Wish::Add { unfinished: None, .. }, Some(_)) => {
+            return Ok(Some(format!(
+                "The setup of Redis for {} is not finished. Look at the page again, and finish it there.",
+                site.name
+            )));
+        }
+        (
+            Wish::Add {
+                unfinished: Some(_), ..
+            },
+            None,
+        ) => {
+            return Ok(Some(
+                "The Redis that your page showed is no longer there. Nothing was changed. Look at the page again."
+                    .into(),
+            ));
+        }
         (Wish::Limit { .. } | Wish::Move { .. } | Wish::Remove { .. }, None) => {
             return Ok(Some(format!("{} has no Redis.", site.name)));
         }
@@ -287,8 +308,8 @@ async fn refusal(
     }
     if matches!(wish, Wish::Add { .. } | Wish::Move { .. }) {
         let app = App::of(site, AppNeeds::of(site).await?);
-        if let Some(unfit) = app.unfit(to) {
-            return Ok(Some(unfit.message().into()));
+        if let Some(reason) = app.cannot_have(to) {
+            return Ok(Some(reason.into()));
         }
         let unseen: Vec<&str> = app
             .with_redis(to)

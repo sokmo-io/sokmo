@@ -3,6 +3,7 @@
 #[path = "../support/mod.rs"]
 mod support;
 
+mod agent_answers;
 mod app_key;
 mod app_key_file;
 mod app_readings;

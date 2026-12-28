@@ -224,7 +224,7 @@ fn status(host: &impl Host, records: &[Record], id: u64, question: Option<&Redis
         .context("Unregistered site")?;
     let site = record.site.target()?;
     let horizon = horizon::status(host, &site);
-    let Some(kept) = Kept::read(host, id)?.filter(|kept| !kept.removing) else {
+    let Some(kept) = Kept::read(host, id)? else {
         return Ok(RedisStatus {
             horizon,
             ..RedisStatus::default()
@@ -233,6 +233,7 @@ fn status(host: &impl Host, records: &[Record], id: u64, question: Option<&Redis
     let Ok(told) = ask(host, site.slug(), record.uid) else {
         return Ok(RedisStatus {
             limit_bytes: Some(u64::from(kept.limit_mb) << 20),
+            removing: kept.removing,
             horizon,
             ..RedisStatus::default()
         });
@@ -242,6 +243,7 @@ fn status(host: &impl Host, records: &[Record], id: u64, question: Option<&Redis
     let queues = jobs::by_queue(host, &socket, record.uid, jobs::For::Status { cache }, JOBS).ok();
     Ok(RedisStatus {
         running: true,
+        removing: kept.removing,
         version: Some(told.version),
         used_bytes: Some(told.used),
         limit_bytes: Some(told.limit),

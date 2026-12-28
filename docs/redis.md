@@ -43,7 +43,8 @@ starts the app again. If the site does not answer afterwards, the old settings g
 - **The cache** moves at once. It starts empty and fills by itself.
 - **The queue** stays in the database at first. Move it when no job is waiting. Otherwise jobs would stay in the old place,
   where no worker looks for them. When Sokmo cannot tell for sure where your jobs are, the queue stays and the page says why.
-  The name of your queue goes along, such as `emails`. If no worker looks at it, the page says so before the move.
+  The name of your queue goes along, such as `emails`. If no worker looks at it, the page says so before the move. If your
+  settings have a `REDIS_QUEUE_CONNECTION` with a name of your own, take that line out first: only your code knows where it leads.
 - **Sign-ins** stay in the database. In Redis they are faster, but when Redis is full it can sign people out.
 
 Counters of the cache begin again at the moment it moves, such as how often somebody tried a password. A lock that a job holds
@@ -74,6 +75,9 @@ amber from 80%, so look at it from time to time: Sokmo sends no alert for this y
 
 If the server is away for two hours during a change, Sokmo stops waiting. It does not guess how the change ended: it asks the
 server every minute what is there. Until it knows, the page says so, the memory stays reserved, and nobody can change this Redis.
+
+A server can also lose its power in the middle of the work. If Redis never ran, the page says that its setup is not finished: press
+**Finish setup**, or remove it. If the server was deleting Redis, Sokmo finishes that by itself, and there is nothing to press.
 
 ## Who can open it
 

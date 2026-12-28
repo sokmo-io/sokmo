@@ -17,6 +17,8 @@ use crate::services::remote::Remote;
 #[laravel::input]
 #[validate(authorize(SitePolicy::update, route))]
 pub struct NewRedis {
+    /// The Redis that the page showed, to finish a setup that was cut off.
+    pub redis: Option<u64>,
     #[validate(required, between(16, 1024))]
     pub limit_mb: u32,
     // What it does not name stays where it is.
@@ -35,6 +37,7 @@ pub async fn store(
     Valid(input): Valid<NewRedis>,
 ) -> laravel::Result<Redirect> {
     let wish = Wish::Add {
+        unfinished: input.redis,
         limit: input.limit_mb,
         places: Moves {
             cache: input.cache,
@@ -152,6 +155,8 @@ pub struct SiteRedisPage {
     horizon: bool,
     /// The queue that new jobs would go to after a move, when no worker looks there.
     unwatched: Option<String>,
+    /// The settings name a connection of the app for a queue in Redis, so it cannot move there.
+    queue_elsewhere: bool,
     /// Other sites with the same Linux user. They can open its socket too.
     shares_user_with: Vec<String>,
     /// Where it listens on the server.
@@ -163,7 +168,7 @@ struct Has {
     /// A change says with it which one it means.
     id: u64,
     limit_mb: i32,
-    /// `None` until the server has it.
+    /// `None` until it ran on the server for the first time.
     version: Option<String>,
     /// The server did not say yet whether it has it.
     unsure: bool,
@@ -256,6 +261,7 @@ impl SiteRedisPage {
             ran: site.current_release_id.is_some(),
             horizon: needs.horizon,
             unwatched: app.unwatched(!places.queue, &site.queues),
+            queue_elsewhere: app.queue_elsewhere().is_some(),
             socket: redis::socket(&site.slug),
             shares_user_with: neighbours
                 .into_iter()

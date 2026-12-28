@@ -2,7 +2,7 @@
 //! a server that did not say how it ended.
 
 use crate::site_redis::{
-    NOWHERE, add, agent, at_time, database_jobs, env, in_redis, job, limit, live, place, refused, remove, steps,
+    NOWHERE, add, agent, at_time, database_jobs, env, in_redis, job, left, limit, live, place, refused, remove, steps,
     willing, with_redis, work,
 };
 use crate::support::{self, SignsIn as _};
@@ -530,6 +530,81 @@ async fn a_queue_in_a_named_connection_is_not_counted(app: Application) -> larav
     })
     .await?;
     place(&app, &user, &site, NOWHERE).await.assert_redirect();
+    Ok(())
+}
+
+/// Only the app knows where its own connection leads, so nobody could count the jobs there or move them back.
+#[laravel::test]
+async fn a_queue_does_not_move_into_a_named_connection(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, site) = live().await?;
+    let mut site = with_redis(site, NOWHERE).await?;
+    let runner = support::FakeRemote::new().install(&app);
+    willing(&runner, 64);
+    let plain = site.environment.as_deref().unwrap().clone();
+    update!(site {
+        environment: format!("{plain}REDIS_QUEUE_CONNECTION=jobs\n")
+    })
+    .await?;
+    let queue = RedisPlaces { queue: true, ..NOWHERE };
+    let text = refused(&place(&app, &user, &site, queue).await);
+    assert!(text.contains("REDIS_QUEUE_CONNECTION"), "{text}");
+    let address = format!("/sites/{}/redis", site.public_id);
+    let page = app.get(&address).acting_as(&user).await;
+    page.assert_inertia().equals("redis.queue_elsewhere", true);
+    // The others may go.
+    place(&app, &user, &site, CACHE).await.assert_redirect();
+    Ok(())
+}
+
+/// The panel took these changes before it knew that rule, and was updated before it wrote the settings.
+#[laravel::test]
+async fn a_change_from_before_an_update_keeps_the_rules_of_now(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let runner = support::FakeRemote::new().install(&app);
+    willing(&runner, 64);
+    let queue = RedisPlaces { queue: true, ..NOWHERE };
+    for kind in [RedisChangeKind::Add, RedisChangeKind::Move] {
+        for (line, reason) in [
+            ("REDIS_QUEUE_CONNECTION=jobs", "REDIS_QUEUE_CONNECTION"),
+            ("REDIS_CACHE_CONNECTION=default", "clearing the cache would delete"),
+        ] {
+            let (_, site) = live().await?;
+            let mut site = with_redis(site, NOWHERE).await?;
+            let plain = site.environment.as_deref().unwrap().clone();
+            update!(site {
+                environment: format!("{plain}{line}\n")
+            })
+            .await?;
+            let mut change = left(&site, kind, RedisStep::Environment).await?;
+            update!(change { places: Json(queue) }).await?;
+            let done = work(&app, &site).await?;
+            assert_eq!(done.state, RedisChangeState::Failed, "{kind:?} {line}");
+            let error = done.error.unwrap();
+            assert!(error.contains(reason), "{kind:?} {line}: {error}");
+            assert_eq!(Site::find_or_fail(site.id).await?.environment, site.environment);
+        }
+    }
+    assert_eq!(steps(&runner), Vec::<String>::new());
+    Ok(())
+}
+
+/// The names of the queues go along for an app in Rust too, and the page says when no worker looks there.
+#[laravel::test]
+async fn the_queue_of_a_rust_app_keeps_its_name(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, site) = live().await?;
+    let address = format!("REDIS_URL=redis+unix:///run/{}-redis/redis.sock\n", site.slug);
+    let site = rust(site, &format!("{address}QUEUE_CONNECTION=database\nDB_QUEUE=emails\n")).await?;
+    let runner = support::FakeRemote::new().install(&app);
+    willing(&runner, 64);
+    let queue = RedisPlaces { queue: true, ..NOWHERE };
+    place(&app, &user, &site, queue).await.assert_redirect();
+    let done = work(&app, &site).await?;
+    assert_eq!(done.state, RedisChangeState::Done, "{:?}", done.error);
+    let now = Site::find_or_fail(site.id).await?;
+    assert_eq!(env(&now, "QUEUE_CONNECTION").as_deref(), Some("redis"));
+    assert_eq!(env(&now, "REDIS_QUEUE").as_deref(), Some("emails"));
     Ok(())
 }
 

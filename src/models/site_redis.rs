@@ -27,6 +27,12 @@ impl SiteRedis {
     pub async fn of(site_id: u64) -> laravel::Result<Option<Self>> {
         Self::query().filter(Self::site_id.eq(site_id)).first().await
     }
+
+    /// Its version comes with the first answer. Without one the server was cut off before Redis ran, and the same
+    /// request again ends that work.
+    pub fn ever_ran(&self) -> bool {
+        self.version.is_some()
+    }
 }
 
 /// What a site keeps in Redis. The rest is where it would be without one.

@@ -10,6 +10,7 @@ use super::link::Link;
 use super::live::Live;
 use super::{App, AppNeeds};
 use crate::models::{Server, Site};
+use crate::services::commands::capture_data;
 use crate::services::remote::Remote;
 use crate::support::counted;
 
@@ -237,8 +238,18 @@ async fn in_redis(remote: &dyn Remote, site: &Site, server: &Server) -> Waiting 
 /// How the Redis of a site is now, as its server says it.
 pub async fn status(remote: &dyn Remote, site: &Site, server: &Server) -> laravel::Result<RedisStatus> {
     let connection = remote.connect_for_poll(server).await?;
-    let answer = crate::services::commands::require(&connection, &redis::status(site.id)).await?;
-    Ok(serde_json::from_str(answer.last_line())?)
+    let command = redis::status(site.id);
+    let answer = capture_data(&*connection.runner, &command).await?;
+    if !answer.succeeded {
+        return Err(laravel::Error::msg(format!(
+            "{} failed ({}): {}",
+            command.display,
+            answer.exit,
+            answer.last_line()
+        )));
+    }
+    // Each part of it is a line of its own.
+    Ok(serde_json::from_str(&answer.lines.join("\n"))?)
 }
 
 #[cfg(test)]

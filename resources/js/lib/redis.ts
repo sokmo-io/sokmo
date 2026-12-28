@@ -93,8 +93,20 @@ export function sidesOf(page: SiteRedis, place: RedisPlace, site: Pick<RedisSite
     return { now: line?.hidden ? { name: SECRET_PLACE } : keeper(line?.now, site), other: redis };
 }
 
-/** What "Add Redis" does: the cache moves at once, and the rest stays where it is. */
-export const placesOnAdd = (page: SiteRedis): RedisPlaces => ({ ...page.places, cache: true });
+/**
+ * What "Add Redis" does: the cache moves at once, and the rest stays where it is. When the last addition did not come to
+ * its end, it is what somebody chose then. A queue that cannot move now stays too.
+ */
+export function placesOnAdd(page: SiteRedis, change?: RedisChange | null, now?: RedisNow | null): RedisPlaces {
+    const cutOff = page.redis !== null && change?.kind === 'add' && change.state === 'failed';
+    const chosen = cutOff ? change.places : { cache: true, queue: false, sessions: false };
+    const moves = !page.queue_elsewhere && (!now || now.waiting.state === 'none');
+    return {
+        cache: page.places.cache || chosen.cache,
+        queue: page.places.queue || (chosen.queue && moves),
+        sessions: page.places.sessions || chosen.sessions,
+    };
+}
 
 /** The places that are others than now. A request names only these. */
 export const changedPlaces = (page: SiteRedis, to: RedisPlaces): Partial<RedisPlaces> =>
@@ -220,9 +232,46 @@ export function isHigh(now?: RedisNow | null): boolean {
     return Boolean(used && limit && used >= limit * HIGH);
 }
 
+/**
+ * Its first setup was cut off before it ran. The same request again ends that work. One that runs now only did not answer
+ * at that moment, and Sokmo notes its version within a minute.
+ */
+export const isHalfAdded = (page: SiteRedis, now?: RedisNow | null) =>
+    page.redis !== null && !page.redis.unsure && page.redis.version === null && !now?.status?.running;
+
+/** Before the queue moves to a place where nobody would take its new jobs. */
+export const unwatchedWords = (queue: string, site: Pick<RedisSite, 'queues'>) =>
+    `Your app puts new jobs in the queue ${queue}, and your workers look only at ${formatList(
+        site.queues ?? [],
+    )}. Those jobs would wait. Name that queue in Settings first.`;
+
+/** Why the queue has no way to Redis. */
+export const ELSEWHERE =
+    'REDIS_QUEUE_CONNECTION names a connection of your app, and Sokmo cannot tell which Redis it leads to. To move the queue to Redis, take that line out on the page Environment.';
+
 /** Why the server cannot have this Redis, whatever the site is. */
 export const cannot = (page: SiteRedis) =>
     page.agent ? 'agent' : (page.unfit ?? (page.highest === null ? 'room' : null));
+
+/** What the server left half done, and who finishes it. */
+function halfDone({ page, change, now, site, clock }: Seen): Answer | null {
+    const server = site.server_name ?? 'The server';
+    if (now?.status?.removing)
+        return {
+            tone: 'warn',
+            title: 'Redis is not deleted yet.',
+            text: `${server} was cut off while it deleted it. Sokmo finishes this by itself, and until then Redis keeps its room there.`,
+        };
+    if (isHalfAdded(page, now))
+        return {
+            tone: 'warn',
+            title: 'The setup of Redis is not finished.',
+            text:
+                newsOf(change, clock)?.error ??
+                `${server} was cut off before Redis ran. Finish the setup, or remove Redis.`,
+        };
+    return null;
+}
 
 function works({ page, change, now, site, clock }: Seen): Answer {
     if (page.redis?.unsure)
@@ -292,7 +341,13 @@ function missing({ page, change, site, clock }: Seen): Answer {
             return {
                 tone: 'warn',
                 title: 'Two settings have to change first.',
-                text: 'REDIS_DB and REDIS_CACHE_DB lead to the same place, so clearing the cache would delete jobs and sign-ins too. Give them two different numbers, and leave a number out of REDIS_URL. SESSION_CONNECTION may not be the connection of the cache.',
+                text: 'REDIS_DB and REDIS_CACHE_DB lead to the same place, so clearing the cache would delete jobs and sign-ins too. Give them two different numbers, and leave a number out of REDIS_URL.',
+            };
+        case 'one_connection':
+            return {
+                tone: 'warn',
+                title: 'The cache needs a connection of its own.',
+                text: 'It would use the same connection of Redis as the queue or the sign-ins, so clearing the cache would delete them too.',
             };
         case 'not_built_with_redis':
             return {
@@ -345,7 +400,7 @@ export function answerOf(seen: Seen): Answer {
         const [title, text] = busyWords[change.kind](site.name, change.limit_mb);
         return { tone: 'busy', title, text: change.error ?? text };
     }
-    return page.redis ? works(seen) : missing(seen);
+    return page.redis ? (halfDone(seen) ?? works(seen)) : missing(seen);
 }
 
 /** The three steps of the setup, while one runs. */

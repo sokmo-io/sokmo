@@ -141,6 +141,9 @@ pub struct RedisStatus {
     /// What it may hold, in bytes. `None` for a site that has no Redis.
     #[serde(default)]
     pub limit_bytes: Option<u64>,
+    /// A removal was cut off, so its limit still counts on the server. The same removal again ends it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub removing: bool,
     /// The jobs in all queues: those that wait, are for later or are being worked on. `None` when it does not run,
     /// or has so many keys that a count would take more than two seconds.
     #[serde(default)]

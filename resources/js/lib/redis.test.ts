@@ -47,6 +47,7 @@ const page = (more: Partial<SiteRedis> = {}): SiteRedis => ({
     ran: true,
     horizon: false,
     unwatched: null,
+    queue_elsewhere: false,
     shares_user_with: [],
     socket: '/run/shop-redis/redis.sock',
     ...more,
@@ -125,6 +126,21 @@ describe('where a site keeps things', () => {
             now: { name: 'Redis', part: 'redis' },
             other: { name: 'Files on the server' },
         });
+    });
+
+    it('goes on with what somebody chose, and moves a queue only when it is empty', () => {
+        const chosen = { cache: false, queue: true, sessions: true };
+        const last = change({ state: 'failed', places: chosen });
+        const half = page({ redis: { id: 7, limit_mb: 64, version: null, unsure: false } });
+        expect(placesOnAdd(half, last, now(0))).toEqual(chosen);
+        const jobs: RedisNow = { ...now(0), waiting: { state: 'some', jobs: 3 } };
+        expect(placesOnAdd(half, last, jobs)).toEqual({ ...chosen, queue: false });
+        expect(placesOnAdd({ ...half, queue_elsewhere: true }, last, now(0)).queue).toBe(false);
+        // Somebody moved the cache since, and it stays there.
+        const moved = { ...half, places: { cache: true, queue: false, sessions: false } };
+        expect(placesOnAdd(moved, last, now(0))).toEqual({ ...chosen, cache: true });
+        // Nothing is left of an addition that the server refused.
+        expect(placesOnAdd(page(), last, now(0))).toEqual({ cache: true, queue: false, sessions: false });
     });
 
     it('writes the lines of what moves, and asks about those of a person', () => {

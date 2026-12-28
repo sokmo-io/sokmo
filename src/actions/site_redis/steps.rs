@@ -211,6 +211,12 @@ async fn change_settings(
         if let Some(reason) = Live::of(site).refusal() {
             return fail(&change, reason).await;
         }
+        // The change can be from before an update of the panel, which knows more now.
+        if change.kind != RedisChangeKind::Remove
+            && let Some(reason) = App::of(site, AppNeeds::of(site).await?).cannot_have(*change.places)
+        {
+            return fail(&change, reason.into()).await;
+        }
         // Somebody can have added a job since the question before the change.
         if super::queue_moves(site, change.kind, *change.places)
             && let Some(reason) = Box::pin(waiting(remote, site, server)).await.keeps()

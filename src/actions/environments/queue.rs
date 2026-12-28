@@ -60,8 +60,8 @@ pub(super) fn waits_for_restart(site: &Site, keys: &[&str]) -> bool {
     site.environment_changes.iter().any(|key| keys.contains(&key.as_str()))
 }
 
-/// What Laravel for Rust and Go take for no value.
-fn is_blank(value: Option<&str>) -> bool {
+/// What Laravel for Rust and Go take for no value, and Laravel for no text.
+pub(in crate::actions) fn is_blank(value: Option<&str>) -> bool {
     value.is_some_and(|value| {
         ["", "null", "(null)", "empty", "(empty)"]
             .iter()

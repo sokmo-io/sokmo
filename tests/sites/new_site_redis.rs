@@ -600,6 +600,24 @@ async fn a_pasted_queue_that_nobody_can_count_says_the_true_way(app: Application
     Ok(())
 }
 
+/// The rest of the app uses Redis all the same.
+#[laravel::test]
+async fn a_pasted_connection_for_the_queue_keeps_only_the_queue_out(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let runner = support::FakeRemote::new().install(&app);
+    willing(&runner, 64);
+    let site = pasted(&app, &runner, &[("REDIS_QUEUE_CONNECTION", "jobs")]).await?;
+    let done = work(&app, &site).await?;
+    assert_eq!(done.state, RedisChangeState::Done, "{:?}", done.error);
+    assert_eq!(done.note_about, Some(RedisNote::QueueStays));
+    let note = done.note.unwrap_or_default();
+    assert!(note.contains("REDIS_QUEUE_CONNECTION"), "{note}");
+    let now = the_site().await?;
+    assert_eq!(env(&now, "CACHE_STORE").as_deref(), Some("redis"));
+    assert_ne!(env(&now, "QUEUE_CONNECTION").as_deref(), Some("redis"));
+    Ok(())
+}
+
 /// Six PHP sites fit on 1 GB, and five beside a Redis.
 #[laravel::test]
 async fn the_form_warns_about_the_memory_with_and_without_redis(app: Application) -> laravel::Result<()> {

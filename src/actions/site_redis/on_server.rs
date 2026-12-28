@@ -32,7 +32,7 @@ pub(super) async fn send(
     let job: Uuid = laravel::str::uuid7();
     let id = job.to_string();
     let request = match (change.kind, change.limit_mb) {
-        (RedisChangeKind::Remove, _) => jobs::remove_redis(&id, site),
+        (RedisChangeKind::Remove, _) => jobs::remove_redis(&id, site, false),
         (_, Some(limit)) => jobs::set_redis(&id, site, limit.unsigned_abs()),
         (_, None) => return fail(&change, "This change has no limit.".into()).await,
     };

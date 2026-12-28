@@ -112,14 +112,22 @@ fn only_a_checked_request_is_sent() {
     assert!(set(7, "owner-7", 15).is_err() && set(7, "owner-7", 1025).is_err());
     assert!(set(0, "owner-7", 64).is_err() && set(7, "owner 7", 64).is_err());
 
-    let remove = || JobWork::RemoveRedis {
+    let remove = |only_begun| JobWork::RemoveRedis {
         site: 7,
         owner: "owner-7".into(),
+        only_begun,
     };
-    assert!(start(&request(remove(), JobLimits::PACKAGES)).is_ok());
+    for (only_begun, says) in [
+        (false, r#""owner":"owner-7"}"#),
+        (true, r#""owner":"owner-7","only_begun":true}"#),
+    ] {
+        let command = start(&request(remove(only_begun), JobLimits::PACKAGES)).unwrap();
+        let sent = String::from_utf8(command.stdin.unwrap()).unwrap();
+        assert!(sent.contains(says), "{sent}");
+    }
     // Both change files outside the folder of jobs, so they need the limits of such a job.
-    assert!(start(&request(remove(), JobLimits::DATABASE)).is_err());
-    assert_eq!(remove().kind(), JobKind::RemoveRedis);
+    assert!(start(&request(remove(false), JobLimits::DATABASE)).is_err());
+    assert_eq!(remove(false).kind(), JobKind::RemoveRedis);
     assert!(status(7).script.ends_with(" redis status 7"));
 }
 
