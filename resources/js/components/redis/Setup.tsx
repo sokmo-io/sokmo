@@ -16,6 +16,8 @@ import { cn } from '@/lib/cn';
 import {
     cannot,
     changedPlaces,
+    ELSEWHERE,
+    isHalfAdded,
     keptBy,
     linesFor,
     placesOnAdd,
@@ -42,6 +44,9 @@ interface Props {
     waits?: string;
 }
 
+/** The room that is held for a setup that was cut off, or what fits this server. */
+const limitToAsk = (page: SiteRedis) => page.redis?.limit_mb ?? page.suggested;
+
 /** A site without a Redis: what would change, and what Sokmo does for it. */
 export function Setup(props: Props) {
     return (
@@ -54,7 +59,7 @@ export function Setup(props: Props) {
 
 function Changes({ page, change, now, site }: Props) {
     const own = page.unfit === 'own_redis';
-    const to = change && setupStates(change) ? change.places : placesOnAdd(page);
+    const to = change && setupStates(change) ? change.places : placesOnAdd(page, change, now);
     return (
         <Card as="section" aria-labelledby="redis-changes" className="flex flex-col">
             <CardHeader
@@ -82,6 +87,7 @@ function Changes({ page, change, now, site }: Props) {
 
 function QueueNote({ page, now, site }: Pick<Props, 'page' | 'now' | 'site'>) {
     const at = sidesOf(page, 'queue', site).now;
+    if (page.queue_elsewhere) return ELSEWHERE;
     if (now === undefined && !page.agent) return <Skeleton className="w-52" />;
     if (now?.waiting.state === 'some') return queueNews(now.waiting, at).words;
     return 'You can move the queue to Redis later, once it is empty.';
@@ -100,7 +106,7 @@ function Note({ icon, children }: { icon: IconSource; children: ReactNode }) {
 
 function Steps({ page, change, now, site, canManage, waits }: Props) {
     const states = setupStates(change);
-    const limit = change && states ? change.limit_mb : page.suggested;
+    const limit = change && states ? change.limit_mb : limitToAsk(page);
     return (
         <Card as="section" aria-labelledby="redis-setup" className="flex flex-col">
             <CardHeader
@@ -125,7 +131,7 @@ function Steps({ page, change, now, site, canManage, waits }: Props) {
                         : 'Your app does not run yet, so its first deploy does this.'}
                 </Step>
             </ol>
-            <Foot {...{ page, now, site, canManage, waits }} working={states !== null} />
+            <Foot {...{ page, change, now, site, canManage, waits }} working={states !== null} />
         </Card>
     );
 }
@@ -163,12 +169,13 @@ function Step({
 
 function Foot({
     page,
+    change,
     now,
     site,
     canManage,
     waits,
     working,
-}: Omit<Props, 'change'> & {
+}: Props & {
     working: boolean;
 }) {
     const [updates, setUpdates] = useState(false);
@@ -223,6 +230,13 @@ function Foot({
                     Or take both out, and Laravel uses 0 and 1.
                 </FootLine>
             );
+        case 'one_connection':
+            return (
+                <FootLine action={<Button href={siteTabHref(site.id, 'environment')}>Open Environment</Button>}>
+                    Take REDIS_CACHE_CONNECTION, REDIS_QUEUE_CONNECTION and SESSION_CONNECTION out, and Laravel keeps
+                    them apart.
+                </FootLine>
+            );
         case 'not_built_with_redis':
             return <FootLine>Sokmo looks at the code again after each deploy.</FootLine>;
         case 'room':
@@ -234,7 +248,7 @@ function Foot({
                 {queueNews(now?.waiting, at).words} When it is empty, set QUEUE_CONNECTION to another place first.
             </FootLine>
         );
-    return <AddFoot {...{ page, site, waits }} />;
+    return <AddFoot {...{ page, change, now, site, waits }} />;
 }
 
 function FootLine({ children, action }: { children: ReactNode; action?: ReactNode }) {
@@ -248,16 +262,18 @@ function FootLine({ children, action }: { children: ReactNode; action?: ReactNod
     );
 }
 
-function AddFoot({ page, site, waits }: Pick<Props, 'page' | 'site' | 'waits'>) {
+function AddFoot({ page, change, now, site, waits }: Omit<Props, 'canManage'>) {
     const [asks, setAsks] = useState(false);
     const { busy, error, save, forget } = useRedisSave(site.id);
-    const places = placesOnAdd(page);
+    const half = isHalfAdded(page, now);
+    const places = placesOnAdd(page, change, now);
     const yours = yourLines(linesFor(page, places));
     const add = () =>
         save(
             {
                 kind: 'add',
-                limit_mb: page.suggested ?? page.least,
+                redis: page.redis?.id,
+                limit_mb: limitToAsk(page) ?? page.least,
                 places: changedPlaces(page, places),
                 replaces: yours.map(({ key }) => key),
             },
@@ -269,10 +285,10 @@ function AddFoot({ page, site, waits }: Pick<Props, 'page' | 'site' | 'waits'>) 
             <FootLine
                 action={
                     <Button
-                        icon={Plus}
+                        icon={half ? undefined : Plus}
                         disabled={Boolean(waits)}
                         loading={busy && !asks}
-                        loadingText="Adding"
+                        loadingText={half ? 'Finishing' : 'Adding'}
                         aria-haspopup={yours.length ? 'dialog' : undefined}
                         onClick={() => {
                             forget();
@@ -280,7 +296,7 @@ function AddFoot({ page, site, waits }: Pick<Props, 'page' | 'site' | 'waits'>) 
                             else add();
                         }}
                     >
-                        Add Redis
+                        {half ? 'Finish setup' : 'Add Redis'}
                     </Button>
                 }
             >

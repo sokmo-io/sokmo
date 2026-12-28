@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 pub mod backups;
+pub mod in_lines;
 pub mod lost_answers;
 pub mod own_database;
 pub mod s3;
@@ -357,6 +358,7 @@ impl app::services::remote::Remote for FakeRemote {
             None if self.rebuilt == Some(server.id) => std::sync::Arc::new(Rebuilt(target.host.clone())),
             None => std::sync::Arc::new(self.runner.clone()),
         };
+        let runner = std::sync::Arc::new(in_lines::InLines(runner));
         Ok(app::services::remote::Connection::new(target, runner))
     }
 

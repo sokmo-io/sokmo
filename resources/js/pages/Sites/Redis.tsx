@@ -21,6 +21,7 @@ import { cn } from '@/lib/cn';
 import {
     answerOf,
     changedPlaces,
+    isHalfAdded,
     isHigh,
     isOpen,
     linesFor,
@@ -47,9 +48,11 @@ interface Props {
 /** What this page can show and offer now. */
 function standingOf(page: SiteRedis, change?: RedisChange | null, now?: RedisNow | null) {
     const working = isOpen(change);
-    const exists = page.redis !== null;
+    // One that never ran is a setup that waits for its end.
+    const exists = page.redis !== null && !isHalfAdded(page, now);
     return {
         working,
+        exists,
         /** The steps stay on the page until the site uses it. */
         has: exists && !(working && change?.kind === 'add'),
         /** Nobody knows yet what the server has. */
@@ -66,7 +69,7 @@ export function RedisPanel({ page, change, now: read, site, access, canManage, w
     const clock = useNow(60_000);
     const inside = useRef<HTMLDetailsElement>(null);
     useNews(change, site.name);
-    const { working, has, unsure, unread, lost } = standingOf(page, change, now);
+    const { working, exists, has, unsure, unread, lost } = standingOf(page, change, now);
     const locked = working || unsure || Boolean(waits);
 
     function openInside() {
@@ -86,10 +89,10 @@ export function RedisPanel({ page, change, now: read, site, access, canManage, w
                     </Button>
                 )}
                 {lost && canManage && !unread && !unsure && (
-                    <Connect page={page} change={change} site={site} disabled={Boolean(waits)} />
+                    <Connect page={page} change={change} now={now} site={site} disabled={Boolean(waits)} />
                 )}
             </Head>
-            <News change={page.redis && !lost && !unsure ? newsOf(change, clock) : null} />
+            <News change={has && !lost && !unsure ? newsOf(change, clock) : null} />
             {has ? (
                 <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
                     <Memory {...{ page, now, site, canManage, locked }} />
@@ -98,8 +101,14 @@ export function RedisPanel({ page, change, now: read, site, access, canManage, w
             ) : (
                 <Setup {...{ page, change, now, site, canManage, waits }} />
             )}
-            <Questions page={page} site={site} access={access} connect={inside} />
-            <Bottom {...{ page, now, site, canManage, locked }} onInside={openInside} />
+            <Questions
+                page={exists ? page : { ...page, redis: null }}
+                places={placesOnAdd(page, change, now)}
+                site={site}
+                access={access}
+                connect={inside}
+            />
+            <Bottom {...{ page, now, site, canManage, locked }} onInside={exists ? openInside : undefined} />
         </div>
     );
 }
@@ -169,17 +178,19 @@ function News({ change }: { change: RedisChange | null }) {
 function Connect({
     page,
     change,
+    now,
     site,
     disabled,
 }: {
     page: SiteRedis;
     change?: RedisChange | null;
+    now?: RedisNow | null;
     site: RedisSite;
     disabled: boolean;
 }) {
     const dialog = useRedisDialog(page);
     const { busy, error, save, forget } = useRedisSave(site.id);
-    const wanted = change?.kind === 'add' && change.state === 'failed' ? change.places : placesOnAdd(page);
+    const wanted = placesOnAdd(page, change, now);
     const lines = linesFor(page, wanted);
     const close = () => {
         forget();

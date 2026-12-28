@@ -7,10 +7,10 @@ import { Icon, type IconSource } from '@/components/Icon';
 import { ChevronRight } from '@/components/icons';
 import { sshCommand } from '@/components/Ident';
 import { formatList } from '@/lib/format';
-import { linesFor, placesOnAdd, type RedisSite } from '@/lib/redis';
+import { linesFor, type RedisSite } from '@/lib/redis';
 import { siteTabHref } from '@/lib/siteParts';
 import type { SshAccess } from '@/types/pages';
-import type { SiteRedis } from '@/types/redis';
+import type { RedisPlaces, SiteRedis } from '@/types/redis';
 
 import { Lines } from './Lines';
 import { WhenFull } from './Memory';
@@ -18,11 +18,14 @@ import { WhenFull } from './Memory';
 /** What somebody may want to know, one folded row each. */
 export function Questions({
     page,
+    places,
     site,
     access,
     connect,
 }: {
     page: SiteRedis;
+    /** What an addition puts into Redis. */
+    places: RedisPlaces;
     site: RedisSite;
     access?: SshAccess;
     /** The row that the dialog of the removal opens. */
@@ -30,7 +33,7 @@ export function Questions({
 }) {
     const has = page.redis !== null;
     const own = page.unfit === 'own_redis';
-    const lines = has ? page.wrote : own ? [] : linesFor(page, placesOnAdd(page));
+    const lines = has ? page.wrote : own ? [] : linesFor(page, places);
     return (
         <Card as="section" aria-label="Questions about Redis" className="divide-y divide-line-muted overflow-hidden">
             {!has && (

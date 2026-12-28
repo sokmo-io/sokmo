@@ -2390,6 +2390,8 @@ and jobs stay. `redis status` says how much it holds and how many jobs wait. The
 - A Redis with jobs is not removed. It takes no write between the count of its jobs and its stop, so no job is lost that
   the app got an answer for.
 - After a job that was killed, Redis has its old limit again and takes writes.
+- `redis status` says when a removal was cut off (`removing`), with the limit that still counts on the server. A
+  request with `only_begun` goes on with that removal, and does nothing when there is none.
 - Valkey is only installed when all of it comes from Ubuntu's own sources.
 - After an update of Valkey the workers of the site end first, then its Redis starts again, and then the workers.
 - On Ubuntu 24.04 the agent raises the two packages of Valkey itself once a day, only where Sokmo installed them. The

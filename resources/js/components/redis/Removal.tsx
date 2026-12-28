@@ -7,7 +7,7 @@ import { FormAlert } from '@/components/FormAlert';
 import { Terminal, Trash } from '@/components/icons';
 import { StatusMark } from '@/components/StatusLed';
 import { formatList, plural } from '@/lib/format';
-import { jobsInRedis, PLACES, sidesOf, type RedisSite } from '@/lib/redis';
+import { jobsInRedis, PLACES, sidesOf, unwatchedWords, type RedisSite } from '@/lib/redis';
 import type { RedisNow, SiteRedis } from '@/types/redis';
 
 import { useRedisDialog, type RedisDialog } from './useRedisDialog';
@@ -27,7 +27,8 @@ export function Bottom({
     site: RedisSite;
     canManage: boolean;
     locked: boolean;
-    onInside: () => void;
+    /** Only while the page has the row that it opens. */
+    onInside?: () => void;
 }) {
     const [about, setAbout] = useState(false);
     const removing = useRedisDialog(page);
@@ -77,10 +78,13 @@ export function Bottom({
                 <Remove
                     {...{ page, now, site }}
                     dialog={removing}
-                    onInside={() => {
-                        removing.close();
-                        onInside();
-                    }}
+                    onInside={
+                        onInside &&
+                        (() => {
+                            removing.close();
+                            onInside();
+                        })
+                    }
                 />
             )}
         </div>
@@ -98,7 +102,7 @@ function Remove({
     now?: RedisNow | null;
     site: RedisSite;
     dialog: RedisDialog;
-    onInside: () => void;
+    onInside?: () => void;
 }) {
     const { busy, error, save, forget } = useRedisSave(site.id);
     const close = () => {
@@ -121,9 +125,11 @@ function Remove({
                 </p>
                 <p>Copy anything you need before you remove Redis.</p>
             </div>
-            <Button variant="invisible" icon={Terminal} className="-ml-2.5 self-start" onClick={onInside}>
-                Connect from my computer
-            </Button>
+            {onInside && (
+                <Button variant="invisible" icon={Terminal} className="-ml-2.5 self-start" onClick={onInside}>
+                    Connect from my computer
+                </Button>
+            )}
             <FormAlert messages={[error]} />
             <ActionBar cancel={close} busy={busy} focusCancel>
                 <Button
@@ -146,10 +152,15 @@ function GoesBack({ page, site }: { page: SiteRedis; site: RedisSite }) {
     if (!inside.length) return <p>{site.name} stops using it first, and restarts for a moment.</p>;
     const to = [...new Set(inside.map((place) => sidesOf(page, place, site).other.name))];
     return (
-        <p>
-            First Sokmo switches {formatList(inside.map((place) => words[place]))} back to {formatList(to)}, and{' '}
-            {site.name} restarts for a moment.
-            {page.places.sessions && ' Everybody who is signed in has to sign in once more.'}
-        </p>
+        <>
+            <p>
+                First Sokmo switches {formatList(inside.map((place) => words[place]))} back to {formatList(to)}, and{' '}
+                {site.name} restarts for a moment.
+                {page.places.sessions && ' Everybody who is signed in has to sign in once more.'}
+            </p>
+            {page.places.queue && page.unwatched !== null && (
+                <p className="text-attention-fg">{unwatchedWords(page.unwatched, site)}</p>
+            )}
+        </>
     );
 }

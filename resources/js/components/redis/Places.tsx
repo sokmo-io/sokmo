@@ -9,13 +9,14 @@ import { Icon, type IconSource } from '@/components/Icon';
 import { Bolt, User, Worker } from '@/components/icons';
 import { Picker } from '@/components/Picker';
 import { Skeleton } from '@/components/Skeleton';
-import { formatList } from '@/lib/format';
 import {
+    ELSEWHERE,
     horizonWords,
     linesFor,
     placeLabel,
     queueNews,
     sidesOf,
+    unwatchedWords,
     yourLines,
     type Keeper,
     type RedisSite,
@@ -48,8 +49,11 @@ export function Places({ page, now, site, canManage, locked, down, quiet }: Prop
         dialog.ask();
     };
     const queue = sidesOf(page, 'queue', site);
-    const news =
-        now === undefined ? null : queueNews(now?.waiting ?? { state: 'unknown', why: 'no_answer' }, queue.now);
+    const news = page.queue_elsewhere
+        ? { moves: false, words: ELSEWHERE }
+        : now === undefined
+          ? null
+          : queueNews(now?.waiting ?? { state: 'unknown', why: 'no_answer' }, queue.now);
     const choice = (place: RedisPlace, held = false) => {
         const { now: at, other } = sidesOf(page, place, site);
         if (!canManage) return <Fixed keeper={at} />;
@@ -164,9 +168,7 @@ const moves: Record<RedisPlace, (to: Keeper, name: string) => string[]> = {
 const workersWords = (to: Keeper, unwatched: string | null, site: RedisSite) =>
     unwatched === null
         ? `New jobs go to ${to.name}, and the workers look for them there.`
-        : `Your app puts new jobs in the queue ${unwatched}, and your workers look only at ${formatList(
-              site.queues ?? [],
-          )}. Those jobs would wait. Name that queue in Settings first.`;
+        : unwatchedWords(unwatched, site);
 
 const nouns: Record<RedisPlace, string> = { cache: 'the cache', queue: 'the queue', sessions: 'sign-ins' };
 

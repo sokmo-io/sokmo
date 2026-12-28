@@ -178,7 +178,12 @@ impl Server {
     fn remove(&self, id: u64) -> (Result<()>, Option<u64>) {
         let mut left = None;
         let owner = crate::tests::spec(id).owner;
-        (remove(self, id, &owner, &mut left), left)
+        (remove(self, id, &owner, false, &mut left), left)
+    }
+
+    /// What the panel asks for by itself, after a removal that was cut off.
+    fn go_on_removing(&self, id: u64) -> Result<()> {
+        remove(self, id, &crate::tests::spec(id).owner, true, &mut None)
     }
 
     fn status(&self, id: u64) -> RedisStatus {
@@ -878,11 +883,65 @@ fn a_new_redis_begins_empty_after_a_removal_that_was_cut_off() {
     server.cut.set("disable --now");
     assert!(server.remove(1).0.is_err());
     server.revive();
-    assert_eq!(server.status(1), RedisStatus::default());
     server.calls.take();
     server.set(1, 32).unwrap();
     assert!(server.position("/usr/bin/rm") < server.position("enable --now"));
     assert_eq!(server.status(1).limit_bytes, Some(32 * MIB));
+}
+
+/// Its limit counts until its files are gone, so the panel has to know that something is left.
+#[test]
+fn a_removal_that_was_cut_off_says_so_until_it_is_over() {
+    let server = Server::new();
+    server.set(1, 64).unwrap();
+    let runs = server.status(1);
+    assert!(!runs.removing);
+    crate::kept_answers::keep("redis-status", &runs);
+    server.cut.set("/usr/bin/rm");
+    assert!(server.remove(1).0.is_err());
+    server.revive();
+    let left = RedisStatus {
+        limit_bytes: Some(64 * MIB),
+        removing: true,
+        ..RedisStatus::default()
+    };
+    assert_eq!(server.status(1), left);
+    crate::kept_answers::keep("redis-status.removing", &left);
+    assert!(kept_free(&server).unwrap() > 0);
+    server.remove(1).0.unwrap();
+    assert_eq!(server.status(1), RedisStatus::default());
+    assert_eq!(kept_free(&server).unwrap(), 0);
+}
+
+/// The panel asked twice, and the second request arrives when the site has a new Redis.
+#[test]
+fn a_late_request_to_go_on_with_a_removal_leaves_a_new_redis_alone() {
+    let server = Server::new();
+    let cut_off = || {
+        server.set(1, 64).unwrap();
+        server.cut.set("/usr/bin/rm");
+        assert!(server.remove(1).0.is_err());
+        server.revive();
+    };
+    cut_off();
+    server.go_on_removing(1).unwrap();
+    assert_eq!(server.status(1), RedisStatus::default());
+    server.go_on_removing(1).unwrap();
+
+    server.set(1, 32).unwrap();
+    server.calls.take();
+    server.go_on_removing(1).unwrap();
+    assert_eq!(server.changes(), [""; 0]);
+    assert!(server.status(1).running);
+    server.remove(1).0.unwrap();
+
+    // Somebody started the old one again since. It serves the app, so its removal is off.
+    cut_off();
+    server.start(&server.unit(1)).unwrap();
+    server.go_on_removing(1).unwrap();
+    let status = server.status(1);
+    assert!(status.running && !status.removing);
+    assert!(server.file(&redis::unit_path(&server.slug(1))).is_some());
 }
 
 #[test]
@@ -1202,7 +1261,12 @@ fn a_redis_that_never_was_there_can_be_removed() {
         assert!(server.set(1, 64).is_err());
         server.revive();
         assert!(server.file(&registry::redis_path(1)).is_some());
-        server.remove(1).0.unwrap();
+        // Its removal can be cut off too, and that is no setup to finish.
+        server.cut.set("/usr/bin/rm");
+        assert!(server.remove(1).0.is_err());
+        server.revive();
+        assert!(server.status(1).removing, "{cut}");
+        server.go_on_removing(1).unwrap();
         assert_eq!(server.file(&registry::redis_path(1)), None);
         assert_eq!(server.file(&redis::config_path(&server.slug(1))), None);
         assert_eq!(kept_free(&server).unwrap(), 0);
@@ -1281,7 +1345,7 @@ fn a_stop_that_outlasts_the_pause_deletes_nothing() {
     server.set(1, 64).unwrap();
     server.stop_takes.set(Duration::from_millis(60));
     let owner = crate::tests::spec(1).owner;
-    let result = remove::remove_within(&server, 1, &owner, &mut None, Duration::from_millis(50));
+    let result = remove::remove_within(&server, 1, &owner, false, &mut None, Duration::from_millis(50));
     assert_eq!(problem(result), JobProblem::NotStarted);
     assert!(server.status(1).running && server.enabled.borrow().contains(&server.unit(1)));
     assert_eq!(server.file(&registry::redis_path(1)).unwrap(), r#"{"limit_mb":64}"#);

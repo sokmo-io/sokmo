@@ -54,6 +54,7 @@ const facts = {
     ran: true,
     horizon: false,
     unwatched: null,
+    queue_elsewhere: false,
     shares_user_with: [],
     socket: socket('shop'),
 };
@@ -72,8 +73,8 @@ const answer = (used, waiting = none, status = {}) => ({
     status: { running: true, version: '9.0.1', used_bytes: used * MIB, limit_bytes: 128 * MIB, jobs: 0, ...status },
     waiting,
 });
-const without = (waiting) => ({
-    status: { running: false, version: null, used_bytes: null, limit_bytes: null, jobs: null },
+const without = (waiting, status = {}) => ({
+    status: { running: false, version: null, used_bytes: null, limit_bytes: null, jobs: null, ...status },
     waiting,
 });
 const change = (kind, state, step, more = {}) => ({
@@ -271,6 +272,42 @@ export function redisPages(site) {
             }),
             press: ['Move to Redis'],
         },
+        {
+            ...page(
+                'remove-unwatched',
+                works({ cache: true, queue: true, sessions: false }, { unwatched: 'mails' }),
+                answer(62),
+                { site: { queues: ['emails'] } },
+            ),
+            press: ['Remove Redis'],
+        },
+        page('queue-elsewhere', works(usual, { queue_elsewhere: true }), answer(62)),
+        page('none-queue-elsewhere', { ...facts, queue_elsewhere: true }, without(none)),
+        page(
+            'half-added',
+            { ...facts, redis: { id: 1, limit_mb: 128, version: null, unsure: false } },
+            without(none, { limit_bytes: 128 * MIB }),
+            {
+                redis_change: change('add', 'failed', 'server', {
+                    error: 'The server was restarted or the work was cut off. Try again. The site goes on as before.',
+                }),
+            },
+        ),
+        page(
+            'half-removed',
+            { ...facts, redis: { id: 1, limit_mb: 128, version: '9.0.1', unsure: true } },
+            without(none, { limit_bytes: 128 * MIB, removing: true }),
+        ),
+        page(
+            'long-half-added',
+            {
+                ...facts,
+                settings: { connection: connection(longName), ...moved(nothing) },
+                redis: { id: 1, limit_mb: 1024, version: null, unsure: false },
+            },
+            without(none, { limit_bytes: 1024 * MIB }),
+            long,
+        ),
         page('unknown', works(), { status: null, waiting: { state: 'unknown', why: 'no_answer' } }),
         page('old-agent', { ...facts, agent: { server: 'a', has: '0.18.0', needs: '0.19.0' } }, null),
         page('no-agent', { ...facts, agent: { server: 'a', has: null, needs: '0.19.0' } }, null),
@@ -285,6 +322,7 @@ export function redisPages(site) {
             without({ state: 'unknown', why: 'other_redis' }),
         ),
         page('one-database', { ...facts, unfit: 'one_database' }, without(none)),
+        page('one-connection', { ...facts, unfit: 'one_connection' }, without(none)),
         page('not-built', { ...facts, unfit: 'not_built_with_redis' }, without(none), { site: { runtime: 'rust' } }),
         { ...page('remove', works(), answer(62)), press: ['Remove Redis'] },
         { ...page('change-limit', works(), answer(62)), press: ['Change limit'] },

@@ -186,6 +186,10 @@ pub enum JobWork {
         site: u64,
         /// The site's ownership mark.
         owner: String,
+        /// Only go on with a removal that was cut off, see [`crate::redis::RedisStatus::removing`]. Without one it does
+        /// nothing: the site can have another Redis by the time that this arrives.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        only_begun: bool,
     },
 }
 
@@ -446,7 +450,7 @@ impl JobRequest {
             JobWork::SetRedis { site, owner, limit_mb } => {
                 *site > 0 && crate::database::valid_owner(owner) && crate::redis::valid_limit(*limit_mb)
             }
-            JobWork::RemoveRedis { site, owner } => *site > 0 && crate::database::valid_owner(owner),
+            JobWork::RemoveRedis { site, owner, .. } => *site > 0 && crate::database::valid_owner(owner),
         };
         // A limit that is reached while dpkg works leaves apt broken.
         let work = work

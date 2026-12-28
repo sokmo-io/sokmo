@@ -360,8 +360,13 @@ impl<H: Host> Jobs<'_, H> {
                     .set_composer(&mut status, version.as_deref(), newest.as_deref())?
             }
             JobWork::SetRedis { site, owner, limit_mb } => self.set_redis(&mut status, *site, owner, *limit_mb)?,
-            JobWork::RemoveRedis { site, owner } => {
-                problem(redis::remove(self.host, *site, owner, &mut status.redis_jobs))?
+            JobWork::RemoveRedis {
+                site,
+                owner,
+                only_begun,
+            } => {
+                let left = &mut status.redis_jobs;
+                problem(redis::remove(self.host, *site, owner, *only_begun, left))?
             }
         };
         let problem = self.cause(&status, problem)?;
@@ -722,7 +727,7 @@ impl<H: Host> Jobs<'_, H> {
                 return build::keep(self.host, self.root(), work);
             }
             JobWork::SetComposer { .. } => return build::prepare(self.host, self.root(), false),
-            JobWork::SetRedis { site, owner, .. } | JobWork::RemoveRedis { site, owner } => {
+            JobWork::SetRedis { site, owner, .. } | JobWork::RemoveRedis { site, owner, .. } => {
                 return redis::check(self.host, *site, owner);
             }
         };

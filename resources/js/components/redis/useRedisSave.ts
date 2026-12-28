@@ -7,7 +7,8 @@ import type { RedisPlaces } from '@/types/redis';
 type Moves = Partial<RedisPlaces>;
 
 type Wish =
-    | { kind: 'add'; limit_mb: number; places: Moves; replaces: string[] }
+    /** With the Redis of the page when it finishes a setup that was cut off. */
+    | { kind: 'add'; redis?: number; limit_mb: number; places: Moves; replaces: string[] }
     | { kind: 'limit'; redis: number; limit_mb: number }
     | { kind: 'move'; redis: number; places: Moves; replaces: string[] }
     | { kind: 'remove'; redis: number };
@@ -31,7 +32,11 @@ export function useRedisSave(siteId: string) {
         const at = `/sites/${siteId}/redis`;
         switch (wish.kind) {
             case 'add':
-                return router.post(at, { limit_mb: wish.limit_mb, ...wish.places, replaces: wish.replaces }, options);
+                return router.post(
+                    at,
+                    { redis: wish.redis, limit_mb: wish.limit_mb, ...wish.places, replaces: wish.replaces },
+                    options,
+                );
             // The Redis that the dialog was about. Somebody can have replaced it since, and then the panel refuses.
             case 'limit':
                 return router.put(at, { redis: wish.redis, limit_mb: wish.limit_mb }, options);

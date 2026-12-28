@@ -236,6 +236,7 @@ pub(super) async fn begin(remote: &dyn Remote, change: &SiteRedisChange) -> lara
             return Ok(Turn::Wait(Some(reason)));
         }
         let app = App::of(&site, AppNeeds::of(&site).await?);
+        let queue_stays = app.queue_elsewhere().map(str::to_owned).or(queue_stays);
         let mut places = kept(&app, *change.places);
         let mut notes: Vec<(RedisNote, String)> = Vec::new();
         if places.queue
@@ -252,6 +253,7 @@ pub(super) async fn begin(remote: &dyn Remote, change: &SiteRedisChange) -> lara
         let texts: Vec<String> = notes.into_iter().map(|(_, text)| text).collect();
         let limit = change.limit_mb.map_or(LEAST_LIMIT, i32::unsigned_abs);
         let wish = Wish::Add {
+            unfinished: None,
             limit,
             places: places.into(),
             replaces: Vec::new(),

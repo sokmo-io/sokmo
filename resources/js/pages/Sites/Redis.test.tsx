@@ -65,6 +65,7 @@ const none: SiteRedis = {
     ran: true,
     horizon: false,
     unwatched: null,
+    queue_elsewhere: false,
     shares_user_with: [],
     socket: '/run/shop-redis/redis.sock',
 };
@@ -345,6 +346,87 @@ it('names a queue that no worker looks at before the queue moves', () => {
     show({ ...works, unwatched: 'mails' }, { site: { ...site, queues: ['emails'] } });
     expect(dialog()).not.toContain('the workers look for them there');
     expect(dialog()).toContain('Your app puts new jobs in the queue mails, and your workers look only at emails.');
+});
+
+it('names a queue that no worker looks at before the removal too', () => {
+    const page = { ...works, places: { cache: true, queue: true, sessions: false } };
+    const mails = { ...site, queues: ['mails'] } as SiteDetail;
+    show({ ...page, unwatched: 'emails' }, { site: mails });
+    press('Remove Redis');
+    expect(text()).toContain('Your app puts new jobs in the queue emails, and your workers look only at mails.');
+    act(() => root.render(null));
+    // Without the queue in Redis, the removal moves none.
+    show({ ...works, unwatched: 'emails' }, { site: mails });
+    press('Remove Redis');
+    expect(text()).not.toContain('Your app puts new jobs');
+});
+
+const half = { ...none, redis: { id: 7, limit_mb: 64, version: null, unsure: false } };
+const down = { running: false, version: null, used_bytes: null, limit_bytes: 64 * MIB, jobs: null };
+
+it('finishes a setup that was cut off with the same request', () => {
+    show(half, { now: now({ status: down }) });
+    expect(text()).toContain('The setup of Redis is not finished.');
+    expect(text()).not.toContain('start it again every second');
+    expect(buttons('Look again')).toHaveLength(0);
+    expect(buttons('Remove Redis')).toHaveLength(1);
+    press('Finish setup');
+    expect(router.post).toHaveBeenCalledWith(
+        '/sites/shop/redis',
+        expect.objectContaining({ redis: 7, limit_mb: 64, cache: true }),
+        expect.anything(),
+    );
+});
+
+it('finishes a setup with what somebody chose for it', () => {
+    const chosen = change({ state: 'failed', places: { cache: false, queue: true, sessions: false } });
+    show(half, { now: now({ status: down }), change: chosen });
+    const after = document.querySelector('[aria-labelledby=redis-changes]')!.textContent;
+    expect(after).toContain('RedisQueueMySQL');
+    press('Finish setup');
+    expect(router.post.mock.calls[0][1]).toEqual({ redis: 7, limit_mb: 64, queue: true, replaces: [] });
+});
+
+it('calls a Redis that answers no unfinished setup', () => {
+    show({ ...half, connected: true });
+    expect(text()).toContain('Redis is running.');
+    expect(buttons('Finish setup')).toHaveLength(0);
+    expect(buttons('Change limit')).toHaveLength(1);
+});
+
+it('offers the way in only where it leads somewhere', () => {
+    show(half, { now: now({ status: down }) });
+    press('Remove Redis');
+    expect(buttons('Connect from my computer')).toHaveLength(0);
+    act(() => root.render(null));
+    show(works);
+    press('Remove Redis');
+    press('Connect from my computer');
+    expect(document.querySelector('details[open]')!.textContent).toContain('Connect from my computer');
+});
+
+it('names the connections and no numbers when the cache shares one', () => {
+    show({ ...none, unfit: 'one_connection' });
+    expect(text()).toContain('Take REDIS_CACHE_CONNECTION, REDIS_QUEUE_CONNECTION and SESSION_CONNECTION out');
+    expect(text()).not.toContain('REDIS_DB');
+    expect(buttons('Add Redis')).toHaveLength(0);
+});
+
+it('says that a removal that was cut off goes on by itself', () => {
+    const page = { ...none, redis: { id: 7, limit_mb: 128, version: '8.1.1', unsure: true } };
+    show(page, { now: now({ status: { ...down, removing: true } }) });
+    expect(text()).toContain('Redis is not deleted yet.');
+    expect(text()).toContain('Sokmo finishes this by itself');
+});
+
+it('keeps a queue out of Redis that only the app could find there', () => {
+    show({ ...works, queue_elsewhere: true });
+    expect(text()).toContain('REDIS_QUEUE_CONNECTION');
+    expect(buttons('Move to Redis')).toHaveLength(0);
+    act(() => root.render(null));
+    show({ ...none, queue_elsewhere: true });
+    expect(text()).toContain('REDIS_QUEUE_CONNECTION');
+    expect(text()).not.toContain('You can move the queue to Redis later');
 });
 
 it('says that older answers can come back with the cache', () => {

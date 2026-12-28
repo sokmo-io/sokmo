@@ -29,14 +29,17 @@ export interface RedisWrote {
 }
 
 export interface SiteRedis {
-    /** A change says with the ID which one it means. With `unsure`, the server did not say yet whether it has it. */
+    /**
+     * A change says with the ID which one it means. With `unsure`, the server did not say yet whether it has it.
+     * Without a version it never ran: its first setup was cut off.
+     */
     redis: { id: number; limit_mb: number; version: string | null; unsure: boolean } | null;
     /** The settings of the site lead to it. */
     connected: boolean;
     places: RedisPlaces;
     settings: Record<RedisPlace | 'connection', RedisSetting[]>;
     wrote: RedisWrote[];
-    unfit: 'own_redis' | 'one_database' | 'not_built_with_redis' | null;
+    unfit: 'own_redis' | 'one_database' | 'one_connection' | 'not_built_with_redis' | null;
     /** Set when the server's agent is too old. `has` is null when Sokmo still signs in as root. */
     agent: { server: string; has: string | null; needs: string } | null;
     /** In MB. `most` and `others` are the limits of all Redis on the server together. */
@@ -50,6 +53,8 @@ export interface SiteRedis {
     horizon: boolean;
     /** The queue that new jobs would go to after a move, when no worker looks there. */
     unwatched: string | null;
+    /** The settings name a connection of the app for a queue in Redis, so it cannot move there. */
+    queue_elsewhere: boolean;
     shares_user_with: string[];
     /** Where it listens on the server. */
     socket: string;
@@ -93,6 +98,8 @@ export interface RedisNow {
         version: string | null;
         used_bytes: number | null;
         limit_bytes: number | null;
+        /** Its removal was cut off, and Sokmo ends it. */
+        removing?: boolean;
         /** Null when the server could not count them. */
         jobs: number | null;
     } | null;

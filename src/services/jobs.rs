@@ -198,13 +198,15 @@ pub fn set_redis(id: &str, site: &Site, limit_mb: u32) -> JobRequest {
     }
 }
 
-/// The job that removes the Redis of a site with its data. One that has jobs stays.
-pub fn remove_redis(id: &str, site: &Site) -> JobRequest {
+/// The job that removes the Redis of a site with its data. One that has jobs stays. `only_begun`: it goes on with a
+/// removal that was cut off, and leaves any other Redis alone.
+pub fn remove_redis(id: &str, site: &Site, only_begun: bool) -> JobRequest {
     JobRequest {
         id: id.to_owned(),
         work: JobWork::RemoveRedis {
             site: site.id,
             owner: site.public_id.to_string(),
+            only_begun,
         },
         limits: JobLimits::PACKAGES,
     }

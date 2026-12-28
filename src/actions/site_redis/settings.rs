@@ -7,7 +7,7 @@
 use serde::Serialize;
 use sokmo_engine::redis;
 
-use super::super::environments::last_value;
+use super::super::environments::{is_blank, last_value};
 use super::lines::written;
 use super::link::Link;
 use crate::models::{RedisPlaces, Runtime, Why};
@@ -27,10 +27,11 @@ const DATABASE: &str = "REDIS_DB";
 const CACHE_DATABASE: &str = "REDIS_CACHE_DB";
 const CACHE_CONNECTION: &str = "REDIS_CACHE_CONNECTION";
 const QUEUE_CONNECTION: &str = "REDIS_QUEUE_CONNECTION";
-/// How long a worker may have a job before another one gets it too. The database and Redis have a key each.
+/// How long a worker may have a job before another one gets it too. The database and Redis have a key each, and only
+/// Laravel for PHP reads them.
 const RETRY_DATABASE: &str = "DB_QUEUE_RETRY_AFTER";
 const RETRY_REDIS: &str = "REDIS_QUEUE_RETRY_AFTER";
-/// The queue of a job that names none. The two have a key each too.
+/// The queue of a job that names none. The two have a key each too, in all three frameworks.
 const NAME_DATABASE: &str = "DB_QUEUE";
 const NAME_REDIS: &str = "REDIS_QUEUE";
 const USUAL_NAME: &str = "default";
@@ -81,6 +82,7 @@ pub struct Setting {
 pub enum Unfit {
     OwnRedis,
     OneDatabase,
+    OneConnection,
     NotBuiltWithRedis,
 }
 
@@ -94,8 +96,12 @@ impl Unfit {
             Self::OneDatabase => {
                 "The cache and the rest would be in the same database of Redis, so clearing the cache would delete \
                  jobs and sign-ins too. Give REDIS_DB and REDIS_CACHE_DB two different numbers on the page \
-                 Environment, or take them out. REDIS_URL may name no number, and SESSION_CONNECTION may not be the \
-                 connection of the cache."
+                 Environment, or take them out. REDIS_URL may name no number."
+            }
+            Self::OneConnection => {
+                "The cache would use the same connection of Redis as the queue or the sign-ins, so clearing the cache \
+                 would delete them too. Take REDIS_CACHE_CONNECTION, REDIS_QUEUE_CONNECTION and SESSION_CONNECTION out \
+                 on the page Environment, and Laravel keeps them apart."
             }
             Self::NotBuiltWithRedis => {
                 "This app is built without Redis, so it would not start with it. Add the feature \"redis\" to \
@@ -115,9 +121,9 @@ impl App<'_> {
         last_value(self.environment, key).is_some()
     }
 
-    /// Laravel reads `null` as nothing.
+    /// Laravel reads some words as nothing, such as `null`.
     pub(super) fn is_set(&self, key: &str) -> bool {
-        last_value(self.environment, key).is_some_and(|value| !matches!(value.as_deref(), Some("" | "null" | "(null)")))
+        last_value(self.environment, key).is_some_and(|value| !is_blank(value.as_deref()))
     }
 
     pub(super) fn is(&self, key: &str, wanted: &str) -> bool {
@@ -194,11 +200,19 @@ impl App<'_> {
         self.is_set(QUEUE_CONNECTION) && !matches!(self.value(QUEUE_CONNECTION).as_deref(), Some("default" | "cache"))
     }
 
+    /// Why the queue cannot move to Redis. In there, nobody could count its jobs or move it back.
+    pub fn queue_elsewhere(&self) -> Option<&'static str> {
+        (!self.places().queue && self.names_own_queue_connection()).then_some(
+            "REDIS_QUEUE_CONNECTION on the page Environment names a connection of your app, and Sokmo cannot tell \
+             which Redis it leads to. So the queue stays where it is. Take that line out to move the queue to Redis.",
+        )
+    }
+
     /// Clearing the cache empties its whole database, so nothing else may be in there.
-    fn mixes_databases(&self, sessions: bool) -> bool {
+    fn mixes(&self, sessions: bool) -> Option<Unfit> {
         // A number in the address counts for all of them.
         if self.link() == Link::Ours && self.value(URL).is_some_and(|url| url.contains("db=")) {
-            return true;
+            return Some(Unfit::OneDatabase);
         }
         let named = |key: &str, usual: &str| {
             if self.is_set(key) {
@@ -207,17 +221,23 @@ impl App<'_> {
                 usual.to_owned()
             }
         };
-        let cache = self.database(&named(CACHE_CONNECTION, "cache"));
+        let cache_connection = named(CACHE_CONNECTION, "cache");
+        let cache = self.database(&cache_connection);
         let mut others = vec!["default".to_owned(), named(QUEUE_CONNECTION, "default")];
         // Elsewhere it is a connection of the database.
         if sessions {
             others.push(named(SESSION_CONNECTION, "default"));
         }
-        others.iter().any(|other| match (cache, self.database(other)) {
+        // Also one that only the app knows.
+        if others.contains(&cache_connection) {
+            return Some(Unfit::OneConnection);
+        }
+        let mixed = others.iter().any(|other| match (cache, self.database(other)) {
             (Ok(Some(cache)), Ok(Some(other))) => cache == other,
             (Err(()), _) | (_, Err(())) => true,
             _ => false,
-        })
+        });
+        mixed.then_some(Unfit::OneDatabase)
     }
 
     /// Why the app cannot have these places in Redis. Leaving it is always possible.
@@ -226,11 +246,15 @@ impl App<'_> {
             Some(Unfit::OwnRedis)
         } else if self.runtime == Runtime::Rust && self.needs.built_with_redis == Some(false) {
             Some(Unfit::NotBuiltWithRedis)
-        } else if self.mixes_databases(places.sessions) {
-            Some(Unfit::OneDatabase)
         } else {
-            None
+            self.mixes(places.sessions)
         }
+    }
+
+    /// The same in words, with the one place that has a reason of its own.
+    pub(super) fn cannot_have(&self, places: RedisPlaces) -> Option<&'static str> {
+        let unfit = self.unfit(places).map(Unfit::message);
+        unfit.or_else(|| self.queue_elsewhere().filter(|_| places.queue))
     }
 
     fn change(&self, key: &'static str, new: Option<String>, why: Option<Why>) -> Setting {
@@ -310,11 +334,11 @@ impl App<'_> {
             self.usual_value(key).map(str::to_owned)
         };
         let mut settings = vec![self.change(key, new, own.then_some(Why::YourValue))];
-        if key == QUEUE && self.runtime == Runtime::Php {
-            for (database, redis, why) in [
-                (RETRY_DATABASE, RETRY_REDIS, Why::LongJobs),
-                (NAME_DATABASE, NAME_REDIS, Why::SameQueue),
-            ] {
+        if key == QUEUE {
+            let time = (RETRY_DATABASE, RETRY_REDIS, Why::LongJobs);
+            let name = (NAME_DATABASE, NAME_REDIS, Why::SameQueue);
+            let time = (self.runtime == Runtime::Php).then_some(time);
+            for (database, redis, why) in time.into_iter().chain([name]) {
                 let (from, to) = if to_redis { (database, redis) } else { (redis, database) };
                 let along = self.value(from).filter(|_| self.is_set(from) && !self.is_set(to));
                 if let Some(value) = along.filter(|value| value != USUAL_NAME) {
@@ -331,14 +355,14 @@ impl App<'_> {
     /// The queue that new jobs go to after a move, when none of the workers looks there. A secret name is only called
     /// by its key. Without a list the workers look where the app does.
     pub fn unwatched(&self, to_redis: bool, looked_at: &[String]) -> Option<String> {
-        if self.runtime != Runtime::Php || looked_at.is_empty() {
+        if looked_at.is_empty() {
             return None;
         }
         let moved = written(self.environment, &self.moved(QUEUE, to_redis));
         let key = if to_redis { NAME_REDIS } else { NAME_DATABASE };
         let name = match last_value(&moved, key) {
             None => USUAL_NAME.to_owned(),
-            Some(Some(name)) if name.is_empty() => USUAL_NAME.to_owned(),
+            Some(name) if is_blank(name.as_deref()) => USUAL_NAME.to_owned(),
             Some(Some(name)) => name,
             Some(None) => return Some(key.to_owned()),
         };

@@ -20,15 +20,17 @@ const PAUSE: Duration = Duration::from_secs(60);
 /// For a count. Without a number nothing may go.
 const COUNT: Duration = Duration::from_secs(30);
 
-/// Does nothing for a site without a Redis. `left` gets the number of jobs that keep it.
-pub fn remove(host: &impl Host, id: u64, owner: &str, left: &mut Option<u64>) -> Result<()> {
-    remove_within(host, id, owner, left, PAUSE)
+/// Does nothing for a site without a Redis. `only_begun`: only when a removal was cut off there, so that a late request
+/// of the panel never takes a newer Redis. `left` gets the number of jobs that keep it.
+pub fn remove(host: &impl Host, id: u64, owner: &str, only_begun: bool, left: &mut Option<u64>) -> Result<()> {
+    remove_within(host, id, owner, only_begun, left, PAUSE)
 }
 
 pub(super) fn remove_within(
     host: &impl Host,
     id: u64,
     owner: &str,
+    only_begun: bool,
     left: &mut Option<u64>,
     pause: Duration,
 ) -> Result<()> {
@@ -41,11 +43,18 @@ pub(super) fn remove_within(
     if kept.removing && !counted {
         serves(host, id, kept)?;
     }
-    if !counted && !never_was(host, slug)? {
-        close(host, &record, slug, left, pause).map_err(|error| change::or(error, JobProblem::NotStarted))?;
+    if !counted {
+        // That removal is over, or it is off because Redis serves the app.
+        if only_begun {
+            return Ok(());
+        }
+        let was = !never_was(host, slug)?;
+        if was {
+            close(host, &record, slug, left, pause).map_err(|error| change::or(error, JobProblem::NotStarted))?;
+        }
         // It is empty and down, also when this is cut off and nobody can count again.
         let mark = Kept { removing: true, ..kept }.save(host, id);
-        if mark.is_err() {
+        if was && mark.is_err() {
             serve_again(host, slug, record.uid);
         }
         mark?;

@@ -19,6 +19,7 @@ use sokmo_engine::look::{LoginLook, SiteLook};
 use sokmo_engine::php::PhpStatus;
 use sokmo_engine::php::usage::SiteUsage;
 use sokmo_engine::protection::{Check, Hour, Seen, Sums};
+use sokmo_engine::redis::RedisStatus;
 use sokmo_engine::security::{SecurityFacts, Through};
 use sokmo_engine::trial::Trial;
 use sokmo_engine::updates::{SourceProblem, UpdatesState, UpdatesStatus, WaitingKind};
@@ -67,6 +68,7 @@ fn unknown_in(command: &str, text: &str) -> Unknown {
         "protection-seen" => of::<Seen>(text)?,
         "security-look" => of::<SecurityFacts>(text)?,
         "build-log" => of::<LogPart>(text)?,
+        "redis-status" => of::<RedisStatus>(text)?,
         "certificates-why" => of::<Vec<NoCertificate>>(text)?,
         "job-start" | "job-status" | "job-stop" | "build-start" | "build-status" | "build-stop" => {
             let answer = JobAnswer::parse(text)?;

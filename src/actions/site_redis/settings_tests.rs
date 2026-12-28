@@ -203,10 +203,16 @@ fn clearing_the_cache_may_delete_nothing_else() {
         ("REDIS_CACHE_DB=0\n", Some(Unfit::OneDatabase)),
         ("REDIS_DB=2\nREDIS_CACHE_DB=2\n", Some(Unfit::OneDatabase)),
         ("REDIS_CACHE_DB=${NUMBER}\n", Some(Unfit::OneDatabase)),
-        ("REDIS_CACHE_CONNECTION=default\n", Some(Unfit::OneDatabase)),
-        ("REDIS_QUEUE_CONNECTION=cache\n", Some(Unfit::OneDatabase)),
+        ("REDIS_CACHE_CONNECTION=default\n", Some(Unfit::OneConnection)),
+        ("REDIS_QUEUE_CONNECTION=cache\n", Some(Unfit::OneConnection)),
         // The app has a connection of its own there, and only its config says which database that is.
         ("REDIS_QUEUE_CONNECTION=jobs\n", None),
+        ("REDIS_CACHE_CONNECTION=shared\n", None),
+        // Whichever one it is, both are in it.
+        (
+            "REDIS_CACHE_CONNECTION=shared\nREDIS_QUEUE_CONNECTION=shared\n",
+            Some(Unfit::OneConnection),
+        ),
     ];
     for runtime in [Runtime::Php, Runtime::Rust, Runtime::Go] {
         for (environment, wanted) in table {
@@ -219,9 +225,12 @@ fn clearing_the_cache_may_delete_nothing_else() {
     }
     // This connection counts only while the sign-ins are in Redis.
     let sessions = |lines: &str, places| php(&format!("SESSION_CONNECTION={lines}\n")).unfit(places);
-    assert_eq!(sessions("cache", EVERYTHING), Some(Unfit::OneDatabase));
+    assert_eq!(sessions("cache", EVERYTHING), Some(Unfit::OneConnection));
     assert_eq!(sessions("cache", NOTHING), None);
     assert_eq!(sessions("default", EVERYTHING), None);
+    let shared = "shared\nREDIS_CACHE_CONNECTION=shared";
+    assert_eq!(sessions(shared, EVERYTHING), Some(Unfit::OneConnection));
+    assert_eq!(sessions(shared, NOTHING), None);
     // An address with a database in it puts everything into that one. The new address names none.
     for runtime in [Runtime::Rust, Runtime::Go] {
         let set = app(runtime, "REDIS_URL=redis://127.0.0.1:6379/2\n").connection();
@@ -315,7 +324,41 @@ fn the_name_of_the_queue_goes_with_it() {
     assert_eq!(new(&there("DB_QUEUE=default\n"), "REDIS_QUEUE"), None);
     let back = php(&format!("{CONNECTED}QUEUE_CONNECTION=redis\nREDIS_QUEUE=mails\n")).moved(QUEUE, false);
     assert_eq!(new(&back, "DB_QUEUE"), line("mails"));
-    // Only Laravel for PHP reads these two.
-    let rust = app(Runtime::Rust, "DB_QUEUE=emails\n").moved(QUEUE, true);
-    assert_eq!(new(&rust, "REDIS_QUEUE"), None);
+    // All three frameworks read these two. Only the one for PHP reads a time for long jobs.
+    for runtime in [Runtime::Rust, Runtime::Go] {
+        let app = app(runtime, "DB_QUEUE=emails\nDB_QUEUE_RETRY_AFTER=1900\n");
+        let set = app.moved(QUEUE, true);
+        assert_eq!(new(&set, "REDIS_QUEUE"), line("emails"), "{runtime:?}");
+        assert_eq!(new(&set, "REDIS_QUEUE_RETRY_AFTER"), None, "{runtime:?}");
+        assert_eq!(app.unwatched(true, &["emails".into()]), None, "{runtime:?}");
+        assert_eq!(
+            app.unwatched(true, &["default".into()]).as_deref(),
+            Some("emails"),
+            "{runtime:?}"
+        );
+    }
+}
+
+/// Laravel reads several words as nothing.
+#[test]
+fn a_queue_without_a_name_gets_one() {
+    for nothing in ["", "null", "(NULL)", "empty", "EMPTY", "(empty)"] {
+        for runtime in [Runtime::Php, Runtime::Rust, Runtime::Go] {
+            let lines = format!("DB_QUEUE=emails\nREDIS_QUEUE={nothing}\n");
+            let app = app(runtime, &lines);
+            let set = app.moved(QUEUE, true);
+            assert_eq!(new(&set, "REDIS_QUEUE"), line("emails"), "{runtime:?} {nothing}");
+            assert_eq!(app.unwatched(true, &["emails".into()]), None, "{runtime:?} {nothing}");
+            let lines = format!("REDIS_QUEUE={nothing}\n");
+            let without = super::App {
+                environment: &lines,
+                ..app
+            };
+            assert_eq!(
+                without.unwatched(true, &["default".into()]),
+                None,
+                "{runtime:?} {nothing}"
+            );
+        }
+    }
 }

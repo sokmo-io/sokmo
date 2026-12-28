@@ -2,18 +2,22 @@
 //! the room stays held and nobody changes anything.
 
 use crate::site_redis::{
-    NOWHERE, add, agent, in_redis, in_the_database, left, live, live_in, place, refused, remove, with_redis, work,
+    NOWHERE, add, agent, in_redis, in_the_database, job, left, live, live_in, place, refused, remove, willing,
+    with_redis, work,
 };
 use crate::support;
 
 use app::actions::site_redis;
 use app::models::{
     RedisChangeKind, RedisChangeState, RedisPlaces, RedisStep, Server, ServerStatus, Site, SiteRedis, SiteRedisChange,
-    Team,
+    Team, User,
 };
 use laravel::model::{create, update};
 use laravel::queue;
+use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
+use serde_json::Value;
+use sokmo_engine::job::{JobRequest, JobWork};
 use sokmo_engine::{FakeResponse, FakeRunner};
 
 const CACHE: RedisPlaces = RedisPlaces { cache: true, ..NOWHERE };
@@ -30,11 +34,40 @@ fn silent(runner: &FakeRunner) {
 
 /// It answers again, and has no Redis for the site.
 fn without(runner: &FakeRunner) {
+    down(runner, json!({ "limit_bytes": null }));
+}
+
+/// It answers again. The Redis of the site does not run, and it says `more` of it.
+fn down(runner: &FakeRunner, more: Value) {
     runner.forget_answers();
     agent(runner);
     in_the_database(runner, 0);
-    let nothing = json!({ "running": false, "version": null, "used_bytes": null, "limit_bytes": null, "jobs": null });
-    runner.on_key("redis.status", FakeResponse::ok().stdout(nothing.to_string()));
+    let mut status = json!({ "running": false, "version": null, "used_bytes": null, "jobs": null });
+    for (key, value) in more.as_object().into_iter().flatten() {
+        status[key] = value.clone();
+    }
+    runner.on_key("redis.status", FakeResponse::ok().stdout(status.to_string()));
+}
+
+/// The removals that the server got, each with whether it only goes on with one that was cut off.
+fn asks_to_remove(runner: &FakeRunner) -> Vec<bool> {
+    let history = runner.history();
+    let sent = history.iter().filter(|command| command.key == "job.start");
+    let work = sent.map(|command| {
+        serde_json::from_slice::<JobRequest>(command.stdin.as_deref().unwrap())
+            .unwrap()
+            .work
+    });
+    work.filter_map(|work| match work {
+        JobWork::RemoveRedis { only_begun, .. } => Some(only_begun),
+        _ => None,
+    })
+    .collect()
+}
+
+/// Presses "Finish setup" on a page that shows this Redis.
+async fn finish(app: &Application, user: &User, site: &Site, redis: u64) -> TestResponse {
+    add(app, user, site, json!({ "redis": redis })).await
 }
 
 fn with(runner: &FakeRunner) {
@@ -129,10 +162,7 @@ async fn an_addition_that_the_server_refused_leaves_nothing(app: Application) ->
     let runner = support::FakeRemote::new().install(&app);
     without(&runner);
     for key in ["job.start", "job.status"] {
-        runner.on_key(
-            key,
-            crate::site_redis::job("set_redis", "failed", json!({ "problem": "interrupted" })),
-        );
+        runner.on_key(key, job("set_redis", "failed", json!({ "problem": "interrupted" })));
     }
     add(&app, &user, &site, json!({})).await.assert_redirect();
     assert_eq!(work(&app, &site).await?.state, RedisChangeState::Failed);
@@ -187,10 +217,186 @@ async fn a_restored_panel_asks_about_an_addition_that_was_open(app: Application)
     let runner = support::FakeRemote::new().install(&app);
     app.command("sokmo:after-restore").await.assert_successful();
     assert_eq!(site_redis::kept_free(site.server_id).await?, 134);
-    // Nobody sent this one yet.
-    assert!(SiteRedis::of(new.id).await?.is_none());
+    // It waited for the setup of its site, and that can have ended after the copy was made.
+    assert!(SiteRedis::of(new.id).await?.is_some_and(|redis| redis.unsure));
+    without(&runner);
+    site_redis::move_along().await?;
+    for id in [site.id, new.id] {
+        assert!(SiteRedis::of(id).await?.is_none());
+    }
+    Ok(())
+}
+
+/// The copy is from the middle of a larger limit, which the server can have by now.
+#[laravel::test]
+async fn a_restored_panel_holds_the_room_of_a_larger_limit(app: Application) -> laravel::Result<()> {
+    let (_, site) = live().await?;
+    let site = with_redis(site, NOWHERE).await?;
+    let mut change = left(&site, RedisChangeKind::Limit, RedisStep::Server).await?;
+    update!(change { limit_mb: Some(256) }).await?;
+    support::FakeRemote::new().install(&app);
+    app.command("sokmo:after-restore").await.assert_successful();
+    let has = SiteRedis::of(site.id).await?.unwrap();
+    assert_eq!((has.limit_mb, has.unsure), (256, true));
+    Ok(())
+}
+
+/// The server lost its power after it stopped Redis for good, and before it deleted it. Its limit still counts there.
+#[laravel::test]
+async fn a_removal_that_was_cut_off_is_finished(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, site) = live().await?;
+    let site = with_redis(site, NOWHERE).await?;
+    let runner = support::FakeRemote::new().install(&app);
+    silent(&runner);
+    remove(&app, &user, &site).await.assert_redirect();
+    give_up(&app, &site).await?;
+
+    let half = json!({ "limit_bytes": 67_108_864, "removing": true });
+    down(&runner, half);
+    runner.on_key("job.start", job("remove_redis", "running", json!({})));
+    assert_eq!(asks_to_remove(&runner), [false]);
+    site_redis::move_along().await?;
+    // Without the mark on the server it does nothing: a new Redis can be there when it arrives.
+    assert_eq!(asks_to_remove(&runner), [false, true]);
+    // The room stays held, and nobody changes a Redis that goes.
+    assert_eq!(site_redis::kept_free(site.server_id).await?, 134);
+    let text = refused(&add(&app, &user, &site, json!({})).await);
+    assert!(text.contains("does not know yet"), "{text}");
+
     without(&runner);
     site_redis::move_along().await?;
     assert!(SiteRedis::of(site.id).await?.is_none());
+    assert_eq!(site_redis::kept_free(site.server_id).await?, 0);
+    Ok(())
+}
+
+/// The server was cut off before Redis ever ran. The room is held, and the same request again ends the work.
+#[laravel::test]
+async fn an_addition_that_was_cut_off_can_be_finished(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, site) = live().await?;
+    let runner = support::FakeRemote::new().install(&app);
+    silent(&runner);
+    add(&app, &user, &site, json!({})).await.assert_redirect();
+    give_up(&app, &site).await?;
+    down(&runner, json!({ "limit_bytes": 67_108_864 }));
+    site_redis::move_along().await?;
+    let has = SiteRedis::of(site.id).await?.unwrap();
+    assert_eq!((has.limit_mb, has.unsure, has.version), (64, false, None));
+    assert_eq!(site_redis::kept_free(site.server_id).await?, 134);
+
+    // Only the setup that the page showed goes on, never another one.
+    let text = refused(&add(&app, &user, &site, json!({})).await);
+    assert!(text.contains("not finished"), "{text}");
+    let text = refused(&finish(&app, &user, &site, has.id + 1).await);
+    assert!(text.contains("another Redis"), "{text}");
+    finish(&app, &user, &site, has.id).await.assert_redirect();
+    runner.forget_answers();
+    willing(&runner, 64);
+    let done = work(&app, &site).await?;
+    assert_eq!(done.state, RedisChangeState::Done, "{:?}", done.error);
+    let now = SiteRedis::of(site.id).await?.unwrap();
+    assert_eq!((now.id, now.version.as_deref()), (has.id, Some("9.0.1")));
+    // One that ran is not added once more.
+    let text = refused(&finish(&app, &user, &site, has.id).await);
+    assert!(text.contains("has a Redis already"), "{text}");
+    SiteRedis::query().delete().await?;
+    let text = refused(&finish(&app, &user, &site, has.id).await);
+    assert!(text.contains("no longer there"), "{text}");
+    Ok(())
+}
+
+/// Redis ran and did not answer for a moment, so nobody knew its version. That is no setup to finish.
+#[laravel::test]
+async fn a_redis_that_answers_later_is_no_unfinished_setup(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, site) = live().await?;
+    let runner = support::FakeRemote::new().install(&app);
+    silent(&runner);
+    add(&app, &user, &site, json!({})).await.assert_redirect();
+    give_up(&app, &site).await?;
+    down(&runner, json!({ "limit_bytes": 67_108_864 }));
+    site_redis::move_along().await?;
+    let has = SiteRedis::of(site.id).await?.unwrap();
+    assert_eq!((has.unsure, has.version), (false, None));
+
+    with(&runner);
+    site_redis::move_along().await?;
+    let has = SiteRedis::of(site.id).await?.unwrap();
+    assert_eq!((has.unsure, has.version.as_deref()), (false, Some("9.0.1")));
+    // Everything is known, so the server is not asked again.
+    let asked = runner.keys().len();
+    site_redis::move_along().await?;
+    assert_eq!(runner.keys().len(), asked);
+    Ok(())
+}
+
+/// Two looks see the same removal that was cut off. By the time that the slower one hears it, another Redis is there.
+#[laravel::test]
+async fn a_late_look_at_a_removal_does_not_touch_a_new_redis(app: Application) -> laravel::Result<()> {
+    let (_, site) = live().await?;
+    let row = async |unsure| {
+        create!(SiteRedis {
+            site_id: site.id,
+            limit_mb: 64,
+            unsure,
+            version: Some("9.0.1"),
+        })
+        .await
+    };
+    row(true).await?;
+    let mut remote = support::FakeRemote::new();
+    let paused = remote.pause("redis.status");
+    let runner = remote.install(&app);
+    down(&runner, json!({ "limit_bytes": 67_108_864, "removing": true }));
+    let replaced = async {
+        paused.started.notified().await;
+        SiteRedis::query().delete().await.unwrap();
+        row(false).await.unwrap();
+        paused.resume.notify_one();
+    };
+    let (looked, ()) = tokio::join!(Box::pin(site_redis::move_along()), replaced);
+    looked?;
+    assert_eq!(asks_to_remove(&runner), [false; 0]);
+    Ok(())
+}
+
+/// Two workers ask, and the slower one hears its answer after another change was lost.
+#[laravel::test]
+async fn a_late_answer_says_nothing_about_a_newer_doubt(app: Application) -> laravel::Result<()> {
+    let (_, site) = live().await?;
+    for there in [false, true] {
+        let mut redis = create!(SiteRedis {
+            site_id: site.id,
+            limit_mb: 64,
+            unsure: true,
+            version: None::<String>,
+        })
+        .await?;
+        let mut remote = support::FakeRemote::new();
+        let paused = remote.pause("redis.status");
+        let runner = remote.install(&app);
+        if there {
+            with(&runner)
+        } else {
+            without(&runner)
+        }
+        let newer = async {
+            paused.started.notified().await;
+            update!(redis {
+                limit_mb: 256,
+                updated_at: laravel::now().plus(1.seconds()),
+            })
+            .await
+            .unwrap();
+            paused.resume.notify_one();
+        };
+        let (asked, ()) = tokio::join!(Box::pin(site_redis::move_along()), newer);
+        asked?;
+        let has = SiteRedis::of(site.id).await?.expect("the newer doubt");
+        assert_eq!((has.limit_mb, has.unsure), (256, true), "{there}");
+        has.delete().await?;
+    }
     Ok(())
 }

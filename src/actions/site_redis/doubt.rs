@@ -1,12 +1,13 @@
 //! What the server has after a change that did not end well: it can have done it all the same, so the panel asks it.
 //! Until it answers, a Redis that may be there counts with the larger limit, and nobody changes it.
 
-use laravel::db;
+use laravel::db::{self, Builder};
 use laravel::model::update;
 
 use super::super::php_versions::away;
 use super::{old_agent, status};
 use crate::models::{RedisStep, Server, Site, SiteRedis, SiteRedisChange};
+use crate::services::jobs;
 use crate::services::remote::Remote;
 
 const MIB: u64 = 1024 * 1024;
@@ -32,13 +33,14 @@ pub(super) async fn note(change: &SiteRedisChange) -> laravel::Result<()> {
     Ok(())
 }
 
-/// The same for all of them, when the panel is an older copy of itself. A change that was open can have ended since.
+/// The same for all of them, when the panel is an older copy of itself. A change that was open can have ended since,
+/// also one that still waited for the setup of its site.
 pub async fn note_all() -> laravel::Result<()> {
     db::query!(
         "INSERT INTO site_redis (site_id, limit_mb, created_at, updated_at)
          SELECT site_id, limit_mb, now(), now() FROM site_redis_changes
-         WHERE finished_at IS NULL AND kind = 'add' AND step <> 'setup' AND limit_mb IS NOT NULL
-         ON CONFLICT (site_id) DO NOTHING"
+         WHERE finished_at IS NULL AND kind IN ('add', 'limit') AND limit_mb IS NOT NULL
+         ON CONFLICT (site_id) DO UPDATE SET limit_mb = greatest(site_redis.limit_mb, excluded.limit_mb)"
     )
     .insert()
     .await?;
@@ -46,12 +48,19 @@ pub async fn note_all() -> laravel::Result<()> {
     Ok(())
 }
 
+/// Those that the server has to be asked about. One without a version ran perhaps, and did not answer just then.
+fn open() -> Builder<SiteRedis> {
+    SiteRedis::query().filter(SiteRedis::unsure.eq(true) | SiteRedis::version.is_null())
+}
+
 /// Asks the server which Redis it has, when that is not sure. Without an answer it stays so.
 pub(super) async fn settle(remote: &dyn Remote, site: &Site, server: &Server) -> laravel::Result<()> {
-    let unsure = SiteRedis::query().filter(SiteRedis::site_id.eq(site.id) & SiteRedis::unsure.eq(true));
+    let unsure = open().filter(SiteRedis::site_id.eq(site.id));
     let Some(known) = unsure.clone().first().await? else {
         return Ok(());
     };
+    // The answer takes a while, and it says nothing about a change that was lost meanwhile.
+    let unsure = unsure.filter(SiteRedis::id.eq(known.id) & SiteRedis::updated_at.eq(known.updated_at));
     if old_agent(server).is_some() || away(server).is_some() {
         return Ok(());
     }
@@ -62,6 +71,16 @@ pub(super) async fn settle(remote: &dyn Remote, site: &Site, server: &Server) ->
             return Ok(());
         }
     };
+    if has.removing {
+        // Another look can have seen the end of it meanwhile.
+        if !unsure.exists().await? {
+            return Ok(());
+        }
+        if let Err(error) = remove_again(remote, site, server).await {
+            tracing::warn!(site_id = site.id, %error, "could not finish the removal of a Redis");
+        }
+        return Ok(());
+    }
     let Some(limit) = has.limit_bytes else {
         unsure.delete().await?;
         return Ok(());
@@ -79,10 +98,21 @@ pub(super) async fn settle(remote: &dyn Remote, site: &Site, server: &Server) ->
     Ok(())
 }
 
-/// The same for every site, a few at a time. Each one that was asked goes to the end of the line.
+/// The server was cut off while it deleted a Redis. It goes on with that, and the next look sees the end. Until then the
+/// room is not free there, so the row stays. This can arrive late, so it never takes a Redis that came after it.
+async fn remove_again(remote: &dyn Remote, site: &Site, server: &Server) -> laravel::Result<()> {
+    let connection = remote.connect(server).await?;
+    let id = laravel::str::uuid7().to_string();
+    jobs::start(&connection, &jobs::remove_redis(&id, site, true)).await?;
+    Ok(())
+}
+
+/// The same for every site, a few at a time. Each one that was asked goes to the end of the line. A change that is open
+/// asks at its own end.
 pub(super) async fn settle_all(remote: &dyn Remote) -> laravel::Result<()> {
-    let next = SiteRedis::query()
-        .filter(SiteRedis::unsure.eq(true))
+    let changing = SiteRedisChange::open().pluck(SiteRedisChange::site_id).await?;
+    let next = open()
+        .filter(SiteRedis::site_id.is_not_in(changing))
         .order_by(SiteRedis::updated_at)
         .limit(20)
         .get()

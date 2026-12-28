@@ -39,7 +39,7 @@ use crate::support::writes::{boxed_transaction, once};
 
 use queue::waits_for_restart;
 pub use queue::{Queue, failed_store, queue};
-pub(super) use queue::{queue_in, uses_own_file, writes_to_own_database};
+pub(super) use queue::{is_blank, queue_in, uses_own_file, writes_to_own_database};
 
 #[laravel::input]
 #[validate(authorize(SitePolicy::update, route))]
