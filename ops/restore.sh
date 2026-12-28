@@ -298,6 +298,7 @@ SQL
     settle
     ok "The panel runs $new_version with the backup $file"
     info "Sites and servers that were added after the backup still run, and the panel does not know them. Settings that changed since then are the old ones in the panel. Check them before you save or deploy."
+    info "For each team that uses GitHub, check Connections > GitHub. Choose Send pushes here only if this panel replaces the old one. Leave it alone when testing a backup. When the page has no such button, update the panel first."
     [[ -z $unfinished ]] || info "$unfinished"
     info "The database from before is kept as $kept. When all is well, remove it: sudo -u postgres dropdb $kept"
 }

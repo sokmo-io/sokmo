@@ -85,3 +85,12 @@ it('leaves out what a role may not open, and offers it no Connect', () => {
     expect(rows.map(({ links }) => links)).toEqual([['/storage'], ['/agents']]);
     expect(rows.some(({ text }) => text?.includes('Connect '))).toBe(false);
 });
+
+it('distinguishes a misplaced webhook from an address it could not check', () => {
+    const github = { registered: true, installed: true };
+    const [away] = show({ github, pushes: 'elsewhere' });
+    expect(away.text).toContain('Pushes go elsewhere');
+    expect(away.text).not.toMatch(/Connected|Deploys your sites when you push/);
+    for (const pushes of ['unknown', 'here', undefined] as const)
+        expect(show({ github, pushes })[0].text).toContain('Connected');
+});

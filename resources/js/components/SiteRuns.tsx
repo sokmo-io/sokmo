@@ -1,4 +1,4 @@
-import { useForm } from '@inertiajs/react';
+import { Link, useForm } from '@inertiajs/react';
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 
 import { ActionBar } from '@/components/ActionBar';
@@ -18,6 +18,7 @@ import { panelJson } from '@/lib/panelHttp';
 import { siteTabHref } from '@/lib/siteParts';
 import { checkPath } from '@/lib/validate';
 import type { SiteDetail } from '@/types/models';
+import type { PushDestination } from '@/types/pages';
 
 /** The build workflow of a branch, as `GET /sites/{site}/branch?branch=` finds it. */
 export interface BranchBuild {
@@ -37,6 +38,8 @@ export function SiteRunsCard({ site, canManage }: { site: SiteDetail; canManage:
     const [open, setOpen] = useState<'branch' | 'health' | null>(null);
     const close = () => setOpen(null);
     const roomy = useRoomy();
+    const { data: pushes } = useBranchAnswer<PushDestination['state']>(`/sites/${site.id}/pushes`);
+    const help = pushes === 'elsewhere' ? undefined : 'A push to it is built and deployed.';
     const change = (what: 'branch' | 'health', label: string) =>
         canManage && (
             <Button size="sm" variant="default" aria-haspopup="dialog" onClick={() => setOpen(what)}>
@@ -46,6 +49,23 @@ export function SiteRunsCard({ site, canManage }: { site: SiteDetail; canManage:
     return (
         <Card as="section" aria-labelledby="site-runs-title">
             <CardHeader id="site-runs-title" title="What it runs" icon="git-branch" />
+            {pushes === 'elsewhere' && (
+                <Banner
+                    className="mx-4 mb-3"
+                    role="status"
+                    tone="warning"
+                    title="GitHub sends pushes to another address"
+                >
+                    This panel does not hear about your pushes.{' '}
+                    {canManage ? (
+                        <Link className="underline" href="/github">
+                            Check the GitHub connection.
+                        </Link>
+                    ) : (
+                        'Ask a team owner or admin to check the GitHub connection.'
+                    )}
+                </Banner>
+            )}
             {!roomy && (
                 <div className="divide-y divide-line-muted">
                     <PlainRow name="Repository" value={site.repository} mono />
@@ -83,7 +103,7 @@ export function SiteRunsCard({ site, canManage }: { site: SiteDetail; canManage:
                     <Row label="Repository" value={site.repository} />
                     {/* The menu beside the page names the server on wider screens. */}
                     {site.server_name && <Row label="Server" value={site.server_name} className="lg:hidden" />}
-                    <Row label="Branch" value={site.branch} help="A push to it is built and deployed.">
+                    <Row label="Branch" value={site.branch} help={help}>
                         {change('branch', 'the branch')}
                     </Row>
                     <Row
@@ -109,7 +129,7 @@ export function SiteRunsCard({ site, canManage }: { site: SiteDetail; canManage:
                     )}
                 </dl>
             )}
-            {open === 'branch' && <ChangeBranch site={site} close={close} />}
+            {open === 'branch' && <ChangeBranch site={site} close={close} pushes={pushes} />}
             {open === 'health' && <ChangeHealthPath site={site} close={close} />}
         </Card>
     );
@@ -167,7 +187,15 @@ export function useBranchAnswer<T>(url: string | null) {
     return { data: current?.data, failed: current?.failed ?? false, loading: Boolean(url) && !current };
 }
 
-function ChangeBranch({ site, close }: { site: SiteDetail; close: () => void }) {
+function ChangeBranch({
+    site,
+    close,
+    pushes,
+}: {
+    site: SiteDetail;
+    close: () => void;
+    pushes?: PushDestination['state'];
+}) {
     const form = useForm({ branch: site.branch ?? '' });
     const { data, failed } = useBranchAnswer<{ branches: string[] }>(`/sites/${site.id}/branch`);
     const chosen = form.data.branch.trim();
@@ -234,7 +262,7 @@ function ChangeBranch({ site, close }: { site: SiteDetail; close: () => void }) 
                     }
                 </Field>
                 <p className="text-fg-muted [overflow-wrap:anywhere] sm:hidden">
-                    Now: <Name>{site.branch}</Name>. A push to it is built and deployed.
+                    Now: <Name>{site.branch}</Name>.{pushes !== 'elsewhere' && ' A push to it is built and deployed.'}
                 </p>
                 {changed && (
                     <div aria-live="polite" className="flex flex-col gap-3 leading-relaxed text-fg-muted">
@@ -244,7 +272,7 @@ function ChangeBranch({ site, close }: { site: SiteDetail; close: () => void }) 
                         {build.loading ? (
                             <p>Looking for its build workflow…</p>
                         ) : (
-                            <BuildOfBranch site={site} branch={chosen} build={build.data} />
+                            <BuildOfBranch site={site} branch={chosen} build={build.data} pushes={pushes} />
                         )}
                     </div>
                 )}
@@ -259,20 +287,21 @@ function ChangeBranch({ site, close }: { site: SiteDetail; close: () => void }) 
 }
 
 /** What the next push to a branch does, and what to change in the repository when it does nothing. */
-export function BuildOfBranch({ site, branch, build }: { site: SiteDetail; branch: string; build?: BranchBuild }) {
+export function BuildOfBranch({
+    site,
+    branch,
+    build,
+    pushes,
+}: {
+    site: SiteDetail;
+    branch: string;
+    build?: BranchBuild;
+    pushes?: PushDestination['state'];
+}) {
     const file = build?.file ?? 'the build workflow';
-    if (site.builds_on === 'server')
-        return (
-            <p className="[overflow-wrap:anywhere]">
-                The next push to <Name>{branch}</Name> is built on {site.server_name ?? 'the server'} and deployed.
-            </p>
-        );
-    if (build?.builds_branch)
-        return (
-            <p className="[overflow-wrap:anywhere]">
-                The next push to <Name>{branch}</Name> is built by <Name>{file}</Name> and deployed.
-            </p>
-        );
+    if (site.builds_on === 'server' || build?.builds_branch) {
+        return <NextPush site={site} branch={branch} file={file} pushes={pushes} />;
+    }
     if (build?.workflow && build.builds_branch === false) {
         const line = `branches: [${[...new Set([site.branch, branch])].join(', ')}]`;
         return (
@@ -311,6 +340,34 @@ export function BuildOfBranch({ site, branch, build }: { site: SiteDetail; branc
         <p className="[overflow-wrap:anywhere]">
             Sokmo could not see whether a push to <Name>{branch}</Name> is built. Check under <Name>push:</Name> in{' '}
             <Name>{file}</Name> that it is.
+        </p>
+    );
+}
+
+function NextPush({
+    site,
+    branch,
+    file,
+    pushes,
+}: {
+    site: SiteDetail;
+    branch: string;
+    file: string;
+    pushes?: PushDestination['state'];
+}) {
+    if (pushes === 'elsewhere')
+        return <p>GitHub sends pushes to another address. Check the GitHub connection before pushing.</p>;
+    return (
+        <p className="[overflow-wrap:anywhere]">
+            The next push to <Name>{branch}</Name> is built{' '}
+            {site.builds_on === 'server' ? (
+                <>on {site.server_name ?? 'the server'}</>
+            ) : (
+                <>
+                    by <Name>{file}</Name>
+                </>
+            )}{' '}
+            and deployed.
         </p>
     );
 }

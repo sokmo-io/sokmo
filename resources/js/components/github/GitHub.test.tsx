@@ -1,11 +1,12 @@
 // @vitest-environment happy-dom
+import { router } from '@inertiajs/react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
 import { accountName, accountProblem, registerAddress } from '@/lib/githubAccount';
 import GitHub from '@/pages/GitHub/Show';
-import type { GitHubConnection } from '@/types/pages';
+import type { GitHubConnection, GitHubShowPageProps } from '@/types/pages';
 
 vi.mock('@inertiajs/react', async (original) => ({
     ...(await original<typeof import('@inertiajs/react')>()),
@@ -39,7 +40,12 @@ afterEach(() => {
     vi.unstubAllGlobals();
 });
 
-function show(shown: (Omit<typeof app, 'install_url'> & { install_url?: string }) | null, github?: GitHubConnection) {
+function show(
+    shown: (Omit<typeof app, 'install_url'> & { install_url?: string }) | null,
+    github?: GitHubConnection,
+    pushes?: GitHubShowPageProps['pushes'],
+    manage = true,
+) {
     act(() =>
         root.render(
             <GitHub
@@ -48,7 +54,8 @@ function show(shown: (Omit<typeof app, 'install_url'> & { install_url?: string }
                 manifest="{}"
                 register_url="https://github.com/settings/apps/new?state=xyz"
                 webhook_url="https://panel.acme.com/webhooks/github"
-                can_manage
+                pushes={pushes}
+                can_manage={manage}
             />,
         ),
     );
@@ -210,4 +217,31 @@ it('reads the name out of what people paste', () => {
     expect(registerAddress('https://github.com/organizations/old/settings/apps/new?state=a%2Bb', null)).toBe(
         'https://github.com/settings/apps/new?state=a%2Bb',
     );
+});
+
+it('says nothing about another address when pushes come here or GitHub does not answer', () => {
+    for (const state of ['here', 'unknown'] as const) {
+        show(app, undefined, { state });
+        expect(text()).not.toContain('another address');
+        expect(button('Send pushes here')).toBeUndefined();
+    }
+});
+
+it('names both addresses and asks before moving pushes away from another panel', () => {
+    const patch = vi.spyOn(router, 'patch').mockImplementation(() => {});
+    const address = 'https://old.example.com/webhooks/github';
+    const away = { state: 'elsewhere' as const, address, app_id: 4242 };
+    show(app, undefined, away, false);
+    expect(button('Send pushes here')).toBeUndefined();
+    show(app, undefined, away);
+    expect(text()).toContain('GitHub sends pushes to another address');
+    expect(text()).not.toContain('GitHub is connected');
+    expect(text()).toContain('They go to old.example.com. This panel, panel.acme.com, does not hear about them');
+    act(() => button('Send pushes here')!.click());
+    const dialog = document.querySelector('dialog[open]')!;
+    expect(dialog.textContent).toContain('stop sending pushes to old.example.com and send them to panel.acme.com');
+    expect(patch).not.toHaveBeenCalled();
+    act(() => button('Move pushes')!.click());
+    expect(patch).toHaveBeenCalledWith('/github/webhook', { app_id: 4242, from: address }, expect.anything());
+    patch.mockRestore();
 });

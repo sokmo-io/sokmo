@@ -346,3 +346,19 @@ it('is reached from Settings, only for a PHP site', () => {
     runs({ runtime: 'rust' });
     expect(named('Open Build')).toBeUndefined();
 });
+
+it.each([true, false])('warns in Settings when pushes go elsewhere, wide=%s', async (roomy) => {
+    wide = roomy;
+    panelJson.mockResolvedValue('elsewhere');
+    await act(async () => root.render(<SiteRunsCard site={site} canManage />));
+    expect(text()).toContain('GitHub sends pushes to another address');
+    expect(text()).not.toContain('A push to it is built and deployed');
+    expect(document.querySelector('a[href="/github"]')).toBeTruthy();
+});
+
+it('does not warn about a move when GitHub gives no answer', async () => {
+    panelJson.mockResolvedValue('unknown');
+    await act(async () => root.render(<SiteRunsCard site={site} canManage={false} />));
+    expect(text()).not.toContain('another address');
+    expect(document.querySelector('a[href="/github"]')).toBeNull();
+});

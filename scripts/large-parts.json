@@ -223,7 +223,7 @@
         "resources/js/pages/Deployments/Show.tsx > DeploymentsShow": 80,
         "resources/js/pages/Deployments/Show.tsx > releasesFor": 30,
         "resources/js/pages/Deployments/Show.tsx > sliceLog": 25,
-        "resources/js/pages/GitHub/Show.tsx > Connected": 35,
+        "resources/js/pages/GitHub/Show.tsx > Connected": 30,
         "resources/js/pages/Notifications/Index.tsx > ChannelCard": 45,
         "resources/js/pages/Notifications/Index.tsx > NotificationsIndex": 25,
         "resources/js/pages/Overview.tsx > Overview": 45,

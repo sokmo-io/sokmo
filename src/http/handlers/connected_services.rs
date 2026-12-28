@@ -1,7 +1,6 @@
 //! The Connections page: what the team connected Sokmo to, and how each one is doing.
 //!
-//! Everything here is what Sokmo already knows. The page asks no other service, and reads no key or
-//! token, not even encrypted.
+//! The first view uses only local facts. GitHub's webhook address is checked after the page opens.
 
 use laravel::db;
 use laravel::head::{self, Head};
@@ -14,6 +13,7 @@ use crate::models::{
     AccessToken, DigitaloceanAccount, DigitaloceanAccountPolicy, Droplet, GitHubApp, GitHubAppPolicy, OAuthGrant,
     StorageConnectionPolicy, User,
 };
+use crate::services::github::GitHub;
 
 #[derive(Serialize)]
 struct GitHubState {
@@ -56,20 +56,28 @@ struct DigitalOceanState {
     problem: Option<&'static str>,
 }
 
-pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
+pub async fn index(Authenticated(user): Authenticated<User>, client: Inject<GitHub>) -> laravel::Result<Page> {
     user.authorize(StorageConnectionPolicy::view_any, ()).await?;
     let team_id = user.current_team_id;
     let opens_github = user.can(GitHubAppPolicy::manage, ()).await?;
     let opens_digitalocean = user.can(DigitaloceanAccountPolicy::manage, ()).await?;
     let can_manage = user.can(StorageConnectionPolicy::create, ()).await?;
 
+    let github = if opens_github {
+        Some(github(team_id).await?)
+    } else {
+        None
+    };
     head::merge(Head::new().title("Connections"));
 
     Ok(inertia::render(
         "Connections/Index",
         props! {
-            if opens_github {
-                github => github(team_id).await?,
+            if let Some(github) = github {
+                if github.installed {
+                    pushes => inertia::defer(async move || client.push_status(team_id).await),
+                }
+                github,
             }
             storage => storage(team_id).await?,
             ai => ai(&user, team_id).await?,

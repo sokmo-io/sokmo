@@ -658,3 +658,71 @@ async fn an_artifact_is_found_by_name_across_the_repository() {
         format!("https://api.github.com/repos/acme/shop/actions/artifacts?per_page=100&name={name}")
     );
 }
+
+#[tokio::test]
+async fn webhook_configuration_uses_the_app_and_updates_the_secret_with_the_address() {
+    let client = client();
+    let old = "https://old.example.com/webhooks/github";
+    let here = "https://panel.example.com/webhooks/github";
+    let secret = Secret::new("example-only");
+    for address in [old, here] {
+        client.http().respond(200, json!({"url": address}).to_string());
+    }
+
+    assert_eq!(client.webhook_url(&app()).await.unwrap(), old);
+    client.update_webhook(&app(), here, &secret).await.unwrap();
+    let requests = client.http().requests();
+    assert_eq!(requests.len(), 2);
+    for request in &requests {
+        assert_eq!(request.url, "https://api.github.com/app/hook/config");
+        assert!(request.bearer.as_ref().unwrap().expose().starts_with("eyJ"));
+        assert!(!format!("{request:?}").contains(secret.expose()));
+    }
+    assert_eq!(requests[0].method, Method::Get);
+    assert!(requests[0].body.is_none());
+    assert_eq!(requests[1].method, Method::Patch);
+    assert_eq!(requests[1].header("content-type"), Some("application/json"));
+    let body: serde_json::Value = serde_json::from_slice(requests[1].body.as_ref().unwrap()).unwrap();
+    assert_eq!(
+        body,
+        json!({"url": here, "secret": secret.expose(), "content_type": "json", "insecure_ssl": "0"})
+    );
+}
+
+#[tokio::test]
+async fn webhook_configuration_needs_an_answer_with_an_address() {
+    let client = client();
+    client.http().fail("timeout").respond(403, "{}").respond(200, "{}");
+    for _ in 0..3 {
+        assert!(client.webhook_url(&app()).await.is_err());
+    }
+    for value in ["", "not a URL", "javascript:alert(1)", &"x".repeat(50_000)] {
+        client.http().respond(200, json!({"url": value}).to_string());
+        assert!(client.webhook_url(&app()).await.is_err());
+    }
+    client.http().respond(200, r#"{"url":"https://old.example.com"}"#);
+    assert!(
+        client
+            .update_webhook(
+                &app(),
+                "https://panel.example.com/webhooks/github",
+                &Secret::new("example-only")
+            )
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn webhook_configuration_never_moves_pushes_to_an_insecure_receiver() {
+    let client = client();
+    for address in ["http://panel.example.com/webhooks/github", "https://", ""] {
+        assert!(
+            client
+                .update_webhook(&app(), address, &Secret::new("example-only"))
+                .await
+                .is_err()
+        );
+    }
+    assert!(client.http().requests().is_empty());
+}

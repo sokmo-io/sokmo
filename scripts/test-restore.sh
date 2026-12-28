@@ -377,6 +377,7 @@ kept=${BASH_REMATCH[1]}
 [[ $(sql "$kept" 'SELECT count(*) FROM sites') == 3 ]] || die "the database from before is not whole"
 grep -Fq "dropdb $kept" "$work/log" || die "it does not say what to remove"
 grep -Fq 'does not go on (backups: 1, deploys: 1).' "$work/log" || die "it does not say what was unfinished"
+grep -Fq "Connections > GitHub" "$work/log" || die "it does not say where to check pushes"
 # The servers still have the sites 2 and 3.
 [[ $(sql sokmo "INSERT INTO sites (name) VALUES ('new') RETURNING id") == 4 ]] || die "a new site got the number of another one"
 [[ $(sql sokmo "SELECT tableowner FROM pg_tables WHERE tablename = 'sites'") == sokmo ]] || die "the panel does not own its tables"

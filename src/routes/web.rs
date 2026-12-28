@@ -7,15 +7,15 @@ use laravel::time::ToSpan;
 use crate::http::handlers::{
     access_tokens, account_rescues, agents, audit_logs, backup_downloads, backup_keys, backup_plans, backup_runs,
     backups, confirmations, connected_services, connections, deployment_builds, deployments, digitalocean_accounts,
-    droplets, first_runs, found_programs, github_settings, invitations, oauth, overview, owner_setup, panel_releases,
-    panel_updates, passkey_sessions, passkeys, project_hints, projects, remembered_devices, search, server_agents,
-    server_composers, server_databases, server_host_keys, server_log_streams, server_logs, server_maintenance,
-    server_metric_limits, server_pairs, server_projects, server_provisions, server_root_keys, server_security,
-    server_tunings, server_visitors, servers, sessions, settings, site_app_keys, site_backups, site_builds,
-    site_database_logins, site_database_passwords, site_database_people, site_deployments, site_environments,
-    site_favicons, site_log_streams, site_logs, site_projects, site_queue, site_restarts, site_rollbacks, site_setups,
-    site_sources, site_ssh_keys, site_storage, sites, ssh_keys, storage_connection_tests, storage_connections,
-    team_invitations, team_members, team_switches, teams, two_factor, two_factor_challenges,
+    droplets, first_runs, found_programs, github_pushes, github_settings, invitations, oauth, overview, owner_setup,
+    panel_releases, panel_updates, passkey_sessions, passkeys, project_hints, projects, remembered_devices, search,
+    server_agents, server_composers, server_databases, server_host_keys, server_log_streams, server_logs,
+    server_maintenance, server_metric_limits, server_pairs, server_projects, server_provisions, server_root_keys,
+    server_security, server_tunings, server_visitors, servers, sessions, settings, site_app_keys, site_backups,
+    site_builds, site_database_logins, site_database_passwords, site_database_people, site_deployments,
+    site_environments, site_favicons, site_log_streams, site_logs, site_projects, site_queue, site_restarts,
+    site_rollbacks, site_setups, site_sources, site_ssh_keys, site_storage, sites, ssh_keys, storage_connection_tests,
+    storage_connections, team_invitations, team_members, team_switches, teams, two_factor, two_factor_challenges,
 };
 use crate::http::handlers::{
     incident_notes, incidents, status_page_domain_checks, status_page_publications, status_pages,
@@ -51,6 +51,17 @@ fn redis_of_a_site(route: &mut Router) {
             route.put("/sites/{site}/redis", site_redis::update);
             route.put("/sites/{site}/redis/places", site_redis::place);
         });
+}
+
+fn github_routes(route: &mut Router) {
+    route.get("/github", github_settings::show);
+    route.patch("/github/webhook", github_pushes::update);
+    route
+        .get("/sites/{site}/pushes", github_pushes::show)
+        .middleware(Throttle::per_minute(60).bucket("github-pushes"));
+    // Existing GitHub Apps have these two addresses saved.
+    route.get("/settings/github/callback", github_settings::callback);
+    route.get("/settings/github/installed", github_settings::installed);
 }
 
 pub fn routes(route: &mut Router) {
@@ -545,10 +556,7 @@ pub fn routes(route: &mut Router) {
             });
         route.delete("/storage/{storage_connection}", storage_connections::destroy);
 
-        route.get("/github", github_settings::show);
-        // Existing GitHub Apps have these two addresses saved.
-        route.get("/settings/github/callback", github_settings::callback);
-        route.get("/settings/github/installed", github_settings::installed);
+        github_routes(route);
 
         route.get("/notifications", notification_settings::show);
         route.post("/notifications/channels", notification_channels::store);

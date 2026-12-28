@@ -15,6 +15,8 @@ pub enum Method {
     Get,
     /// `POST`
     Post,
+    /// `PATCH`
+    Patch,
 }
 
 /// One request to GitHub.
@@ -135,6 +137,7 @@ impl HttpClient for ReqwestClient {
         let method = match request.method {
             Method::Get => reqwest::Method::GET,
             Method::Post => reqwest::Method::POST,
+            Method::Patch => reqwest::Method::PATCH,
         };
 
         let mut builder = self.inner.request(method, &request.url);

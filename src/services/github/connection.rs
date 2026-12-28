@@ -111,3 +111,69 @@ async fn with_sites(team_id: u64, repositories: Vec<AccessibleRepository>) -> la
         })
         .collect())
 }
+
+/// Only the GitHub settings page needs to show the other address.
+#[derive(Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Pushes {
+    Here,
+    Elsewhere { app_id: u64, address: String },
+    Unknown,
+}
+
+impl GitHub {
+    pub fn webhook_url() -> String {
+        format!("{}/webhooks/github", laravel::config().app.url.trim_end_matches('/'))
+    }
+
+    pub async fn pushes(&self, app: &GitHubApp) -> Pushes {
+        let Ok(auth) = app_auth(app) else {
+            return Pushes::Unknown;
+        };
+        let read = self.client.webhook_url(&auth);
+        let Ok(Ok(address)) = tokio::time::timeout(TIME.min(self.answers_within), read).await else {
+            return Pushes::Unknown;
+        };
+        // The client leaves out a usual port, and `APP_URL` can have one.
+        if url::Url::parse(&Self::webhook_url()).is_ok_and(|here| here.as_str() == address) {
+            Pushes::Here
+        } else {
+            Pushes::Elsewhere {
+                app_id: app.app_id,
+                address,
+            }
+        }
+    }
+
+    pub async fn push_status(&self, team_id: u64) -> laravel::Result<&'static str> {
+        let Some(app) = GitHubApp::first_where(GitHubApp::team_id.eq(team_id)).await? else {
+            return Ok("unknown");
+        };
+        Ok(match self.pushes(&app).await {
+            Pushes::Here => "here",
+            Pushes::Elsewhere { .. } => "elsewhere",
+            Pushes::Unknown => "unknown",
+        })
+    }
+
+    pub async fn move_pushes(&self, app: &GitHubApp, from: &str) -> laravel::Result<()> {
+        // The address may have changed since the person opened the question.
+        if !matches!(self.pushes(app).await, Pushes::Elsewhere { address, .. } if address == from) {
+            return Err(laravel::Error::msg("GitHub did not confirm the previous address."));
+        }
+        let auth = app_auth(app)?;
+        let secret = sokmo_github::Secret::new(app.webhook_secret.as_str());
+        let here = Self::webhook_url();
+        let write = self.client.update_webhook(&auth, &here, &secret);
+        let error = match tokio::time::timeout(TIME.min(self.answers_within), write).await {
+            Ok(Ok(())) => return Ok(()),
+            Ok(Err(error)) => super::github_error(error),
+            Err(late) => late.into(),
+        };
+        // An answer that got lost says nothing about the change itself.
+        if matches!(self.pushes(app).await, Pushes::Here) {
+            return Ok(());
+        }
+        Err(error)
+    }
+}

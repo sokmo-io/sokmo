@@ -49,6 +49,8 @@ pub(super) fn words(told: &Told) -> Option<String> {
         ("two_factor.disable", _) => "turned off two-factor sign-in.".to_owned(),
         ("github.register", "succeeded") => format!("registered the GitHub App {target}."),
         ("github.register", _) => "couldn't register the GitHub App.".to_owned(),
+        ("github.webhook", "succeeded") => format!("moved pushes from {target} to this panel."),
+        ("github.webhook", _) => format!("tried to move pushes from {target} to this panel."),
         ("github.install", _) => format!("installed the GitHub App {target}."),
         _ => return None,
     })

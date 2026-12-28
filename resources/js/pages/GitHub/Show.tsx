@@ -8,6 +8,7 @@ import { AnswerHead, Card, CardBody, CardHeader } from '@/components/Card';
 import { Dialog } from '@/components/Dialog';
 import { StepButton, stepAction, useFirstRun } from '@/components/FirstRun';
 import { Banner, FormAlert } from '@/components/FormAlert';
+import { PushDestination } from '@/components/github/PushDestination';
 import { Registration } from '@/components/github/Registration';
 import { GuideLink } from '@/components/GuideLink';
 import type { IconSource } from '@/components/Icon';
@@ -53,19 +54,21 @@ function summarise(manifest: string): ManifestSummary | null {
 }
 
 export default function GitHubShow({
-    app,
+    app: registered,
     manifest,
     register_url,
     webhook_url,
     can_manage,
     organization,
     github,
+    pushes,
 }: GitHubShowPageProps) {
     const canManage = can_manage === true;
     const pageErrors = (usePage().props.errors ?? {}) as Record<string, string | undefined>;
     const flowErrors = [pageErrors.organization, pageErrors.state, pageErrors.code, pageErrors.installation_id];
     // What GitHub says now counts more than what the panel wrote down.
     const deleted = github?.state === 'deleted';
+    const app = deleted ? null : registered;
     const installed = github && github.state !== 'unknown' ? github.state === 'installed' : app?.installed;
     const registration = { registerUrl: register_url, manifest, organization };
 
@@ -83,10 +86,11 @@ export default function GitHubShow({
                         Only team owners and admins can connect GitHub.
                     </Banner>
                 )}
-                {app && !deleted ? (
+                {app && <PushDestination pushes={pushes} here={webhook_url} canManage={canManage} />}
+                {app ? (
                     // Without an answer nobody knows whether the app is ready.
                     installed || github?.state === 'unknown' ? (
-                        <Connected installUrl={app.install_url} github={github} canManage={canManage} />
+                        <Connected installUrl={app.install_url} github={github} canManage={canManage} pushes={pushes} />
                     ) : (
                         <Install name={app.name} url={canManage ? (app.install_url ?? app.html_url) : null} />
                     )
@@ -129,8 +133,8 @@ export default function GitHubShow({
                         </CardBody>
                     </Card>
                 )}
-                <Shared manifest={manifest} webhookUrl={webhook_url} app={deleted ? null : app} github={github} />
-                {app && !deleted && canManage && <Replace name={app.name} registration={registration} />}
+                <Shared manifest={manifest} webhookUrl={webhook_url} app={app} github={github} />
+                {app && canManage && <Replace name={app.name} registration={registration} />}
             </FormLayout>
         </>
     );
@@ -250,11 +254,19 @@ function Install({ name, url }: { name: string; url?: string | null }) {
     );
 }
 
+function connectionHeading(silent: boolean, pushes: GitHubShowPageProps['pushes']) {
+    if (silent) return { title: 'GitHub gave no answer', tile: <IconTile icon="github" /> };
+    if (pushes?.state === 'elsewhere') return { title: 'Repository access', tile: <IconTile icon="github" /> };
+    return { title: 'GitHub is connected', tile: <IconTile icon="badge-up" tone="ok" /> };
+}
+
 function Connected({
+    pushes,
     installUrl,
     github,
     canManage,
 }: {
+    pushes: GitHubShowPageProps['pushes'];
     installUrl?: string | null;
     github?: GitHubConnection;
     canManage: boolean;
@@ -279,8 +291,7 @@ function Connected({
             <AnswerHead
                 id="connected-title"
                 role="status"
-                title={silent ? 'GitHub gave no answer' : 'GitHub is connected'}
-                tile={silent ? <IconTile icon="github" /> : <IconTile icon="badge-up" tone="ok" />}
+                {...connectionHeading(silent, pushes)}
                 className="p-4"
                 aside={
                     !none &&
@@ -459,9 +470,9 @@ function Shared({
             <div className="flex flex-col gap-2.5">
                 <h3 className="lbl">Webhook</h3>
                 <p className="prose-width text-[12.5px] text-fg-muted">
-                    GitHub sends {asked && asked.events.length > 0 ? eventWords(asked.events) : 'its messages'} here.
-                    Sokmo sets it for you and checks the signature of each one. The keys go straight from GitHub to
-                    Sokmo and are stored encrypted.
+                    This panel listens here for{' '}
+                    {asked && asked.events.length > 0 ? eventWords(asked.events) : 'GitHub messages'}. Sokmo checks the
+                    signature of each message and stores the keys encrypted.
                 </p>
                 <div className="flex items-center gap-2">
                     <span className="flex min-w-0 flex-1 items-center gap-2.5 rounded-md border border-line bg-sunken px-3 py-[7px]">

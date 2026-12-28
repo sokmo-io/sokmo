@@ -370,6 +370,8 @@ When the panel's server is lost, your sites go on, but nobody can manage them fr
 
 Coming back is by hand for now, with the steps in the file. You need a new server with the version of Sokmo that is in the name of the copy. Work that ran or waited when the copy was made does not go on: Sokmo marks it as ended without a known result, and you look at the server before you start it again. The protection of a site stays as its server has it, until you press **Send these settings** on its **Protection** tab or change something there.
 
+**Check where pushes go.** In each team that uses GitHub, open **Connections > GitHub**. If the panel has a new address, GitHub may still send pushes to the old one. The page then shows both addresses, and says nothing when they are the same. Only when the restored panel replaces the old one should an owner or admin press **Send pushes here** and confirm. This stops pushes to the old address for every repository on that app. Leave the address alone when testing a backup.
+
 ## Removed sites and buckets
 
 - Backups outlive their site. They stay under **Backups** until you delete them. The [app key](#the-app-key) does not: download it before you remove the site.
