@@ -153,24 +153,24 @@ impl EventType {
             Self::DeployFailed => "Deploy failed",
             Self::DeployRolledBack => "Deploy rolled back",
             Self::ProvisionSucceeded => "Server ready",
-            Self::ProvisionFailed => "Provisioning failed",
+            Self::ProvisionFailed => "Server setup failed",
             Self::ServerDown => "Server unreachable",
-            Self::ServerRecovered => "Server answers again",
-            Self::ServiceStopped => "Service did not come back",
+            Self::ServerRecovered => "Server reachable again",
+            Self::ServiceStopped => "Service did not start again",
             Self::DatabaseDown => "Database stopped",
-            Self::DatabaseRecovered => "Database answers again",
+            Self::DatabaseRecovered => "Database working again",
             Self::CpuHigh => "High CPU load",
-            Self::CpuRecovered => "CPU load recovered",
+            Self::CpuRecovered => "CPU load back to normal",
             Self::MemoryHigh => "High memory use",
-            Self::MemoryRecovered => "Memory recovered",
-            Self::DiskLow => "Disk low",
-            Self::DiskRecovered => "Disk recovered",
-            Self::AgentDeploy => "Agent deploy",
+            Self::MemoryRecovered => "Memory use back to normal",
+            Self::DiskLow => "Low disk space",
+            Self::DiskRecovered => "Disk space back to normal",
+            Self::AgentDeploy => "Deploy by an AI client",
             Self::BackupFailed => "Backup failed",
-            Self::BackupMissing => "No good backup",
+            Self::BackupMissing => "No recent backup",
             Self::RestoreTestFailed => "Restore test failed",
             Self::SiteProtection => "Protection of a site",
-            Self::PanelSecurity => "Security release of Sokmo",
+            Self::PanelSecurity => "Security update for Sokmo",
             Self::Test => "Test message",
             Self::StillDown => "Still down",
             Self::DailyDigest => "Daily summary",
@@ -188,17 +188,17 @@ impl EventType {
             Self::DeploySucceeded => "A deploy or rollback finished and passed its health check.",
             Self::DeployFailed => "A deploy or rollback stopped with an error.",
             Self::DeployRolledBack => "Sokmo restored a previous release and checked its health.",
-            Self::ProvisionSucceeded => "A server finished provisioning and is ready for sites.",
-            Self::ProvisionFailed => "Provisioning a server stopped at a step.",
+            Self::ProvisionSucceeded => "A server is set up and ready for sites.",
+            Self::ProvisionFailed => "The setup of a server stopped at a step.",
             Self::ServerDown => {
                 "Sokmo cannot reach a server over SSH. One alert, which also covers the sites that went down with it."
             }
             Self::ServerRecovered => "Sokmo can reach the server again.",
-            Self::ServiceStopped => "A service does not run any more after updates or a restart of the server.",
+            Self::ServiceStopped => "A service did not start again after updates or a restart of the server.",
             Self::DatabaseDown => {
-                "PostgreSQL, MySQL or MariaDB takes no connections, several checks in a row. One alert, which names the sites that use it."
+                "PostgreSQL, MySQL or MariaDB accepts no connections for several checks in a row. One alert names the sites that use it."
             }
-            Self::DatabaseRecovered => "PostgreSQL, MySQL or MariaDB takes connections again.",
+            Self::DatabaseRecovered => "PostgreSQL, MySQL or MariaDB accepts connections again.",
             Self::CpuHigh => "Load per CPU stays high for about 10 minutes.",
             Self::CpuRecovered => "CPU load is back to normal.",
             Self::MemoryHigh => "Memory use stays high for about 10 minutes.",
@@ -208,15 +208,15 @@ impl EventType {
             Self::AgentDeploy => "An AI client deployed or rolled back a site through MCP.",
             Self::BackupFailed => "A scheduled backup failed twice in a row, or works again.",
             Self::BackupMissing => "A site with a schedule has no good backup for 2 days, or has one again.",
-            Self::RestoreTestFailed => "The weekly test found a backup that does not restore, or one passes again.",
-            Self::SiteProtection => "Protection refuses far more than usual, or Watch is over.",
+            Self::RestoreTestFailed => "The weekly test could not restore a backup, or it can restore it again.",
+            Self::SiteProtection => "Protection refuses far more than usual, or its watch period is over.",
             Self::PanelSecurity => {
-                "A new version closes a security problem that your panel has. Only the team of the panel's owner hears it."
+                "A new version fixes a security problem in yours. Only the team of the panel's owner is told."
             }
             Self::Test => "A test message from the Notifications page.",
-            Self::StillDown => "A site, a server or a database stays down and nobody is on it.",
-            Self::DailyDigest => "One message a day about how things stand.",
-            Self::QuietHours => "What waited for the end of the quiet hours.",
+            Self::StillDown => "A site, a server or a database stays down and nobody has reacted.",
+            Self::DailyDigest => "One message a day with the state of your sites.",
+            Self::QuietHours => "Messages that waited for the end of the quiet hours.",
         }
     }
 
@@ -256,6 +256,9 @@ pub struct Message {
 pub struct Fact {
     pub label: String,
     pub value: String,
+    /// Only for a program behind a webhook. People read it in the text already.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub data_only: bool,
 }
 
 impl Fact {
@@ -263,6 +266,14 @@ impl Fact {
         Self {
             label: label.to_owned(),
             value: value.into(),
+            data_only: false,
+        }
+    }
+
+    pub fn data(label: &str, value: impl Into<String>) -> Self {
+        Self {
+            data_only: true,
+            ..Self::new(label, value)
         }
     }
 }

@@ -1394,7 +1394,11 @@ async fn late_news_does_not_describe_the_site_of_now(_app: Application) -> larav
         let sent = Delivery::query().order_by(Delivery::id.desc()).first_or_fail().await?;
         Ok::<_, laravel::Error>(sent.message.text.clone())
     };
-    assert!(text().await?.contains("The release that was live still is."));
+    assert!(
+        text()
+            .await?
+            .contains("The release that was live before is still live.")
+    );
 
     // The health check gets its answer from an app that still runs the release before.
     update!(site {
@@ -1405,7 +1409,7 @@ async fn late_news_does_not_describe_the_site_of_now(_app: Application) -> larav
     untold(&site, &releases[1], 10).await?;
     let behind = text().await?;
     assert!(
-        !behind.contains("live all the same") && behind.contains("a part of the app still runs another release"),
+        !behind.contains("is live anyway") && behind.contains("part of the app still runs a different release"),
         "{behind}"
     );
     update!(site {
@@ -1421,10 +1425,13 @@ async fn late_news_does_not_describe_the_site_of_now(_app: Application) -> larav
     .await?;
     let went = text().await?;
     assert!(
-        !went.contains("still is") && went.contains(&format!("{} is live all the same", releases[1].short_sha())),
+        !went.contains("still live") && went.contains(&format!("Release {} is live anyway", releases[1].short_sha())),
         "{went}"
     );
-    assert!(went.contains("/healthz answers 200") && !went.contains("/up"), "{went}");
+    assert!(
+        went.contains("the health check at /healthz passes") && !went.contains("/up"),
+        "{went}"
+    );
 
     // The same, but the next deploy has put another release live by now.
     untold(&site, &releases[1], 10).await?;
@@ -1437,7 +1444,7 @@ async fn late_news_does_not_describe_the_site_of_now(_app: Application) -> larav
     .await?;
     let late = text().await?;
     assert!(
-        !late.contains("still is") && late.contains("A newer deploy has run since."),
+        !late.contains("still live") && late.contains("A newer deploy has run since."),
         "{late}"
     );
     Ok(())

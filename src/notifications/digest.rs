@@ -185,7 +185,7 @@ async fn digest(channel: &Channel, now: &ZonedDateTime) -> laravel::Result<Messa
     let (title, text) = if trouble {
         (parts.join(", "), format!("What happened since {since}."))
     } else {
-        ("all quiet".to_owned(), format!("Nothing went wrong since {since}."))
+        ("no problems".to_owned(), format!("No problems since {since}."))
     };
     Ok(Message {
         title: truncate(&format!("Daily summary: {title}"), 250),
@@ -338,7 +338,7 @@ async fn day(channel: &Channel, seen: Seen<'_>, since: Timestamp, now: Timestamp
             About::Site(*id),
             Need {
                 name: name.clone(),
-                what: "Its checks fail now".to_owned(),
+                what: "Its health check is failing".to_owned(),
                 bad: true,
             },
         ));
@@ -391,19 +391,19 @@ async fn day(channel: &Channel, seen: Seen<'_>, since: Timestamp, now: Timestamp
 
     let only_sites = needs.iter().all(|(about, _)| matches!(about, About::Site(_)));
     let title = match needs.len() {
-        0 if outages.is_empty() && incidents.is_empty() => "All quiet".to_owned(),
-        0 => "All is up again".to_owned(),
-        1 if only_sites => "1 site needs you".to_owned(),
-        1 => "1 thing needs you".to_owned(),
-        many if only_sites => format!("{many} sites need you"),
-        many => format!("{many} things need you"),
+        0 if outages.is_empty() && incidents.is_empty() => "No problems".to_owned(),
+        0 => "Everything is up again".to_owned(),
+        1 if only_sites => "1 site needs a look".to_owned(),
+        1 => "1 thing needs a look".to_owned(),
+        many if only_sites => format!("{many} sites need a look"),
+        many => format!("{many} things need a look"),
     };
 
     let sites = Site::query().filter(Site::team_id.eq(channel.team_id)).count().await?;
     let own = outages.iter().filter_map(|outage| outage.site_id);
     let troubled: HashSet<u64> = own.chain(incidents.iter().map(|incident| incident.site_id)).collect();
     let line = match troubled.len() {
-        0 if sites == 0 && needs.is_empty() && outages.is_empty() => Some("Nothing went wrong.".to_owned()),
+        0 if sites == 0 && needs.is_empty() && outages.is_empty() => Some("Everything worked.".to_owned()),
         _ if sites == 0 => None,
         0 if sites == 1 => Some("Your site had no outage.".to_owned()),
         0 => Some(format!("None of your {sites} sites had an outage.")),
@@ -437,7 +437,7 @@ async fn day(channel: &Channel, seen: Seen<'_>, since: Timestamp, now: Timestamp
         more_rows,
         needs: needs.into_iter().take(DRAWN).map(|(_, need)| need).collect(),
         more_needs,
-        also: (!also.is_empty()).then(|| format!("In the same time, {}.", also.join(" and "))),
+        also: (!also.is_empty()).then(|| format!("In the same period, {}.", also.join(" and "))),
     })
 }
 

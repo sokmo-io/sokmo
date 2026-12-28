@@ -675,7 +675,7 @@ async fn the_test_button_sends_a_test_message(app: Application) -> laravel::Resu
             && request.url() == SLACK_URL
             && request.data()["text"]
                 .as_str()
-                .is_some_and(|text| text.contains("Test notification from Sokmo"))
+                .is_some_and(|text| text.contains("Test message from Sokmo"))
     });
     let delivery = Delivery::first_where(Delivery::channel_id.eq(channel.id))
         .await?

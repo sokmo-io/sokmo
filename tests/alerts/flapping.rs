@@ -113,7 +113,7 @@ async fn a_site_that_comes_and_goes_is_one_outage(app: Application) -> laravel::
     // The first good answer that stayed was at 12:08, and the message went out two minutes later.
     assert_eq!(
         messages[1].message.text,
-        "/up answers 200 again after 8 minutes. It went away 3 times."
+        "The health check at /up passes again after 8 minutes. It went down 3 times."
     );
     app.assert_database_count("outages", 1).await;
     let ended = Outage::query().first_or_fail().await?.ended_at;
@@ -143,7 +143,7 @@ async fn a_pause_of_the_panel_is_no_good_check(app: Application) -> laravel::Res
     answers(&app, &site, &[200]).await?;
     assert_eq!(
         sent(&pager).await?[1].message.text,
-        "/up failed until 12:02 UTC and answers 200 again since 18:05 UTC, with a time without checks in between."
+        "The health check at /up failed until 12:02 UTC and has passed since 18:05 UTC. Sokmo did not check all the time in between."
     );
     Ok(())
 }
@@ -159,8 +159,8 @@ async fn a_site_that_fails_after_a_pause_is_still_in_its_outage(app: Application
     assert_eq!(events(&pager).await?, [SiteDown, SiteRecovered]);
     assert_eq!(
         sent(&pager).await?[1].message.text,
-        "/up answers 200 again after 2 minutes. It was down before that too, with a time without checks in between. \
-         It went away 2 times."
+        "The health check at /up passes again after 2 minutes. The site was also down earlier, before a period without checks. \
+         It went down 2 times."
     );
     Ok(())
 }
@@ -189,7 +189,7 @@ async fn a_failed_check_that_was_cut_off_ends_the_good_ones(app: Application) ->
     answers(&app, &site, &[200]).await?;
     assert_eq!(
         sent(&pager).await?[1].message.text,
-        "/up answers 200 again after 6 minutes. It went away 2 times."
+        "The health check at /up passes again after 6 minutes. It went down 2 times."
     );
     Ok(())
 }
@@ -204,8 +204,8 @@ async fn a_pause_that_ends_with_a_good_check_is_not_forgotten(app: Application) 
     answers(&app, &site, &[200, 500, 500, 200, 200, 200]).await?;
     assert_eq!(
         sent(&pager).await?[1].message.text,
-        "/up answers 200 again after 2 minutes. It was down before that too, with a time without checks in between. \
-         It went away 2 times."
+        "The health check at /up passes again after 2 minutes. The site was also down earlier, before a period without checks. \
+         It went down 2 times."
     );
     Ok(())
 }
@@ -287,7 +287,7 @@ async fn an_outage_from_before_the_update_ends_the_same_way(app: Application) ->
     answers(&app, &site, &[200]).await?;
     assert_eq!(
         sent(&pager).await?[0].message.text,
-        "/up answers 200 again after 10 minutes."
+        "The health check at /up passes again after 10 minutes."
     );
 
     // One without its row in the table of outages has nothing to count with, so it ends at once.
@@ -361,7 +361,7 @@ async fn the_daily_summary_names_it_once(app: Application) -> laravel::Result<()
     answers(&app, &site, &[200, 200, 200]).await?;
     app.travel_to(at("2026-12-27T08:00:10Z"));
     send_digests().await?;
-    assert_eq!(sent(&daily).await?[1].title, "Daily summary: all quiet");
+    assert_eq!(sent(&daily).await?[1].title, "Daily summary: no problems");
     Ok(())
 }
 
@@ -384,7 +384,7 @@ async fn an_outage_without_its_last_checks_is_in_one_summary(app: Application) -
     app.travel_to(at("2026-12-27T08:00:10Z"));
     send_digests().await?;
     let titles: Vec<String> = sent(&daily).await?.into_iter().map(|sent| sent.title).collect();
-    assert_eq!(titles, ["Daily summary: 1 outage", "Daily summary: all quiet"]);
+    assert_eq!(titles, ["Daily summary: 1 outage", "Daily summary: no problems"]);
     Ok(())
 }
 
@@ -471,7 +471,7 @@ async fn a_server_that_comes_and_goes_is_one_outage_with_its_sites(app: Applicat
     minute(&app, &server, &site, Ssh::Up, 200).await?;
     assert_eq!(events(&pager).await?, [ServerDown, ServerRecovered]);
     let text = &sent(&pager).await?[1].message.text;
-    assert!(text.contains("It went away 4 times."), "{text}");
+    assert!(text.contains("It went down 4 times."), "{text}");
     assert_eq!(server_now().await?.metrics_failed_at, None);
     app.assert_database_missing("outages", json!({ "ended_at": null }))
         .await;
@@ -527,13 +527,16 @@ async fn who_follows_only_sites_hears_when_they_go_down_with_the_server(app: App
     let message = &sent(&sites).await?[0].message;
     assert!(message.title.ends_with(" is unreachable"), "{}", message.title);
     assert!(
-        message.text.contains(&format!("Down with it: {}.", site.domain)),
+        message
+            .facts
+            .iter()
+            .any(|fact| fact.label == "Sites down" && fact.value == site.domain),
         "{}",
         message.text
     );
     // It answered until then.
     let began = Server::find_or_fail(server.id).await?.unreachable_since().unwrap();
-    let since = format!("since {}:", began.strftime("%H:%M UTC on %Y-%m-%d"));
+    let since = format!("since {}:", began.strftime("%-d %b %Y, %H:%M UTC"));
     assert!(message.text.contains(&since), "{}", message.text);
 
     // The next time is still the same outage.
@@ -576,8 +579,12 @@ async fn who_follows_only_sites_hears_it_without_waiting_for_the_server(app: App
     minute(&app, &server, &site, Ssh::Refused, 0).await?;
     assert_eq!(failures().await?, 3);
     assert_eq!(events(&sites).await?, [SiteDown]);
-    let text = &sent(&sites).await?[0].message.text;
-    assert!(text.contains(&format!("Down with it: {}.", site.domain)), "{text}");
+    let facts = &sent(&sites).await?[0].message.facts;
+    assert!(
+        facts
+            .iter()
+            .any(|fact| fact.label == "Sites down" && fact.value == site.domain)
+    );
 
     // Once, also when several checks come at the same time.
     tokio::join!(observe(&site, 0), observe(&site, 0), observe(&site, 0));
@@ -632,6 +639,6 @@ async fn a_panel_without_network_does_not_make_a_server_go_away_again(app: Appli
     }
     assert_eq!(events(&pager).await?, [ServerDown, ServerRecovered]);
     let text = &sent(&pager).await?[1].message.text;
-    assert!(!text.contains("went away"), "{text}");
+    assert!(!text.contains("went down"), "{text}");
     Ok(())
 }

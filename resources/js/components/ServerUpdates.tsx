@@ -143,9 +143,12 @@ export function RestartOldFiles({
 }
 
 const notes: Record<UpdatesNote, { text: string; title: string; className?: string }> = {
-    waiting: { text: 'updates wait', title: 'Open Updates on the server to see who installs them.' },
+    waiting: {
+        text: 'updates to check',
+        title: 'Sokmo cannot tell whether they install by themselves. Open the server and press Updates.',
+    },
     by_hand: {
-        text: 'updates wait for you',
+        text: 'updates to install',
         title: 'Some of them do not install by themselves. Open the server and press Updates.',
         className: 'text-attention-fg',
     },

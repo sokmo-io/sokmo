@@ -157,7 +157,7 @@ Every notification channel that hears "Site down" also hears these three. You ca
 | Event | When |
 |---|---|
 | Backup failed | The second try failed too |
-| No good backup | A site with a schedule has had no good backup for 2 days |
+| No recent backup | A site with a schedule has had no good backup for 2 days |
 | Restore test failed | The newest backup of a site with a schedule [does not restore](#the-weekly-restore-test) |
 
 You get one message when it starts and one when it works again, not one per night. When several sites fail together, one message names them. A panel that is off cannot send alerts.
@@ -362,7 +362,7 @@ When the panel's server is lost, your sites go on, but nobody can manage them fr
 **The recovery file** has the key of these copies, the app key of the panel with its earlier keys and its cipher, the backup key of the first team, the name of the storage and the bucket, and the steps on one page. It does not have the access key of the storage, so sign in at your storage service to get to the bucket. The key of a team does not open these copies.
 
 - Copies stay for 14 days, and always the last 3 good ones. While they fail, or while the newest is older than 2 days, none is deleted.
-- When a night fails, Sokmo tries once more after 10 minutes. After that you get the alerts **Backup failed** and **No good backup**, like for a site. The card says why, and has **Copy now**.
+- When a night fails, Sokmo tries once more after 10 minutes. After that you get the alerts **Backup failed** and **No recent backup**, like for a site. The card says why, and has **Copy now**.
 - With more than one storage connection you choose one, and **Change storage** sends new copies to another. The first copy there starts at once. Copies in the old one stay until they are too old.
 - When the keys of the panel or the place of the copies change, the card says **Your recovery file is too old** and why. Press **Download the new file**.
 - While a storage connection holds copies of Sokmo, you cannot remove it or change its bucket. No site can use it for its files. After a copy that broke off, this is so until Sokmo removed its parts, for three days at most.

@@ -39,8 +39,8 @@ import {
 } from '@icons-pack/react-simple-icons';
 import { cn } from '@/lib/cn';
 import type { IconSize } from './glyph';
-import { Activity, Bolt, Cloud, Database, Scheduler, Server, Terminal, Worker } from './index';
-import { CaddyLogo, PostgresqlLogo, SlackLogo } from './Logos';
+import { Cloud, Database, Scheduler, Server, Terminal, Worker } from './index';
+import { CaddyLogo, HorizonLogo, OctaneLogo, PostgresqlLogo, ReverbLogo, SlackLogo } from './Logos';
 
 interface Brand {
     name: string;
@@ -91,6 +91,9 @@ const software: Record<string, Brand> = {
     mariadb: { name: 'MariaDB', mark: SiMariadb },
     sqlite: { name: 'SQLite', mark: SiSqlite },
     redis: { name: 'Redis', mark: SiRedis },
+    horizon: { name: 'Horizon', mark: HorizonLogo },
+    octane: { name: 'Octane', mark: OctaneLogo },
+    reverb: { name: 'Reverb', mark: ReverbLogo },
     slack: { name: 'Slack', mark: SlackLogo },
     discord: { name: 'Discord', mark: SiDiscord },
     telegram: { name: 'Telegram', mark: SiTelegram },
@@ -98,9 +101,6 @@ const software: Record<string, Brand> = {
     sqlserver: { name: 'SQL Server', mark: Database },
     queue: { name: 'Queue', mark: Worker },
     scheduler: { name: 'Scheduler', mark: Scheduler },
-    horizon: { name: 'Horizon', mark: Worker },
-    octane: { name: 'Octane', mark: Bolt },
-    reverb: { name: 'Reverb', mark: Activity },
 };
 
 function brand(brands: Record<string, Brand>, id: string, fallback: typeof Server) {

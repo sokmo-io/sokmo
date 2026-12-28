@@ -611,15 +611,15 @@ async fn failed_nights_are_told_once_and_so_is_the_end(app: Application) -> lara
 
     failed_night(&world, &breaks).await?;
     failed_night(&world, &breaks).await?;
-    assert_eq!(messages().await?, ["Copy of Sokmo failed", "No good copy of Sokmo"]);
+    assert_eq!(messages().await?, ["Copy of Sokmo failed", "No recent copy of Sokmo"]);
     assert_eq!(page(&world, &world.owner).await["without"], 3);
 
     next_night(&world).await?;
     run(&works).await?;
     let all = [
         "Copy of Sokmo failed",
-        "No good copy of Sokmo",
-        "Copies of Sokmo work again",
+        "No recent copy of Sokmo",
+        "Copies of Sokmo are working again",
     ];
     assert_eq!(messages().await?, all);
     world.app.travel(2.hours());
@@ -636,7 +636,7 @@ async fn a_queue_that_stands_still_is_told_too(app: Application) -> laravel::Res
     world.app.travel(47.hours());
     assert!(messages().await?.is_empty());
     world.app.travel(2.hours());
-    assert_eq!(messages().await?, ["No good copy of Sokmo"]);
+    assert_eq!(messages().await?, ["No recent copy of Sokmo"]);
     let state = page(&world, &world.owner).await;
     assert!(state["problem"].as_str().unwrap().contains("did not start"));
     Ok(())
@@ -1023,7 +1023,7 @@ async fn another_storage_alone_is_no_end_of_the_trouble(app: Application) -> lar
     let copy = newest().await?;
     assert_eq!(copy.status, BackupStatus::Queued, "the copy there is nine days old");
     run(&Program::new(WHOLE)).await?;
-    assert_eq!(messages().await?.last().unwrap(), "Copies of Sokmo work again");
+    assert_eq!(messages().await?.last().unwrap(), "Copies of Sokmo are working again");
     Ok(())
 }
 

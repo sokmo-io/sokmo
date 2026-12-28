@@ -181,7 +181,7 @@ async fn sites_that_stop_after_an_update_share_one_message(app: Application) -> 
     assert_eq!(
         message.text,
         "3 sites stopped answering at 06:01 UTC, right after Nginx was updated from 1.30.1 to 1.30.2. \
-         Checks continue every minute; you'll hear when each one is back."
+         Sokmo checks every minute and tells you when each site is back."
     );
     let facts: Vec<_> = message
         .facts
@@ -305,6 +305,30 @@ async fn an_alert_waits_for_the_server_and_never_gets_lost(app: Application) -> 
 }
 
 #[laravel::test]
+async fn a_failure_just_before_a_restart_is_not_said_to_come_after_it(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let mut fleet = Fleet::new(&app, 1, "0.15.0").await?;
+    // The agent is still looking, so the panel asks again after a minute.
+    fleet.answer = answer(true, json!([]));
+    fleet.minute(&app, 502).await?;
+    fleet.answer = answer(false, json!([record(7, 10, json!({"restarted": true}))]));
+    for _ in 0..5 {
+        fleet.minute(&app, 502).await?;
+    }
+    let sent = fleet.sent().await?;
+    assert_eq!(fleet.events().await?, [SiteDown]);
+    assert!(
+        sent[0]
+            .message
+            .text
+            .starts_with("shop-0 stopped answering at 06:01 UTC, and web-1 restarted at 06:02 UTC."),
+        "{}",
+        sent[0].message.text
+    );
+    Ok(())
+}
+
+#[laravel::test]
 async fn only_sites_that_began_to_fail_then_are_in_the_message(app: Application) -> laravel::Result<()> {
     let _queue = queue::fake();
     let mut fleet = Fleet::new(&app, 3, "0.15.0").await?;
@@ -403,10 +427,10 @@ async fn a_service_that_does_not_come_back_is_named_once(app: Application) -> la
     }
     let sent = fleet.sent().await?;
     assert_eq!(fleet.events().await?, [ServiceStopped]);
-    assert_eq!(sent[0].message.title, "3 services did not come back on web-1");
+    assert_eq!(sent[0].message.title, "3 services did not start again on web-1");
     assert_eq!(
         sent[0].message.text,
-        "3 services did not come back after web-1 was started again at 06:00 UTC."
+        "3 services did not start again after web-1 restarted at 06:00 UTC."
     );
     let named = &sent[0].message.facts.last().unwrap().value;
     assert_eq!(named, "Redis, the queue worker of shop-0, app-9-worker@1");
@@ -442,7 +466,10 @@ async fn a_database_that_stops_after_another_service_is_told_too(app: Applicatio
         server_changes::tell().await?;
     }
     assert_eq!(fleet.events().await?, [ServiceStopped]);
-    assert_eq!(fleet.sent().await?[0].message.title, "Redis did not come back on web-1");
+    assert_eq!(
+        fleet.sent().await?[0].message.title,
+        "Redis did not start again on web-1"
+    );
 
     // The next step of the same run.
     lost(&fleet, 300, &["postgresql@18-main.service", "redis-server.service"]).await?;
@@ -463,7 +490,7 @@ async fn a_database_that_stops_after_another_service_is_told_too(app: Applicatio
     }
     assert_eq!(fleet.events().await?, [ServiceStopped, DatabaseDown]);
     let message = &fleet.sent().await?[1].message;
-    assert_eq!(message.title, "PostgreSQL does not run on web-1");
+    assert_eq!(message.title, "PostgreSQL is not running on web-1");
     assert!(
         message
             .facts
@@ -495,7 +522,7 @@ async fn a_service_that_stops_after_the_message_gets_one_of_its_own(app: Applica
         assert_eq!(fleet.events().await?, [first, ServiceStopped]);
         assert_eq!(
             fleet.sent().await?[1].message.title,
-            "Supervisor did not come back on web-1"
+            "Supervisor did not start again on web-1"
         );
     }
     Ok(())
@@ -527,7 +554,7 @@ async fn what_an_older_worker_told_is_not_told_again(app: Application) -> larave
     }
     assert_eq!(fleet.events().await?, [ServiceStopped]);
     let title = &fleet.sent().await?[0].message.title;
-    assert_eq!(title, "Supervisor did not come back on web-1");
+    assert_eq!(title, "Supervisor did not start again on web-1");
     Ok(())
 }
 

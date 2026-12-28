@@ -97,7 +97,7 @@ async fn the_second_channel_hears_once_when_nobody_reacts(app: Application) -> l
     let message = &sent(&second).await?[0].message;
     assert_eq!(
         message.title,
-        format!("{} is still down and nobody is on it", site.name)
+        format!("{} is still down and nobody has reacted", site.name)
     );
     assert_eq!(message.facts[0].value, "Down for 32 minutes");
     assert!(
@@ -250,7 +250,7 @@ async fn after_the_panel_was_off_a_fresh_check_comes_first(app: Application) -> 
     // Nobody knows how it was in those six hours.
     assert_eq!(
         sent(&second).await?[0].message.facts[0].value,
-        "Down for about a minute. It was down before that too, with a time without checks in between."
+        "Down for about a minute. It was also down earlier, before a period without checks."
     );
     Ok(())
 }
@@ -270,7 +270,7 @@ async fn a_site_escalates_only_with_a_check_of_the_last_minutes(app: Application
     minutes(&app, &site, 1, 500).await?;
     assert_eq!(
         sent(&second).await?[0].message.facts[0].value,
-        "Down for about a minute. It was down before that too, with a time without checks in between."
+        "Down for about a minute. It was also down earlier, before a period without checks."
     );
     Ok(())
 }
@@ -302,7 +302,7 @@ async fn a_server_escalates_too_and_its_sites_do_not_add_messages(app: Applicati
     escalate_outages().await?;
     let messages = sent(&second).await?;
     assert_eq!(messages.len(), 1);
-    assert_eq!(messages[0].title, "2 are still down and nobody is on it");
+    assert_eq!(messages[0].title, "2 outages are still open and nobody has reacted");
     assert_eq!(messages[0].message.facts.len(), 2);
 
     app.get(format!("/servers/{}", servers[0].public_id))

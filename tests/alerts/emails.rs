@@ -192,7 +192,7 @@ async fn the_daily_summary_draws_what_was_down(app: Application) -> laravel::Res
         &html,
         &[
             "Friday, 25 December",
-            "1 site needs you",
+            "1 site needs a look",
             "2 of 3 sites had an outage.",
             "08:00 on 24 December",
             "Needs a look",
@@ -221,7 +221,7 @@ async fn a_quiet_day_says_so_in_one_line(app: Application) -> laravel::Result<()
     send_digests().await?;
 
     let html = html(&app, &mail).await;
-    has(&html, &["All quiet", "None of your 2 sites had an outage."]);
+    has(&html, &["No problems", "None of your 2 sites had an outage."]);
     assert!(!html.contains("Needs a look") && !html.contains("table-layout:fixed\"><tr><td style"));
     Ok(())
 }
@@ -353,8 +353,9 @@ async fn a_deploy_before_an_outage_stands_in_the_email(app: Application) -> lara
         ],
     );
     mail.assert_sent_where::<AlertEmail>(|sent| {
-        sent.text()
-            .is_some_and(|text| text.contains("The releases to go back to: http://localhost/sites/7?tab=deployments"))
+        sent.text().is_some_and(|text| {
+            text.contains("Releases you can roll back to: http://localhost/sites/7?tab=deployments")
+        })
     });
     Ok(())
 }
@@ -488,8 +489,8 @@ async fn a_site_that_fails_before_anybody_was_told_needs_you(app: Application) -
     .await?;
     send_digests().await?;
     let day = day().await?;
-    assert_eq!(day.title, "1 site needs you");
-    assert_eq!(day.needs[0].what, "Its checks fail now");
+    assert_eq!(day.title, "1 site needs a look");
+    assert_eq!(day.needs[0].what, "Its health check is failing");
     assert_eq!((day.rows[0].name.as_str(), day.rows[0].down.len()), ("shop", 1));
     let [delivery] = Delivery::query().get().await?.try_into().unwrap();
     assert_eq!(delivery.title, "Daily summary: 1 site failing now");
@@ -512,7 +513,7 @@ async fn a_summary_ends_at_its_own_time(app: Application) -> laravel::Result<()>
         .await?;
     }
     send_digests().await?;
-    assert_eq!(day().await?.title, "1 site needs you");
+    assert_eq!(day().await?.title, "1 site needs a look");
     Ok(())
 }
 
@@ -620,7 +621,7 @@ async fn a_site_that_was_down_with_its_database_counts(app: Application) -> lara
     .await?;
     send_digests().await?;
     let day = day().await?;
-    assert_eq!(day.title, "All is up again");
+    assert_eq!(day.title, "Everything is up again");
     assert_eq!(day.line.as_deref(), Some("1 of 2 sites had an outage."));
     assert_eq!(day.rows.len(), 1);
     assert_eq!(day.rows[0].name, "MySQL on db-1");
@@ -723,7 +724,7 @@ async fn every_site_with_a_failed_deploy_is_counted(app: Application) -> laravel
     has(
         &html,
         &[
-            "53 sites need you",
+            "53 sites need a look",
             "And 47 more.",
             "None of your 54 sites had an outage.",
         ],

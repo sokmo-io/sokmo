@@ -23,7 +23,7 @@ pub fn environment_failure(site: &Site, reason: &str) -> Notice {
         event: EventType::EnvironmentFailed,
         also: None,
         message: Message {
-            title: format!("Could not apply the environment for {}", site.name),
+            title: format!("Environment update failed for {}", site.name),
             text: reason.to_owned(),
             severity: Severity::Danger,
             url: Some(panel_url(&format!("/sites/{}/environment", site.public_id))),
@@ -40,7 +40,7 @@ pub fn database_password_stuck(site: &Site, reason: &str) -> Notice {
         event: EventType::EnvironmentFailed,
         also: None,
         message: Message {
-            title: format!("The database password of {} is not back yet", site.name),
+            title: format!("The old database password of {} is not restored yet", site.name),
             text: reason.to_owned(),
             severity: Severity::Danger,
             url: Some(panel_url(&format!("/sites/{}/database", site.public_id))),
@@ -72,7 +72,7 @@ pub(crate) fn check_refuses_much(site: &Site, alert: &ProtectionAlert) -> Notice
     let (title, what, end) = match alert.check {
         Check::SignIn => (
             format!("The sign-in limit of {domain} refuses far more than usual"),
-            "tries",
+            "sign-in attempts",
             " The limit stays on.",
         ),
         Check::Uploads => (
@@ -92,15 +92,15 @@ pub(crate) fn check_refuses_much(site: &Site, alert: &ProtectionAlert) -> Notice
     };
     let before = match alert.before_days {
         0 => String::new(),
-        1 => format!(" In the day before it was {}.", thousands(alert.before)),
-        days => format!(" In the {days} days before it was {}.", thousands(alert.before)),
+        1 => format!(" In the day before, it was {}.", thousands(alert.before)),
+        days => format!(" In the {days} days before, it was {}.", thousands(alert.before)),
     };
     let refused = thousands(alert.refused);
     let since = clock(alert.since);
     protection_notice(
         site,
         title,
-        format!("{refused} {what} since {since}, from {from}.{before}{end}"),
+        format!("Protection has refused {refused} {what} from {from} since {since}.{before}{end}"),
         Severity::Warning,
     )
 }
@@ -117,16 +117,16 @@ pub(crate) fn watch_over(site: &Site, requests: u64, files: u64, unknown: bool) 
         .flatten()
         .collect();
     let found = if found.is_empty() && unknown {
-        "The server counted something that Sokmo did not know.".to_owned()
+        "The server counted something that this version of Sokmo does not know.".to_owned()
     } else if found.is_empty() {
-        "It would have refused nobody.".to_owned()
+        "Protection would have refused nothing.".to_owned()
     } else {
-        format!("It would have refused {}.", found.join(" and "))
+        format!("Protection would have refused {}.", found.join(" and "))
     };
     protection_notice(
         site,
-        format!("Watch of {} is over", site.domain),
-        format!("{found} Look at them and turn Protection on."),
+        format!("The watch period of {} is over", site.domain),
+        format!("{found} Review the result, then turn Protection on."),
         Severity::Info,
     )
 }
@@ -150,30 +150,26 @@ fn protection_notice(site: &Site, title: String, text: String, severity: Severit
 /// Tells the team a server finished provisioning, or where it stopped.
 pub async fn provision_finished(server: &Server, outcome: &ProvisionOutcome) {
     let name = &server.name;
-    let facts = vec![
-        Fact::new("Server", name.as_str()),
-        Fact::new("IP", server.ip_address.to_string()),
-    ];
-
     let (event, title, text, severity) = match outcome {
         ProvisionOutcome::Succeeded => (
             EventType::ProvisionSucceeded,
             format!("{name} is ready"),
             if server.role.can_create_site() {
-                format!(
-                    "Finished provisioning {name} ({}). Sites waiting for it are being set up now.",
-                    server.ip_address
-                )
+                match Site::query().filter(Site::server_id.eq(server.id)).count().await {
+                    Ok(0) => "You can add a site to it now.",
+                    _ => "Its setup is complete.",
+                }
             } else {
-                format!("Finished provisioning {name} ({}).", server.ip_address)
-            },
+                "Its setup is complete."
+            }
+            .to_owned(),
             Severity::Success,
         ),
         ProvisionOutcome::Failed { position, step, reason } => (
             EventType::ProvisionFailed,
-            format!("Provisioning {name} failed"),
+            format!("The setup of {name} failed"),
             format!(
-                "Step {position} ({}) stopped: {}. Fix it and press Provision again; it picks up at that step.",
+                "Step {position} ({}) stopped: {}. Fix it, then press Retry on its page. The setup goes on at that step.",
                 server
                     .role
                     .provisioning()
@@ -196,7 +192,10 @@ pub async fn provision_finished(server: &Server, outcome: &ProvisionOutcome) {
             text,
             severity,
             url: Some(panel_url(&format!("/servers/{}", server.public_id))),
-            facts,
+            facts: vec![
+                Fact::data("Server", name.as_str()),
+                Fact::new("IP", server.ip_address.to_string()),
+            ],
             picture: None,
         },
     })
@@ -221,9 +220,13 @@ pub fn site_down(
         return out_of_reach(site, failures, status_code, way);
     }
     let last = if status_code == 0 {
-        "no answer at all".to_owned()
+        "No answer".to_owned()
     } else {
-        format!("answered {status_code}")
+        status_code.to_string()
+    };
+    let got = match status_code {
+        0 => "The last check got no answer.".to_owned(),
+        code => format!("The last answer was {code}."),
     };
 
     let mut facts = vec![
@@ -234,7 +237,7 @@ pub fn site_down(
         let before = minutes(changed.since.duration_since(change.at).unsigned_abs());
         let by = change.by.as_ref().map(|by| format!(" by {by}")).unwrap_or_default();
         facts.push(Fact::new(
-            "Changed before",
+            "Recent change",
             format!("{}{by}, {before} before", change.what),
         ));
     }
@@ -246,8 +249,9 @@ pub fn site_down(
         message: Message {
             title: format!("{} is down", site.name),
             text: format!(
-                "GET {} failed {failures} checks in a row; the last one got {last}. Checks continue every minute; you'll hear when it's back.",
-                site.health_path
+                "The health check at {} {}. {got} Sokmo checks every minute and tells you when the site is back.",
+                site.health_path,
+                failed_times(failures)
             ),
             severity: Severity::Danger,
             url: Some(panel_url(&format!("/sites/{}", site.public_id))),
@@ -257,10 +261,17 @@ pub fn site_down(
     }
 }
 
+fn failed_times(failures: u32) -> String {
+    match failures {
+        1 => "failed".to_owned(),
+        _ => format!("failed {failures} times in a row"),
+    }
+}
+
 fn out_of_reach(site: &Site, failures: u32, status_code: i32, way: &Told) -> Notice {
     // Only what this check got. The way was looked at after it.
     let last = match status_code {
-        0 => "no answer at all".to_owned(),
+        0 => "No answer".to_owned(),
         301 | 302 | 303 | 307 | 308 => format!("{status_code}, a redirect"),
         525 | 526 => format!("{status_code}, from Cloudflare"),
         code => code.to_string(),
@@ -277,10 +288,11 @@ fn out_of_reach(site: &Site, failures: u32, status_code: i32, way: &Told) -> Not
         message: Message {
             title: format!("{} is down", site.name),
             text: format!(
-                "{} {} GET {} failed {failures} checks in a row. You'll hear when it's back.",
+                "{} {} The health check at {} {}. Sokmo tells you when the site is back.",
                 way.reason(false),
                 way.repair,
-                site.health_path
+                site.health_path,
+                failed_times(failures)
             ),
             severity: Severity::Danger,
             url: Some(panel_url(&format!("/sites/{}", site.public_id))),
@@ -308,17 +320,17 @@ pub fn site_recovered(site: &Site, outage: &SeenOutage) -> Notice {
     let path = &site.health_path;
     let mut text = match (outage.seen_until, outage.lasted) {
         (Some(until), _) => format!(
-            "{path} failed until {} and answers 200 again since {}, with a time without checks in between.",
+            "The health check at {path} failed until {} and has passed since {}. Sokmo did not check all the time in between.",
             clock_or_day(until, outage.answers_since),
             clock(outage.answers_since)
         ),
-        (None, Some(lasted)) => format!("{path} answers 200 again after {}.", minutes(lasted)),
-        (None, None) => format!("{path} answers 200 again."),
+        (None, Some(lasted)) => format!("The health check at {path} passes again after {}.", minutes(lasted)),
+        (None, None) => format!("The health check at {path} passes again."),
     };
     if outage.before && outage.seen_until.is_none() {
-        text.push_str(" It was down before that too, with a time without checks in between.");
+        text.push_str(" The site was also down earlier, before a period without checks.");
     }
-    text.push_str(&went_away(outage.times));
+    text.push_str(&went_down(outage.times));
 
     Notice {
         team_id: site.team_id,
@@ -338,17 +350,17 @@ pub fn site_recovered(site: &Site, outage: &SeenOutage) -> Notice {
 pub(crate) fn scheduler_status(site: &Site, stopped: bool, last_run_at: Option<Timestamp>) -> Notice {
     let (title, text, severity) = if stopped {
         let last = match last_run_at {
-            Some(at) => format!("The scheduler last ran at {}.", at.strftime("%H:%M UTC on %Y-%m-%d")),
-            None => "Sokmo has never seen the scheduler run.".to_owned(),
+            Some(at) => format!("The last run was on {}.", at.strftime("%-d %b %Y, %H:%M UTC")),
+            None => "Sokmo has not seen a run yet.".to_owned(),
         };
         (
             format!("Scheduler stopped on {}", site.name),
-            format!("Scheduled tasks are not running. {last} Check the scheduler log."),
+            format!("Scheduled tasks are not running. {last} The scheduler log can show why."),
             Severity::Warning,
         )
     } else {
         (
-            format!("Scheduler running again on {}", site.name),
+            format!("Scheduler is running again on {}", site.name),
             "Scheduled tasks are running again.".to_owned(),
             Severity::Success,
         )
@@ -378,12 +390,11 @@ pub(crate) fn server_down(server: &Server, since: Timestamp, down: &[String]) ->
         Fact::new("IP", server.ip_address.to_string()),
     ];
     let mut text = format!(
-        "Sokmo has not reached it over SSH since {}: {reason}.",
-        since.strftime("%H:%M UTC on %Y-%m-%d")
+        "Sokmo has had no SSH connection since {}: {reason}.",
+        since.strftime("%-d %b %Y, %H:%M UTC")
     );
     if !down.is_empty() {
         let sites = some_of(down);
-        text.push_str(&format!(" Down with it: {sites}."));
         facts.push(Fact::new("Sites down", sites));
     }
     text.push_str(&format!(" {}", check.replace("{port}", &server.ssh_port.to_string())));
@@ -412,10 +423,18 @@ pub(crate) fn sites_stopped(server: &Server, change: &ServerChange, down: &[(&Si
         [(site, _)] => site.name.clone(),
         many => format!("{} sites", many.len()),
     };
-    let text = if change.restarted {
-        let verb = if down.len() == 1 { "does" } else { "do" };
+    let text = if change.restarted && since < change.happened_at {
+        // The first failed check can come before the restart is known.
+        let first = if down.len() > 1 { "The first of " } else { "" };
         format!(
-            "{who} {verb} not answer since {} was started again at {}.",
+            "{first}{who} stopped answering at {}, and {} restarted at {}.",
+            clock(since),
+            server.name,
+            clock(change.happened_at)
+        )
+    } else if change.restarted {
+        format!(
+            "{who} stopped answering after {} restarted at {}.",
             server.name,
             clock(change.happened_at)
         )
@@ -443,7 +462,10 @@ pub(crate) fn sites_stopped(server: &Server, change: &ServerChange, down: &[(&Si
                 [(site, _)] => format!("{} is down", site.name),
                 many => format!("{} sites on {} are down", many.len(), server.name),
             },
-            text: format!("{text} Checks continue every minute; you'll hear when each one is back."),
+            text: format!(
+                "{text} Sokmo checks every minute and tells you when {} back.",
+                if down.len() == 1 { "the site is" } else { "each site is" }
+            ),
             severity: Severity::Danger,
             url: Some(panel_url(&match down {
                 [(site, _)] => format!("/sites/{}", site.public_id),
@@ -464,7 +486,7 @@ pub(crate) fn services_stopped(server: &Server, change: &ServerChange) -> Notice
     };
     let after = match change.said_programs() {
         Some(programs) if !change.restarted => format!("{programs} at {}", clock(change.happened_at)),
-        _ => format!("{} was started again at {}", server.name, clock(change.happened_at)),
+        _ => format!("{} restarted at {}", server.name, clock(change.happened_at)),
     };
     let mut facts = vec![Fact::new("Server", &server.name)];
     facts.extend(about_change(change));
@@ -474,8 +496,8 @@ pub(crate) fn services_stopped(server: &Server, change: &ServerChange) -> Notice
         event: EventType::ServiceStopped,
         also: Some(EventType::SiteDown),
         message: Message {
-            title: format!("{who} did not come back on {}", server.name),
-            text: format!("{who} did not come back after {after}."),
+            title: format!("{who} did not start again on {}", server.name),
+            text: format!("{who} did not start again after {after}."),
             severity: Severity::Danger,
             url: Some(panel_url(&format!("/servers/{}/updates", server.public_id))),
             facts,
@@ -495,14 +517,14 @@ pub(crate) fn database_down(
     let name = monitor.program().name();
     let since = clock(monitor.failing_since);
     let mut text = if monitor.runs() {
-        format!("{name} runs, but it has taken no connections since {since}.")
+        format!("{name} is running but has not accepted connections since {since}.")
     } else {
-        format!("It has taken no connections since {since}.")
+        format!("{name} has not accepted connections since {since}.")
     };
     if let Some(change) = change {
         text.push_str(&match change.said_programs() {
             Some(programs) if !change.restarted => format!(" {programs} at {}.", clock(change.happened_at)),
-            _ => format!(" {} was started again at {}.", server.name, clock(change.happened_at)),
+            _ => format!(" {} restarted at {}.", server.name, clock(change.happened_at)),
         });
     }
     let domains: Vec<String> = sites.iter().map(|site| site.domain.clone()).collect();
@@ -512,12 +534,14 @@ pub(crate) fn database_down(
         .map(|site| site.domain.clone())
         .collect();
     text.push_str(match (sites.len(), down.len()) {
-        (_, 0) => " Pages that need data fail, also on a site that still answers its check.",
+        (_, 0) => " Pages that need data fail, even on a site that passes its health check.",
         (all, down) if all == down => " Every site that uses it is down.",
-        _ => " Pages that need data fail, also on the sites that still answer their check.",
+        _ => " Pages that need data fail, even on sites that pass their health check.",
     });
     let verb = if monitor.runs() { "Restart" } else { "Start" };
-    text.push_str(&format!(" {verb} it on the server's page; you'll hear when it's back."));
+    text.push_str(&format!(
+        " {verb} it on the server's page. Sokmo tells you when it works again."
+    ));
     let mut facts = vec![
         Fact::new("Server", &server.name),
         Fact::new(
@@ -540,9 +564,9 @@ pub(crate) fn database_down(
         also: Some(EventType::SiteDown),
         message: Message {
             title: if monitor.runs() {
-                format!("{name} does not answer on {}", server.name)
+                format!("{name} is not answering on {}", server.name)
             } else {
-                format!("{name} does not run on {}", server.name)
+                format!("{name} is not running on {}", server.name)
             },
             text,
             severity: Severity::Danger,
@@ -561,10 +585,10 @@ pub(crate) fn database_recovered(
     sites: &[Site],
 ) -> Notice {
     let name = monitor.program().name();
-    let mut text = again("It takes connections again", outage);
+    let mut text = again(&format!("{name} accepts connections again"), outage);
     let mut facts = vec![Fact::new("Server", &server.name)];
     if !sites.is_empty() {
-        text.push_str(" A site that stays down gets its own alert in a few minutes.");
+        text.push_str(" Sokmo goes on checking your live sites and alerts you if one stays down.");
         let domains: Vec<String> = sites.iter().map(|site| site.domain.clone()).collect();
         facts.push(Fact::new(
             if domains.len() == 1 {
@@ -581,7 +605,7 @@ pub(crate) fn database_recovered(
         event: EventType::DatabaseRecovered,
         also: Some(EventType::SiteRecovered),
         message: Message {
-            title: format!("{name} works again on {}", server.name),
+            title: format!("{name} is working again on {}", server.name),
             text,
             severity: Severity::Success,
             url: Some(panel_url(&format!("/servers/{}", server.public_id))),
@@ -605,7 +629,7 @@ fn about_change(change: &ServerChange) -> Vec<Fact> {
     let database = |service: &&LostService| DatabaseKind::ALL.into_iter().any(|kind| service.is(kind));
     let (databases, others): (Vec<_>, Vec<_>) = change.services.0.iter().partition(database);
     let services: Vec<String> = databases.into_iter().chain(others).map(LostService::name).collect();
-    [("Updated", updated), ("Did not come back", services)]
+    [("Updated", updated), ("Did not start again", services)]
         .into_iter()
         .filter(|(_, names)| !names.is_empty())
         .map(|(label, names)| Fact::new(label, some_of(&names)))
@@ -622,21 +646,21 @@ fn clock_or_day(at: Timestamp, now: Timestamp) -> String {
     if day(at) == day(now) {
         clock(at)
     } else {
-        format!("{} on {}", clock(at), day(at))
+        at.strftime("%-d %b %Y, %H:%M UTC").to_string()
     }
 }
 
 fn again(what: &str, outage: Option<&Ended>) -> String {
     outage.map_or_else(
         || format!("{what}."),
-        |ended| format!("{what} after {}.{}", ended.length(), went_away(ended.outage.times)),
+        |ended| format!("{what} after {}.{}", ended.length(), went_down(ended.outage.times)),
     )
 }
 
 /// Nothing for an outage without a good check in between.
-fn went_away(times: i32) -> String {
+fn went_down(times: i32) -> String {
     if times > 1 {
-        format!(" It went away {times} times.")
+        format!(" It went down {times} times.")
     } else {
         String::new()
     }
@@ -644,9 +668,9 @@ fn went_away(times: i32) -> String {
 
 /// The message when Sokmo reaches a server again. `with_sites` says the alert spoke for its sites too.
 pub(crate) fn server_recovered(server: &Server, outage: Option<&Ended>, with_sites: bool) -> Notice {
-    let mut text = again("SSH works again", outage);
+    let mut text = again("The SSH connection works again", outage);
     if with_sites {
-        text.push_str(" A site that stays down gets its own alert in a few minutes.");
+        text.push_str(" Sokmo goes on checking your live sites and alerts you if one stays down.");
     }
 
     Notice {
@@ -654,7 +678,7 @@ pub(crate) fn server_recovered(server: &Server, outage: Option<&Ended>, with_sit
         event: EventType::ServerRecovered,
         also: with_sites.then_some(EventType::SiteRecovered),
         message: Message {
-            title: format!("{} answers again", server.name),
+            title: format!("{} is reachable again", server.name),
             text,
             severity: Severity::Success,
             url: Some(panel_url(&format!("/servers/{}", server.public_id))),
@@ -670,28 +694,28 @@ fn connection_problem(error: &str) -> (&'static str, &'static str) {
     let has = |parts: &[&str]| parts.iter().any(|part| error.contains(part));
     if has(&["host key", "host identification"]) {
         (
-            "its SSH host key is not the one Sokmo trusts",
+            "the server's SSH host key is not the one Sokmo trusts",
             "Check whether the server was rebuilt, then compare the fingerprint on its page.",
         )
     } else if has(&["permission denied", "too many authentication failures"]) {
         (
-            "it refused Sokmo's key",
-            "Check that nobody removed Sokmo's key or its user on the server.",
+            "the server refused Sokmo's key",
+            "Check that Sokmo's key and user still exist on the server.",
         )
     } else if has(&["connection refused"]) {
         (
-            "it refused the connection",
-            "Check that SSH is running on port {port} and that the firewall lets the panel in.",
+            "the server refused the connection",
+            "Check that SSH is running on port {port} and that the firewall allows the panel.",
         )
     } else if has(&["timed out", "timeout", "no route", "unreachable"]) {
         (
-            "it did not answer",
-            "Check at its provider that it is running, then that its firewall lets the panel in on port {port}.",
+            "the server did not answer",
+            "Check with your provider that the server is running, then check that its firewall allows the panel on port {port}.",
         )
     } else {
         (
-            "the SSH connection failed",
-            "Check at its provider that it is running. The server page shows the error.",
+            "the connection failed",
+            "Check with your provider that the server is running. The server's page shows the error.",
         )
     }
 }
@@ -720,13 +744,13 @@ pub(crate) fn backups_failed(team_id: u64, sites: &[FailedBackups]) -> Notice {
         [site] => (
             format!("Backup of {} failed", site.name),
             format!(
-                "It failed twice. {} Sokmo tries again at the next planned time.",
-                site.reason.as_deref().unwrap_or("The Backups page says why.")
+                "It failed twice. {} Sokmo tries again at the next scheduled time.",
+                site.reason.as_deref().unwrap_or("The Backups page shows why.")
             ),
         ),
         _ => (
             format!("Backups of {} sites failed", sites.len()),
-            "They failed twice. Sokmo tries again at the next planned time. The Backups page says why.".to_owned(),
+            "They failed twice. Sokmo tries again at the next scheduled time. The Backups page shows why.".to_owned(),
         ),
     };
     about_backups(
@@ -743,15 +767,15 @@ pub(crate) fn backups_failed(team_id: u64, sites: &[FailedBackups]) -> Notice {
 pub(crate) fn backups_missing(team_id: u64, sites: &[FailedBackups]) -> Notice {
     let (title, text) = match sites {
         [site] => (
-            format!("No good backup of {}", site.name),
+            format!("No recent backup of {}", site.name),
             match site.last_good_at {
-                Some(at) => format!("The last good one is from {}.", at.strftime("%Y-%m-%d %H:%M UTC")),
-                None => "There has been none since backups were turned on.".to_owned(),
+                Some(at) => format!("The last good backup is from {}.", at.strftime("%-d %b %Y, %H:%M UTC")),
+                None => "No backup has succeeded since backups were turned on.".to_owned(),
             },
         ),
         _ => (
-            format!("No good backup of {} sites", sites.len()),
-            "Their last good backup is older than 2 days, or there is none.".to_owned(),
+            format!("No recent backup of {} sites", sites.len()),
+            "Their last good backup is more than 2 days old, or they have none.".to_owned(),
         ),
     };
     about_backups(
@@ -768,20 +792,20 @@ pub(crate) fn backups_missing(team_id: u64, sites: &[FailedBackups]) -> Notice {
 /// The end of either problem. `failed` says that the team heard "Backup failed" about these sites.
 pub(crate) fn backups_recovered(team_id: u64, sites: &[FailedBackups], failed: bool) -> Notice {
     let title = match sites {
-        [site] => format!("Backups of {} work again", site.name),
-        _ => format!("Backups of {} sites work again", sites.len()),
+        [site] => format!("Backups of {} are working again", site.name),
+        _ => format!("Backups of {} sites are working again", sites.len()),
     };
     let (event, also) = if failed {
         (EventType::BackupFailed, Some(EventType::BackupMissing))
     } else {
         (EventType::BackupMissing, None)
     };
-    let text = "There is a new good backup.".to_owned();
+    let text = "A new backup succeeded.".to_owned();
     about_backups(team_id, event, also, sites, title, text, Severity::Success)
 }
 
 pub(crate) fn panel_copy_failed(team_id: u64, reason: Option<&str>) -> Notice {
-    let reason = reason.unwrap_or("The Backups page says why.");
+    let reason = reason.unwrap_or("The Backups page shows why.");
     about_panel_copy(
         team_id,
         EventType::BackupFailed,
@@ -794,14 +818,14 @@ pub(crate) fn panel_copy_failed(team_id: u64, reason: Option<&str>) -> Notice {
 
 pub(crate) fn panel_copy_missing(team_id: u64, last_good_at: Option<Timestamp>) -> Notice {
     let text = match last_good_at {
-        Some(at) => format!("The last good one is from {}.", at.strftime("%Y-%m-%d %H:%M UTC")),
-        None => "There has been none since the nightly copy was turned on.".to_owned(),
+        Some(at) => format!("The last good copy is from {}.", at.strftime("%-d %b %Y, %H:%M UTC")),
+        None => "No copy has succeeded since the nightly copy was turned on.".to_owned(),
     };
     about_panel_copy(
         team_id,
         EventType::BackupMissing,
         None,
-        "No good copy of Sokmo",
+        "No recent copy of Sokmo",
         text,
         Severity::Danger,
     )
@@ -818,8 +842,8 @@ pub(crate) fn panel_copy_works(team_id: u64, failed: bool) -> Notice {
         team_id,
         event,
         also,
-        "Copies of Sokmo work again",
-        "There is a new good copy.".to_owned(),
+        "Copies of Sokmo are working again",
+        "A new copy succeeded.".to_owned(),
         Severity::Success,
     )
 }
@@ -851,20 +875,20 @@ pub(crate) fn restore_tests_failed(team_id: u64, sites: &[FailedBackups]) -> Not
     let (title, text) = match sites {
         [site] => {
             let from = match site.last_good_at {
-                Some(at) => format!("The backup from {}", at.strftime("%Y-%m-%d %H:%M UTC")),
+                Some(at) => format!("The backup from {}", at.strftime("%-d %b %Y, %H:%M UTC")),
                 None => "The newest backup".to_owned(),
             };
             (
                 format!("Restore test of {} failed", site.name),
                 format!(
-                    "{from} does not restore. {} The site itself is not changed. Sokmo tests again the next night.",
-                    site.reason.as_deref().unwrap_or("The site's Backups tab says why.")
+                    "{from} could not be restored. {} The live site was not changed. Sokmo tests again the next night.",
+                    site.reason.as_deref().unwrap_or("The site's Backups tab shows why.")
                 ),
             )
         }
         _ => (
             format!("Restore tests of {} sites failed", sites.len()),
-            "Their newest backups do not restore. The sites themselves are not changed. The Backups page says why."
+            "Their newest backups could not be restored. The live sites were not changed. The Backups page shows why."
                 .to_owned(),
         ),
     };
@@ -881,10 +905,10 @@ pub(crate) fn restore_tests_failed(team_id: u64, sites: &[FailedBackups]) -> Not
 
 pub(crate) fn restore_tests_passed(team_id: u64, sites: &[FailedBackups]) -> Notice {
     let title = match sites {
-        [site] => format!("Backups of {} restore again", site.name),
-        _ => format!("Backups of {} sites restore again", sites.len()),
+        [site] => format!("Backups of {} can be restored again", site.name),
+        _ => format!("Backups of {} sites can be restored again", sites.len()),
     };
-    let text = "The newest backup was restored with every table.".to_owned();
+    let text = "The newest backup was restored with all its tables.".to_owned();
     about_backups(
         team_id,
         EventType::RestoreTestFailed,
@@ -945,16 +969,16 @@ pub(crate) fn panel_security(team_id: u64, closed_by: &str, new: &[&SecurityFix]
     }
     let others = match told {
         0 => String::new(),
-        count => format!(", and {count} that you heard about before"),
+        count => format!(", and {count} that you were told about before"),
     };
     Notice {
         team_id,
         event: EventType::PanelSecurity,
         also: None,
         message: Message {
-            title: format!("Update Sokmo: {closed_by} closes {closes}"),
+            title: format!("Update Sokmo: {closed_by} fixes {closes}"),
             text: format!(
-                "{} Your panel has {these}{others}. Press Update now in the panel, or run the command on its server. Your apps keep running.",
+                "{} Your panel has {these}{others}. Press Update now in the panel, or run the command on its server. Your sites keep running during the update.",
                 about.join(" "),
             ),
             severity: Severity::Danger,
@@ -981,27 +1005,27 @@ pub(crate) fn metric_notice(
     );
     let name = &server.name;
     let mut facts = vec![
-        Fact::new("Server", name),
-        Fact::new("Now", format!("{used}%")),
-        Fact::new("Limit", format!("{limit}%")),
+        Fact::data("Server", name),
+        Fact::data("Now", format!("{used}%")),
+        Fact::data("Limit", format!("{limit}%")),
     ];
     let (mut text, next) = if let Some((mount, free)) = disk {
         let gb = free as f64 / 1_000_000_000.0;
-        facts.push(Fact::new("Free", format!("{gb:.1} GB")));
+        facts.push(Fact::data("Free", format!("{gb:.1} GB")));
         (
             format!(
-                "Disk {mount} on {name} is {used}% full, with {gb:.1} GB left. It alerts at {limit}% or below 2 GB free."
+                "Disk {mount} is {used}% full, with {gb:.1} GB free. Sokmo alerts at {limit}% or when less than 2 GB is free."
             ),
-            "Check logs and old releases.",
+            "Look for large logs and old releases.",
         )
     } else if matches!(event, EventType::CpuHigh | EventType::CpuRecovered) {
         (
-            format!("CPU load on {name} is {used}% (limit {limit}%)."),
-            "Check busy processes and disk waits.",
+            format!("CPU load is {used}%. Sokmo alerts at {limit}%."),
+            "Check which processes are busy.",
         )
     } else {
         (
-            format!("Memory use on {name} is {used}% (limit {limit}%)."),
+            format!("Memory use is {used}%. Sokmo alerts at {limit}%."),
             "Check which processes use the most memory.",
         )
     };
@@ -1031,10 +1055,8 @@ pub(crate) fn metric_notice(
 /// The message the Notifications page's "Send test" button sends.
 pub fn test_message(channel_name: &str) -> Message {
     Message {
-        title: "Test notification from Sokmo".to_owned(),
-        text: format!(
-            "This is a test from Sokmo for the channel \"{channel_name}\". If you can read it, alerts will reach you here."
-        ),
+        title: "Test message from Sokmo".to_owned(),
+        text: format!("The channel \"{channel_name}\" works. Alerts from Sokmo arrive here."),
         severity: Severity::Info,
         url: Some(panel_url("/notifications")),
         facts: Vec::new(),
@@ -1047,9 +1069,12 @@ pub(super) fn minutes(duration: Duration) -> String {
         0 | 1 => "about a minute".to_owned(),
         minutes if minutes < 120 => format!("{minutes} minutes"),
         minutes => {
-            let rest = minutes % 60;
-            let unit = if rest == 1 { "minute" } else { "minutes" };
-            format!("{} hours {rest} {unit}", minutes / 60)
+            let hours = minutes / 60;
+            match minutes % 60 {
+                0 => format!("{hours} hours"),
+                1 => format!("{hours} hours 1 minute"),
+                rest => format!("{hours} hours {rest} minutes"),
+            }
         }
     }
 }

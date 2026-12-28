@@ -30,12 +30,12 @@ is sent there until you [set one up](mail.md). The other kinds work at once.
 "Back to normal" counts as important as the alert it ends. A channel for problems only still hears that a site is back,
 as long as "Site recovered" is ticked.
 
-Channels that hear "Site down" also hear "Backup failed", "No good backup" and "Restore test failed". See [backups](backups.md#alerts).
+Channels that hear "Site down" also hear "Backup failed", "No recent backup" and "Restore test failed". See [backups](backups.md#alerts).
 
 They also hear "Protection of a site": Protection refuses far more than usual, or the days of Watch are over. Each comes once.
 See [Protection](protection.md).
 
-They also hear "Security release of Sokmo": a new version closes a security problem that your panel has. It comes once for each
+They also hear "Security update for Sokmo": a new version fixes a security problem that your panel has. It comes once for each
 problem, says what could happen, and has the command to update. Only the channels of the team that was made at the
 installation get it. It does not wait for the end of quiet hours, unless you hold "down" messages back too.
 
@@ -55,7 +55,7 @@ One good answer does not end an outage. "Back" is sent after three good checks i
 sends one message when it begins and one when it has stayed well. The page of the site says at once that it answers again.
 
 - When it fails again before that, it is the same outage. It keeps its start and who is on it, and nobody is called a second time.
-- The message says how long it lasted, up to the first good answer that stayed, and how often the site went away.
+- The message says how long it lasted, up to the first good answer that stayed, and how often the site went down.
 - Checks run every minute. After five minutes without one, because the panel was stopped, the three are counted from the start
   again.
 - The same goes for a server and for a database. A database that you start on the page of its server is back at once.
@@ -69,14 +69,14 @@ says what came before, not that it was the cause. When every site answers, there
 **Updates** page of the server.
 
 The message counts as "Site down". Each site then sends its own message when it is back. An alert waits at most 4 minutes for
-the server to say what it installed, and then goes out as usual. "Service did not come back" is for a service, such as Redis
+the server to say what it installed, and then goes out as usual. "Service did not start again" is for a service, such as Redis
 or a queue worker, that no longer runs while the sites answer. Both need agent 0.15.0 on the server.
 
 ## When a database stops
 
 Sokmo asks every server that keeps the data of a site once a minute whether PostgreSQL, MySQL and MariaDB take connections. After as many
-failed checks as for a site (3, or `SOKMO_DOWN_AFTER_CHECKS`) you get one message for the server: "MySQL does not run on db-1", with
-the sites that use it. "Database answers again" ends it. Channels that hear "Site down" and "Site recovered" hear these too.
+failed checks as for a site (3, or `SOKMO_DOWN_AFTER_CHECKS`) you get one message for the server: "MySQL is not running on db-1", with
+the sites that use it. "Database working again" ends it. Channels that hear "Site down" and "Site recovered" hear these too.
 
 - A site can be up at that moment, because `/up` often needs no data. Its page then says both.
 - A site that is down at the same time sends no message of its own. It is in the one about the database. If it is still down when

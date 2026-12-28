@@ -109,8 +109,8 @@ async fn three_failed_checks_alert_once_and_an_answer_ends_it(app: Application) 
     assert_eq!(message.title, format!("{} is unreachable", server.name));
     assert_eq!(
         message.text,
-        "Sokmo has not reached it over SSH since 12:06 UTC on 2026-12-22: it refused the connection. \
-         Check that SSH is running on port 22 and that the firewall lets the panel in."
+        "Sokmo has had no SSH connection since 22 Dec 2026, 12:06 UTC: the server refused the connection. \
+         Check that SSH is running on port 22 and that the firewall allows the panel."
     );
 
     for _ in 0..4 {
@@ -120,7 +120,10 @@ async fn three_failed_checks_alert_once_and_an_answer_ends_it(app: Application) 
     let messages = sent(&pager).await?;
     assert_eq!(messages.len(), 2);
     assert_eq!(messages[1].event, ServerRecovered);
-    assert_eq!(messages[1].message.text, "SSH works again after 13 minutes.");
+    assert_eq!(
+        messages[1].message.text,
+        "The SSH connection works again after 13 minutes."
+    );
     assert!(sent(&elsewhere).await?.is_empty());
 
     // The next outage is a new incident.
@@ -162,8 +165,9 @@ async fn a_server_and_its_sites_going_down_send_one_message(app: Application) ->
         assert!(
             messages[0]
                 .message
-                .text
-                .contains(&format!("Down with it: {}.", domains.join(", ")))
+                .facts
+                .iter()
+                .any(|fact| fact.label == "Sites down" && fact.value == domains.join(", "))
         );
     }
 
@@ -238,7 +242,7 @@ async fn a_site_that_fails_later_than_its_server_is_reported(app: Application) -
     }
     let messages = sent(&pager).await?;
     assert_eq!(messages.len(), 1);
-    assert!(!messages[0].message.text.contains("Down with it"));
+    assert!(!messages[0].message.facts.iter().any(|fact| fact.label == "Sites down"));
 
     for _ in 0..4 {
         minute(&app, &[&server], Network::Refused, 500).await?;
@@ -279,7 +283,7 @@ async fn a_dead_database_server_covers_the_sites_that_use_it(app: Application) -
     let messages = sent(&pager).await?;
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0].message.title, format!("{} is unreachable", database.name));
-    assert!(messages[0].message.text.contains(&site.domain));
+    assert!(messages[0].message.facts.iter().any(|fact| fact.value == site.domain));
     Ok(())
 }
 
@@ -348,7 +352,7 @@ async fn a_server_that_is_back_was_not_down_for_the_hours_without_checks(app: Ap
     assert_eq!(messages[1].event, ServerRecovered);
     assert_eq!(
         messages[1].message.text,
-        "SSH works again after 3 minutes or more, with a time without checks."
+        "The SSH connection works again after 3 minutes or more, with a period without checks."
     );
     Ok(())
 }

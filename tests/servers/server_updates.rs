@@ -100,6 +100,13 @@ async fn silence_and_old_looks_are_never_up_to_date(app: Application) -> laravel
     })
     .await?;
     ServerUpdate::query().delete().await?;
+    // A new server is about to answer, so the list stays quiet.
+    let new = (json!("unknown"), json!("no_answer"), Value::Null);
+    assert_eq!(says(&app, &owner, &server).await, new);
+    update!(server {
+        created_at: laravel::now().minus(3.hours()).timestamp()
+    })
+    .await?;
     assert_eq!(says(&app, &owner, &server).await, unknown("no_answer"));
 
     store(&server, fine(), 0).await?;
@@ -189,10 +196,27 @@ async fn what_waits_and_what_is_old_is_named(app: Application) -> laravel::Resul
         {"kind": "other", "packages": 3},
     ]);
     store(&server, with(json!({"waiting": waiting})), 0).await?;
+    // An agent from before 0.17.0 does not say whether it installs by itself.
     assert_eq!(
         says(&app, &owner, &server).await,
         (json!("behind"), Value::Null, json!("waiting"))
     );
+    let address = format!("/servers/{}", server.public_id);
+    let installer = async || {
+        let page = app.get(&address).acting_as(&owner).await;
+        prop(&page, "updates.waiting.0.installer")
+    };
+    assert!(installer().await.is_null());
+    update!(server {
+        agent_version: Some("0.17.0")
+    })
+    .await?;
+    store(&server, with(json!({"waiting": waiting})), 0).await?;
+    assert_eq!(installer().await, "server");
+    update!(server {
+        agent_version: Some("0.13.0")
+    })
+    .await?;
     // The server leaves ordinary updates to a person, so they are named but are no alarm.
     store(&server, with(json!({"waiting": [waiting[1]]})), 0).await?;
     assert_eq!(says(&app, &owner, &server).await.0, "up_to_date");
@@ -230,14 +254,25 @@ async fn a_web_server_that_waits_for_a_person_is_named(app: Application) -> lara
     let nginx = json!({"kind": "nginx", "release": "1.30.9", "packages": 2});
     let caddy = json!({"kind": "caddy", "release": "2.11.9", "packages": 1, "by_hand": true});
     let agent = json!({"kind": "sokmo", "packages": 1});
+    // An older agent does not say whether a database is kept out.
+    let unsaid = json!({"kind": "ubuntu_security", "packages": 1});
     for (waiting, state, note) in [
         (json!([agent]), "up_to_date", Value::Null),
-        (json!([nginx, agent]), "behind", json!("waiting")),
+        (json!([nginx, agent]), "behind", Value::Null),
+        (json!([nginx, unsaid]), "behind", json!("waiting")),
         (json!([nginx, caddy]), "behind", json!("by_hand")),
     ] {
         store(&server, with(json!({"waiting": waiting})), 0).await?;
         assert_eq!(says(&app, &owner, &server).await, (json!(state), Value::Null, note));
     }
+    // What installs by itself does not hide a program that needs a restart.
+    let old = json!([{"kind": "service", "unit": "caddy.service"}]);
+    store(&server, with(json!({"waiting": [nginx], "old_files": old})), 0).await?;
+    assert_eq!(says(&app, &owner, &server).await.2, "old_files");
+    // One of Ubuntu's own waits for the next restart of the server, and the page asks for nothing.
+    let old = json!([{"kind": "server", "unit": "dbus.service"}]);
+    store(&server, with(json!({"waiting": [nginx], "old_files": old})), 0).await?;
+    assert!(says(&app, &owner, &server).await.2.is_null());
     // The pages do not decide it again.
     let other = json!({"kind": "other", "packages": 4});
     let later = json!({"kind": "from_a_newer_agent", "packages": 1});

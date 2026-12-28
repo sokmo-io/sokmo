@@ -402,7 +402,7 @@ async fn a_bad_backup_is_told_once_and_so_is_the_end_of_it(app: Application) -> 
     assert_eq!(messages().await?, std::slice::from_ref(&title));
     let message = serde_json::to_value(&Delivery::query().first_or_fail().await?.message)?;
     let text = message["text"].as_str().unwrap();
-    assert!(text.starts_with("The backup from 2026-12-22 "), "{text}");
+    assert!(text.starts_with("The backup from 22 Dec 2026, "), "{text}");
     assert!(text.contains("damaged or cut off"), "{text}");
     assert!(message["url"].as_str().unwrap().ends_with("/backups"));
     assert!(diary().await?.contains(&"restore.tested failed".to_owned()));
@@ -427,7 +427,7 @@ async fn a_bad_backup_is_told_once_and_so_is_the_end_of_it(app: Application) -> 
     Box::pin(it.ends(answer("succeeded", "counting_rows", RESTORED))).await?;
     restore_tests::tell().await?;
     restore_tests::tell().await?;
-    let works = format!("Backups of {} restore again", it.world.site.name);
+    let works = format!("Backups of {} can be restored again", it.world.site.name);
     assert_eq!(messages().await?, [title.clone(), works.clone()]);
 
     // A new failure is news again. A schedule that is turned off and on starts afresh.

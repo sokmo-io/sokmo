@@ -110,7 +110,7 @@ it('says which updates wait for a person', () => {
     expect(shown({ waiting: [waits('sokmo')] })).toEqual({ summary: 'Up to date', rows: [] });
     expect(waitingName(waits('nginx', { release: '1.30.9', packages: 2 }))).toBe('Nginx 1.30.9');
     expect(waitingName(waits('nginx'))).toBe('1 Nginx package');
-    expect(renderToStaticMarkup(<ServerUpdatesNote note="by_hand" />)).toContain('updates wait for you');
+    expect(renderToStaticMarkup(<ServerUpdatesNote note="by_hand" />)).toContain('updates to install');
 });
 
 it('says what to do about a key that ends and a source with a new name', () => {
@@ -249,7 +249,7 @@ it('restarts only what can restart, after saying what that does', () => {
 it('adds nothing to a list when all is fine', () => {
     expect(renderToStaticMarkup(<ServerUpdatesNote />)).toBe('');
     expect(renderToStaticMarkup(<ServerUpdatesNote note={null} />)).toBe('');
-    expect(renderToStaticMarkup(<ServerUpdatesNote note="waiting" />)).toContain('updates wait');
+    expect(renderToStaticMarkup(<ServerUpdatesNote note="waiting" />)).toContain('updates to check');
     // A word from a newer panel, while an old page is still open.
     expect(renderToStaticMarkup(<ServerUpdatesNote note={'later' as never} />)).toBe('');
 });

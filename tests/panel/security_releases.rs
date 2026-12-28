@@ -299,7 +299,7 @@ async fn a_panel_that_skips_versions_hears_of_every_fix_once(app: Application) -
     assert_eq!(shown(&app, &owner).await.0["problems"], json!([OTHER_HOLE, HOLE]));
     let sent = messages().await?;
     assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].title, "Update Sokmo: v99.0.0 closes 2 security problems");
+    assert_eq!(sent[0].title, "Update Sokmo: v99.0.0 fixes 2 security problems");
 
     // A normal release later says nothing new, and one with another fix does.
     for (version, more, count) in [("v99.1.0", false, 1), ("v99.2.0", true, 2)] {
@@ -474,11 +474,11 @@ async fn a_message_names_what_is_new_and_counts_the_rest(app: Application) -> la
     looked(&signer, "v99.2.0", &lines).await?;
     let sent = messages().await?;
     assert_eq!(sent.len(), 2);
-    assert_eq!(sent[1].title, "Update Sokmo: v99.2.0 closes a security problem");
+    assert_eq!(sent[1].title, "Update Sokmo: v99.2.0 fixes a security problem");
     assert_eq!(
         serde_json::to_value(&sent[1].message)?["text"],
-        "A viewer could restart a server. Your panel has this problem, and 1 that you heard about before. Press \
-         Update now in the panel, or run the command on its server. Your apps keep running."
+        "A viewer could restart a server. Your panel has this problem, and 1 that you were told about before. Press \
+         Update now in the panel, or run the command on its server. Your sites keep running during the update."
     );
     Ok(())
 }
