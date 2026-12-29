@@ -2558,7 +2558,7 @@ is older than the version it needs and records each update in the Diary.
 
 Each published version is also a [release on GitHub](https://github.com/sokmo-io/sokmo/releases).
 
-### 0.21.0 — not published
+### 0.21.0 — 2026-12-30
 
 - A database port that was open for a test when the agent was purged is closed again after the next installation
   or update ([#1196](https://github.com/sokmo-io/sokmo/issues/1196)).

@@ -459,7 +459,8 @@ time.sleep(600)' &
     systemctl start "$service" 2>/dev/null || true
     check "$name does not run" fails runs
     check "nobody can be its root" fails as_nobody --protocol=socket
-    check "the status does not show it yet" lacks "$("$agent" database status)" "$program"
+    check "the status calls it unfinished" has "$("$agent" database status | tr -d '\n')" \
+        "\"kind\":\"$program\",\"version\":\"$version\",\"unfinished\":true"
     # Also a folder with a dot, and a name that is no UTF-8.
     echo 'my only copy' >/var/lib/mysql/shop.sql
     install -d /var/lib/mysql/old.data
