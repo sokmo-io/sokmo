@@ -23,7 +23,7 @@ it('adds https:// only where nobody typed another beginning', () => {
 });
 
 it('knows what is new and what is missing', () => {
-    const saved = { answer: 'send', site: null, to: 'https://www.example.com', page: null } as const;
+    const saved = { answer: 'send', waiting: false, site: null, to: 'https://www.example.com', page: null } as const;
     const draft = asDraft(saved);
     expect(draft.to).toBe('www.example.com');
     expect(isChanged(draft, saved)).toBe(false);

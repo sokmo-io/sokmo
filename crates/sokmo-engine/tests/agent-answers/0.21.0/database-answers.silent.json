@@ -1,0 +1,9 @@
+{
+"uptime":86400,
+"busy":false,
+"programs":[
+{
+"kind":"mysql",
+"answers":false,
+"state":"failed",
+"since":1798000000}]}

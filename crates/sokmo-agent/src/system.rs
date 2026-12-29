@@ -475,8 +475,11 @@ fn change_and_load<'a>(
             return result;
         }
     }
-    let ended = host.install(mark, None);
-    result.and(ended)
+    // One that stays costs a second load at the next change, and undoes nothing of this one.
+    if let Err(error) = host.install(mark, None) {
+        eprintln!("Could not remove {mark}: {error:#}");
+    }
+    result
 }
 
 /// Whether the program that reads this file of a site may have another text loaded. When a change was cut

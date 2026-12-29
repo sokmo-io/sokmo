@@ -9,7 +9,7 @@ use laravel::validation::invalid;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::actions::server_visitors::{self, Wish};
+use crate::actions::server_visitors::{self, Arrival, Wish};
 use crate::http::handlers::{servers, status};
 use crate::models::{Server, ServerPolicy, ServerStatus, Site, User, VisitorAnswer, VisitorChoice, VisitorQuestion};
 use crate::services::dns::Resolver;
@@ -21,8 +21,6 @@ pub struct ServerVisitors {
     /// The agent version that the server still needs for this.
     #[serde(skip_serializing_if = "Option::is_none")]
     agent_needed: Option<String>,
-    /// The server does not have these answers yet.
-    waiting: bool,
     /// `None` where nobody has answered, and the web server does what it did before.
     address: Option<AnswerView>,
     domain: Option<AnswerView>,
@@ -32,6 +30,8 @@ pub struct ServerVisitors {
 #[derive(Serialize)]
 struct AnswerView {
     answer: VisitorChoice,
+    /// The server has not confirmed it yet.
+    waiting: bool,
     site: Option<Uuid>,
     to: Option<String>,
     /// The owner's own page. `None` is the standard one.
@@ -87,6 +87,7 @@ impl ServerVisitors {
                     VisitorChoice::Site if site.is_none() => VisitorChoice::Page,
                     answer => answer,
                 },
+                waiting: answer.applied_at.is_none(),
                 site: site.map(|site| site.public_id),
                 to: answer.address.clone(),
                 page: answer.title.as_ref().map(|title| OwnPageView {
@@ -99,7 +100,6 @@ impl ServerVisitors {
         Ok(Some(Self {
             agent_needed: (server.agent_version.is_some() && !server_visitors::supported(server))
                 .then(server_visitors::needed),
-            waiting: answers.iter().any(|answer| answer.applied_at.is_none()),
             address: view(VisitorQuestion::Address),
             domain: view(VisitorQuestion::Domain),
             sites: server_visitors::sites(server.id)
@@ -132,8 +132,13 @@ pub async fn update(
     .into_iter()
     .filter_map(|(question, wish)| Some((question, wish?)))
     .collect();
-    Box::pin(server_visitors::change(&user, &server, wishes, &*remote, &*dns)).await?;
-    inertia::flash("success", "Visitors see it now.")?;
+    match Box::pin(server_visitors::change(&user, &server, wishes, &*remote, &*dns)).await? {
+        Arrival::Now => inertia::flash("success", "Visitors see it now.")?,
+        Arrival::Later => inertia::flash(
+            "info",
+            "Saved, but the server did not answer. Sokmo sends it again by itself.",
+        )?,
+    }
     Ok(redirect!(servers::show, server.public_id, "settings"))
 }
 

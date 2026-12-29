@@ -25,7 +25,7 @@ One file, `sites/_visitors.caddy` or `sites/_visitors.conf`, and the pages in `/
 
 1. It writes the files, and the web server checks the whole configuration.
 2. After the reload it asks its own server twice as a stranger: once by an address, once by a name that nobody can have.
-3. When one of these fails, the files of before are back and loaded, and the panel shows the reason.
+3. Only then does it save `visitors.json`. If a check or the save fails, the agent puts back the old files. If the web server already loaded the new ones, it loads the old ones again.
 
 The names of the sites come first, in both web servers. So do the questions of certificate authorities, so a new site still gets its certificate. Nothing here leads to `https://`. On port 443 a name without a site gets no answer, as before.
 
@@ -43,7 +43,9 @@ When the site that answers changes, for example its main domain, the file follow
 
 ## What the panel keeps
 
-`visitor_answers` has a row for each question of a server. No row is what the server does by itself. The server gets an answer first and the panel saves it after that, except for a new server and for the site that is being removed: there the row is saved without `applied_at`, and the upkeep brings it to the server within minutes. The answer in the place of a site travels with the removal, and is saved only when the server has confirmed that the number is of this site. When it belongs to another one, the row goes and the server keeps what it shows.
+`visitor_answers` has a row for each question of a server. No row is what the server does by itself. The panel saves a new answer without `applied_at`, sends it, and sets `applied_at` when the server has it. The upkeep sends what still waits, within minutes. So a lost reply, or a panel that stops in the middle, never leaves the two apart. An answer of a new server and one in the place of a site that is removed go the same way. The answer in the place of a site travels with the removal, and is saved only when the server has confirmed that the number is of this site. When it belongs to another one, the row goes and the server keeps what it shows.
+
+When the server refuses a change, the answers of before are back in their rows, and are sent once more: an agent before 0.21.0 can refuse and still keep a part of the change. When the command never ran on the server, the rows are as they were. Everything that writes and sends answers of a server takes turns, with one lock.
 
 It needs sokmo-agent 0.15.0. With an older one the card says so and offers nothing.
 

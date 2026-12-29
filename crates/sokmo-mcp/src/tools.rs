@@ -231,7 +231,7 @@ impl ToolName {
                 "List the people in the team with their name, role (owner, admin, deployer or viewer) and when they last used the panel. Read-only: invite, change or remove people in the panel."
             }
             Self::SetVisitors => {
-                "Choose what visitors get who come to a server and to none of its sites: when they open its IP address, or when a domain points here that no site has. Answers: page (a short page, standard or with your title and text), site (one site of this server), send (another address) or nothing (the connection closes). list_servers shows the present answers. Works at once and for every visitor; ask the person before you change it. Admin only."
+                "Choose what visitors get who come to a server and to none of its sites: when they open its IP address, or when a domain points here that no site has. Answers: page (a short page, standard or with your title and text), site (one site of this server), send (another address) or nothing (the connection closes). list_servers shows the present answers. Works for every visitor, at once when applied is true, and otherwise when Sokmo reaches the server again; ask the person before you change it. Admin only."
             }
             Self::SetArrival => {
                 "Say how visitors arrive at a site: direct (straight to the server), cloudflare, or proxies (your own, with their addresses in proxies). The app then sees each visitor's own address. Only what arrives from there may say who the visitor is, so never add a network that strangers can use, and ask the person first. site_status shows the present answer and what Sokmo suggests. Queues the setup of the site. Admin only."

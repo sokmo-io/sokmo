@@ -92,6 +92,7 @@ const type = (field: HTMLInputElement | HTMLTextAreaElement, value: string) =>
 const server = { id: 's1', name: 'web-1', ip_address: '203.0.113.10', ssh_user: 'sokmo', agent_version: '0.15.0' };
 const answer = (over: Partial<VisitorAnswer> = {}): VisitorAnswer => ({
     answer: 'page',
+    waiting: false,
     site: null,
     to: null,
     page: null,
@@ -103,7 +104,6 @@ const card = (over: Partial<ServerVisitors> = {}, manage = true, of = server) =>
             server={of as ServerDetail}
             manage={manage}
             visitors={{
-                waiting: false,
                 address: answer(),
                 domain: answer(),
                 sites: [{ id: 'a', name: 'shop', domain: 'shop.example.com' }],
@@ -160,9 +160,9 @@ it('lets people look who cannot change it', () => {
 });
 
 it('says when the server does not have an answer yet', () => {
-    card({ waiting: true });
-    expect(text()).toContain('Seen in a few minutes');
-    expect(text()).not.toContain('Seen now');
+    card({ domain: answer({ waiting: true }) });
+    expect(text().split('Seen in a few minutes')).toHaveLength(2);
+    expect(text().split('Seen now')).toHaveLength(2);
 });
 
 it('saves an own page for both questions, and goes back to the standard one', () => {

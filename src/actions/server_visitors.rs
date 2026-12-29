@@ -1,5 +1,5 @@
-//! What visitors get who come to a server and to none of its sites. The server gets an answer first,
-//! and the panel remembers it once it works there. See `docs/decisions/0031-visitors-without-a-site.md`.
+//! What visitors get who come to a server and to none of its sites. An answer is saved as waiting, sent, and
+//! counts once the server has it. See `docs/decisions/0031-visitors-without-a-site.md`.
 
 use std::time::Duration;
 
@@ -8,12 +8,12 @@ use laravel::cache;
 use laravel::db;
 use laravel::model::{create, update};
 use laravel::str::Uuid;
-use laravel::time::ToSpan;
+use laravel::time::{Timestamp, ToSpan};
 use laravel::validation::{InvalidInput, invalid};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sokmo_engine::agent;
-use sokmo_engine::visitors::{self, Answer, LOGO_LIMIT, OwnPage, VISITORS_AGENT, Visitors};
+use sokmo_engine::visitors::{self, Answer, LOGO_LIMIT, OwnPage, VISITORS_AGENT};
 
 use super::log_sources::has_agent;
 use super::status_domains;
@@ -272,7 +272,7 @@ pub async fn change(
     wishes: Vec<(VisitorQuestion, Wish)>,
     remote: &dyn Remote,
     dns: &dyn Resolver,
-) -> laravel::Result<()> {
+) -> laravel::Result<Arrival> {
     if let Some(why) = refusal(server) {
         invalid!(visitors => why);
     }
@@ -296,70 +296,160 @@ pub async fn change(
     let done = turn(server.id)?
         .block(10.seconds())
         .get(async || {
-            let mut wanted = all(&VisitorAnswer::on(server.id).await?);
-            for (question, answer) in &checked {
-                let slot = match question {
-                    VisitorQuestion::Address => &mut wanted.address,
-                    VisitorQuestion::Domain => &mut wanted.domain,
-                };
-                *slot = Some(answer.engine());
-            }
-            let result = async { send(&remote.connect(server).await?, &wanted).await }.await;
-            let outcome = if result.is_ok() { "succeeded" } else { "failed" };
-            db::transaction(async |_| {
-                if result.is_ok() {
-                    for (question, answer) in &checked {
-                        answer.keep(server.id, *question, true).await?;
-                    }
-                    // The server has the other answer now too.
-                    VisitorAnswer::query()
-                        .filter(VisitorAnswer::server_id.eq(server.id) & VisitorAnswer::applied_at.is_null())
-                        .update()
-                        .applied_at(laravel::now())
-                        .await?;
-                }
-                let meta = Some(described(&checked).await?);
-                AuditLog::on_server(user, server, "server.visitors", outcome, meta).await
-            })
-            .await?;
-            Ok::<_, laravel::Error>(result)
+            let given = hand_over(remote, server, &checked).await?;
+            let outcome = match given {
+                Given::Done => "succeeded",
+                Given::Unsure => "started",
+                Given::NotSent(_) | Given::Refused(_) => "failed",
+            };
+            let meta = Some(described(&checked).await?);
+            AuditLog::on_server(user, server, "server.visitors", outcome, meta).await?;
+            Ok::<_, laravel::Error>(given)
         })
         .await;
-    match done {
-        Ok(Ok(())) => Ok(()),
-        Ok(Err(error)) => {
-            tracing::warn!(server_id = server.id, %error, "could not change what visitors without a site get");
-            invalid!(visitors => format!("Nothing changed for visitors. {error}"))
-        }
+    let why = match done {
+        Ok(Given::Done) => return Ok(Arrival::Now),
+        Ok(Given::Unsure) => return Ok(Arrival::Later),
+        Ok(Given::NotSent(error)) => format!("Nothing changed for visitors. {error}"),
+        Ok(Given::Refused(error)) => format!("The server did not take this. {error}"),
         Err(error) if error.is::<cache::LockTimeout>() => {
             invalid!(visitors => "Somebody else is changing this right now. Try again in a moment.")
         }
-        Err(error) => Err(error),
-    }
+        Err(error) => return Err(error),
+    };
+    tracing::warn!(server_id = server.id, %why, "could not change what visitors without a site get");
+    invalid!(visitors => why)
 }
 
-/// Gives a server the answers that wait: those of a new server, and those that take the place of a
-/// site before it goes.
+/// When a server has the answers that somebody saved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arrival {
+    Now,
+    /// Its reply was lost. The upkeep sends them again.
+    Later,
+}
+
+/// What the panel knows about answers that it sent.
+enum Given {
+    Done,
+    /// The command never ran there.
+    NotSent(laravel::Error),
+    /// The server said no.
+    Refused(laravel::Error),
+    /// The connection broke or the time was over. The server may have finished.
+    Unsure,
+}
+
+/// Saves these answers as waiting and then sends them. When the reply is lost, or the panel stops before it
+/// comes, the upkeep sends them again: see [`apply_waiting`].
+async fn hand_over(
+    remote: &dyn Remote,
+    server: &Server,
+    checked: &[(VisitorQuestion, Checked)],
+) -> laravel::Result<Given> {
+    let before = VisitorAnswer::on(server.id).await?;
+    let mut wanted = all(&before);
+    for (question, answer) in checked {
+        let slot = match question {
+            VisitorQuestion::Address => &mut wanted.address,
+            VisitorQuestion::Domain => &mut wanted.domain,
+        };
+        *slot = Some(answer.engine());
+    }
+    let command = agent::visitors(&wanted)?;
+    let connection = match remote.connect(server).await {
+        Ok(connection) => connection,
+        Err(error) => return Ok(Given::NotSent(error)),
+    };
+    db::transaction(async |_| {
+        for (question, answer) in checked {
+            answer.keep(server.id, *question, None).await?;
+        }
+        Ok::<_, laravel::Error>(())
+    })
+    .await?;
+    let given = match commands::capture(&*connection.runner, &command).await {
+        Ok(ran) if ran.disconnected || ran.timed_out => Given::Unsure,
+        Ok(ran) => match ran.require(&command) {
+            Ok(_) => Given::Done,
+            Err(error) => Given::Refused(error),
+        },
+        Err(error) if commands::never_ran(&error) => Given::NotSent(error),
+        Err(_) => Given::Unsure,
+    };
+    match given {
+        Given::Done => arrived(server.id).await?,
+        Given::NotSent(_) => put_back(server.id, &before, checked, true).await?,
+        Given::Refused(_) => put_back(server.id, &before, checked, false).await?,
+        Given::Unsure => {}
+    }
+    Ok(given)
+}
+
+/// The server has every answer that waited.
+async fn arrived(server_id: u64) -> laravel::Result<()> {
+    VisitorAnswer::query()
+        .filter(VisitorAnswer::server_id.eq(server_id) & VisitorAnswer::applied_at.is_null())
+        .update()
+        .applied_at(laravel::now())
+        .await?;
+    Ok(())
+}
+
+/// The answers of before take the place of the ones that the server did not get. `untouched`: the server
+/// surely has what it had. An agent before 0.21.0 can refuse and still keep a part, so all are sent again.
+async fn put_back(
+    server_id: u64,
+    before: &[VisitorAnswer],
+    checked: &[(VisitorQuestion, Checked)],
+    untouched: bool,
+) -> laravel::Result<()> {
+    db::transaction(async |_| {
+        for (question, _) in checked {
+            match before.iter().find(|row| row.question == *question) {
+                Some(row) => {
+                    let applied_at = row.applied_at.filter(|_| untouched);
+                    Checked::from(row).keep(server_id, *question, applied_at).await?;
+                }
+                None => {
+                    VisitorAnswer::query()
+                        .filter(VisitorAnswer::server_id.eq(server_id) & VisitorAnswer::question.eq(*question))
+                        .delete()
+                        .await?;
+                }
+            }
+        }
+        if !untouched {
+            VisitorAnswer::query()
+                .filter(VisitorAnswer::server_id.eq(server_id))
+                .update()
+                .applied_at(None::<Timestamp>)
+                .await?;
+        }
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+}
+
+/// Gives a server all its answers when any one of them is waiting.
 pub async fn apply_waiting(connection: &Connection, server: &Server) -> laravel::Result<()> {
+    turn(server.id)?
+        .block(3.minutes())
+        .get(async || send_waiting(connection, server).await)
+        .await
+}
+
+/// Only for who has the [`turn`] of this server.
+async fn send_waiting(connection: &Connection, server: &Server) -> laravel::Result<()> {
     if !supported(server) {
         return Ok(());
     }
-    turn(server.id)?
-        .block(3.minutes())
-        .get(async || {
-            let answers = VisitorAnswer::on(server.id).await?;
-            if answers.iter().all(|answer| answer.applied_at.is_some()) {
-                return Ok(());
-            }
-            send(connection, &all(&answers)).await?;
-            VisitorAnswer::query()
-                .filter(VisitorAnswer::server_id.eq(server.id) & VisitorAnswer::applied_at.is_null())
-                .update()
-                .applied_at(laravel::now())
-                .await?;
-            Ok::<_, laravel::Error>(())
-        })
-        .await
+    let answers = VisitorAnswer::on(server.id).await?;
+    if answers.iter().all(|answer| answer.applied_at.is_some()) {
+        return Ok(());
+    }
+    commands::require(connection, &agent::visitors(&all(&answers))?).await?;
+    arrived(server.id).await
 }
 
 /// A new server starts with the short page for both questions. The upkeep a few minutes later brings it
@@ -390,34 +480,53 @@ pub async fn replace(
     site: &Site,
     answer: Option<&Checked>,
 ) -> laravel::Result<()> {
-    if let Some(answer) = answer {
-        db::transaction(async |_| {
-            let questions = VisitorAnswer::by_site(site.id).await?;
-            if questions.is_empty() {
-                return Ok(());
+    turn(server.id)?
+        .block(3.minutes())
+        .get(async || {
+            if let Some(answer) = answer {
+                db::transaction(async |_| {
+                    let questions = VisitorAnswer::by_site(site.id).await?;
+                    if questions.is_empty() {
+                        return Ok(());
+                    }
+                    for question in &questions {
+                        answer.keep(server.id, *question, None).await?;
+                    }
+                    let answers: Vec<_> = questions.iter().map(|question| (*question, answer.clone())).collect();
+                    let mut meta = described(&answers).await?;
+                    meta["server_id"] = json!(server.id);
+                    meta["instead_of"] = json!(site.domain);
+                    create!(AuditLog {
+                        team_id: server.team_id,
+                        actor_type: ActorType::Sokmo,
+                        actor_name: "Sokmo",
+                        action: "server.visitors",
+                        target: &server.name,
+                        result: "started",
+                        meta,
+                    })
+                    .await?;
+                    Ok::<_, laravel::Error>(())
+                })
+                .await?;
             }
-            for question in &questions {
-                answer.keep(server.id, *question, false).await?;
-            }
-            let answers: Vec<_> = questions.iter().map(|question| (*question, answer.clone())).collect();
-            let mut meta = described(&answers).await?;
-            meta["server_id"] = json!(server.id);
-            meta["instead_of"] = json!(site.domain);
-            create!(AuditLog {
-                team_id: server.team_id,
-                actor_type: ActorType::Sokmo,
-                actor_name: "Sokmo",
-                action: "server.visitors",
-                target: &server.name,
-                result: "started",
-                meta,
-            })
-            .await?;
-            Ok::<_, laravel::Error>(())
+            send_waiting(connection, server).await
         })
-        .await?;
+        .await
+}
+
+impl From<&VisitorAnswer> for Checked {
+    fn from(row: &VisitorAnswer) -> Self {
+        let logo = row.logo.as_deref().map(Base64::encode_string);
+        Self {
+            answer: row.answer,
+            site_id: row.site_id,
+            address: row.address.clone(),
+            title: row.title.clone(),
+            text: row.text.clone(),
+            logo: logo.zip(row.logo_version.clone()),
+        }
     }
-    apply_waiting(connection, server).await
 }
 
 impl Checked {
@@ -440,10 +549,14 @@ impl Checked {
         self.site_id == Some(site.id)
     }
 
-    async fn keep(&self, server_id: u64, question: VisitorQuestion, applied: bool) -> laravel::Result<()> {
+    async fn keep(
+        &self,
+        server_id: u64,
+        question: VisitorQuestion,
+        applied_at: Option<Timestamp>,
+    ) -> laravel::Result<()> {
         let (logo, logo_version) = self.logo.clone().unzip();
         let logo = logo.map(|text| Base64::decode_vec(&text)).transpose()?;
-        let applied_at = applied.then(laravel::now);
         let row = VisitorAnswer::query()
             .filter(VisitorAnswer::server_id.eq(server_id) & VisitorAnswer::question.eq(question))
             .lock_for_update()
@@ -495,11 +608,6 @@ impl Checked {
 
 fn turn(server_id: u64) -> laravel::Result<cache::Lock> {
     cache::lock(&format!("server:visitors:{server_id}"), 4.minutes())
-}
-
-async fn send(connection: &Connection, visitors: &Visitors) -> laravel::Result<()> {
-    commands::require(connection, &agent::visitors(visitors)?).await?;
-    Ok(())
 }
 
 /// For the audit log: what was chosen, without the words of the page.

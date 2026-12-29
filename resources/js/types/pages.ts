@@ -667,6 +667,8 @@ export interface OwnPage {
 
 export interface VisitorAnswer {
     answer: VisitorChoice;
+    /** The server has not confirmed it yet. */
+    waiting: boolean;
     site: PublicId | null;
     to: string | null;
     /** Null is the standard page. */
@@ -676,8 +678,6 @@ export interface VisitorAnswer {
 export interface ServerVisitors {
     /** The agent version that the server still needs for this. */
     agent_needed?: string;
-    /** The server does not have these answers yet. */
-    waiting: boolean;
     /** Null while nobody has answered: the web server does what it did before. */
     address: VisitorAnswer | null;
     domain: VisitorAnswer | null;
