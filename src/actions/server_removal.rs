@@ -1,16 +1,26 @@
-//! Takes servers off the panel. Only the panel's records go; nothing connects to the machine.
+//! Takes servers off the panel. Only other servers can be asked about their databases.
+
+use std::collections::HashMap;
+use std::time::Duration;
 
 use laravel::db;
 use laravel::prelude::*;
 use laravel::str::Uuid;
+use laravel::time::Timestamp;
 use laravel::validation::invalid;
 use serde::Serialize;
 use serde_json::json;
+use sokmo_engine::database::DatabaseKind;
 
 use super::{database_programs, kept_databases, open_logins, restores, server_pairs};
-use crate::models::{AuditLog, Droplet, ProvisionStep, Server, ServerStatus, Site, StepStatus, User};
+use crate::models::{
+    AuditLog, Droplet, ProvisionStep, Server, ServerRole, ServerStatus, Site, SiteDatabase, StepStatus, User,
+};
+use crate::services::remote::Remote;
 
 const NAMED: usize = 3;
+/// The person waits for these questions. What has no answer by then stays reserved.
+const QUESTIONS: Duration = Duration::from_secs(20);
 
 /// For a request that does not say what its dialog said. Its page shows only errors about the name.
 pub const OLD_PAGE: &str = "Sokmo was updated since this page was opened. Reload it and look at the dialog once more.";
@@ -24,6 +34,11 @@ pub async fn remove(
     confirmation: Option<&str>,
     logins: Option<&[LoginElsewhere]>,
 ) -> laravel::Result<usize> {
+    let missing = if server.unreachable_since().is_some() && confirmation == Some(&server.name) {
+        Box::pin(missing_elsewhere(server)).await?
+    } else {
+        HashMap::new()
+    };
     let (count, open) = db::transaction(async |_| {
         let mut ids: Vec<_> = Site::query()
             .filter(Site::server_id.eq(server.id))
@@ -86,7 +101,7 @@ pub async fn remove(
         }
 
         let count = sites.len();
-        let open = Box::pin(forget(user, &servers, sites, logins)).await?;
+        let open = Box::pin(forget_except(user, &servers, sites, logins, &missing)).await?;
         let meta = (count > 0).then(|| json!({"panel_only": true, "sites": count}));
         AuditLog::on_server(user, &server, "server.delete", "succeeded", meta).await?;
         server.delete().await?;
@@ -95,6 +110,54 @@ pub async fn remove(
     .await?;
     Box::pin(open_logins::close(open)).await;
     Ok(count)
+}
+
+/// The names that a database server does not have, by what the site was when it said so. A setup in between can have made
+/// the database, and it changes the site. Under the lock, remember_except compares the names again.
+type Missing = HashMap<(u64, u64, DatabaseKind, Timestamp), Vec<String>>;
+
+fn asked(site: &Site, host: u64) -> (u64, u64, DatabaseKind, Timestamp) {
+    (site.id, host, site.database_program(), site.updated_at)
+}
+
+async fn missing_elsewhere(server: &Server) -> laravel::Result<Missing> {
+    let mut missing = HashMap::new();
+    let made = SiteDatabase::query().select_column(SiteDatabase::site_id);
+    let sites = Site::query()
+        .filter(Site::server_id.eq(server.id) & Site::team_id.eq(server.team_id))
+        .filter(Site::database.eq("server") & Site::database_server_id.is_not_null())
+        .filter(Site::database_login_unsure.eq(true) | Site::id.is_in(made))
+        .order_by(Site::id)
+        .get()
+        .await?;
+    if sites.is_empty() {
+        return Ok(missing);
+    }
+    let ids = sites.iter().filter_map(|site| site.database_server_id);
+    let hosts = Server::query()
+        .filter(Server::id.is_in(ids) & Server::id.ne(server.id))
+        .filter(Server::team_id.eq(server.team_id) & Server::role.eq(ServerRole::Database))
+        .get()
+        .await?;
+    let remote = laravel::resolve::<dyn Remote>().await?;
+    let questions = async {
+        for host in hosts.iter().filter(|host| kept_databases::can_ask(host)) {
+            let Ok(connection) = remote.connect_for_poll(host).await else {
+                continue;
+            };
+            for site in sites.iter().filter(|site| site.database_server_id == Some(host.id)) {
+                let answer = kept_databases::missing(host, &*connection.runner, site).await;
+                missing.insert(asked(site, host.id), answer.names);
+                if answer.silent {
+                    break;
+                }
+            }
+        }
+    };
+    if tokio::time::timeout(QUESTIONS, questions).await.is_err() {
+        tracing::warn!(server = server.id, "not every database server answered in time");
+    }
+    Ok(missing)
 }
 
 async fn check_unreachable(server: &Server, sites: &[Site], confirmation: Option<&str>) -> laravel::Result<()> {
@@ -177,6 +240,16 @@ pub(super) async fn forget(
     sites: Vec<Site>,
     logins: Option<&[LoginElsewhere]>,
 ) -> laravel::Result<Vec<u64>> {
+    forget_except(user, servers, sites, logins, &Missing::new()).await
+}
+
+async fn forget_except(
+    user: &User,
+    servers: &[Server],
+    sites: Vec<Site>,
+    logins: Option<&[LoginElsewhere]>,
+    missing: &Missing,
+) -> laravel::Result<Vec<u64>> {
     check_logins(servers, &sites, logins)?;
     let mut open = Vec::new();
     for site in sites {
@@ -189,7 +262,11 @@ pub(super) async fn forget(
         }
         if site.uses_program() && (site.database_login_unsure || site.databases().exists().await?) {
             let keeper = site.database_server_id.unwrap_or(site.server_id);
-            kept_databases::remember(keeper, &site).await?;
+            let names = missing
+                .get(&asked(&site, keeper))
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            kept_databases::remember_except(keeper, &site, names).await?;
         }
         let meta = json!({"panel_only": true});
         AuditLog::for_team(user, site.team_id, "site.delete", &site.domain, "succeeded", Some(meta)).await?;

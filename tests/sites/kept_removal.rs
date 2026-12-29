@@ -266,3 +266,67 @@ async fn only_a_complete_successful_answer_can_free_a_name() {
         );
     }
 }
+
+async fn removal_entry(site: &Site) -> laravel::Result<serde_json::Value> {
+    let log = AuditLog::query()
+        .filter(AuditLog::team_id.eq(site.team_id) & AuditLog::action.eq("site.delete"))
+        .filter(AuditLog::result.eq("succeeded") & AuditLog::target.eq(&site.domain))
+        .first_or_fail()
+        .await?;
+    Ok(log.meta.unwrap())
+}
+
+#[laravel::test]
+async fn silence_on_a_third_try_does_not_turn_a_missing_database_into_a_kept_one(
+    app: Application,
+) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    for unreachable in [false, true] {
+        let runner = FakeRemote::new().install(&app);
+        let (owner, mut host, site) = Box::pin(store(&app, true, "postgresql")).await?;
+        Box::pin(lost_answer(&app, &runner, &owner, &site)).await?;
+        runner.on_key("agent.version", version("0.21.0"));
+        runner.on_key("database.exists", FakeResponse::ok().stdout("false"));
+        runner.on_key("site.remove", FakeResponse::exit(255));
+        Box::pin(ask_and_remove(&app, &owner, &site, false)).await?;
+        assert!(Site::find_or_fail(site.id).await?.removal_error.is_some());
+        assert!(kept_on(&host).await?.is_empty());
+
+        if unreachable {
+            update!(host {
+                metrics_failures: 3,
+                metrics_failed_at: laravel::now()
+            })
+            .await?;
+        }
+        runner.forget_answers();
+        runner.on_key("agent.version", version("0.21.0"));
+        runner.on_key("database.exists", FakeResponse::exit(255));
+        Box::pin(ask_and_remove(&app, &owner, &site, false)).await?;
+        app.assert_model_missing(&site).await;
+        assert!(kept_on(&host).await?.is_empty());
+        assert_eq!(removal_entry(&site).await?["database"], "none");
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_diary_names_the_restore_copy_kept_without_the_main_database(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    let runner = FakeRemote::new().install(&app);
+    let (owner, host, site) = Box::pin(store(&app, true, "postgresql")).await?;
+    let copy = "shop_before_20261223_040506";
+    Box::pin(restored(&site, &host, copy)).await?;
+    runner.on_key("agent.version", version("0.21.0"));
+    runner.on(
+        move |cmd| cmd.key == "database.exists" && stdin(cmd).contains(copy),
+        FakeResponse::ok().stdout("true"),
+    );
+    runner.on_key("database.exists", FakeResponse::ok().stdout("false"));
+    Box::pin(ask_and_remove(&app, &owner, &site, false)).await?;
+    assert_eq!(kept_on(&host).await?, [copy]);
+    let entry = removal_entry(&site).await?;
+    assert_eq!(entry["database"], "gone");
+    assert_eq!(entry["names"], json!([copy]));
+    Ok(())
+}

@@ -292,6 +292,10 @@ Removal writes `<id>.removing` before making changes. The agent disables the sit
 
 When you leave the database deletion box empty, an earlier attempt may already have deleted the database and lost its reply. The panel asks the server that held the database about each name separately, including a copy left by a restore. From agent 0.21.0, `database exists` reads the catalogue of PostgreSQL, MySQL or MariaDB even after the site's login is gone. The panel asks before taking row locks. Only a confirmed absence takes a name off **Kept without a site**. With an older agent or no clear answer, removal continues and the name stays reserved. Check the server before relying on that database for a restore.
 
+When you remove an unreachable app server from the panel, Sokmo asks only the separate database servers. After the first unanswered question on one server, it skips the rest of the names on that server and continues with the others. All questions together take 20 seconds at most. Once the servers and sites are locked, Sokmo reads the sites again. An answer counts only when nothing about the site has changed since the question. Without a clear answer the name stays reserved. When you remove a single site from an unreachable app server, Sokmo does not ask, and the name stays reserved too.
+
+If a retry gets no answer after an earlier attempt cleared the name, the Diary records the site removal without saying the database was kept. When the server confirms that the main database is gone, the Diary names any restore copies still listed under **Kept without a site**.
+
 ### Changing the main domain
 
 The new main domain is always one the site already has, so its certificate is there before the change. The job `sites.change_main_domain` writes `APP_URL` if the person asked for it, runs `site apply`, and opens the health path on the new domain. If that does not answer, it writes the old values back and applies them again. The panel saves the new domain only after a good answer. For seven days it can be undone, by the same job the other way round.

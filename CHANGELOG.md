@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**Removing a server from the panel could list a deleted database under Kept without a site.** Sokmo now
+asks the separate database server first, and leaves the name off when that server says the database is gone.
+The Diary also names any restore copy that is still listed ([#1193](https://github.com/sokmo-io/sokmo/issues/1193)).
+
 **Setup frees the space left by an unfinished swap file.** If setup stops while writing the file, the next run
 removes it before checking free space, even when swap is already on ([#890](https://github.com/sokmo-io/sokmo/issues/890)).
 

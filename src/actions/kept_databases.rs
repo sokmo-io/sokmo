@@ -113,23 +113,34 @@ pub async fn exists(runner: &dyn Runner, kind: DatabaseKind, name: &str) -> Opti
     said
 }
 
+#[derive(Default)]
+pub(crate) struct Missing {
+    pub names: Vec<String>,
+    pub silent: bool,
+}
+
+pub(super) fn can_ask(server: &Server) -> bool {
+    super::log_sources::has_agent(server, DATABASE_EXISTS_AGENT)
+}
+
 /// Ask the database host before locking it. A restore copy can outlive the main database. The first question without an
 /// answer is the last one: a silent server would hold up the removal once for each name.
-pub(crate) async fn missing(server: &Server, runner: &dyn Runner, site: &Site) -> Vec<String> {
-    if server.id != site.database_server_id.unwrap_or(site.server_id)
-        || !super::log_sources::has_agent(server, DATABASE_EXISTS_AGENT)
-    {
-        return Vec::new();
+pub(crate) async fn missing(server: &Server, runner: &dyn Runner, site: &Site) -> Missing {
+    let mut missing = Missing::default();
+    if server.id != site.database_server_id.unwrap_or(site.server_id) || !can_ask(server) {
+        return missing;
     }
     let Some(kind) = DatabaseKind::from_key(&site.database_kind) else {
-        return Vec::new();
+        return missing;
     };
-    let mut missing = Vec::new();
     for name in names_of(site).await.unwrap_or_default() {
         match exists(runner, kind, &name).await {
-            Some(false) => missing.push(name),
+            Some(false) => missing.names.push(name),
             Some(true) => {}
-            None => break,
+            None => {
+                missing.silent = true;
+                break;
+            }
         }
     }
     missing
@@ -184,6 +195,12 @@ fn named(server_id: u64, site: &Site, names: &[String]) -> laravel::db::Builder<
             & KeptDatabase::name.is_in(names)
             & KeptDatabase::kind.eq(site.database_program().key()),
     )
+}
+
+pub(crate) async fn listed(server_id: u64, site: &Site) -> laravel::Result<Vec<String>> {
+    named(server_id, site, &names_of(site).await?)
+        .pluck(KeptDatabase::name)
+        .await
 }
 
 /// The names that a new site or login on this server cannot have, whichever program they are in.

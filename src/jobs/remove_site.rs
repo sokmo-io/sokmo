@@ -221,21 +221,27 @@ impl RemoveSite {
             let elsewhere = site.database_server_id.is_some() && known;
             let left = removed.database_left || (number_taken && elsewhere);
 
+            let main = site.database_name();
+            // A previous try closed the login and heard that the database is gone. Silence now says nothing about it.
+            let closed = site.database == "server" && !known && site.database_network.is_none();
+            let unlisted = closed && !kept_databases::listed(keeper, &site).await?.contains(&main);
             let database = match site.database.as_str() {
                 "none" => "none",
                 _ if number_taken && !elsewhere => "none",
                 // It stood in the folder of the site.
                 "file" => "dropped",
+                _ if left && unlisted => "none",
                 _ if left => "left",
                 _ if site.drop_database => "dropped",
-                _ if removed.missing.contains(&site.database_name()) => "gone",
+                _ if removed.missing.contains(&main) => "gone",
+                _ if unlisted => "none",
                 _ => "kept",
             };
             let mut meta = json!({"database":database, "drop_database":site.drop_database});
             if database == "dropped" {
                 // Only what a server said: a person can have moved a copy out of the way.
                 let names = gone(&site, removed.databases);
-                if names.iter().any(|name| *name != site.database_name()) {
+                if names.iter().any(|name| *name != main) {
                     meta["names"] = json!(names);
                 }
             }
@@ -255,6 +261,12 @@ impl RemoveSite {
                     kept_databases::forget(keeper, &site).await?;
                 } else if known {
                     kept_databases::remember_except(keeper, &site, &removed.missing).await?;
+                }
+            }
+            if database == "gone" {
+                let copies = kept_databases::listed(keeper, &site).await?;
+                if !copies.is_empty() {
+                    meta["names"] = json!(copies);
                 }
             }
             create!(AuditLog {
@@ -484,7 +496,7 @@ async fn remove(
             databases::revoke(db, site.database_identity())
                 .await
                 .map_err(|_| failed)?;
-            missing = Box::pin(kept_databases::missing(host, &*db.runner, site)).await;
+            missing = Box::pin(kept_databases::missing(host, &*db.runner, site)).await.names;
             Box::pin(databases::closed_for_removal(site, false, &missing))
                 .await
                 .map_err(|_| "The database access ended, but Sokmo could not save that. Retry.")?;
@@ -496,7 +508,9 @@ async fn remove(
             .unwrap_or_else(|| "Could not remove the site on its server. Check the agent and retry.".into())
     })?;
     if site.database == "local" && !site.drop_database {
-        missing = Box::pin(kept_databases::missing(app, &*connection.runner, site)).await;
+        missing = Box::pin(kept_databases::missing(app, &*connection.runner, site))
+            .await
+            .names;
     }
     Ok(Removed {
         missing,

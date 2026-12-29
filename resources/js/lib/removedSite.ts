@@ -16,8 +16,13 @@ export function removedSite(target: string, meta: AuditEntry['meta']): string {
             return meta.names
                 ? `${removed} and deleted its databases ${formatList(meta.names)}.`
                 : `${removed} and deleted its database and role.`;
-        case 'gone':
-            return `${removed}. Its database was already gone from the server.`;
+        case 'gone': {
+            const gone = `${removed}. Its database was already gone from the server.`;
+            if (!meta.names?.length) return gone;
+            const copies =
+                meta.names.length === 1 ? `copy ${meta.names[0]} is` : `copies ${formatList(meta.names)} are`;
+            return `${gone} The restore ${copies} listed under Kept without a site.`;
+        }
         case 'kept':
             return `${removed} and kept its database with access revoked.`;
         default:
