@@ -115,6 +115,9 @@ pub fn other(host: &impl Host) -> Result<Option<DatabaseKind>> {
 }
 
 pub fn execute(args: &[&str], data: &[u8]) -> Result<()> {
+    if args == ["exists"] {
+        return crate::say(&exists(&System, data)?);
+    }
     ensure!(data.is_empty(), "Unexpected input");
     match args {
         ["status"] => crate::say(&told(&System)?),
@@ -132,6 +135,29 @@ pub fn execute(args: &[&str], data: &[u8]) -> Result<()> {
         // MySQL calls this before it starts, also while another command holds the locks.
         ["listen"] => listen::refresh(&System),
         _ => bail!("Unknown operation"),
+    }
+}
+
+/// A missing owner mark says nothing about whether the name is free.
+fn exists(host: &impl Host, data: &[u8]) -> Result<bool> {
+    let request: sokmo_engine::copies::DatabaseName = serde_json::from_slice(data).context("Invalid request")?;
+    ensure!(request.valid(), "Invalid database name");
+    let name = request.name;
+    let count = match request.kind {
+        DatabaseKind::Postgresql => {
+            let sql = format!("SELECT COUNT(*) FROM pg_database WHERE datname = '{name}';");
+            remote_db::query_for(host, PATIENCE, "postgres", &sql)?
+        }
+        kind => {
+            ensure!(other(host)? == Some(kind), "Database program unavailable");
+            let sql = format!("SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name = '{name}';");
+            look(host, &sql)?
+        }
+    };
+    match count.trim() {
+        "0" => Ok(false),
+        "1" => Ok(true),
+        _ => bail!("Unexpected database count"),
     }
 }
 

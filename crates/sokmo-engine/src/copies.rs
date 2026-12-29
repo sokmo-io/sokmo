@@ -21,6 +21,42 @@ pub const COPIES_AGENT: (u64, u64, u64) = (0, 17, 0);
 /// The first agent to include enabled personal roles in a PostgreSQL inventory.
 pub const LOGIN_INVENTORY_AGENT: (u64, u64, u64) = (0, 21, 0);
 
+/// The first agent that can check a name after the site and its login are gone.
+pub const DATABASE_EXISTS_AGENT: (u64, u64, u64) = (0, 21, 0);
+
+/// What `database exists` reads. The answer is a boolean.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DatabaseName {
+    /// The program that held the database.
+    pub kind: crate::database::DatabaseKind,
+    /// The site's own name or that of a restore copy.
+    pub name: String,
+}
+
+impl DatabaseName {
+    /// A restore's name can be longer than a site's.
+    pub fn valid(&self) -> bool {
+        crate::database::is_identifier(&self.name)
+            || ["_restored_", "_before_"].iter().any(|prefix| {
+                self.name
+                    .rsplit_once(prefix)
+                    .is_some_and(|(database, _)| crate::restore::is_copy_name(&self.name, database))
+            })
+    }
+
+    /// Ask about this name only, without opening the database.
+    pub fn command(&self) -> Result<RemoteCommand, ValidationError> {
+        request(
+            "database exists",
+            "Check whether the database exists",
+            self,
+            self.valid(),
+            12,
+        )
+    }
+}
+
 /// How the agent refuses to delete a site's database when it has a copy that is not in the list. The names follow
 /// after a colon.
 pub const COPIES_NOT_CONFIRMED: &str = "Nobody confirmed these copies of the database";

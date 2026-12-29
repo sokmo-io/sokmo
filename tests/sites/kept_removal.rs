@@ -1,0 +1,268 @@
+//! A successful retry can find the site or its database already gone.
+
+use crate::site_setup_job::{ask_and_remove, kept_on, ready_server, shop, stdin};
+use crate::support::{self, FakeRemote};
+use app::models::{
+    AuditLog, BackupRestore, KeptDatabase, RestoreStatus, Server, ServerRole, SetupStatus, Site, SiteDatabase, User,
+};
+use laravel::model::{create, update};
+use laravel::testing::prelude::*;
+use sokmo_engine::{FakeResponse, FakeRunner};
+
+fn version(number: &str) -> FakeResponse {
+    FakeResponse::ok().stdout(format!("sokmo-agent {number} protocol 1 configured"))
+}
+
+async fn store(app: &Application, separate: bool, kind: &str) -> laravel::Result<(User, Server, Site)> {
+    let (owner, team) = support::owner().await?;
+    let role = if separate {
+        ServerRole::App
+    } else {
+        ServerRole::AppDatabase
+    };
+    let web = ready_server(&team, role).await?;
+    let host = if separate {
+        Some(ready_server(&team, ServerRole::Database).await?)
+    } else {
+        None
+    };
+    let mut site = shop(app, &owner, &web, host.as_ref()).await?;
+    update!(site {
+        setup_status: SetupStatus::Ok,
+        database_kind: kind
+    })
+    .await?;
+    create!(SiteDatabase {
+        site: &site,
+        name: "shop",
+        username: "shop"
+    })
+    .await?;
+    Ok((owner, host.unwrap_or(web), site))
+}
+
+/// A restore is live, and the database from before it stands beside it.
+async fn restored(site: &Site, host: &Server, copy: &str) -> laravel::Result<()> {
+    let now = laravel::now().timestamp();
+    create!(BackupRestore {
+        team_id: site.team_id,
+        site_id: Some(site.id),
+        server_id: Some(host.id),
+        site_name: &site.name,
+        domain: &site.domain,
+        database_name: "shop",
+        restored_name: "shop_restored_20261223_040500",
+        kept_name: Some(copy.to_owned()),
+        actor: "Ada",
+        status: RestoreStatus::Live,
+        backup_at: now,
+        backup_bytes: 1_i64,
+        ready_at: Some(now),
+        switched_at: Some(now),
+    })
+    .await?;
+    Ok(())
+}
+
+async fn lost_answer(app: &Application, runner: &FakeRunner, owner: &User, site: &Site) -> laravel::Result<()> {
+    let separate = site.database_server_id.is_some();
+    let operation = if separate { "database.revoke" } else { "site.remove" };
+    runner.on_key("agent.version", version("0.21.0"));
+    runner.on_key("db.copies", FakeResponse::ok().stdout(r#"{"live":true,"copies":[]}"#));
+    runner.on_key(operation, FakeResponse::exit(255));
+    runner.on_key(
+        "site.removal",
+        FakeResponse::ok().stdout(json!({"begun":false,"registered":separate}).to_string()),
+    );
+    Box::pin(ask_and_remove(app, owner, site, true)).await?;
+    let history = runner.history();
+    let drop = history.iter().find(|command| command.key == operation).unwrap();
+    if separate {
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&stdin(drop))?["drop_database"],
+            true
+        );
+    } else {
+        assert!(drop.script.ends_with("--drop-database"));
+    }
+    let failed = Site::find_or_fail(site.id).await?;
+    assert!(failed.removal_error.is_some());
+    assert_eq!(failed.removal_begun, Some(!separate));
+    runner.forget_answers();
+    Ok(())
+}
+
+#[laravel::test]
+async fn retrying_without_delete_does_not_offer_a_deleted_database(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    for kind in ["postgresql", "mysql", "mariadb"] {
+        let runner = FakeRemote::new().install(&app);
+        let (owner, server, site) = Box::pin(store(&app, false, kind)).await?;
+        Box::pin(lost_answer(&app, &runner, &owner, &site)).await?;
+        let before_retry = runner.keys().len();
+        runner.on_key("agent.version", version("0.21.0"));
+        runner.on_key("database.exists", FakeResponse::ok().stdout("false"));
+        Box::pin(ask_and_remove(&app, &owner, &site, false)).await?;
+        app.assert_model_missing(&site).await;
+        create!(KeptDatabase {
+            server_id: server.id,
+            name: "blog",
+            kind,
+            domain: "blog.example.com",
+        })
+        .await?;
+        app.get(format!("/servers/{}/databases", server.public_id))
+            .acting_as(&owner)
+            .await
+            .assert_inertia()
+            .has_count("kept_databases", 1)
+            .equals("kept_databases.0.name", "blog");
+        let history = runner.history();
+        let retry = &history[before_retry..];
+        let removal = retry.iter().find(|command| command.key == "site.remove").unwrap();
+        assert!(!removal.script.contains("--drop-database"));
+        let check = retry.iter().find(|command| command.key == "database.exists").unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&stdin(check))?,
+            json!({"kind":kind,"name":"shop"})
+        );
+        let log = AuditLog::query()
+            .filter(AuditLog::team_id.eq(site.team_id) & AuditLog::action.eq("site.delete"))
+            .order_by(AuditLog::id.desc())
+            .first_or_fail()
+            .await?;
+        assert_eq!(log.meta.unwrap()["database"], "gone");
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_database_server_can_have_deleted_it_before_the_app_server_heard(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    let runner = FakeRemote::new().install(&app);
+    let (owner, host, site) = Box::pin(store(&app, true, "postgresql")).await?;
+    Box::pin(lost_answer(&app, &runner, &owner, &site)).await?;
+    // Only the second server, the database host, can answer.
+    let first = std::sync::atomic::AtomicBool::new(true);
+    runner.on(
+        move |cmd| cmd.key == "agent.version" && first.swap(false, std::sync::atomic::Ordering::Relaxed),
+        version("0.20.0"),
+    );
+    runner.on_key("agent.version", version("0.21.0"));
+    runner.on_key("database.exists", FakeResponse::ok().stdout("false"));
+    Box::pin(ask_and_remove(&app, &owner, &site, false)).await?;
+    app.assert_model_missing(&site).await;
+    assert!(kept_on(&host).await?.is_empty());
+    let history = runner.history();
+    let revoke = history.iter().rev().find(|cmd| cmd.key == "database.revoke").unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&stdin(revoke))?["drop_database"],
+        false
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_later_answer_can_clear_a_name_reserved_when_the_database_server_was_silent(
+    app: Application,
+) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    let runner = FakeRemote::new().install(&app);
+    let (owner, host, site) = Box::pin(store(&app, true, "postgresql")).await?;
+    Box::pin(lost_answer(&app, &runner, &owner, &site)).await?;
+    runner.on_key("agent.version", version("0.21.0"));
+    runner.on_key("database.exists", FakeResponse::exit(255));
+    runner.on_key("site.remove", FakeResponse::exit(255));
+    Box::pin(ask_and_remove(&app, &owner, &site, false)).await?;
+    assert_eq!(kept_on(&host).await?, ["shop"]);
+    runner.forget_answers();
+    runner.on_key("agent.version", version("0.21.0"));
+    runner.on_key("database.exists", FakeResponse::ok().stdout("false"));
+    Box::pin(ask_and_remove(&app, &owner, &site, false)).await?;
+    app.assert_model_missing(&site).await;
+    assert!(kept_on(&host).await?.is_empty());
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_unknown_answer_and_an_old_agent_both_reserve_the_name(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    for (agent, answer) in [
+        ("0.21.0", FakeResponse::exit(255).stdout("false")),
+        ("0.21.0", FakeResponse::ok().stdout("null")),
+        ("0.20.0", FakeResponse::ok().stdout("false")),
+    ] {
+        let runner = FakeRemote::new().install(&app);
+        let (owner, server, site) = Box::pin(store(&app, false, "postgresql")).await?;
+        Box::pin(lost_answer(&app, &runner, &owner, &site)).await?;
+        runner.on_key("agent.version", version(agent));
+        runner.on_key("database.exists", answer);
+        Box::pin(ask_and_remove(&app, &owner, &site, false)).await?;
+        app.assert_model_missing(&site).await;
+        assert_eq!(kept_on(&server).await?, ["shop"]);
+        assert_eq!(runner.keys().contains(&"database.exists".into()), agent == "0.21.0");
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_silent_server_is_asked_once(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    let runner = FakeRemote::new().install(&app);
+    let (owner, server, site) = Box::pin(store(&app, false, "postgresql")).await?;
+    let copy = "shop_before_20261223_040506";
+    Box::pin(restored(&site, &server, copy)).await?;
+    runner.on_key("agent.version", version("0.21.0"));
+    runner.on_key("database.exists", FakeResponse::exit(255));
+    Box::pin(ask_and_remove(&app, &owner, &site, false)).await?;
+    app.assert_model_missing(&site).await;
+    assert_eq!(kept_on(&server).await?.len(), 2);
+    let asked = runner.keys().into_iter().filter(|key| *key == "database.exists");
+    assert_eq!(asked.count(), 1);
+    Ok(())
+}
+
+#[laravel::test]
+async fn each_name_after_a_restore_counts_on_its_own(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    let copy = "shop_before_20261223_040506";
+    for separate in [false, true] {
+        let runner = FakeRemote::new().install(&app);
+        let (owner, host, site) = Box::pin(store(&app, separate, "postgresql")).await?;
+        Box::pin(restored(&site, &host, copy)).await?;
+        runner.on_key("agent.version", version("0.21.0"));
+        let kept = if separate { copy } else { "shop" };
+        runner.on(
+            move |cmd| cmd.key == "database.exists" && stdin(cmd).contains(&format!("\"{kept}\"")),
+            FakeResponse::ok().stdout("true"),
+        );
+        runner.on_key("database.exists", FakeResponse::ok().stdout("false"));
+        Box::pin(ask_and_remove(&app, &owner, &site, false)).await?;
+        app.assert_model_missing(&site).await;
+        assert_eq!(kept_on(&host).await?, [kept]);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_a_complete_successful_answer_can_free_a_name() {
+    use app::actions::kept_databases;
+    use sokmo_engine::database::DatabaseKind;
+
+    for (answer, expected) in [
+        (FakeResponse::ok().stdout("false"), Some(false)),
+        (FakeResponse::ok().stdout("true"), Some(true)),
+        (FakeResponse::exit(255).stdout("false"), None),
+        (FakeResponse::exit(124).stdout("false"), None),
+        (FakeResponse::ok().stdout("false").stdout("true"), None),
+        (FakeResponse::ok().stdout("[false]"), None),
+        (FakeResponse::ok(), None),
+    ] {
+        let runner = FakeRemote::new().runner();
+        runner.on_key("database.exists", answer);
+        assert_eq!(
+            kept_databases::exists(&runner, DatabaseKind::Postgresql, "shop").await,
+            expected
+        );
+    }
+}

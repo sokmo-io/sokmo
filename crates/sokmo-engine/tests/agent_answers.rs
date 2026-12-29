@@ -58,6 +58,7 @@ fn unknown_in(command: &str, text: &str) -> Unknown {
     Ok(Some(match command {
         "updates-status" => of::<UpdatesStatus>(text)?,
         "database-answers" => of::<DatabaseAnswers>(text)?,
+        "database-exists" => of::<bool>(text)?,
         "database-start" => of::<DatabaseStart>(text)?,
         "db-failures" => of::<failures::Answer>(text)?,
         "php-status" => of::<PhpStatus>(text)?,

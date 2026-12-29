@@ -3,13 +3,16 @@
 
 use laravel::db;
 use laravel::model::{create, update};
+use sokmo_engine::Runner;
 use sokmo_engine::agent::DATABASE_NAME_AGENT;
+use sokmo_engine::copies::{DATABASE_EXISTS_AGENT, DatabaseName};
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::target::suggest_name;
 
 use super::agent_updates::keep_current_now;
 use super::{database_people, databases, restores, sites};
 use crate::models::{KeptDatabase, Server, Site};
+use crate::services::commands;
 use crate::services::remote::Remote;
 
 /// How many names a setup tries.
@@ -85,10 +88,65 @@ pub async fn lock_server(site: &Site) -> laravel::Result<u64> {
     Ok(id)
 }
 
+/// A failed question leaves the name reserved.
+pub async fn exists(runner: &dyn Runner, kind: DatabaseKind, name: &str) -> Option<bool> {
+    let command = DatabaseName {
+        kind,
+        name: name.to_owned(),
+    }
+    .command()
+    .ok()?;
+    let answer = match commands::capture_data(runner, &command).await {
+        Ok(answer) => answer,
+        Err(error) => {
+            tracing::warn!(name, %error, "could not ask whether a database exists");
+            return None;
+        }
+    };
+    let said = answer
+        .succeeded
+        .then(|| sokmo_engine::known::read(&answer.lines.join("\n")).ok())
+        .flatten();
+    if said.is_none() {
+        tracing::warn!(name, exit = ?answer.exit, "no clear answer whether a database exists");
+    }
+    said
+}
+
+/// Ask the database host before locking it. A restore copy can outlive the main database. The first question without an
+/// answer is the last one: a silent server would hold up the removal once for each name.
+pub(crate) async fn missing(server: &Server, runner: &dyn Runner, site: &Site) -> Vec<String> {
+    if server.id != site.database_server_id.unwrap_or(site.server_id)
+        || !super::log_sources::has_agent(server, DATABASE_EXISTS_AGENT)
+    {
+        return Vec::new();
+    }
+    let Some(kind) = DatabaseKind::from_key(&site.database_kind) else {
+        return Vec::new();
+    };
+    let mut missing = Vec::new();
+    for name in names_of(site).await.unwrap_or_default() {
+        match exists(runner, kind, &name).await {
+            Some(false) => missing.push(name),
+            Some(true) => {}
+            None => break,
+        }
+    }
+    missing
+}
+
 /// Its site is leaving. Call it in the transaction that says so, with the server locked.
 pub async fn remember(server_id: u64, site: &Site) -> laravel::Result<()> {
+    remember_except(server_id, site, &[]).await
+}
+
+/// A previous attempt can already have recorded a name the server now says is free.
+pub(crate) async fn remember_except(server_id: u64, site: &Site, missing: &[String]) -> laravel::Result<()> {
     for name in names_of(site).await? {
-        if !named(server_id, site, std::slice::from_ref(&name)).exists().await? {
+        let row = named(server_id, site, std::slice::from_ref(&name));
+        if missing.contains(&name) {
+            row.delete().await?;
+        } else if !row.exists().await? {
             create!(KeptDatabase {
                 server_id,
                 name,
@@ -103,7 +161,11 @@ pub async fn remember(server_id: u64, site: &Site) -> laravel::Result<()> {
 
 /// It is gone, or its site uses it again.
 pub async fn forget(server_id: u64, site: &Site) -> laravel::Result<()> {
-    named(server_id, site, &names_of(site).await?).delete().await?;
+    forget_names(server_id, site, &names_of(site).await?).await
+}
+
+pub(super) async fn forget_names(server_id: u64, site: &Site, names: &[String]) -> laravel::Result<()> {
+    named(server_id, site, names).delete().await?;
     Ok(())
 }
 

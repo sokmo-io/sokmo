@@ -119,6 +119,7 @@ The JSON on standard input names one operation. Those for a site compare its nam
 | Command | Called by | Changes | Checks first | Send twice |
 |---|---|---|---|---|
 | `database status` | Panel | Nothing, it reads | No input. No lock | Safe |
+| `database exists` | Panel, from 0.21.0 | Nothing. It asks whether one database name is in use, even after the site and its login are gone | The program and the name. No lock | Safe |
 | `database answers` | Panel, every minute | Nothing, it asks each program whether it takes connections | No input. No lock | Safe |
 | `database start <program>` | Panel | Starts a program that does not answer. Restarts one that runs and is silent. Waits up to 45 seconds | That the program is here and does not answer. Holds the locks for sites | Safe. Nothing while it answers |
 | `database restart <program>` | Panel | Restarts it. That ends the connections of every app | That a restart is pending, that it runs replaced files, or that MySQL or MariaDB is down. Its settings, and for PostgreSQL its certificate. Holds the locks for sites | **Refused** once nothing is pending: "No … restart pending" |
