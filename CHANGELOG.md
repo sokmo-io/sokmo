@@ -7,6 +7,12 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**One damaged site record could stop work on every site on the server.** The agent now names the file
+to check. Other sites can still restart, and setup and removal can go ahead when the agent can check
+all the names and ports and keep the shared rules intact. When the main file of a site cannot be read at all,
+an update of the agent still cannot finish, and Sokmo waits with restarts, SSH keys and removals on that server
+until the file is repaired ([#701](https://github.com/sokmo-io/sokmo/issues/701)).
+
 **A failed retry could lose track of a database after setup was cut off.** Sokmo now keeps the name
 for the site even if the retry closes the old login and stops before asking for a new one
 ([#1202](https://github.com/sokmo-io/sokmo/issues/1202)).
@@ -2568,6 +2574,16 @@ The root program on every managed server. Servers update it from apt.sokmo.io; t
 is older than the version it needs and records each update in the Diary.
 
 Each published version is also a [release on GitHub](https://github.com/sokmo-io/sokmo/releases).
+
+### 0.22.0 — not published
+
+- A damaged record or visitor setting no longer stops the services of other sites from being changed.
+  When a change needs the missing information, the agent names the site, the file to check and what is wrong
+  with it ([#701](https://github.com/sokmo-io/sokmo/issues/701)).
+- A PHP change that was put back after it was cut off is no longer reported as broken because the record of
+  another site cannot be read.
+- Removing a site checks first whether another site that answers visitors is being removed, before it stops
+  anything.
 
 ### 0.21.0 — 2026-12-30
 

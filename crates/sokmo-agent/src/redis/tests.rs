@@ -1513,3 +1513,18 @@ fn a_stop_that_outlasts_the_pause_deletes_nothing() {
 }
 
 mod status;
+
+#[test]
+fn damaged_neighbour_does_not_block_redis() {
+    let server = Server::new();
+    server.add_site(3);
+    server.put(&registry::path(2), "{");
+    for id in [1, 3] {
+        check(&server, id, &crate::tests::spec(id).owner).unwrap();
+        server.set(id, 64).unwrap();
+        server.remove(id).0.unwrap();
+    }
+    let error = check(&server, 2, "owner-2").unwrap_err();
+    assert!(error.to_string().contains(&registry::path(2)), "{error}");
+    assert_eq!(server.file(&registry::path(2)).as_deref(), Some("{"));
+}

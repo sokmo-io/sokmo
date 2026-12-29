@@ -26,6 +26,39 @@ The agent does not know which of these called. "Called by" says who does it in o
 
 **Send twice** means: the same command with the same input once more, after the first one ended.
 
+## When a site record cannot be read
+
+The agent keeps each site in `/var/lib/sokmo/sites/<id>.json`. How visitors arrive can be in
+`<id>.arrival` and the owner for Horizon in `<id>.horizon`. When a file is damaged or the server
+denies a read, the error names the site and the file to check, and whether its contents, its owner and
+mode, or the read itself is the problem. The agent leaves the file in place.
+A file that disappeared during a scan is absent. A missing arrival file normally means visitors
+come straight to the server. A damaged one cannot tell us that.
+
+A change to a site needs its own full record and settings. For work that checks other sites, a
+**registration** below means the site specification, system user and numeric user ID in the main
+file. The agent checks the number against the filename and the account against the specification.
+It can read these even if the saved copies of installed files or the separate visitor setting are
+damaged. It still refuses a specification it cannot validate.
+
+| Work | What the agent needs from other sites and what happens when a file cannot be read |
+|---|---|
+| Services, journal, owner, removal status, diagnosis, health, deploy commands and database certificates | These use the site's existing account, files, ports and sockets. They can continue without another site's record. PHP also needs a memory budget, described below. |
+| Setup and changes to one site's web server file, including how visitors arrive | Every registration must be readable. The agent checks owners, users, database and login names, ports, domains, aliases, redirects and the matching www name. The site slug also names its folder, services and sockets. Joining a shared account needs the original site's full record to check its files and preserve its keys. |
+| Firewall and local database sign-in | Setup and removal rebuild the rules from all user IDs and ports, and the user, database and owner for each mapping. An unknown registration stops the change before either list is rewritten. |
+| Keys and database tunnels | Every registration must identify the sites sharing the account. The agent combines their saved keys and allowed destinations. It refuses to replace the list if it cannot tell whose keys to keep. |
+| Removal | The same checks protect shared accounts, folders, database logins, keys and rules. Before stopping services the agent checks any site that must still answer visitors without a site. If that record is damaged or that site is being removed, removal waits. |
+| Visitors without a site | Only the sites chosen to answer need full records. If one cannot be read the shared page stays as it was. A change to an unrelated site needs neither page. |
+| Protection | Changing the rules needs all registrations for the shared settings and keys. When a site's checks are uncertain, the shared rules keep all the limits it might need. Updating the server's Cloudflare list still needs every full record. |
+| PHP settings, pools and deploys | A change or trial reads its own site. The memory budget leaves room for a pool when nobody can tell whether a site has PHP. Pool updates and repairs continue for readable sites, report the damaged ones and leave unfinished pool updates for the next count. A change that was cut off counts as put back unless a site with an unfinished change cannot be read or repaired. The two commands that let PHP start and finish reading uploads need only the main file and never save the record. |
+| Redis | Status, changes and recovery use the site's own record and socket. Memory limits come from the separate `.redis` files. An unreadable limit still stops a calculation that needs the total. |
+| Counts and reports | Usage and protection count the sites they can read. Usage keeps earlier numbers for unreadable entries. Asking for one site's refused requests requires its record. Security checks leave site files, keys and certificates unknown if the list fails and continue the independent checks. |
+| Databases and backups | Status, queue and failures read the named site. Creating a database or changing a login requires all registrations. The server-wide size list still needs all records. Backups, restores and copies check ownership in the database itself and do not scan site records. |
+| Builds and kept packages | The build checks the site and PHP version, and checks the build account against every user and database. These reads still require all records. Cleanup cannot declare a site gone from an incomplete list. |
+| PHP inventory and extensions | Status and extension maintenance still require the complete list of versions, settings and packages. A failed scan cannot free a package another site needs. |
+| Updates | The report on old files maps services to sites and PHP versions. The check after package changes compares the sites that answer. These scans still require all records. A restart may already have run before its report fails. |
+| Configuration and tuning | After an update of the agent, the firewall and the database sign-in need every registration. Without one of them the setup of the server stays unfinished, and the panel waits with restarts, keys and removals there. Sharing memory with a new database program needs the same. The later steps for protection, keys, web server files and visitor pages need every full record. If one is damaged they are left out for all sites, and the report of the server names the file. |
+
 ## State of the server
 
 | Command | Called by | Changes | Checks first | Send twice |

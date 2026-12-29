@@ -32,11 +32,7 @@ fn one(host: &impl Host, id: u64) -> Result<()> {
     let Some(kept) = Kept::read(host, id)?.filter(|kept| !kept.removing) else {
         return Ok(());
     };
-    let records = host.records()?;
-    let record = records
-        .iter()
-        .find(|record| record.site.id == id)
-        .context("Unregistered site")?;
+    let record = crate::registry::one(host, id)?.context("Unregistered site")?;
     let site = record.site.target()?;
     let slug = site.slug();
     // It never started. The next request goes on.

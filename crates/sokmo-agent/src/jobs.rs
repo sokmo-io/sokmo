@@ -586,11 +586,13 @@ impl<H: Host> Jobs<'_, H> {
         }
         // Visitors come first: apt can wait.
         // While the server stops, the files go back and the next start does the rest.
-        if status.kind == JobKind::ChangePhp
-            && change::repair_all(self.host).is_err()
-            && !change::server_stops(self.host)
-        {
-            return self.end(&mut status, JobState::Failed, Some(JobProblem::PhpNotRestored));
+        if status.kind == JobKind::ChangePhp {
+            match change::repair_readable(self.host) {
+                // Without a marker the live site was not touched yet, but a trial of it can be left.
+                Ok(unreadable) => unreadable.iter().for_each(|why| eprintln!("Not looked at: {why}")),
+                Err(_) if change::server_stops(self.host) => {}
+                Err(_) => return self.end(&mut status, JobState::Failed, Some(JobProblem::PhpNotRestored)),
+            }
         }
         self.repair(&status);
         let of_build = match self.lane {

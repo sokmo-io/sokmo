@@ -43,14 +43,18 @@ impl Record {
         if let Some(beside) = beside {
             record.site.arrival = Some(serde_json::from_str(beside).context("Cannot read how visitors arrive")?);
         }
-        if record.user.is_empty() && record.site.user.is_none() {
-            record.user = format!("site_{}", record.site.id);
+        record.checked()
+    }
+
+    fn checked(mut self) -> Result<Self> {
+        if self.user.is_empty() && self.site.user.is_none() {
+            self.user = format!("site_{}", self.site.id);
         }
         ensure!(
-            record.user == record.site.target()?.user && record.uid != 0,
+            self.user == self.site.target()?.user && self.uid != 0,
             "Invalid registered account"
         );
-        Ok(record)
+        Ok(self)
     }
 
     /// `known` is the site as it was. A file of somebody else that was left out does not become ours.
@@ -187,6 +191,11 @@ pub fn horizon_path(id: u64) -> String {
     format!("{DIR}/{id}.horizon")
 }
 
+/// Another file of the same site, for whoever knows only the name of the record.
+pub fn beside(record: &str, what: &str) -> String {
+    Path::new(record).with_extension(what).to_string_lossy().into_owned()
+}
+
 pub fn began(host: &impl Host, id: u64) -> Result<Option<u64>> {
     Ok(host.config(&began_path(id))?.and_then(|text| text.trim().parse().ok()))
 }
@@ -209,16 +218,109 @@ pub fn tidy(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The record of one site, for whoever has its lock and reads it once more.
-pub fn one(host: &impl Host, id: u64) -> Result<Option<Record>> {
-    let beside = host.config(&arrival_path(id))?;
-    let Some(text) = host.config(&path(id))? else {
+/// Why a file of a record cannot be used. What is in it never becomes part of a message.
+#[derive(Clone, Copy)]
+enum Fault {
+    Contents,
+    Owner,
+    Disk,
+}
+
+impl Fault {
+    fn of(error: &anyhow::Error) -> Self {
+        match error.downcast_ref::<std::io::Error>().map(std::io::Error::kind) {
+            Some(std::io::ErrorKind::InvalidData) => Self::Contents,
+            Some(_) => Self::Disk,
+            None => Self::Owner,
+        }
+    }
+
+    const fn words(self) -> &'static str {
+        match self {
+            Self::Contents => "this agent cannot read what is in it",
+            Self::Owner => {
+                "it has to be an ordinary file that only root owns and can write to, and a record needs the mode 0600"
+            }
+            Self::Disk => "the server refused to read it",
+        }
+    }
+}
+
+fn unreadable(file: &Path, fault: Fault) -> anyhow::Error {
+    let id = file.file_stem().unwrap_or_default().to_string_lossy();
+    let what = match file.extension().and_then(|s| s.to_str()) {
+        Some("arrival") => "how visitors arrive",
+        Some("horizon") => "the Horizon setting",
+        _ => "the record",
+    };
+    anyhow::anyhow!(
+        "Cannot read {what} for site {id} in {}: {}. Check this file on the server.",
+        file.display(),
+        fault.words()
+    )
+}
+
+fn primary(file: &Path, read: impl Fn(&str) -> Result<Option<String>>) -> Result<Option<Record>> {
+    let Some(text) = setting(file, read)? else {
         return Ok(None);
     };
-    let record = Record::decode(&text, beside.as_deref())?;
-    let record = record.with_horizon(host.config(&horizon_path(id))?.as_deref());
-    ensure!(record.site.id == id, "Invalid registry entry {}", path(id));
+    let record = Record::decode(&text, None).map_err(|_| unreadable(file, Fault::Contents))?;
+    ensure!(
+        file.ends_with(format!("{}.json", record.site.id)),
+        unreadable(file, Fault::Contents)
+    );
     Ok(Some(record))
+}
+
+fn setting(file: &Path, read: impl Fn(&str) -> Result<Option<String>>) -> Result<Option<String>> {
+    let name = file.to_str().ok_or_else(|| unreadable(file, Fault::Contents))?;
+    match read(name) {
+        Ok(text) => Ok(text),
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(unreadable(file, Fault::of(&error))),
+    }
+}
+
+fn arrival(file: &Path, read: impl Fn(&str) -> Result<Option<String>>) -> Result<Option<Arrival>> {
+    let Some(text) = setting(file, read)? else {
+        return Ok(None);
+    };
+    let value: Arrival = serde_json::from_str(&text).map_err(|_| unreadable(file, Fault::Contents))?;
+    value.validate().map_err(|_| unreadable(file, Fault::Contents))?;
+    Ok(Some(value))
+}
+
+fn complete(mut record: Record, file: &Path, read: impl Fn(&str) -> Result<Option<String>>) -> Result<Record> {
+    if let Some(arrival) = arrival(&file.with_extension("arrival"), &read)? {
+        record.site.arrival = Some(arrival);
+    }
+    let horizon = setting(&file.with_extension("horizon"), read)?;
+    Ok(record.with_horizon(horizon.as_deref()))
+}
+
+/// Without the separate settings. Never save this record or render its web server file.
+pub fn glance(host: &impl Host, id: u64) -> Result<Option<Record>> {
+    primary(path(id).as_ref(), |name| host.config(name))
+}
+
+pub fn one(host: &impl Host, id: u64) -> Result<Option<Record>> {
+    glance(host, id)?
+        .map(|record| complete(record, path(id).as_ref(), |name| host.config(name)))
+        .transpose()
+}
+
+/// Read-only commands must not create the locks or the registry directories.
+pub fn inspect(host: &impl Host, id: u64) -> Result<Option<Record>> {
+    host.check_directory("/var/lib/sokmo")?;
+    host.check_directory(DIR)?;
+    check_parents()?;
+    one(host, id)
 }
 
 pub fn load() -> Result<Vec<Record>> {
@@ -228,7 +330,7 @@ pub fn load() -> Result<Vec<Record>> {
         .collect()
 }
 
-/// The name of each entry, and what is in it.
+/// The name of each entry, and what is in it. A removal can finish while a reader has no lock.
 pub fn entries(dir: &Path, read: impl Fn(&str) -> Result<Option<String>>) -> Result<Vec<(String, Result<Record>)>> {
     let mut entries = Vec::new();
     for entry in fs::read_dir(dir)? {
@@ -236,22 +338,138 @@ pub fn entries(dir: &Path, read: impl Fn(&str) -> Result<Option<String>>) -> Res
         if file.extension().is_none_or(|ext| ext != "json") {
             continue;
         }
-        let record = (|| {
-            let name = file.to_str().context("bad registry path")?;
-            let arrival = read(file.with_extension("arrival").to_str().context("bad registry path")?)?;
-            let horizon = read(file.with_extension("horizon").to_str().context("bad registry path")?)?;
-            let record = Record::decode(&read(name)?.context("missing registry entry")?, arrival.as_deref())?;
-            let record = record.with_horizon(horizon.as_deref());
-            ensure!(
-                file == dir.join(format!("{}.json", record.site.id))
-                    && fs::symlink_metadata(name)?.mode() & 0o7777 == 0o600,
-                "Invalid registry entry {name}"
-            );
-            Ok(record)
-        })();
-        entries.push((file.to_string_lossy().into_owned(), record));
+        let record = primary(&file, &read).and_then(|record| {
+            let Some(record) = record else { return Ok(None) };
+            let Some(meta) =
+                crate::host::metadata(&file.to_string_lossy()).map_err(|_| unreadable(&file, Fault::Disk))?
+            else {
+                return Ok(None);
+            };
+            ensure!(meta.mode() & 0o7777 == 0o600, unreadable(&file, Fault::Owner));
+            complete(record, &file, &read).map(Some)
+        });
+        if let Some(record) = record.transpose() {
+            entries.push((file.to_string_lossy().into_owned(), record));
+        }
     }
     Ok(entries)
+}
+
+/// The parts used to check names and rebuild the firewall, login and key lists. A peer's saved
+/// renderings and settings beside the record are never used for those decisions.
+#[derive(Deserialize)]
+struct Registration {
+    site: SiteSpec,
+    #[serde(default)]
+    user: String,
+    uid: u32,
+}
+
+fn registration(host: &impl Host, file: &Path) -> Result<Option<Record>> {
+    let id = file
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| unreadable(file, Fault::Contents))?;
+    ensure!(file == Path::new(&path(id)), unreadable(file, Fault::Contents));
+    let Some(text) = setting(file, |name| host.config(name))? else {
+        return Ok(None);
+    };
+    let Registration { site, user, uid } =
+        serde_json::from_str(&text).map_err(|_| unreadable(file, Fault::Contents))?;
+    ensure!(site.id == id, unreadable(file, Fault::Contents));
+    Record {
+        site,
+        user,
+        uid,
+        installed: BTreeMap::new(),
+        coming: BTreeMap::new(),
+    }
+    .checked()
+    .map(Some)
+    .map_err(|_| unreadable(file, Fault::Contents))
+}
+
+/// Only the named site can be saved. Changes of shared files or reservations need every identity.
+pub fn for_command(host: &impl Host, args: &[&str], id: u64) -> Result<Vec<Record>> {
+    let own = one(host, id)?;
+    if matches!(
+        args,
+        ["unit" | "journal", ..]
+            | [
+                "site",
+                "owner" | "release" | "try" | "command" | "pg-ca" | "database-ca",
+                ..
+            ]
+    ) {
+        return Ok(own.into_iter().collect());
+    }
+    if own.is_none() && matches!(args, ["site", "apply" | "remove", ..]) {
+        // A first save can have stopped between the two files.
+        arrival(arrival_path(id).as_ref(), |name| host.config(name))?;
+    }
+    let mut records: Vec<_> = own.into_iter().collect();
+    records.extend(registrations(host, Some(id))?);
+    Ok(records)
+}
+
+/// Who every site is, for the firewall and the sign-in to the databases. Never save one of these records.
+pub fn registrations(host: &impl Host, except: Option<u64>) -> Result<Vec<Record>> {
+    let except = except.map(|id| format!("{id}.json"));
+    let mut records = Vec::new();
+    for name in host.names(DIR)? {
+        if name.ends_with(".json")
+            && Some(&name) != except.as_ref()
+            && let Some(record) = registration(host, &Path::new(DIR).join(name))?
+        {
+            records.push(record);
+        }
+    }
+    Ok(records)
+}
+
+/// Joining an account also checks the source site's installed files before preserving its keys.
+pub fn for_apply(host: &impl Host, spec: &SiteSpec) -> Result<Vec<Record>> {
+    let mut records = for_command(host, &["site", "apply"], spec.id)?;
+    if let Some(owner) = &spec.share_with
+        && !records.iter().any(|r| r.site.id == spec.id)
+        && let Some(source) = records.iter_mut().find(|r| r.site.owner == *owner)
+    {
+        *source = one(host, source.site.id)?.context("Missing shared site")?;
+    }
+    Ok(records)
+}
+
+/// For work on one site after the other. The caller reports the failures after the other sites had their turn.
+pub fn readable(host: &impl Host, failed: &mut Vec<String>) -> Result<Vec<Record>> {
+    let mut records = Vec::new();
+    for (_, entry) in host.entries()? {
+        match entry {
+            Ok(record) => records.push(record),
+            Err(error) => failed.push(error.to_string()),
+        }
+    }
+    Ok(records)
+}
+
+/// Leave room for every possible PHP pool. An unreadable entry can never give another site extra memory.
+pub fn php_sites(host: &impl Host, except: Option<u64>) -> Result<u64> {
+    let mut count = 0;
+    for (name, entry) in host.entries()? {
+        match entry {
+            Ok(record) if Some(record.site.id) == except || record.site.php.is_none() => continue,
+            Err(_) if except.is_some_and(|id| name == path(id)) => continue,
+            // What says that it has no PHP can still be there.
+            Err(_)
+                if registration(host, name.as_ref())
+                    .is_ok_and(|record| record.is_none_or(|record| record.site.php.is_none())) =>
+            {
+                continue;
+            }
+            _ => count += 1,
+        }
+    }
+    Ok(count)
 }
 
 pub fn validate(spec: &SiteSpec, records: &[Record], panel_port: Option<u16>) -> Result<SiteTarget> {
@@ -347,11 +565,10 @@ pub fn render(host: &impl Host, site: &SiteTarget) -> Result<SiteFiles> {
     };
     let pool = match site.php {
         Some(_) => {
-            let others = host.records()?;
-            let others = others.iter().filter(|r| r.site.php.is_some() && r.site.id != site.id);
+            let others = php_sites(host, Some(site.id))?;
             let (other, redis) = (crate::database::other(host)?, crate::redis::kept_free(host)?);
             let room = PhpRoom::beside_redis(Tuning::memory(host)?, other, redis);
-            Some(room.pool(others.count() as u64 + 1))
+            Some(room.pool(others + 1))
         }
         None => None,
     };

@@ -28,7 +28,11 @@ use crate::registry::{self, Record};
 use crate::{SYSTEMCTL, release, systemctl};
 
 pub mod handover;
+mod repair;
 pub mod trial;
+
+use repair::{repair, undo};
+pub use repair::{repair_all, repair_readable};
 
 const SYSTEMD_RUN: &str = "/usr/bin/systemd-run";
 
@@ -263,8 +267,8 @@ pub fn check(host: &impl Host, wanted: &Wanted) -> Result<()> {
 /// The extensions whose packages the change needs: all that the site has afterwards, or those that it
 /// tries again.
 pub fn wanted_extensions(host: &impl Host, wanted: &Wanted) -> Result<PhpExtensions> {
-    let records = host.records()?;
-    let record = records.iter().find(|record| record.site.id == wanted.site);
+    let record = registry::one(host, wanted.site)?;
+    let record = record.as_ref();
     if !wanted.again.is_empty() {
         return Ok(record.map(|record| wanted.retried(record)).unwrap_or_default());
     }
@@ -277,22 +281,20 @@ pub fn wanted_extensions(host: &impl Host, wanted: &Wanted) -> Result<PhpExtensi
 fn find(host: &impl Host, wanted: &Wanted) -> Result<(Record, SiteTarget, Option<String>)> {
     let id = wanted.site;
     php::supported(host)?;
-    let records = host.records()?;
-    let record = records
-        .iter()
-        .find(|r| r.site.id == id && r.site.owner == wanted.owner)
+    let record = registry::one(host, id)?
+        .filter(|r| r.site.owner == wanted.owner)
         .context("This server has no such site")?;
     let now = record.site.php.context("Only a Laravel PHP site has a PHP version")?;
-    let marker = wanted.marker(record);
+    let marker = wanted.marker(&record);
     if !wanted.again.is_empty() {
         let same = Marker { held: None, ..marker };
         ensure!(
-            same.done(record) && wanted.again.without(record.site.php_extensions).is_empty(),
+            same.done(&record) && wanted.again.without(record.site.php_extensions).is_empty(),
             JobProblem::SiteChanged
         );
     }
     ensure!(
-        !marker.done(record) || !wanted.again.is_empty(),
+        !marker.done(&record) || !wanted.again.is_empty(),
         "This site already runs PHP {now} with these settings"
     );
     ensure!(
@@ -301,7 +303,7 @@ fn find(host: &impl Host, wanted: &Wanted) -> Result<(Record, SiteTarget, Option
             .is_some_and(|chosen| chosen.on.temporary() && chosen.until.is_none()),
         "Xdebug and PCOV need a time after which they end"
     );
-    let (_, site, _, _) = crate::registered(host, &records, id)?;
+    let (_, site, _, _) = crate::registered(host, std::slice::from_ref(&record), id)?;
     crate::protection::check(host, &site)?;
     ensure!(!busy(host, &site)?, JobProblem::SiteBusy);
     let folder = release::live(host, &site)?;
@@ -310,7 +312,7 @@ fn find(host: &impl Host, wanted: &Wanted) -> Result<(Record, SiteTarget, Option
         folder.is_some() || (wanted.version == now && wanted.settings.is_none()),
         "This site has no live release yet. Deploy it first"
     );
-    Ok((record.clone(), site, folder))
+    Ok((record, site, folder))
 }
 
 /// Whether a release task runs, or a deploy is between two of its commands.
@@ -438,7 +440,10 @@ pub fn will_share(host: &impl Host) -> Result<()> {
 /// new site is right already, and the caller has its lock.
 pub fn share_memory(host: &impl Host, own: Option<u64>) -> Result<()> {
     let (mut failed, mut left) = (Vec::new(), false);
-    for record in host.records()?.iter().filter(|record| record.site.php.is_some()) {
+    for record in registry::readable(host, &mut failed)?
+        .iter()
+        .filter(|record| record.site.php.is_some())
+    {
         let id = record.site.id;
         if own == Some(id) || host.exists(&registry::removing(id))? {
             continue;
@@ -517,95 +522,6 @@ pub fn settle(host: &impl Host, record: &Record) -> Result<()> {
     }
 }
 
-/// Repairs every site whose change was cut off.
-pub fn repair_all(host: &impl Host) -> Result<()> {
-    let mut failed = Vec::new();
-    // A site that is removed at this moment would make the whole list unreadable.
-    let locks = site_locks(host)?;
-    let records = host.records()?;
-    drop(locks);
-    for record in records.iter().filter(|record| record.site.php.is_some()) {
-        let id = record.site.id;
-        // A restart of a site can take minutes. Only one that needs a repair waits for it.
-        if !host.exists(&registry::changing(id))? && !trial_left(host, &record.site.target()?)? {
-            continue;
-        }
-        let _own = host::own_lock(host, id)?;
-        let _locks = site_locks(host)?;
-        let Some(_hold) = try_hold(host, id)? else { continue };
-        // The command before this one can have changed it.
-        let records = host.records()?;
-        let Some(record) = records.iter().find(|record| record.site.id == id) else {
-            continue;
-        };
-        if let Err(error) = repair(host, record) {
-            failed.push(format!("site {id}: {error:#}"));
-        }
-    }
-    ensure!(failed.is_empty(), "Not repaired: {}", failed.join("; "));
-    Ok(())
-}
-
-fn repair(host: &impl Host, record: &Record) -> Result<()> {
-    // The removal takes everything away by itself.
-    if host.exists(&registry::removing(record.site.id))? {
-        return Ok(());
-    }
-    let site = record.site.target()?;
-    end_trials(host, &site)?;
-    undo(host, record, &site)
-}
-
-/// Puts the old files back and restarts the units. Does nothing without a marker.
-fn undo(host: &impl Host, record: &Record, site: &SiteTarget) -> Result<()> {
-    let Some(marker) = marker(host, site.id)? else {
-        return Ok(());
-    };
-    let mut restarted = Ok(());
-    // Otherwise only the end was cut off, after the record was saved.
-    if !marker.done(record) {
-        let files = registry::render(host, site)?;
-        if marker.settings.is_some() {
-            let old = record.installed.get(&files.site.path).unwrap_or(&files.site.contents);
-            host.install(&files.site.path, Some(old))?;
-            // Always, because a repair can be cut off right before. When somebody broke another part of
-            // the web server's configuration, it goes on with what it has.
-            let _ = crate::reload_web_server(host, files.web_server);
-        }
-        let check = sokmo_engine::uploads::file_path(site.slug());
-        for file in registry::units(&files) {
-            // The way back does not wait for it, and it can be a file of somebody else.
-            if file.path == check {
-                files::put_back(host, record);
-                continue;
-            }
-            // Another version of the agent may have written them.
-            let old = record.installed.get(&file.path).unwrap_or(&file.contents);
-            // The pool comes later, and names the check only when it is there.
-            let old = &files::pool(host, Some(record), site.slug(), old, None)?;
-            if host.config(&file.path)?.as_ref() != Some(old) {
-                host.install(&file.path, Some(old))?;
-            }
-        }
-        if marker.held.is_some() {
-            extensions::link(host, site, record.site.php_extensions_held)?;
-        }
-        host.exec(SYSTEMCTL, &["daemon-reload"])?;
-        let verb = restart(release::live(host, site).is_ok_and(|folder| folder.is_none()));
-        if !marker.only_jobs(record) {
-            restarted = systemctl(host, &[verb], &[site.web_unit()]);
-        }
-        if marker.moves_workers(record) {
-            // They finish their jobs first, and nobody has to wait for that.
-            restarted = restarted.and(systemctl(host, &["--no-block", verb], &site.worker_units()));
-        }
-    }
-    // Also after a failed restart, which systemd tries again. The files are back, and a marker that
-    // stays would block every later command of the site.
-    host.install(&registry::changing(site.id), None)?;
-    restarted
-}
-
 /// Without a release, a unit that does not run has nothing to start.
 fn restart(empty: bool) -> &'static str {
     if empty { "try-restart" } else { "restart" }
@@ -622,15 +538,14 @@ pub fn end_temporary(host: &impl Host, id: u64) -> Result<()> {
     let Some(_hold) = try_hold(host, id)? else {
         return Ok(());
     };
-    let records = host.records()?;
-    let Some(record) = records.iter().find(|record| record.site.id == id) else {
+    let Some(record) = registry::one(host, id)? else {
         return Ok(());
     };
     if host.exists(&registry::removing(id))? {
         return Ok(());
     }
-    repair(host, record)?;
-    let (record, site, _, _) = crate::registered(host, &records, id)?;
+    repair(host, &record)?;
+    let (record, site, _, _) = crate::registered(host, std::slice::from_ref(&record), id)?;
     // A deploy checks its release soon. The next minute tries again.
     if busy(host, &site)? {
         return Ok(());
@@ -944,7 +859,7 @@ impl<'a, H: Host> Change<'a, H> {
     /// The caller has the locks for sites.
     fn repaired(&self, wanted: &Wanted) -> Result<Lock> {
         let hold = try_hold(self.host, wanted.site)?.context(JobProblem::SiteBusy)?;
-        if let Some(record) = self.host.records()?.iter().find(|r| r.site.id == wanted.site) {
+        if let Some(record) = registry::one(self.host, wanted.site)?.as_ref() {
             repair(self.host, record)?;
         }
         Ok(hold)

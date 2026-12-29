@@ -169,28 +169,30 @@ fn main() -> Result<()> {
                 ["--since", time, "--trial"] => (Some(time.parse()?), true),
                 _ => bail!("Expected --since <unix seconds> [--trial]"),
             };
-            // Neither the locks nor the registry directories may be created by this operation.
-            System.check_directory("/var/lib/sokmo")?;
-            System.check_directory(registry::DIR)?;
-            registry::check_parents()?;
-            let report = diagnose(&System, &registry::load()?, id.parse()?, since, trial)?;
+            let id = id.parse()?;
+            let report = diagnose(&System, registry::inspect(&System, id)?.as_slice(), id, since, trial)?;
             println!("{}", serde_json::to_string_pretty(&report)?);
             return Ok(());
         }
         ["site", "look", id, path, since] => {
             ensure!(data.is_empty(), "Unexpected input");
-            System.check_directory("/var/lib/sokmo")?;
-            System.check_directory(registry::DIR)?;
-            registry::check_parents()?;
-            let look = look::look(&System, &registry::load()?, id.parse()?, path, since.parse()?)?;
+            let id = id.parse()?;
+            let look = look::look(
+                &System,
+                registry::inspect(&System, id)?.as_slice(),
+                id,
+                path,
+                since.parse()?,
+            )?;
             return say(&look);
         }
         ["site", "answer", id, path] => {
             ensure!(data.is_empty(), "Unexpected input");
-            System.check_directory("/var/lib/sokmo")?;
-            System.check_directory(registry::DIR)?;
-            registry::check_parents()?;
-            println!("{}", look::health(&System, &registry::load()?, id.parse()?, path)?);
+            let id = id.parse()?;
+            println!(
+                "{}",
+                look::health(&System, registry::inspect(&System, id)?.as_slice(), id, path)?
+            );
             return Ok(());
         }
         ["db", report @ ("status" | "queue" | "failures"), id] => {
@@ -202,12 +204,10 @@ fn main() -> Result<()> {
                 "queue" => database::sites::Look::Queue,
                 _ => database::sites::Look::Facts,
             };
-            System.check_directory("/var/lib/sokmo")?;
-            System.check_directory(registry::DIR)?;
-            registry::check_parents()?;
+            let id = id.parse()?;
             print!(
                 "{}",
-                site_report(&System, &registry::load()?, id.parse()?, owner, look)?
+                site_report(&System, registry::inspect(&System, id)?.as_slice(), id, owner, look)?
             );
             return Ok(());
         }
@@ -307,25 +307,25 @@ fn main() -> Result<()> {
     private_dir(registry::DIR)?;
     registry::check_parents()?;
     registry::tidy(registry::DIR.as_ref())?;
-    let records = registry::load()?;
     if args == ["site", "apply"] {
-        return apply(&System, serde_json::from_slice(&data)?, &records);
+        let spec: SiteSpec = serde_json::from_slice(&data)?;
+        let records = registry::for_apply(&System, &spec)?;
+        return apply(&System, spec, &records);
     }
     if args == ["visitors", "apply"] {
-        return visitors::apply(
-            &System,
-            &serde_json::from_slice(&data)?,
-            &records,
-            registry::panel_port()?,
-        );
+        let visitors = serde_json::from_slice(&data)?;
+        let records = visitors::shown(&System, &visitors)?;
+        return visitors::apply(&System, &visitors, &records, registry::panel_port()?);
     }
     if args == ["cloudflare", "apply"] {
+        let records = registry::load()?;
         cloudflare::apply(&System, &serde_json::from_slice(&data)?)?;
         // Its addresses never count for a limit.
         return protection::refresh(&System, &records);
     }
     if let ["protection", "apply", id] = args {
         let (id, next) = (id.parse()?, serde_json::from_slice(&data)?);
+        let records = registry::for_command(&System, args, id)?;
         same_owner(&System, &records, id, owner)?;
         return protection::apply(&System, id, &next, &records, registry::panel_port()?);
     }
@@ -344,6 +344,7 @@ fn main() -> Result<()> {
         | ["db", "login", id, "add" | "remove"] => id.parse()?,
         _ => bail!("Unknown operation"),
     };
+    let records = registry::for_command(&System, args, id)?;
     same_owner(&System, &records, id, owner)?;
     if args.starts_with(&["site", "owner"]) {
         ensure!(owner.is_some() && data.is_empty(), "Name the owner");
@@ -1402,6 +1403,7 @@ fn remove_site(host: &impl Host, records: &[Record], id: u64, drop: Option<&[Agr
         let next = change::pending(host, record)?;
         let next = next.as_ref().unwrap_or(&files);
         let legacy = check_files(host, &site, &files, registry::Access::Update(record, next))?;
+        let replacement = visitors::after_removal(host, id)?;
         // A site can be for the other program and have stopped before it got a database.
         let nothing_yet = !local && database::other(host)?.is_some();
         ensure!(drop.is_none() || local || nothing_yet, "No local PostgreSQL");
@@ -1409,7 +1411,7 @@ fn remove_site(host: &impl Host, records: &[Record], id: u64, drop: Option<&[Agr
             host.save(&marker, if legacy.is_some() { b"cron" } else { b"timer" })?;
         }
         close_database(None)?;
-        remove_services(host, records, record, &site, &files, legacy)?;
+        remove_services(host, records, record, &site, &files, legacy, replacement)?;
         if shared {
             host.exec(
                 "/usr/sbin/runuser",
@@ -1536,6 +1538,7 @@ fn remove_services(
     site: &SiteTarget,
     files: &SiteFiles,
     legacy: Option<String>,
+    replacement: Option<visitors::Replacement>,
 ) -> Result<()> {
     system::peer(host, records)?;
     let remaining = union(host, records, site, None)?;
@@ -1587,7 +1590,9 @@ fn remove_services(
     }
     redis::take_away(host, site.id, site)?;
     // Before the site's file, or the web server would refuse what is left.
-    visitors::forget(host, records, registry::panel_port()?, site.id)?;
+    if let Some(replacement) = replacement {
+        replacement.install(host, registry::panel_port()?)?;
+    }
     if host.exists(&files.site.path)? {
         site_file(host, files.web_server, &files.site, false)?;
     } else {
