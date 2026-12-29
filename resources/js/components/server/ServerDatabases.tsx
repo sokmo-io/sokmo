@@ -289,7 +289,7 @@ function KeptDatabases({
                 id="kept-title"
                 icon="database"
                 title="Kept without a site"
-                description="Their sites were removed or use another database now. The data is still here."
+                description="Their sites were removed or use another database now."
             />
             <ShortList
                 rows={kept}
@@ -299,7 +299,7 @@ function KeptDatabases({
                 textOf={({ name, domain }) => [name, domain]}
                 className="divide-y divide-line-muted border-t border-line"
             >
-                {({ name, kind, domain, kept_at }) => (
+                {({ name, kind, domain, kept_at, confirmed }) => (
                     <li
                         key={`${kind} ${name}`}
                         className="flex flex-wrap items-baseline gap-x-4 gap-y-0.5 px-4 py-2.5 text-[12px]"
@@ -315,6 +315,9 @@ function KeptDatabases({
                         </span>
                         <span className="min-w-0 flex-[2_1_14rem] [overflow-wrap:anywhere] text-fg-muted">
                             From {domain}, kept <Time at={kept_at} mode="near" />
+                        </span>
+                        <span className="whitespace-nowrap text-fg-muted">
+                            {confirmed ? 'Still here at the last check' : 'Not confirmed by the server'}
                         </span>
                     </li>
                 )}

@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**A database name could stay reserved for good when the server did not answer.** Sokmo checks again
+and frees the name when the server says the database is gone. **Kept without a site** shows which
+databases the server confirmed ([#1207](https://github.com/sokmo-io/sokmo/issues/1207)).
+
 **A setup retry could lose the old database name or list a deleted restore copy again.** When a name
 clashes on the app server, Sokmo keeps the old name if the database may still be there. If a later step
 fails, Sokmo checks which databases remain before listing them ([#1205](https://github.com/sokmo-io/sokmo/issues/1205)).

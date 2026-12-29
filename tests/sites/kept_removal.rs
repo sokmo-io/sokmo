@@ -250,7 +250,10 @@ async fn only_a_complete_successful_answer_can_free_a_name() {
     use app::actions::kept_databases;
     use sokmo_engine::database::DatabaseKind;
 
+    let mut cut = FakeResponse::ok().stdout("false");
+    cut.output[0].cut = true;
     for (answer, expected) in [
+        (cut, None),
         (FakeResponse::ok().stdout("false"), Some(false)),
         (FakeResponse::ok().stdout("true"), Some(true)),
         (FakeResponse::exit(255).stdout("false"), None),
@@ -455,5 +458,203 @@ async fn retrying_setup_cannot_bring_back_a_missing_restore_copy(app: Applicatio
         .assert_succeeded();
     assert!(!Site::find_or_fail(site.id).await?.database_login_unsure);
     assert_eq!(kept_on(&host).await?, ["shop"]);
+    Ok(())
+}
+
+async fn upkeep(app: &Application, server: &Server) {
+    app.job(app::jobs::ServerUpkeep { server_id: server.id })
+        .await
+        .assert_succeeded();
+}
+
+async fn listed(app: &Application, owner: &User, server: &Server, confirmed: bool) {
+    app.get(format!("/servers/{}/databases", server.public_id))
+        .acting_as(owner)
+        .await
+        .assert_inertia()
+        .has_count("kept_databases", 1)
+        .equals("kept_databases.0.name", "shop")
+        .equals("kept_databases.0.confirmed", confirmed);
+}
+
+#[laravel::test]
+async fn upkeep_frees_a_name_kept_in_doubt_for_the_next_site(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    let runner = FakeRemote::new().install(&app);
+    let (owner, server, site) = Box::pin(store(&app, false, "postgresql")).await?;
+    runner.on_key("agent.version", version("0.21.0"));
+    runner.on_key("database.exists", FakeResponse::exit(255));
+    Box::pin(ask_and_remove(&app, &owner, &site, false)).await?;
+    app.assert_model_missing(&site).await;
+    listed(&app, &owner, &server, false).await;
+
+    runner.forget_answers();
+    runner.on_key("agent.version", version("0.21.0"));
+    runner.on_key("database.exists", FakeResponse::ok().stdout("false"));
+    Box::pin(upkeep(&app, &server)).await;
+    assert!(kept_on(&server).await?.is_empty());
+    let next = Box::pin(shop(&app, &owner, &server, None)).await?;
+    assert_eq!(next.database_name(), "shop");
+    Ok(())
+}
+
+#[laravel::test]
+async fn upkeep_keeps_the_name_and_only_a_clear_yes_confirms_it(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    let runner = FakeRemote::new().install(&app);
+    let (owner, host, site) = Box::pin(store(&app, true, "mysql")).await?;
+    runner.on_key("agent.version", version("0.21.0"));
+    runner.on_key("database.exists", FakeResponse::ok().stdout("true"));
+    Box::pin(ask_and_remove(&app, &owner, &site, false)).await?;
+    listed(&app, &owner, &host, true).await;
+
+    let mut cut = FakeResponse::ok().stdout("false");
+    cut.output[0].cut = true;
+    for (agent, answer, confirmed) in [
+        ("0.21.0", FakeResponse::exit(255).stdout("false"), false),
+        ("0.20.0", FakeResponse::ok().stdout("false"), false),
+        ("0.21.0", cut, false),
+        ("0.21.0", FakeResponse::ok().stdout("null"), false),
+        ("0.21.0", FakeResponse::ok().stdout("true"), true),
+    ] {
+        app.travel(61.minutes());
+        runner.forget_answers();
+        runner.on_key("agent.version", version(agent));
+        runner.on_key("database.exists", answer);
+        let before = runner.history().len();
+        Box::pin(upkeep(&app, &host)).await;
+        let history = runner.history();
+        let mut checks = history[before..].iter().filter(|cmd| cmd.key == "database.exists");
+        if agent == "0.21.0" {
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&stdin(checks.next().unwrap()))?,
+                json!({"kind":"mysql","name":"shop"})
+            );
+        }
+        assert!(checks.next().is_none());
+        listed(&app, &owner, &host, confirmed).await;
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn upkeep_asks_twenty_then_starts_with_the_oldest_even_after_silence(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
+    let _queue = laravel::queue::fake();
+    let runner = FakeRemote::new().install(&app);
+    let (_, team) = support::owner().await?;
+    let host = ready_server(&team, ServerRole::Database).await?;
+    for i in 0..22 {
+        create!(KeptDatabase {
+            server_id: host.id,
+            name: format!("shop_{i}"),
+            kind: "postgresql",
+            domain: "shop.example.com"
+        })
+        .await?;
+    }
+    runner.on_key("agent.version", version("0.21.0"));
+    runner.on_key("database.exists", FakeResponse::ok().stdout("true"));
+    let asked = || {
+        runner
+            .history()
+            .iter()
+            .filter(|cmd| cmd.key == "database.exists")
+            .map(stdin)
+            .collect::<Vec<_>>()
+    };
+    Box::pin(upkeep(&app, &host)).await;
+    Box::pin(upkeep(&app, &host)).await;
+    assert_eq!(asked().len(), 20);
+    assert!(asked()[0].contains("\"shop_0\""));
+
+    runner.forget_answers();
+    runner.on_key("agent.version", version("0.21.0"));
+    runner.on_key("database.exists", FakeResponse::exit(255));
+    for (i, name) in [(20, "shop_20"), (21, "shop_21")] {
+        app.travel(61.minutes());
+        Box::pin(upkeep(&app, &host)).await;
+        assert!(asked()[i].contains(name));
+        assert_eq!(asked().len(), i + 1);
+    }
+    assert_eq!(kept_on(&host).await?.len(), 22);
+    Ok(())
+}
+
+#[laravel::test]
+async fn one_silent_database_program_does_not_hold_up_the_other(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    let runner = FakeRemote::new().install(&app);
+    let (_, team) = support::owner().await?;
+    let host = ready_server(&team, ServerRole::Database).await?;
+    for (name, kind) in [("shop", "postgresql"), ("news", "postgresql"), ("blog", "mysql")] {
+        create!(KeptDatabase {
+            server_id: host.id,
+            name,
+            kind,
+            domain: "shop.example.com"
+        })
+        .await?;
+    }
+    runner.on_key("agent.version", version("0.21.0"));
+    runner.on(
+        |cmd| cmd.key == "database.exists" && stdin(cmd).contains("postgresql"),
+        FakeResponse::exit(255),
+    );
+    runner.on(
+        |cmd| cmd.key == "database.exists" && stdin(cmd).contains("mysql"),
+        FakeResponse::ok().stdout("true"),
+    );
+    Box::pin(upkeep(&app, &host)).await;
+    let asked = runner
+        .history()
+        .iter()
+        .filter(|cmd| cmd.key == "database.exists")
+        .count();
+    assert_eq!(asked, 2, "shop and blog, but not news");
+    let kept = KeptDatabase::query()
+        .filter(KeptDatabase::confirmed.eq(true))
+        .get()
+        .await?;
+    assert_eq!(kept.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(), ["blog"]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn upkeep_cannot_undo_a_new_reservation_or_a_setup_using_the_name(app: Application) -> laravel::Result<()> {
+    use app::actions::kept_databases;
+
+    app.freeze_second();
+    let _queue = laravel::queue::fake();
+    for use_name in [false, true] {
+        let mut remote = FakeRemote::new();
+        let pause = remote.pause("database.exists");
+        let runner = remote.install(&app);
+        runner.on_key("agent.version", version("0.21.0"));
+        runner.on_key("database.exists", FakeResponse::ok().stdout("false"));
+        let (owner, team) = support::owner().await?;
+        let web = ready_server(&team, ServerRole::App).await?;
+        let host = ready_server(&team, ServerRole::Database).await?;
+        let mut site = Box::pin(shop(&app, &owner, &web, Some(&host))).await?;
+        kept_databases::remember(host.id, &site).await?;
+        let original = site.clone();
+        update!(site {
+            database_role: "shop_2"
+        })
+        .await?;
+        let mut check = Box::pin(upkeep(&app, &host));
+        tokio::select! {
+            _ = &mut check => panic!("upkeep did not ask about the name"),
+            () = pause.started.notified() => {}
+        }
+        if use_name {
+            update!(site { database_role: "shop" }).await?;
+        } else {
+            kept_databases::remember(host.id, &original).await?;
+        }
+        pause.resume.notify_one();
+        check.await;
+        assert_eq!(kept_on(&host).await?, ["shop"]);
+    }
     Ok(())
 }

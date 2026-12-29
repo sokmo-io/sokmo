@@ -103,11 +103,19 @@ impl Attempt {
         let grant = self.answer.unwrap_or(Grant::Unfinished);
         let reserve = grant.reserves_name(self.unsure_before);
         let missing = if matches!(grant, Grant::Refused) {
-            vec![site.database_name()]
+            kept_databases::Missing {
+                names: vec![site.database_name()],
+                ..Default::default()
+            }
         } else if !self.open && self.unsure_before && reserve {
-            kept_databases::missing(server, &*db.runner, site).await.names
+            kept_databases::missing(server, &*db.runner, site).await
+        } else if matches!(grant, Grant::Made) {
+            kept_databases::Missing {
+                present: vec![site.database_name()],
+                ..Default::default()
+            }
         } else {
-            Vec::new()
+            kept_databases::Missing::default()
         };
 
         *site = db::transaction(async |_| {
@@ -126,12 +134,13 @@ impl Attempt {
                 Box::pin(crate::actions::site_keys::placement_changed(&mut latest)).await?;
                 return Ok(latest);
             }
-            if !missing.is_empty() {
-                kept_databases::forget_names(server_id, &latest, &missing).await?;
+            if !missing.names.is_empty() {
+                kept_databases::forget_names(server_id, &latest, &missing.names).await?;
             }
             let name = latest.database_name();
-            if reserve && !missing.contains(&name) {
-                kept_databases::remember_name(server_id, &latest, name).await?;
+            if reserve && !missing.names.contains(&name) {
+                let confirmed = missing.present.contains(&name);
+                kept_databases::remember_name(server_id, &latest, name, confirmed).await?;
             }
             if !self.open {
                 update!(latest {

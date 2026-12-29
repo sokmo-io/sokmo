@@ -915,7 +915,7 @@ pub(crate) async fn replace_database_url(remote: &dyn Remote, site: &mut Site) -
     }
     .await;
     *site = boxed_transaction(async || {
-        let mut latest = databases::finish_revoke(&claimed, result.is_ok().then_some(&[])).await?;
+        let mut latest = databases::finish_revoke(&claimed, result.is_ok().then_some(&Default::default())).await?;
         if result.is_ok() {
             let value = claimed
                 .pending_database_url

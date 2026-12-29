@@ -11,6 +11,9 @@ pub struct KeptDatabase {
     pub kind: String,
     /// The domain that its site had.
     pub domain: String,
+    /// The server confirmed that the database is there.
+    #[default]
+    pub confirmed: bool,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
