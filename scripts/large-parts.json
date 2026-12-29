@@ -6,7 +6,7 @@
         "crates/sokmo-agent/src/main.rs > apply": 140,
         "crates/sokmo-agent/src/main.rs > main": 380,
         "crates/sokmo-agent/src/main.rs > remove_site": 150,
-        "crates/sokmo-agent/src/updates.rs": 1200,
+        "crates/sokmo-agent/src/updates.rs": 1100,
         "crates/sokmo-agent/src/usage.rs > count": 170,
         "crates/sokmo-engine/src/agent.rs": 1200,
         "crates/sokmo-engine/src/certificate.rs > NoCertificate::obstacle": 110,

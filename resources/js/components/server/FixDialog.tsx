@@ -4,9 +4,10 @@ import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
 import { CommandText } from '@/components/CommandBox';
 import { Dialog } from '@/components/Dialog';
+import { onHold } from '@/components/ServerUpdates';
 import { copyText } from '@/components/Ident';
 import { formatNumber, plural } from '@/lib/format';
-import type { SiteUnit, WaitingUpdate } from '@/types/models';
+import type { ServerUpdates, SiteUnit } from '@/types/models';
 
 export type FixKind = 'restart' | 'updates' | 'rename' | 'agent' | 'services' | 'disk';
 
@@ -57,25 +58,31 @@ const fixes: Record<FixKind, { remote: string; title: (server: string) => string
     },
 };
 
-function instructions(kind: FixKind, waiting: WaitingUpdate[]) {
+function instructions(kind: FixKind, updates?: ServerUpdates | null) {
+    const waiting = updates?.waiting ?? [];
     const description = 'Sokmo can’t do this for you yet. Run this command in a terminal that has your SSH key:';
-    if (kind === 'updates' && waiting.some((update) => update.held)) {
-        return { description, effect: `It leaves packages on hold alone. ${restarts}` };
+    if (kind === 'updates' && waiting.some(onHold)) {
+        return {
+            description,
+            effect: `It leaves packages on hold alone. Updates that need them also wait. ${restarts}`,
+        };
     }
     if (kind === 'agent') {
         const agent = waiting.find(({ held }) => held && /^sokmo-agent(?::[a-z0-9-]+)?$/.test(held));
-        if (agent) {
+        if (agent || updates?.agent_held) {
             return {
                 description: (
                     <>
                         sokmo-agent is on hold. Check why first. To lift the hold, run{' '}
-                        <code>sudo apt-mark unhold {agent.held}</code> on the server. Then run this command in a
-                        terminal that has your SSH key.
+                        <code>sudo apt-mark unhold {agent?.held ?? 'sokmo-agent'}</code> on the server. Then run this
+                        command in a terminal that has your SSH key.
                     </>
                 ),
                 effect: keys,
             };
         }
+        // Whether a hold stops the agent too is unknown then.
+        if (updates?.reason === 'plan') return { description, effect: keys };
     }
     return { description, effect: fixes[kind].effect };
 }
@@ -87,17 +94,17 @@ export function FixDialog({
     server,
     ssh,
     sites,
-    waiting = [],
+    updates,
 }: {
     kind: FixKind | null;
     onClose: () => void;
     server: string;
     ssh: string;
     sites: SiteUnit[];
-    waiting?: WaitingUpdate[];
+    updates?: ServerUpdates | null;
 }) {
     const { remote, title } = fixes[kind ?? 'restart'];
-    const { description, effect } = instructions(kind ?? 'restart', waiting);
+    const { description, effect } = instructions(kind ?? 'restart', updates);
     const command = `${ssh} '${remote}'`;
 
     return (

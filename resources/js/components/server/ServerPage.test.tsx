@@ -721,6 +721,14 @@ it('says the install command leaves packages on hold alone only when one is held
     expect(text).toContain('Services that use an updated library');
 });
 
+it('warns that an unnamed hold stops some updates in a mixed plan', () => {
+    const php = { kind: 'php', packages: 1, fix: true, installer: 'person' } as const;
+    const blocked = { ...php, kind: 'ubuntu_security', blocked_by_hold: true } as const;
+    const text = commandDialog(waiting(php, blocked), 'Get the command for 1 PHP package');
+    expect(text).toContain('on hold');
+    expect(text).not.toContain('every waiting package');
+});
+
 it('explains how to lift the agent hold before updating it for a source key', () => {
     const held = { kind: 'sokmo', packages: 1, fix: false, installer: 'person', held: 'sokmo-agent' } as const;
     const updates = waiting(held);
@@ -739,7 +747,12 @@ it('explains how to lift the agent hold before updating it for a source key', ()
     const text = commandDialog(updates, label);
     expect(text).toMatch(/sokmo-agent is on hold.*sudo apt-mark unhold sokmo-agent.*--only-upgrade/s);
     expect(text).not.toContain('by itself');
+    const current = { ...updates, waiting: [], agent_held: true };
+    const warning = commandDialog(current, label);
+    expect(warning).toMatch(/sokmo-agent is on hold.*sudo apt-mark unhold sokmo-agent.*--only-upgrade/s);
+    expect(warning).not.toContain('by itself');
     expect(commandDialog({ ...updates, waiting: [] }, label)).toContain('The server also installs it by itself');
+    expect(commandDialog({ ...updates, waiting: [], reason: 'plan' }, label)).not.toContain('by itself');
 });
 
 it('promises only what the server installs, and hands over the command for the rest', () => {
@@ -757,8 +770,11 @@ it('promises only what the server installs, and hands over the command for the r
     const kept = { ...caddy, kind: 'ubuntu_security' as const, kept_database: ['mariadb-server'] };
     expect(said(waiting(kept, php))).toContain('mariadb-server waits for you to install it.');
     const held = { ...caddy, held: 'caddy' };
-    expect(said(waiting(held, php))).toContain('caddy is on hold.');
+    expect(said(waiting(held, php))).toContain('caddy waits because of a package on hold.');
     expect(said(waiting(held))).not.toContain('by itself');
+    expect(said(waiting({ ...caddy, blocked_by_hold: true }))).toContain(
+        'Caddy 2.11.9 waits because of a package on hold.',
+    );
     const older = { kind: 'ubuntu_security', packages: 1, fix: true, installer: null } as const;
     expect(said(waiting(older))).toContain('1 Ubuntu security package waits.');
     expect(said(waiting(older))).not.toContain('by itself');

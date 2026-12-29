@@ -127,6 +127,20 @@ it('names the held package, explains how to release it and leaves its neighbour 
     ]);
 });
 
+it('explains an unnamed hold without offering either install command', () => {
+    const blocked = waits('ubuntu_security', { packages: 2, installer: 'person', blocked_by_hold: true });
+    const { summary, rows } = shown({ state: 'behind', waiting: [blocked] });
+    expect(rows[0]).toContain('on hold');
+    expect(rows[0]).not.toMatch(/Get the command|unhold|install .*yourself/i);
+    expect(rows[0]).toContain('apt-mark showhold');
+    const viewer = renderToStaticMarkup(<UpdatesRow updates={{ ...fine, waiting: [blocked] }} />);
+    expect(viewer).toContain('Ask whoever manages the server');
+    expect(viewer).not.toContain('apt-mark');
+    expect(summary).not.toContain('Get the install command');
+    const mixed = shown({ waiting: [blocked, waits('caddy', { installer: 'person' })] });
+    expect(mixed.rows[1]).toContain('Get the command for 1 Caddy package');
+});
+
 it('says an excluded database still needs someone to install its update after the hold is lifted', () => {
     const held = waits('ubuntu_security', {
         held: 'mariadb-server',
@@ -155,6 +169,14 @@ it('shows a hold even on the agent and leaves the command to someone who can act
     const text = renderToStaticMarkup(<UpdatesRow updates={{ ...fine, waiting: [held] }} />);
     expect(text).toContain('on hold');
     expect(text).not.toContain('sudo');
+});
+
+it('does not offer an agent upgrade for a key while another hold blocks it', () => {
+    const agent = waits('sokmo', { blocked_by_hold: true, installer: 'person' });
+    const { rows } = shown({ waiting: [agent], sources: [source({ key_ends_at: inDays(40) })] });
+    expect(rows[0]).toContain('Key ends on');
+    expect(rows[1]).toContain('on hold');
+    expect(rows.join(' ')).not.toContain('Get the command');
 });
 
 it('says what to do about a key that ends and a source with a new name', () => {

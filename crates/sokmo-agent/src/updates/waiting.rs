@@ -3,7 +3,7 @@
 //! apt has no stable output for this, so everything has to add up: each planned package is read,
 //! and their number is the one apt names. Anything else is an error, never "nothing waits".
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::{Context, Result, bail, ensure};
 use sokmo_engine::database::DatabaseKind;
@@ -24,22 +24,68 @@ const NAMED_HOLDS: usize = 50;
 /// In the version of every package from the MariaDB source. Ubuntu's own do not have it.
 pub const MARIADB_MARK: &str = "+maria~";
 
+pub(super) fn holds(host: &impl Host) -> HashSet<String> {
+    host.short(
+        "/usr/bin/timeout",
+        &["--signal=KILL", "3", "/usr/bin/apt-mark", "showhold"],
+        64 * 1024,
+    )
+    .unwrap_or_default()
+    .lines()
+    .map(str::trim)
+    .filter(|name| !name.is_empty())
+    .map(String::from)
+    .collect()
+}
+
+/// apt 3 plans with a new solver, which leaves held packages alone even with `--ignore-hold`. Both plans
+/// that are compared come from the solver that listens to it. apt 2 has only that one.
+const HOLD_SOLVER: [&str; 2] = ["-o", "APT::Solver=internal"];
+
 /// Asks apt what it would upgrade. It changes nothing, and needs no lock.
-pub fn count(host: &impl Host) -> Result<Vec<WaitingUpdate>> {
-    // A held package waits too.
-    let output = host.exec(
-        APT_GET,
-        &[
-            "-q",
-            "-s",
-            "-o",
-            "Debug::NoLocking=true",
-            "--with-new-pkgs",
-            "--ignore-hold",
-            "upgrade",
-        ],
-    )?;
-    let plan = plan(&output)?;
+fn simulate(host: &impl Host, options: &[&str]) -> Result<Plan> {
+    let mut args = vec!["-q", "-s", "-o", "Debug::NoLocking=true", "--with-new-pkgs"];
+    args.extend(options);
+    args.push("upgrade");
+    plan(&host.exec(APT_GET, &args)?)
+}
+
+pub(super) fn count(host: &impl Host, holds: &HashSet<String>) -> Result<Vec<WaitingUpdate>> {
+    let [set, solver] = HOLD_SOLVER;
+    let plan = if holds.is_empty() {
+        simulate(host, &[])?
+    } else {
+        simulate(host, &[set, solver, "--ignore-hold"])?
+    };
+    let mut blocked = HashSet::new();
+    if !holds.is_empty() && !plan.packages.is_empty() {
+        let available: HashMap<_, _> = simulate(host, &HOLD_SOLVER)?
+            .packages
+            .into_iter()
+            .map(|p| (p.apt_name, p.version))
+            .collect();
+        // Compare only installations. A package already kept back has another reason to wait.
+        for package in &plan.packages {
+            if available.get(&package.apt_name) != Some(&package.version) {
+                blocked.insert(package.apt_name.clone());
+            }
+        }
+    }
+    let packages = candidates(host, plan)?;
+    if packages.is_empty() {
+        return Ok(Vec::new());
+    }
+    let fixes = packages.iter().any(|package| package.kind.is_fix());
+    let nightly = fixes && crate::security::automatic_updates(host)?;
+    let rules = if fixes {
+        host.exec("/usr/bin/apt-config", &["dump", "Unattended-Upgrade"])?
+    } else {
+        String::new()
+    };
+    Ok(group(packages, &rules, nightly, holds, &blocked))
+}
+
+fn candidates(host: &impl Host, plan: Plan) -> Result<Vec<Package>> {
     let ours = match crate::database::there(host)? {
         Some(DatabaseKind::Mysql) => Some(WaitingKind::Mysql),
         Some(DatabaseKind::Mariadb) => Some(WaitingKind::Mariadb),
@@ -54,7 +100,7 @@ pub fn count(host: &impl Host) -> Result<Vec<WaitingUpdate>> {
         .filter(|&at| packages[at].kind == WaitingKind::Other)
         .collect();
     if hidden.is_empty() && plan.kept_back.is_empty() {
-        return by_hand(host, packages);
+        return Ok(packages);
     }
     let mut args = vec!["policy", "--"];
     args.extend(hidden.iter().map(|&at| packages[at].name.as_str()));
@@ -64,7 +110,7 @@ pub fn count(host: &impl Host) -> Result<Vec<WaitingUpdate>> {
         if security_waits(&output, &packages[at].name) {
             packages[at] = package(
                 &packages[at].apt_name,
-                &packages[at].release,
+                &packages[at].version,
                 WaitingKind::UbuntuSecurity,
             );
         }
@@ -72,39 +118,22 @@ pub fn count(host: &impl Host) -> Result<Vec<WaitingUpdate>> {
     for name in &plan.kept_back {
         packages.push(candidate(&output, name, ours)?);
     }
-    by_hand(host, packages)
+    Ok(packages)
 }
 
-/// Marks the fixes that nothing installs at night, by the settings that apt has in force.
-fn by_hand(host: &impl Host, packages: Vec<Package>) -> Result<Vec<WaitingUpdate>> {
-    if packages.is_empty() {
-        return Ok(Vec::new());
-    }
-    let fixes = packages.iter().any(|package| package.kind.is_fix());
-    let nightly = fixes && crate::security::automatic_updates(host)?;
-    let rules = if fixes {
-        host.exec("/usr/bin/apt-config", &["dump", "Unattended-Upgrade"])?
-    } else {
-        String::new()
-    };
-    let holds = host
-        .short(
-            "/usr/bin/timeout",
-            &["--signal=KILL", "3", "/usr/bin/apt-mark", "showhold"],
-            64 * 1024,
-        )
-        .ok();
-    Ok(group(packages, &rules, nightly, holds.as_deref()))
-}
-
-fn group(mut packages: Vec<Package>, rules: &str, nightly: bool, holds: Option<&str>) -> Vec<WaitingUpdate> {
+fn group(
+    mut packages: Vec<Package>,
+    rules: &str,
+    nightly: bool,
+    holds: &HashSet<String>,
+    blocked: &HashSet<String>,
+) -> Vec<WaitingUpdate> {
     // Setup excludes package prefixes. Grouping first would lose their names and mix them with ordinary fixes.
     let families: Vec<_> = rules.lines().filter_map(database_rule).collect();
     let excluded = |package: &Package| {
         matches!(package.kind, WaitingKind::UbuntuSecurity | WaitingKind::Postgresql)
             && families.iter().any(|family| package.name.starts_with(family))
     };
-    let holds: HashSet<_> = holds.into_iter().flat_map(str::lines).map(str::trim).collect();
     let held_names: HashSet<_> = holds.iter().map(|name| package_name(name)).collect();
     if holds.len() > NAMED_HOLDS {
         // The panel needs to know about the agent's hold when a source key ends.
@@ -123,12 +152,20 @@ fn group(mut packages: Vec<Package>, rules: &str, nightly: bool, holds: Option<&
             rest.push(package);
         }
     }
-    let (kept, rest): (Vec<_>, Vec<_>) = rest.into_iter().partition(excluded);
     // All architectures of the same package must stay at the same version.
-    let (left_out, rest): (Vec<_>, Vec<_>) = rest.into_iter().partition(|package| {
-        held_names.contains(package.name.as_str())
-            || (package.kind == WaitingKind::Postgresql && is_left_out(rules, &package.name))
-    });
+    let (stopped, rest): (Vec<_>, Vec<_>) = rest
+        .into_iter()
+        .partition(|package| held_names.contains(package.name.as_str()) || blocked.contains(&package.apt_name));
+    let (kept, stopped) = stopped.into_iter().partition(excluded);
+    for mut update in by_program(stopped, false).into_iter().chain(by_program(kept, true)) {
+        update.by_hand = true;
+        update.blocked_by_hold = true;
+        updates.push(update);
+    }
+    let (kept, rest): (Vec<_>, Vec<_>) = rest.into_iter().partition(excluded);
+    let (left_out, rest) = rest
+        .into_iter()
+        .partition(|package| package.kind == WaitingKind::Postgresql && is_left_out(rules, &package.name));
     for mut update in by_program(rest, false) {
         update.by_hand = update.kind.is_fix() && (!nightly || !installs(rules, update.kind));
         updates.push(update);
@@ -217,7 +254,7 @@ struct Package {
     /// Includes the architecture for a foreign package, as in `apt-mark showhold`.
     apt_name: String,
     name: String,
-    release: String,
+    version: String,
     kind: WaitingKind,
 }
 
@@ -410,7 +447,7 @@ fn package(name: &str, version: &str, kind: WaitingKind) -> Package {
     Package {
         apt_name: name.into(),
         name: package_name(name).into(),
-        release: release(version).into(),
+        version: version.into(),
         kind: if kernel { WaitingKind::Kernel } else { kind },
     }
 }
@@ -451,8 +488,9 @@ fn program(package: &Package) -> Option<&str> {
         // Its source also has the program that connects servers, with a version of its own.
         WaitingKind::Mariadb if package.name.starts_with("galera") => return None,
         WaitingKind::Mysql | WaitingKind::Mariadb => {
-            let end = package.release.match_indices('.').nth(1)?.0;
-            &package.release[..end]
+            let version = release(&package.version);
+            let end = version.match_indices('.').nth(1)?.0;
+            &version[..end]
         }
         _ => return None,
     };
@@ -467,15 +505,11 @@ fn single(package: &Package, kept: bool) -> WaitingUpdate {
         (WaitingKind::Nginx, "nginx") | (WaitingKind::Caddy, "caddy")
     );
     // An extension has a version of its own.
+    let version = release(&package.version);
     let release = program
-        .filter(|program| {
-            package
-                .release
-                .strip_prefix(program)
-                .is_some_and(|rest| rest.starts_with('.'))
-        })
-        .map(|_| package.release.clone())
-        .or_else(|| is_web_server.then(|| package.release.clone()));
+        .filter(|program| version.strip_prefix(program).is_some_and(|rest| rest.starts_with('.')))
+        .map(|_| version.to_owned())
+        .or_else(|| is_web_server.then(|| version.to_owned()));
     WaitingUpdate {
         kind: package.kind,
         program: program.map(String::from),
@@ -483,6 +517,7 @@ fn single(package: &Package, kept: bool) -> WaitingUpdate {
         packages: 1,
         by_hand: kept,
         held: None,
+        blocked_by_hold: false,
         kept_database: match package.kind {
             _ if kept => Some(vec![package.name.clone()]),
             WaitingKind::UbuntuSecurity | WaitingKind::Postgresql => Some(Vec::new()),

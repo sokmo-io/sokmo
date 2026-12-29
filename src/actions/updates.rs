@@ -131,6 +131,8 @@ pub struct ServerUpdates {
     /// Only the sources that have a problem, or a key that ends soon.
     pub sources: Vec<SourceRow>,
     pub waiting: Vec<WaitingRow>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub agent_held: bool,
     pub old_files: Vec<OldFilesRow>,
     /// Parts of the answer this panel does not know.
     pub skipped: usize,
@@ -165,6 +167,8 @@ pub struct WaitingRow {
     pub fix: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub held: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub blocked_by_hold: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub kept_database: Vec<String>,
     /// Unknown for a new kind or when an older agent did not check for database exclusions.
@@ -289,6 +293,7 @@ impl ServerUpdates {
             looked_at: None,
             sources: Vec::new(),
             waiting: Vec::new(),
+            agent_held: false,
             old_files: Vec::new(),
             skipped: 0,
             agent_needed: format!("{major}.{minor}.{patch}"),
@@ -297,6 +302,7 @@ impl ServerUpdates {
         let Some(answer) = answer else { return Ok(updates) };
         let (status, passed) = (&answer.status, answer.passed());
         updates.skipped = status.skipped();
+        updates.agent_held = status.agent_held;
         // The age of the oldest look, as a time.
         updates.looked_at = status
             .looked(passed)
@@ -330,6 +336,7 @@ impl ServerUpdates {
                 fix: update.kind.is_fix(),
                 installer: installer(server, update),
                 held: update.held.clone(),
+                blocked_by_hold: update.blocked_by_hold,
                 kept_database: update.kept_database.iter().flatten().map(|name| short(name)).collect(),
             })
             .collect();
