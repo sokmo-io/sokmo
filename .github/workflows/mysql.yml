@@ -40,6 +40,7 @@ jobs:
             - uses: Swatinem/rust-cache@v2
               with:
                   cache-on-failure: true
+                  save-if: ${{ github.ref == 'refs/heads/main' }}
 
             - name: Test with each version
               run: bash scripts/test-mysql-versions.sh --throwaway
