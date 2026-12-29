@@ -105,6 +105,11 @@ impl Host for Server {
     }
 }
 
+/// With a dpkg lock of its own: the one of this machine can belong to root.
+fn read(server: &Server) -> Result<DatabaseAnswers> {
+    read_beside(server, &server.locks.path().join("dpkg"))
+}
+
 #[test]
 fn a_program_that_answers_costs_one_small_command() {
     let server = Server::new("app_database", true);
@@ -178,6 +183,17 @@ fn it_says_that_sokmo_works_and_never_waits_for_it() {
     drop(held);
     server.silent.set(1);
     assert!(!read(&server).unwrap().busy);
+}
+
+#[test]
+fn a_package_lock_that_cannot_be_read_counts_as_work() {
+    let server = Server::new("app_database", false);
+    let folder = server.locks.path();
+    assert!(!at_work(&server, &folder.join("missing")));
+
+    let file = folder.join("file");
+    std::fs::write(&file, "").unwrap();
+    assert!(at_work(&server, &file.join("lock")));
 }
 
 #[test]
