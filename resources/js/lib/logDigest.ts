@@ -1,5 +1,5 @@
 import { goesOn, hasLevel, isSkipped, messageOf, type Message, type Piece } from '@/lib/logMessage';
-import { formatClock, formatDate, formatNumber, formatTime, plural } from '@/lib/format';
+import { formatClock, formatDate, formatNumber, formatTime, plural, shortSha } from '@/lib/format';
 import type { DeploymentRow, LogLine } from '@/types/models';
 
 /*
@@ -327,7 +327,9 @@ type Deploy = Pick<DeploymentRow, 'sha' | 'live_at'>;
 
 /** When the deploys that the page knows went live. */
 export function deployMarks(deployments: Deploy[]): LogMark[] {
-    return deployments.flatMap(({ sha, live_at }) => (live_at ? [{ at: Date.parse(live_at), sha }] : []));
+    return deployments.flatMap(({ sha, live_at }) =>
+        live_at ? [{ at: Date.parse(live_at), sha: shortSha(sha) }] : [],
+    );
 }
 
 /** The marks inside the strip, the newest of two that would lie on each other. `least` is a share of its width. */

@@ -29,6 +29,7 @@ import { usePermissions } from '@/hooks/usePermissions';
 import { useRoomy } from '@/hooks/useWide';
 import { announce } from '@/lib/announce';
 import { cn } from '@/lib/cn';
+import { Commit } from '@/components/Commit';
 import { firstLine } from '@/lib/commit';
 import { buildStep } from '@/lib/firstRun';
 import { formatDuration, formatNumber, plural } from '@/lib/format';
@@ -354,9 +355,9 @@ function DeployRow({ deployment, changed, ...keys }: DeployRowProps) {
         <Row
             {...keys}
             className={cn(
-                'kbd-row ui-flash items-center gap-y-1.5 py-3 transition-colors duration-[120ms] hover:bg-hover @min-[50rem]:min-h-14 @min-[50rem]:py-2.5',
+                'group/ident kbd-row ui-flash items-center gap-y-1.5 py-3 transition-colors duration-[120ms] hover:bg-hover @min-[50rem]:min-h-14 @min-[50rem]:py-2.5',
                 '@max-[50rem]:grid @max-[50rem]:grid-cols-[minmax(0,1fr)_auto]',
-                // On a phone two lines: the site and its state, then the commit and the time. The deploy has the rest.
+                // On a phone the branch and actor stay on the deploy page.
                 'max-sm:gap-y-0.5! max-sm:py-2.5!',
                 columnsFrom['50rem'],
                 changed && 'ui-changed',
@@ -395,9 +396,17 @@ function DeployRow({ deployment, changed, ...keys }: DeployRowProps) {
                         The command after going live failed
                     </Link>
                 )}
-                <small className="mt-0.5 block font-mono text-[11px] text-fg-subtle [overflow-wrap:anywhere] max-sm:sr-only">
-                    <span className="text-fg-2">{deployment.sha}</span> · {site.branch} ·{' '}
-                    {byWhom(deployment.trigger, deployment.actor)}
+                <small className="mt-0.5 block font-mono text-[11px] text-fg-subtle [overflow-wrap:anywhere]">
+                    <span className="max-sm:sr-only">
+                        {site.branch} · {byWhom(deployment.trigger, deployment.actor)} ·{' '}
+                    </span>
+                    {/* Last, so the hidden arrow leaves no gap in the line. */}
+                    <Commit
+                        row
+                        sha={deployment.full_sha ?? deployment.sha}
+                        repo={site.repository}
+                        className="text-fg-2"
+                    />
                 </small>
             </Cell>
             <Cell className="flex flex-col items-start gap-0.5 @max-[50rem]:col-start-2 @max-[50rem]:row-start-1 @max-[50rem]:items-end max-sm:flex-row-reverse max-sm:items-center!">

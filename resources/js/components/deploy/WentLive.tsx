@@ -1,3 +1,4 @@
+import { Commit } from '@/components/Commit';
 import { tile } from '@/components/Tile';
 import { Link } from '@inertiajs/react';
 import { useState, type ReactNode } from 'react';
@@ -40,10 +41,21 @@ const look: Record<LiveNews['tone'], { box: string; ink: string; icon: IconName 
 };
 
 /** How it goes with this release, in one sentence. */
-export function LiveBanner({ changes, down, unknown }: { changes: DeployChanges; down: boolean; unknown: boolean }) {
+export function LiveBanner({
+    changes,
+    down,
+    unknown,
+    repo,
+}: {
+    repo?: string;
+    changes: DeployChanges;
+    down: boolean;
+    unknown: boolean;
+}) {
     const news = liveNews(changes, useNow(30_000), down, unknown);
     const { box, ink, icon } = look[news.tone];
     const { next } = changes;
+    const message = firstLine(next?.message);
     return (
         <section aria-label="This release" className={cn('flex rounded-lg border px-4 py-3.5', box)}>
             <AnswerHead
@@ -58,12 +70,16 @@ export function LiveBanner({ changes, down, unknown }: { changes: DeployChanges;
                 <p className="text-ui leading-5 text-pretty text-fg-2">
                     {next && (
                         <>
-                            <Link
-                                href={`/deployments/${next.id}`}
-                                className="tap-compact [overflow-wrap:anywhere] text-accent-fg hover:underline"
-                            >
-                                {firstLine(next.message) || next.sha}
-                            </Link>{' '}
+                            {message ? (
+                                <Link
+                                    href={`/deployments/${next.id}`}
+                                    className="tap-compact [overflow-wrap:anywhere] text-accent-fg hover:underline"
+                                >
+                                    {message}
+                                </Link>
+                            ) : (
+                                <Commit href={`/deployments/${next.id}`} repo={repo} sha={next.sha} />
+                            )}{' '}
                             took its place.{' '}
                         </>
                     )}
@@ -78,19 +94,21 @@ function ReleaseBox({
     label,
     message,
     sha,
+    repo,
     note,
     lit = false,
     href,
 }: {
     label: string;
     message: string;
-    sha?: string;
+    sha: string;
+    repo?: string;
     note?: ReactNode;
     lit?: boolean;
     href?: string | null;
 }) {
     const title = firstLine(message);
-    const text = <span className="line-clamp-2 [overflow-wrap:anywhere]">{title || sha}</span>;
+    const text = <span className="line-clamp-2 [overflow-wrap:anywhere]">{title}</span>;
     return (
         <div
             className={cn(
@@ -100,7 +118,9 @@ function ReleaseBox({
         >
             <p className="text-meta text-fg-muted">{label}</p>
             <p className="text-ui leading-[18px] font-semibold text-fg" title={message}>
-                {href ? (
+                {!title ? (
+                    <Commit repo={repo} sha={sha} href={href ?? undefined} />
+                ) : href ? (
                     <Link href={href} className="tap-compact block hover:underline">
                         {text}
                     </Link>
@@ -108,14 +128,16 @@ function ReleaseBox({
                     text
                 )}
             </p>
-            {sha && (
+            {(title || note) && (
                 <p className="nums flex flex-wrap gap-x-1.5 text-[11.5px] leading-4 text-fg-muted">
-                    <span className="font-mono">{sha}</span>
+                    {title && <Commit repo={repo} sha={sha} />}
                     {note && (
                         <span className="whitespace-nowrap md:max-xl:basis-full">
-                            <span aria-hidden="true" className="md:max-xl:hidden">
-                                ·{' '}
-                            </span>
+                            {title && (
+                                <span aria-hidden="true" className="md:max-xl:hidden">
+                                    ·{' '}
+                                </span>
+                            )}
                             {note}
                         </span>
                     )}
@@ -126,7 +148,15 @@ function ReleaseBox({
 }
 
 /** The release from before, what came between, and this one. */
-export function ReleasePath({ deployment, changes }: { deployment: DeploymentDetail; changes: DeployChanges }) {
+export function ReleasePath({
+    deployment,
+    changes,
+    repo,
+}: {
+    deployment: DeploymentDetail;
+    changes: DeployChanges;
+    repo?: string;
+}) {
     const { before } = changes;
     return (
         <Card as="section" aria-labelledby="path-title">
@@ -154,6 +184,7 @@ export function ReleasePath({ deployment, changes }: { deployment: DeploymentDet
                         label="Before"
                         message={before.message}
                         sha={before.sha}
+                        repo={repo}
                         href={before.deployment && `/deployments/${before.deployment}`}
                         note={before.live_ms !== null && `live for ${formatSpan(before.live_ms)}`}
                     />
@@ -187,7 +218,8 @@ export function ReleasePath({ deployment, changes }: { deployment: DeploymentDet
                 <ReleaseBox
                     label={changes.live ? 'Visitors get this' : 'Visitors got this'}
                     message={deployment.message}
-                    sha={deployment.sha}
+                    sha={deployment.full_sha ?? deployment.sha}
+                    repo={repo}
                     lit={changes.live}
                     note={
                         changes.live ? (
@@ -323,7 +355,7 @@ function Files({ files }: { files: NonNullable<DeployChanges['files']> }) {
     );
 }
 
-export function ChangesCard({ changes }: { changes: DeployChanges }) {
+export function ChangesCard({ changes, repo }: { changes: DeployChanges; repo?: string }) {
     const { migrations, files, keys, php } = changes;
     const missing = noList[changes.source];
     const same = unchanged(changes);
@@ -426,10 +458,10 @@ export function ChangesCard({ changes }: { changes: DeployChanges }) {
                             row={(commit) => (
                                 <li
                                     key={commit.sha}
-                                    className="grid min-h-7 items-center gap-x-2.5 max-sm:gap-y-2.5 max-sm:py-2.5 sm:grid-cols-[62px_minmax(0,1fr)_auto]"
+                                    className="grid min-h-7 items-center gap-x-2.5 max-sm:gap-y-2.5 max-sm:py-2.5 sm:grid-cols-[62px_minmax(0,1fr)_auto] pointer-coarse:min-h-11"
                                 >
                                     <span className="nums trim-text font-mono text-[11.5px] text-fg-muted max-sm:hidden">
-                                        {commit.sha}
+                                        <Commit repo={repo} sha={commit.sha} />
                                     </span>
                                     <span
                                         title={commit.title}
@@ -445,7 +477,7 @@ export function ChangesCard({ changes }: { changes: DeployChanges }) {
                                             ·
                                         </span>
                                         <span className="nums trim-text shrink-0 font-mono text-[11.5px] sm:hidden">
-                                            {commit.sha}
+                                            <Commit repo={repo} sha={commit.sha} />
                                         </span>
                                     </span>
                                 </li>

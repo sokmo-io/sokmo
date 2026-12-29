@@ -41,7 +41,7 @@ async fn it_lists_the_teams_sites_and_servers_and_no_others(app: Application) ->
                 "runtime": site.runtime,
                 "status": "up",
                 "server_id": server.public_id,
-                "release_sha": releases[0].short_sha(),
+                "release_sha": releases[0].sha,
             }],
             "servers": [{
                 "id": server.public_id,

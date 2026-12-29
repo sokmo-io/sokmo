@@ -2,12 +2,10 @@
 
 use sokmo_engine::deploy::RESTORED_FAILED;
 
-use crate::models::{DeploymentStatus, Site};
+use crate::models::{DeploymentStatus, Release, Site};
 
 pub fn release_sha(site: &Site) -> Option<String> {
-    site.current_release
-        .as_ref()
-        .map(|release| release.short_sha().to_owned())
+    site.current_release.as_ref().map(|release| release.sha.clone())
 }
 
 /// One line about the site's last deploy...
@@ -15,7 +13,7 @@ pub(super) fn note(site: &Site) -> String {
     if site.release_unknown() {
         return "Live release unknown. Check current on the server.".into();
     }
-    let current = release_sha(site);
+    let current = site.current_release.as_ref().map(Release::short_sha);
 
     let Some(deployment) = site.latest_deployment.as_ref() else {
         return match current {

@@ -686,6 +686,10 @@ async fn the_address_filters_pages_by_the_sites_own_project(app: Application) ->
         .equals("project.id", shop_id)
         .has_count("sites", 1)
         .equals("sites.0.id", site.public_id);
+    get(format!("/projects/{shop_id}"))
+        .await
+        .assert_inertia()
+        .equals("deployments.0.repository", site.repository.as_str());
     get(format!("/deployments?project={shop_id}"))
         .await
         .assert_inertia()

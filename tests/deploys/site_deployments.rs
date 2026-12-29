@@ -668,6 +668,7 @@ async fn rollback_skips_failures_and_rejects_a_stale_preview(app: Application) -
         .acting_as(&user)
         .await
         .assert_inertia()
+        .equals("deployments.0.sha", &releases[1].sha)
         .equals("rollback_target.sha", &releases[0].sha)
         .equals("rollback_target.built_with", "Go 1.26.9");
     succeeded(&site, &releases[1]).await?;
@@ -937,6 +938,7 @@ async fn same_commit_previews_pin_both_the_chosen_and_live_build(app: Applicatio
     })
     .await?;
     let plan = app.get(&preview).acting_as(&owner).await.json();
+    assert_eq!(plan["repository"], site.repository);
     assert_eq!(plan["release_id"], first.id);
     assert_eq!(plan["live_id"], rebuilt.id);
     assert_eq!(plan["redeploy"], false);

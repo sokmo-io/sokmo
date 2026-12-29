@@ -847,7 +847,7 @@ async fn a_push_that_waits_is_on_the_page_and_github_drops_it(app: Application) 
     let url = format!("/sites/{}/build", site.public_id);
     assert_eq!(
         props(&app, &user, &url).await["build"]["waiting_push"],
-        json!({ "sha": "2222222", "message": "Two" })
+        json!({ "sha": SECOND, "message": "Two" })
     );
     // Only GitHub knows whether it is the newest one, and the page may not promise it.
     let asked = laravel::now().timestamp();
@@ -861,7 +861,7 @@ async fn a_push_that_waits_is_on_the_page_and_github_drops_it(app: Application) 
     .await?;
     assert_eq!(
         props(&app, &user, &url).await["build"]["waiting_push"],
-        json!({ "sha": "2222222", "message": "Two", "unsure_since": asked })
+        json!({ "sha": SECOND, "message": "Two", "unsure_since": asked })
     );
     let saved = save(&app, &user, &site, json!({ "builds_on": "github" })).await;
     saved.assert_redirect();

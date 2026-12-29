@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
 import { DeployDialog, previewDeploy } from '@/components/deploy/DeployDialog';
+import { LatestDeploys } from '@/components/project/Side';
 import DeploymentsIndex from '@/pages/Deployments/Index';
 import DeploymentShow from '@/pages/Deployments/Show';
 import SiteShow from '@/pages/Sites/Show';
@@ -208,8 +209,10 @@ it('says in the rollback dialog what goes away and what stays', async () => {
         more_keys: 0,
         php: [],
     });
-    showSite();
+    showSite({ site: { ...site, repository } });
+    expect(document.querySelector('button a')).toBeNull();
     await act(async () => named('Roll back to b7e21d0')!.click());
+    expect(document.querySelector('dialog a[href="https://github.com/acme/shop/commit/b7e21d0ffff"]')).not.toBeNull();
     expect(panelJson).toHaveBeenCalledWith(expect.objectContaining({ url: '/sites/shop/rollback' }));
     expect(openDialog()).toContain('6 commitsShip gift cards');
     expect(openDialog()).toContain('1 migration: create_gift_cards');
@@ -304,4 +307,81 @@ it('lists builds that failed on GitHub, a few at first, also before the first de
     act(() => named('Show all 7')!.click());
     expect(rows()).toHaveLength(7);
     expect(document.body.textContent).not.toContain('No deploys yet');
+});
+
+const sha = 'a133255'.padEnd(40, 'f');
+const repository = 'acme/shop';
+
+function checkCommit(scope: string) {
+    const link = document.querySelector<HTMLAnchorElement>(`${scope} a[aria-label="Open a133255 on GitHub"]`);
+    expect(link?.href).toBe(`https://github.com/${repository}/commit/${sha}`);
+    expect(link?.target).toBe('_blank');
+    expect(link?.tabIndex).toBe(0);
+    link?.focus();
+    expect(document.activeElement).toBe(link);
+    expect(link?.parentElement?.closest('a, button')).toBeNull();
+}
+
+it.each([390, 1440])('links the last deploy and release without taking over the row at %i px', (width) => {
+    vi.stubGlobal('innerWidth', width);
+    showSite({ site: { ...site, repository }, deployments: [{ ...deployment, sha }] });
+    checkCommit('[aria-labelledby="last-deploy-title"]');
+    checkCommit('[aria-labelledby="deploys-title"] [role="row"]');
+    expect(named('Cache the cart')?.getAttribute('href')).toBe('/deployments/run');
+    showSite({ deployments: [{ ...deployment, sha }] });
+    expect(document.body.textContent).toContain('a133255');
+    expect(document.querySelector('a[href*="/commit/"]')).toBeNull();
+});
+
+it('links the commit in the deploy preview and keeps the title plain', async () => {
+    act(() => root.render(<DeployDialog />));
+    panelJson.mockResolvedValue({ name: 'shop', site: site.domain, server: 'web', branch: 'main', sha, repository });
+    await act(async () => previewDeploy(site.id));
+    checkCommit('dialog');
+    expect(document.querySelector('dialog h2 a')).toBeNull();
+});
+
+it('keeps the project link to the deployment beside the link to the commit', () => {
+    const row = { ...deployment, sha, repository, site: 'Shop' };
+    act(() => root.render(<LatestDeploys project={{ name: 'Shop', id: 'shop' }} deployments={[row]} />));
+    checkCommit('li');
+    expect(named('Cache the cart')?.getAttribute('href')).toBe('/deployments/run');
+});
+
+it('links both the failed build and the serving commit without losing the run', () => {
+    const failed = { ...build(2), site: { ...build(2).site, repository }, sha: 'a133255', full_sha: sha };
+    act(() =>
+        root.render(
+            <DeploymentsIndex
+                active={[]}
+                deployments={[]}
+                failed_builds={[failed]}
+                newer_page={null}
+                older_page={null}
+                filters={{ site: null, result: null }}
+                sites={[]}
+                many_sites
+                site={null}
+            />,
+        ),
+    );
+    checkCommit('[aria-labelledby="failed-builds-title"]');
+    expect(document.querySelector('a[aria-label="Open b7e21d0 on GitHub"]')).not.toBeNull();
+    expect(document.querySelector(`a[href="${failed.url}"]`)).not.toBeNull();
+});
+
+it('links releases in the site status and app news', () => {
+    showSite({
+        site: { ...site, status: 'up', release_sha: sha, repository },
+        app_news: {
+            sha: 'b7e21d0',
+            live: false,
+            php: { runs: '8.4', asked: '^8.5', blocked_by: null, suggested: '8.5' },
+            extensions: [],
+            failing: [],
+            queue: null,
+        },
+    });
+    checkCommit('[role="status"]');
+    expect(document.querySelector('a[aria-label="Open b7e21d0 on GitHub"]')).not.toBeNull();
 });

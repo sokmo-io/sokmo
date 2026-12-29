@@ -1,3 +1,4 @@
+import { Commit } from '@/components/Commit';
 import { Link } from '@inertiajs/react';
 import { useEffect, useState, type ReactNode } from 'react';
 
@@ -421,7 +422,14 @@ function Sentence({
     const wanted = toAdd(all);
     const others = (app?.missing ?? []).filter(({ id }) => id === null).map(({ name }) => name);
     const lacking = all.list.filter((one) => wanted.includes(one.id) && !one.available).map((one) => one.called);
-    const who = app && !app.live ? `Release ${app.sha}` : 'This app';
+    const who =
+        app && !app.live ? (
+            <>
+                Release <Commit sha={app.sha} repo={site.repository} />
+            </>
+        ) : (
+            'This app'
+        );
     const mark = (tone: 'warn' | 'bad', text: ReactNode) => (
         <span className="inline-flex items-start gap-2 text-fg-2">
             <span className="grid h-4 place-items-center">

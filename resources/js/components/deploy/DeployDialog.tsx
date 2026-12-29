@@ -1,3 +1,4 @@
+import { Commit } from '@/components/Commit';
 import { panelJson, responseStatus } from '@/lib/panelHttp';
 import { ActionBar } from '@/components/ActionBar';
 import { router } from '@inertiajs/react';
@@ -19,6 +20,7 @@ interface Plan {
     site: string;
     server: string;
     branch: string;
+    repository?: string;
     sha: string;
     message: string;
     rolled_back_at: string | null;
@@ -159,8 +161,8 @@ export function DeployDialog() {
                             {plan.message || 'Commit message unavailable'}
                         </p>
                         <p className="mt-1 flex flex-wrap items-center gap-x-1.5 font-mono text-[11.5px] text-fg-muted">
-                            <code title={plan.sha} className="text-fg-2">
-                                {plan.sha.slice(0, 7)}
+                            <code className="text-fg-2">
+                                <Commit repo={plan.repository} sha={plan.sha} />
                                 {plan.repeated && ` #${plan.release_id}`}
                             </code>
                             <span aria-hidden="true">·</span>

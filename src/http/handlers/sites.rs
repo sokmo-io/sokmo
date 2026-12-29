@@ -70,7 +70,7 @@ use crate::jobs::SetUpSite;
 use crate::models::{
     AuditLog, Deployment, DeploymentStatus, GitHubApp, HealthCheck, KeptDatabase, OUT_OF_REACH, PULSE_LENGTH, Project,
     Runtime, Server, ServerComposer, ServerMetric, ServerPair, ServerStatus, SetupStatus, Site, SiteDatabaseLogin,
-    SitePolicy, SiteStatus, StorageOption, Team, TeamRole, Trigger, User, VisitorAnswer, short_sha, shown_teams,
+    SitePolicy, SiteStatus, StorageOption, Team, TeamRole, Trigger, User, VisitorAnswer, shown_teams,
 };
 use crate::support::writes::boxed_transaction;
 
@@ -399,7 +399,7 @@ pub(crate) async fn site_rows(sites: Vec<Site>, servers: &HashMap<u64, Server>) 
                     .filter(|_| status != SiteStatus::Unchecked),
                 checked_at: unchecked.last_check(site.id, status),
                 pulse,
-                release_sha: details.release_sha.map(|sha| short_sha(&sha).to_owned()),
+                release_sha: details.release_sha,
                 release_message: details.release_message,
                 server_id: server.public_id,
                 server_name: server.name.clone(),
@@ -1277,7 +1277,7 @@ impl From<&Deployment> for DeploymentRow {
             release_id: deployment.release_id,
             id: deployment.public_id,
             duration_ms: deployment.duration_ms(),
-            sha: deployment.release.short_sha().to_owned(),
+            sha: deployment.release.sha.clone(),
             message: deployment.release.message.clone(),
             trigger: deployment.trigger,
             actor: deployment.actor.clone(),

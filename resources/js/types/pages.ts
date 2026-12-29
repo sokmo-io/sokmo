@@ -767,6 +767,7 @@ export interface ProjectShowPageProps {
     deployments: Array<{
         id: PublicId;
         site: string;
+        repository?: string;
         sha: string;
         message: string;
         status: DeploymentStatus;

@@ -1,3 +1,4 @@
+import { Commit, withCommits } from '@/components/Commit';
 import { tile } from '@/components/Tile';
 import { useState, type ReactNode } from 'react';
 
@@ -90,6 +91,15 @@ export function BuildStory({
     const down = site.status === 'down';
     const failed = steps.find(({ status }) => status === 'failed')?.key;
     const reason = ended ? buildReason(build) : deployReason({ failed, deployment, site, cause, story });
+    const linked = (text: string) =>
+        withCommits(
+            text,
+            site.repository,
+            deployment.full_sha,
+            site.release_sha,
+            site.running_sha,
+            deployment.previous_sha,
+        );
     const stopped = build.state === 'stopped';
     return (
         <Card as="section" aria-labelledby="story-title">
@@ -111,11 +121,11 @@ export function BuildStory({
                     <h2 id="story-title" className="text-answer text-pretty text-fg">
                         {fine && newest ? (
                             <>
-                                The site is still live on{' '}
-                                <span className="font-mono">{shortSha(site.release_sha ?? '')}</span>.
+                                The site is still live on <Commit sha={site.release_sha ?? ''} repo={site.repository} />
+                                .
                             </>
                         ) : (
-                            siteState(site)
+                            linked(siteState(site))
                         )}
                     </h2>
                     <p className="mt-0.5 flex items-start gap-1.5 text-[12.5px] leading-[18px] text-fg-2">
@@ -124,7 +134,7 @@ export function BuildStory({
                         ) : (
                             <CircleX size={14} aria-hidden="true" className="mt-0.5 shrink-0 text-danger-fg" />
                         )}
-                        <span className="min-w-0 text-pretty [overflow-wrap:anywhere]">{reason}</span>
+                        <span className="min-w-0 text-pretty [overflow-wrap:anywhere]">{linked(reason)}</span>
                     </p>
                 </div>
             </div>
@@ -147,7 +157,7 @@ export function BuildStory({
                     title={heading(story.step, cause)}
                     text={
                         <>
-                            {story.facts.slice(1).join(' ')}{' '}
+                            {linked(story.facts.slice(1).join(' '))}{' '}
                             {(failed === 'try_release' || failed === 'migrate') &&
                                 'Migrations of this deploy that ran already stay.'}
                         </>
@@ -220,11 +230,12 @@ function BuildRepair({
     const { does, again } = repair;
     // A sentence that only points to the log explains nothing when no line of it is known.
     const said = story.said?.endsWith('The log says why.') ? null : story.said;
+    const linked = (text: string) => withCommits(text, site.repository, deployment.full_sha);
     const unknown = does?.kind === 'log' && cause?.error_line === null && !said;
     return (
         <Block
-            title={unknown ? 'Check the failed step' : repair.title}
-            text={unknown ? unknownError : repair.text}
+            title={unknown ? 'Check the failed step' : linked(repair.title)}
+            text={unknown ? unknownError : linked(repair.text)}
             said={cause?.error_line === null ? said : null}
             picture={pictureOf(build, deployment.sha, site.server_name)}
             actions={

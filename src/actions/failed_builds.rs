@@ -94,6 +94,8 @@ struct OpenRow {
 #[derive(Serialize)]
 pub struct OpenFailure {
     site: FailedSite,
+    full_sha: String,
+    live_full_sha: Option<String>,
     sha: String,
     message: String,
     reason: BuildFailure,
@@ -106,6 +108,7 @@ pub struct OpenFailure {
 
 #[derive(Serialize)]
 struct FailedSite {
+    repository: String,
     id: Uuid,
     name: String,
 }
@@ -146,12 +149,15 @@ impl From<OpenRow> for OpenFailure {
             site: FailedSite {
                 id: row.site_id,
                 name: row.site_name,
+                repository: row.repository,
             },
             sha: short_sha(&row.sha).to_owned(),
+            full_sha: row.sha,
             message: row.message.lines().next().unwrap_or_default().to_owned(),
             reason: row.reason,
             failed_at: row.failed_at,
-            live_sha: row.live_sha.map(|sha| short_sha(&sha).to_owned()),
+            live_sha: row.live_sha.as_deref().map(|sha| short_sha(sha).to_owned()),
+            live_full_sha: row.live_sha,
             live_unknown: row.live_unknown,
         }
     }

@@ -1,3 +1,4 @@
+import { withCommits } from '@/components/Commit';
 import { Link } from '@inertiajs/react';
 import type { CSSProperties } from 'react';
 
@@ -96,7 +97,7 @@ export function BuildTrack({
                         {sentence.slice(`Waits for ${other.name}`.length)}
                     </>
                 ) : (
-                    sentence
+                    withCommits(sentence, site.repository, site.release_sha)
                 )}
             </p>
             <div className="track-box">

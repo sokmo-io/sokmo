@@ -1350,7 +1350,16 @@ export interface DeploymentRow {
 /** A deploy in the list of every site's deploys. */
 export interface ListedDeployment {
     id: PublicId;
-    site: { id: PublicId; name: string; domain: string; branch: string; runtime: Runtime; favicon_url?: string };
+    site: {
+        id: PublicId;
+        name: string;
+        domain: string;
+        branch: string;
+        runtime: Runtime;
+        favicon_url?: string;
+        repository?: string;
+    };
+    full_sha?: string;
     sha: string;
     message: string;
     trigger: DeploymentTrigger;
@@ -1368,7 +1377,9 @@ export interface ListedDeployment {
 
 /** A build that failed on GitHub, so nothing was deployed. */
 export interface FailedBuild {
-    site: { id: PublicId; name: string };
+    site: { id: PublicId; name: string; repository?: string };
+    full_sha?: string;
+    live_full_sha?: string | null;
     sha: string;
     message: string;
     reason: 'failed' | 'timed_out' | 'not_started';

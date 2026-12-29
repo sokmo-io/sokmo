@@ -324,6 +324,8 @@ it('says about the last good build why it was quick or not', async () => {
     expect(text()).not.toContain('had to install all packages');
     await show({ last: [one] });
     expect(document.querySelector('dl')).toBeNull();
+    expect(document.querySelector('[aria-labelledby="last-builds-title"] a[href="/deployments/d"]')).not.toBeNull();
+    expect(document.querySelector('[aria-labelledby="last-builds-title"] a[href*="/commit/"]')).toBeNull();
 });
 
 it('stands below Settings: Settings stays marked, and the menu leads out of the site', () => {
@@ -361,4 +363,14 @@ it('does not warn about a move when GitHub gives no answer', async () => {
     await act(async () => root.render(<SiteRunsCard site={site} canManage={false} />));
     expect(text()).not.toContain('another address');
     expect(document.querySelector('a[href="/github"]')).toBeNull();
+});
+
+it.each([390, 1440])('links the waiting push by its entire hash at %i px', async (width) => {
+    wide = width >= 640;
+    const sha = 'b7e21d0'.padEnd(40, 'f');
+    await show({ waiting_push: { sha, message: 'Add gift cards' } });
+    const link = document.querySelector<HTMLAnchorElement>('a[aria-label="Open b7e21d0 on GitHub"]');
+    expect(link?.href).toBe(`https://github.com/acme/shop/commit/${sha}`);
+    expect(link?.target).toBe('_blank');
+    expect(document.querySelector('button a, a a')).toBeNull();
 });

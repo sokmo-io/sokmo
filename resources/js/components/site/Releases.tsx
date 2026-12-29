@@ -1,3 +1,4 @@
+import { Commit } from '@/components/Commit';
 import { Link } from '@inertiajs/react';
 
 import { StatusPill } from '@/components/Badge';
@@ -12,7 +13,7 @@ import { useChangedKeys } from '@/hooks/useChanges';
 import { useListMotion } from '@/hooks/useListMotion';
 import { cn } from '@/lib/cn';
 import { firstLine } from '@/lib/commit';
-import { formatDuration, plural, shortSha } from '@/lib/format';
+import { formatDuration, plural } from '@/lib/format';
 import { siteTabHref, siteTabVisit } from '@/lib/siteParts';
 import type { Readiness } from '@/lib/siteReadiness';
 import { byWhom } from '@/lib/status';
@@ -21,7 +22,7 @@ import type { SiteShowPageProps } from '@/types/pages';
 
 // The newest 20, so the heads do not sort: a sort would leave out the older ones.
 const releaseColumns: Array<Column<DeploymentRow>> = [
-    { key: 'release', label: 'Release', width: '5rem' },
+    { key: 'release', label: 'Release', width: '5.5rem' },
     { key: 'status', label: 'Status', width: '7rem' },
     { key: 'commit', label: 'Commit', width: 'minmax(0, 1fr)' },
     { key: 'when', label: 'When', width: '3.5rem', align: 'right' },
@@ -35,11 +36,13 @@ const releaseColumns: Array<Column<DeploymentRow>> = [
  * through.
  */
 function ReleaseLineage({
+    repo,
     deployments,
     liveRelease,
     down,
     repeated,
 }: {
+    repo?: string;
     deployments: SiteShowPageProps['deployments'];
     liveRelease?: number | null;
     /** The site is down. */
@@ -60,7 +63,7 @@ function ReleaseLineage({
                             key={deployment.id}
                             data-item={deployment.id}
                             className={cn(
-                                'items-center gap-y-1 py-2.5 transition-colors duration-[120ms] hover:bg-hover',
+                                'group/ident items-center gap-y-1 py-2.5 transition-colors duration-[120ms] hover:bg-hover',
                                 '@max-[36rem]:grid @max-[36rem]:grid-cols-[auto_minmax(0,1fr)_auto]',
                                 // On a phone: what it is and when, then how it went. The rest is on its page.
                                 'max-sm:gap-x-2 max-sm:gap-y-1',
@@ -74,7 +77,7 @@ function ReleaseLineage({
                                 title={deployment.sha}
                                 className="font-mono text-[12px] font-medium text-fg max-sm:col-start-2 max-sm:row-start-2 max-sm:flex max-sm:gap-2 max-sm:font-normal max-sm:text-fg-muted"
                             >
-                                {shortSha(deployment.sha)}
+                                <Commit row sha={deployment.sha} repo={repo} />
                                 {deployment.release_id && repeated?.includes(deployment.release_id) && (
                                     <small className="block text-fg-muted">#{deployment.release_id}</small>
                                 )}
@@ -190,6 +193,7 @@ export function Releases({
                     />
                     <ReleaseTrack deployments={deployments} liveRelease={site.release_id} down={down} />
                     <ReleaseLineage
+                        repo={site.repository}
                         down={down}
                         deployments={deployments.slice(0, shown)}
                         liveRelease={site.release_id}

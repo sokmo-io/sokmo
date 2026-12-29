@@ -74,6 +74,7 @@ function show(props: Partial<DeploymentShowPageProps> = {}) {
             id: 'run',
             release_id: 2,
             sha: '8c1f2ab',
+            full_sha: '8c1f2ab'.padEnd(40, 'b'),
             branch: 'main',
             message: 'Ship gift cards\n\nWith more words.',
             trigger: 'push',
@@ -81,7 +82,14 @@ function show(props: Partial<DeploymentShowPageProps> = {}) {
             status: 'succeeded',
             created_at: t,
         },
-        site: { id: 'shop', name: 'shop', domain: 'shop.example.com', runtime: 'rust', status: 'up' },
+        site: {
+            id: 'shop',
+            name: 'shop',
+            domain: 'shop.example.com',
+            runtime: 'rust',
+            status: 'up',
+            repository: 'acme/shop',
+        },
         steps,
         log: [{ t: 1766311200, msg: 'Downloaded', kind: 'info', step: 1 }],
         newest: true,
@@ -155,4 +163,23 @@ it('says where the packages came from, and keeps the second way to build in the 
     show();
     expect(document.querySelector('dl')).toBeNull();
     expect(entries().join(' ')).not.toContain('kept packages');
+});
+
+it('links each commit and keeps the previous deployment reachable', () => {
+    const sha = '8c1f2a0'.padEnd(40, 'a');
+    show({
+        changes: { ...changes, commits: [{ ...changes.commits[0], sha }] },
+    });
+    for (const hash of [sha, '4e7a9d0', '8c1f2ab'.padEnd(40, 'b')]) {
+        expect(document.querySelector(`a[href="https://github.com/acme/shop/commit/${hash}"]`)).not.toBeNull();
+    }
+    expect(button('Faster search page')?.getAttribute('href')).toBe('/deployments/older');
+    expect(document.querySelector('a a, button a')).toBeNull();
+});
+
+it('keeps both destinations when the next deployment has no message', () => {
+    show({ changes: { ...changes, live: false, next: { id: 'next', sha: 'a133255', message: '' } } });
+    expect(button('a133255')?.getAttribute('href')).toBe('/deployments/next');
+    expect(document.querySelector('a[href="https://github.com/acme/shop/commit/a133255"]')).not.toBeNull();
+    expect(document.querySelector('a a, button a')).toBeNull();
 });

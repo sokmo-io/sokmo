@@ -131,6 +131,8 @@ async fn a_row_has_the_site_the_commit_and_the_run(app: Application) -> laravel:
         .assert_inertia()
         .equals("deployments.2.site.name", site.name.as_str())
         .equals("deployments.2.site.branch", site.branch.as_str())
+        .equals("deployments.2.site.repository", site.repository.as_str())
+        .equals("deployments.2.full_sha", releases[1].sha.as_str())
         .equals("deployments.2.sha", releases[1].short_sha())
         .equals("deployments.2.message", releases[1].message.as_str())
         .equals("deployments.2.trigger", "manual")

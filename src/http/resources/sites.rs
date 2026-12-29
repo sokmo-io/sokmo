@@ -295,7 +295,7 @@ impl From<&Site> for SiteDetail {
             running_sha: site
                 .running_release
                 .as_ref()
-                .map(|folder| folder.chars().take(7).collect()),
+                .map(|folder| folder.chars().take(40).collect()),
             restored_at: site.restored_at.filter(|_| site.running_release.is_some()),
             release_sha: release_sha(site),
             built_with: site

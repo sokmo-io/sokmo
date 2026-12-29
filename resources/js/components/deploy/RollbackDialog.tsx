@@ -1,3 +1,4 @@
+import { Commit } from '@/components/Commit';
 import { useEffect, useState, type ReactNode } from 'react';
 
 import { ActionBar } from '@/components/ActionBar';
@@ -10,7 +11,6 @@ import { Skeleton } from '@/components/Skeleton';
 import { Time } from '@/components/Time';
 import { cn } from '@/lib/cn';
 import { goesAndStays } from '@/lib/deployChanges';
-import { shortSha } from '@/lib/format';
 import { panelJson } from '@/lib/panelHttp';
 import type { DeploymentRow, GoingBack, SiteDetail } from '@/types/models';
 import type { SiteShowPageProps } from '@/types/pages';
@@ -43,7 +43,14 @@ export function RollbackDialog({ site, target, live, busy, close, restore }: Rol
                     <div className="grid sm:grid-cols-[minmax(0,1fr)_2.75rem_minmax(0,1fr)]">
                         <ReleaseBox
                             title="Serving now"
-                            sha={site.release_sha ? shortSha(site.release_sha) + number(target.live_id) : null}
+                            sha={
+                                site.release_sha && (
+                                    <>
+                                        <Commit repo={site.repository} sha={site.release_sha} />
+                                        {number(target.live_id)}
+                                    </>
+                                )
+                            }
                             message={live?.message}
                             note={live?.live_at && <Time at={live.live_at} prefix="live since " />}
                         />
@@ -51,7 +58,12 @@ export function RollbackDialog({ site, target, live, busy, close, restore }: Rol
                         <ReleaseBox
                             title="Comes back"
                             next
-                            sha={shortSha(target.sha) + number(target.release_id)}
+                            sha={
+                                <>
+                                    <Commit repo={site.repository} sha={target.sha} />
+                                    {number(target.release_id)}
+                                </>
+                            }
                             message={target.message}
                             note={target.built_with && `built with ${target.built_with}`}
                         />
@@ -76,7 +88,7 @@ function ReleaseBox({
     next = false,
 }: {
     title: string;
-    sha: string | null;
+    sha: ReactNode;
     message?: string;
     note?: ReactNode;
     /** The one that will serve. */

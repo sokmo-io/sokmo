@@ -38,6 +38,11 @@ It also leaves out what your `.gitattributes` marks with `export-ignore`.
 Then the deploy goes on as always: migrate, switch, restart, health check, and back when the check fails. Until the switch,
 visitors have the old release. You see each step and what it prints on the page of the deploy.
 
+To see the code, select the short commit hash. It opens the commit in the site's repository in a new tab.
+Where the row opens a deploy, use the arrow beside the hash instead. It appears when you point at it or
+reach it with Tab, and stays visible on a touch screen. Hashes in charts, buttons and dialog titles stay
+plain text. A site without a repository has no link to the commit.
+
 **See the error** takes you to the first error Sokmo recognises in the command that failed. The **Errors**
 filter leaves out progress messages, stack frames and Sokmo’s own explanation. If no line explains the failure,
 the page still shows Sokmo’s explanation when it has one. **See the failed step** takes you to the beginning

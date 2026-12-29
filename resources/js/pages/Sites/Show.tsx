@@ -32,6 +32,10 @@ import { OverviewPanel } from '@/pages/Sites/Overview';
 import type { SiteDetail } from '@/types/models';
 import type { SiteShowPageProps, SiteTab } from '@/types/pages';
 
+function storyHashes({ deployments, failed_build }: SiteShowPageProps) {
+    return [deployments[0]?.sha, failed_build?.full_sha ?? failed_build?.sha];
+}
+
 /** Errors the deploy and rollback actions can come back with. */
 const actionErrorKeys = ['deploy', 'sha', 'release_id'] as const;
 
@@ -144,7 +148,8 @@ export default function SitesShow(page: SiteShowPageProps) {
             {story && (
                 <SiteStoryBanner
                     story={story}
-                    siteId={site.id}
+                    site={site}
+                    hashes={storyHashes(page)}
                     thin={!overview}
                     // #224, part 2: `said` takes the last line of the app's own log here, once the deploy engine keeps it.
                     onRollback={askRollback}
@@ -174,7 +179,9 @@ export default function SitesShow(page: SiteShowPageProps) {
             {site.repository_lost && <RepositoryLost site={site} canManage={canManage} />}
             {overview && <LaravelSecurity site={site} />}
             {overview && page.php_limit && <RanOut siteId={site.id} limit={page.php_limit} />}
-            {overview && page.app_news && <AppNews siteId={site.id} news={page.app_news} canManage={canManage} />}
+            {overview && page.app_news && (
+                <AppNews siteId={site.id} repo={site.repository} news={page.app_news} canManage={canManage} />
+            )}
             {!canDeploy && (
                 <Banner tone="info">
                     You can look around, but your role can’t deploy, roll back or restart this site. Ask an owner or

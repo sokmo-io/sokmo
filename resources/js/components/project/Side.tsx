@@ -1,3 +1,4 @@
+import { Commit } from '@/components/Commit';
 import { Link } from '@inertiajs/react';
 import { useEffect, useRef } from 'react';
 
@@ -85,7 +86,7 @@ export function LatestDeploys({
                                 key={deployment.id}
                                 className={cn(
                                     ruled,
-                                    'flex w-full flex-[1_0_53px] items-center @min-[980px]/page:max-h-[72px] gap-3 px-4 py-2 text-ui transition-colors duration-100 first:before:hidden hover:bg-hover',
+                                    'group/ident flex w-full flex-[1_0_53px] items-center @min-[980px]/page:max-h-[72px] gap-3 px-4 py-2 text-ui transition-colors duration-100 first:before:hidden hover:bg-hover',
                                 )}
                             >
                                 <div className="min-w-0 flex-1">
@@ -102,8 +103,9 @@ export function LatestDeploys({
                                     >
                                         <span className="truncate">{deployment.site}</span>
                                         <span className="shrink-0 whitespace-pre">
-                                            {` · ${deployment.sha} · `}
-                                            <Time at={deployment.created_at} mode="short" />
+                                            {' · '}
+                                            <Time at={deployment.created_at} mode="short" /> ·{' '}
+                                            <Commit row sha={deployment.sha} repo={deployment.repository} />
                                         </span>
                                     </p>
                                 </div>
