@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**The Updates page says when a package is on hold.** Before, it promised that such a package installs by itself.
+Now it names the package and shows how to lift the hold, and the list of servers says that the fix waits for you.
+It needs sokmo-agent 0.20.0, which is not published yet ([#1138](https://github.com/sokmo-io/sokmo/issues/1138)).
+
 **Going back to a backup clears the old update report.** A restored panel can no longer mistake that
 report for proof that the newer version is running ([#634](https://github.com/sokmo-io/sokmo/issues/634)).
 
@@ -2480,6 +2484,12 @@ The root program on every managed server. Servers update it from apt.sokmo.io; t
 is older than the version it needs and records each update in the Diary.
 
 Each published version is also a [release on GitHub](https://github.com/sokmo-io/sokmo/releases).
+
+### 0.20.0 — not published
+
+- A package on hold now waits for a person, even when the server installs other packages from the same
+  source at night. Other architectures of the same package wait too. The agent names up to 50 packages and
+  groups the rest to keep the report small ([#1138](https://github.com/sokmo-io/sokmo/issues/1138)).
 
 ### 0.19.0 — 2026-12-28
 

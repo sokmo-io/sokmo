@@ -49,6 +49,7 @@ fn waiting(lines: &[&str], rules: &'static str, nightly: &'static str) -> Vec<Wa
     count(&Apt {
         plan: output(lines, &summary),
         policy: String::new(),
+        holds: Some(""),
         state: "",
         rules,
         nightly,
@@ -83,20 +84,22 @@ fn waits(kind: WaitingKind, program: Option<&str>, release: Option<&str>, packag
         release: release.map(String::from),
         packages,
         by_hand: false,
+        held: None,
         kept_database: matches!(kind, WaitingKind::UbuntuSecurity | WaitingKind::Postgresql).then(Vec::new),
     }
 }
 
-struct Apt {
+struct Apt<'a> {
     plan: String,
     policy: String,
+    holds: Option<&'a str>,
     state: &'static str,
-    rules: &'static str,
+    rules: &'a str,
     /// `APT::Periodic::Unattended-Upgrade`.
     nightly: &'static str,
 }
 
-impl Host for Apt {
+impl Host for Apt<'_> {
     fn exists(&self, path: &str) -> Result<bool> {
         // The file of our setup can be there with every line switched off.
         Ok(path == "/etc/apt/apt.conf.d/52sokmo-nginx" || path == "/usr/bin/unattended-upgrade")
@@ -106,9 +109,19 @@ impl Host for Apt {
         Ok((path == "/var/lib/sokmo/database.json" && !self.state.is_empty()).then(|| self.state.into()))
     }
 
+    fn short(&self, program: &str, args: &[&str], most: u64) -> Result<String> {
+        assert_eq!(program, "/usr/bin/timeout");
+        assert!(args.ends_with(&["/usr/bin/apt-mark", "showhold"]));
+        let holds = self.exec(program, args)?;
+        ensure!(holds.len() as u64 <= most, "too much output");
+        Ok(holds)
+    }
+
     fn run(&self, program: &str, args: &[&str], _: &[u8], _: &[i32]) -> Result<String> {
         Ok(if program == APT_GET {
             self.plan.clone()
+        } else if args.contains(&"showhold") {
+            self.holds.context("could not read holds")?.into()
         } else if args.contains(&"APT::Periodic") {
             format!("APT::Periodic::Unattended-Upgrade \"{}\";\n", self.nightly)
         } else if args.contains(&"Unattended-Upgrade") {
@@ -119,6 +132,134 @@ impl Host for Apt {
             self.policy.clone()
         })
     }
+}
+
+#[test]
+fn a_hold_only_stops_the_named_package_even_when_its_source_installs_at_night() {
+    let mut apt = Apt {
+        plan: output(
+            &[NGINX, NJS],
+            "2 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.",
+        ),
+        policy: String::new(),
+        holds: Some("nginx\nphp8.5-common\n"),
+        state: "",
+        rules: r#"Unattended-Upgrade::Origins-Pattern:: "origin=nginx";"#,
+        nightly: "1",
+    };
+    let updates = count(&apt).unwrap();
+    assert_eq!(updates.len(), 2, "{updates:?}");
+    let held = updates.iter().find(|update| update.by_hand).unwrap();
+    assert_eq!(held.packages, 1);
+    assert_eq!(serde_json::to_value(held).unwrap()["held"], "nginx");
+    assert!(updates.contains(&waits(WaitingKind::Nginx, None, None, 1)));
+
+    let too_large = "nginx\n".repeat(20_000);
+    for unreadable in [None, Some(too_large.as_str())] {
+        apt.holds = unreadable;
+        assert_eq!(
+            count(&apt).unwrap(),
+            [waits(WaitingKind::Nginx, None, Some("1.30.9"), 2)]
+        );
+    }
+}
+
+#[test]
+fn a_hold_can_name_one_architecture_and_a_database_can_also_be_excluded() {
+    let apt = Apt {
+        plan: output(
+            &[
+                TAIL,
+                "Inst libc6:i386 [1] (2 Ubuntu:24.04/noble-security [i386])",
+                POSTGRESQL,
+            ],
+            "3 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.",
+        ),
+        policy: String::new(),
+        holds: Some("libc6:i386\npostgresql-18\n"),
+        state: "",
+        rules: &format!("{RULES}Unattended-Upgrade::Package-Blacklist:: \"^postgresql\";\n"),
+        nightly: "1",
+    };
+    let updates = count(&apt).unwrap();
+    assert_eq!(updates.len(), 3);
+    assert!(updates.contains(&WaitingUpdate {
+        by_hand: true,
+        ..waits(WaitingKind::UbuntuSecurity, None, None, 1)
+    }));
+    let held = |name| updates.iter().find(|u| u.held.as_deref() == Some(name)).unwrap();
+    assert!(held("libc6:i386").by_hand);
+    assert_eq!(
+        held("postgresql-18").kept_database.as_ref().unwrap(),
+        &["postgresql-18"]
+    );
+}
+
+#[test]
+fn another_architecture_waits_for_a_person_without_being_on_hold() {
+    let updates = group(
+        vec![
+            package("libc6:amd64", "", WaitingKind::UbuntuSecurity),
+            package("libc6:i386", "", WaitingKind::UbuntuSecurity),
+            package("libc6-dev", "", WaitingKind::UbuntuSecurity),
+        ],
+        RULES,
+        true,
+        Some("libc6:i386\n"),
+    );
+    let one = waits(WaitingKind::UbuntuSecurity, None, None, 1);
+    assert!(updates.contains(&WaitingUpdate {
+        by_hand: true,
+        ..one.clone()
+    }));
+    assert!(updates.contains(&one));
+    assert_eq!(
+        updates.iter().filter_map(|u| u.held.as_deref()).collect::<Vec<_>>(),
+        ["libc6:i386"]
+    );
+}
+
+#[test]
+fn many_holds_fit_in_the_panels_answer_and_still_wait_for_a_person() {
+    let mut names: Vec<_> = (0..2499).map(|i| format!("libsecurity-test-bin-{i:04}")).collect();
+    let mut lines: Vec<_> = names.iter().map(|name| UBUNTU_24.replace("libpq5", name)).collect();
+    names.push("sokmo-agent".into());
+    lines.push(AGENT.into());
+    lines.push(UBUNTU_26.into());
+    let holds = names.join("\n");
+    let updates = count(&Apt {
+        plan: output(
+            &lines.iter().map(String::as_str).collect::<Vec<_>>(),
+            "2501 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.",
+        ),
+        policy: String::new(),
+        holds: Some(&holds),
+        state: "",
+        rules: RULES,
+        nightly: "1",
+    })
+    .unwrap();
+    let status = sokmo_engine::updates::UpdatesStatus {
+        now: 0,
+        sources: Default::default(),
+        waiting: Some(updates.into()),
+        old_files: Default::default(),
+        changes: None,
+    };
+    let bytes = sokmo_engine::agent::answer(&status).unwrap().len() + 1;
+    assert!(bytes <= 256 * 1024, "{bytes} bytes");
+    let updates = status.waiting.unwrap();
+    assert_eq!(updates.iter().filter(|u| u.held.is_some()).count(), 50);
+    assert!(updates.iter().any(|u| u.held.as_deref() == Some("sokmo-agent")));
+    assert_eq!(
+        updates.iter().filter(|u| u.by_hand).map(|u| u.packages).sum::<u32>(),
+        2500
+    );
+    assert!(updates.contains(&WaitingUpdate {
+        by_hand: true,
+        ..waits(WaitingKind::UbuntuSecurity, None, None, 2450)
+    }));
+    assert!(updates.contains(&waits(WaitingKind::UbuntuSecurity, None, None, 1)));
 }
 
 /// The nightly updates leave a database alone that was there before Sokmo.
@@ -134,6 +275,7 @@ fn only_a_database_of_sokmo_gets_its_updates_by_itself() {
         let waiting = count(&Apt {
             plan,
             policy,
+            holds: Some(""),
             state,
             rules: RULES,
             nightly: "1",
@@ -257,6 +399,7 @@ fn a_security_fix_for_the_database_of_a_person_is_never_hidden() {
             let waiting = count(&Apt {
                 plan,
                 policy,
+                holds: Some(""),
                 state,
                 rules: RULES,
                 nightly: "1",
@@ -418,7 +561,7 @@ fn packages_of_one_program_are_one_update() {
     ))
     .unwrap();
     assert_eq!(
-        group(plan.packages, RULES, true),
+        group(plan.packages, RULES, true, None),
         [
             waits(WaitingKind::Php, Some("8.4"), Some("8.4.29"), 4),
             waits(WaitingKind::Php, Some("8.5"), Some("8.5.14"), 1),

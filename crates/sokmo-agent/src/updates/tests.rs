@@ -76,6 +76,10 @@ impl Host for Server {
         self.install(path, Some(std::str::from_utf8(data)?))
     }
 
+    fn short(&self, program: &str, args: &[&str], _: u64) -> Result<String> {
+        self.exec(program, args)
+    }
+
     fn run(&self, program: &str, args: &[&str], _: &[u8], _: &[i32]) -> Result<String> {
         let call = format!("{program} {}", args.join(" "));
         self.calls.borrow_mut().push(call.clone());
@@ -99,6 +103,7 @@ fpr:::::::::15058500A0235D97F5D10063B188E2B695BD4743:\n"
             "/usr/bin/timeout" if args.contains(&"APT::Periodic") => {
                 "APT::Periodic::Unattended-Upgrade \"1\";\n".into()
             }
+            "/usr/bin/timeout" if args.contains(&"showhold") => "nginx\n".into(),
             "/usr/bin/timeout" => "enabled\n".into(),
             SYSTEMCTL if args.contains(&"--timestamp=unix") => self.states.borrow().clone(),
             SYSTEMCTL if args[0] == "show" => self.mains.get().into(),
@@ -690,6 +695,7 @@ Inst sokmo-agent [0.15.0] (0.16.0 Sokmo:stable [amd64])\n",
     assert_eq!(fixture.found(SourceKind::Php).key_ends, Some(1_833_274_803));
     let status = fixture.status();
     let waiting: Vec<_> = status.waiting.iter().flat_map(|all| all.iter()).collect();
+    assert_eq!(waiting[0].held.as_deref(), Some("nginx"));
     assert_eq!(
         waiting.iter().map(|one| (one.kind, one.by_hand)).collect::<Vec<_>>(),
         [

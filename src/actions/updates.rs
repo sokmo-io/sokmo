@@ -163,6 +163,8 @@ pub struct WaitingRow {
     pub packages: u32,
     /// A server without it is behind.
     pub fix: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub kept_database: Vec<String>,
     /// Unknown for a new kind or when an older agent did not check for database exclusions.
@@ -327,6 +329,7 @@ impl ServerUpdates {
                 packages: update.packages,
                 fix: update.kind.is_fix(),
                 installer: installer(server, update),
+                held: update.held.clone(),
                 kept_database: update.kept_database.iter().flatten().map(|name| short(name)).collect(),
             })
             .collect();

@@ -248,6 +248,38 @@ async fn what_waits_and_what_is_old_is_named(app: Application) -> laravel::Resul
 }
 
 #[laravel::test]
+async fn a_hold_names_the_package_on_the_page_and_marks_the_server_in_the_list(
+    app: Application,
+) -> laravel::Result<()> {
+    let (owner, team) = support::owner().await?;
+    let automatic = json!({"kind":"nginx", "packages":1});
+    let held = json!({"kind":"nginx", "packages":1, "held":"nginx", "by_hand":true});
+    let older = server(&team, Some("0.19.0")).await?;
+    store(&older, with(json!({"waiting":[automatic]})), 0).await?;
+    assert!(says(&app, &owner, &older).await.2.is_null());
+    app.get(format!("/servers/{}", older.public_id))
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .equals("updates.waiting.0.installer", "server")
+        .missing("updates.waiting.0.held");
+
+    let server = server(&team, Some("0.20.0")).await?;
+    store(&server, with(json!({"waiting":[held, automatic]})), 0).await?;
+    assert_eq!(says(&app, &owner, &server).await.2, "by_hand");
+    let page = app
+        .get(format!("/servers/{}", server.public_id))
+        .acting_as(&owner)
+        .await;
+    page.assert_inertia()
+        .equals("updates.waiting.0.installer", "person")
+        .equals("updates.waiting.0.held", "nginx")
+        .equals("updates.waiting.1.installer", "server")
+        .missing("updates.waiting.1.held");
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_web_server_that_waits_for_a_person_is_named(app: Application) -> laravel::Result<()> {
     let (owner, team) = support::owner().await?;
     let server = server(&team, Some("0.17.0")).await?;

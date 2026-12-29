@@ -125,10 +125,12 @@ pub struct WaitingUpdate {
     pub release: Option<String>,
     /// How many packages.
     pub packages: u32,
-    /// The server does not install it by itself, so a person does. [`WaitingKind::Other`] never does, and
-    /// does not say it.
+    /// The server does not install it by itself, so a person does.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub by_hand: bool,
+    /// The package on hold. Absent on older agents and when the holds could not be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<String>,
     /// Database packages the nightly rules leave alone. Empty when checked and clear, absent on older agents.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept_database: Option<Vec<String>>,
@@ -177,7 +179,7 @@ impl WaitingUpdate {
     /// The one place that decides it, for every page and list. Nobody knows it of a kind from a newer agent.
     pub fn installer(&self) -> Option<Installer> {
         match self.kind {
-            _ if self.by_hand => Some(Installer::Person),
+            _ if self.by_hand || self.held.is_some() => Some(Installer::Person),
             WaitingKind::UbuntuSecurity | WaitingKind::Postgresql => self.kept_database.as_ref().map(|names| {
                 if names.is_empty() {
                     Installer::Server
@@ -364,6 +366,7 @@ mod tests {
             release: None,
             packages: 1,
             by_hand: false,
+            held: None,
             kept_database: None,
         }
     }
@@ -403,6 +406,19 @@ mod tests {
             ..fine()
         };
         assert_eq!(status.state(0), UpdatesState::Unknown);
+    }
+
+    #[test]
+    fn only_a_reported_hold_changes_who_installs_nginx() {
+        let old = serde_json::json!({"kind":"nginx", "packages":1});
+        let read = |fields| serde_json::from_value::<WaitingUpdate>(fields).unwrap();
+        let nginx = read(old.clone());
+        assert_eq!(nginx.installer(), Some(Installer::Server));
+        assert!(serde_json::to_value(nginx).unwrap().get("held").is_none());
+
+        let mut held = old;
+        held["held"] = serde_json::json!("nginx");
+        assert_eq!(read(held).installer(), Some(Installer::Person));
     }
 
     #[test]
