@@ -74,7 +74,7 @@ The agent does not know which of these called. "Called by" says who does it in o
 
 | Command | Called by | Changes | Checks first | Send twice |
 |---|---|---|---|---|
-| `visitors apply` | Panel | What visitors without a site get, in the web server's file, the pages and `visitors.json` | Checks that a chosen site is here and stays. The web server checks its files, then the agent visits like a stranger and saves `visitors.json`. If a check or the save fails, the old files come back and the web server reloads them if it loaded the new ones | Safe. No reload when nothing differs |
+| `visitors apply` | Panel | What visitors without a site get, in the web server's file, the pages and `visitors.json` | Checks that a chosen site is here and stays. The web server checks its files, then the agent visits like a stranger and saves `visitors.json`. If a check or the save fails, the old files come back and the web server reloads them if it loaded the new ones | Safe. No reload when nothing differs, unless an earlier change was cut off |
 | `cloudflare apply` | Panel | The list of Cloudflare's networks for the web server, and the limits that use it | That the new list fits the one that is here. The web server's own check | Safe. No reload when nothing differs |
 | `protection apply <id>` | Panel | The [protection](protection.md) of one site: its settings, its files and the shared file | The settings, the site and its files. That no other command of the site runs. The web server's own check. After a failure the old settings come back | Safe |
 | `protection sums <since>` | Panel | Counts first: moves new lines of the log of refused requests into the rows of each site. Then it answers | A time. A lock of its own | Safe. A line counts once |

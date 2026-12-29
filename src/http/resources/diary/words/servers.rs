@@ -45,6 +45,9 @@ pub(super) fn words(told: &Told) -> Option<String> {
                 None => format!("saw that {target} no longer has the address {from}."),
             }
         }
+        ("server.visitors", "started") => {
+            format!("chose what visitors without a site get on {target}. Sokmo sends it again by itself.")
+        }
         ("server.agent", "succeeded") => format!("switched {target} to the Sokmo agent."),
         ("server.agent", "failed") => format!("couldn’t switch {target} to the Sokmo agent."),
         ("server.agent", _) => format!("requested the Sokmo agent on {target}."),

@@ -157,7 +157,6 @@ async fn a_server_of_today_keeps_its_answers_until_somebody_changes_them(app: Ap
     page.assert_inertia()
         .equals("visitors.address", Value::Null)
         .equals("visitors.domain", Value::Null)
-        .equals("visitors.waiting", false)
         .missing("visitors.agent_needed");
     shop.app
         .job(ServerUpkeep {
@@ -369,6 +368,10 @@ async fn a_choice_is_sent_again_after_a_lost_reply(app: Application) -> laravel:
         "info",
         "Saved, but the server did not answer. Sokmo sends it again by itself.",
     );
+    // The other question is there, and the page says so.
+    page.assert_inertia()
+        .equals("visitors.address.waiting", false)
+        .equals("visitors.domain.waiting", true);
     let answers = shop.answers().await?;
     assert_eq!(answers[1].answer, VisitorChoice::Send);
     assert!(answers[1].applied_at.is_none());
@@ -379,6 +382,11 @@ async fn a_choice_is_sent_again_after_a_lost_reply(app: Application) -> laravel:
         .await?
         .or_abort(404)?;
     assert_eq!(log.result, "started");
+    let overview = shop.app.get("/").acting_as(&shop.owner).await;
+    overview.assert_inertia().equals(
+        "diary.0.text",
+        "chose what visitors without a site get on sg-prod-1. Sokmo sends it again by itself.",
+    );
 
     shop.upkeep().await;
     let sent = shop.sent();

@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use sokmo_engine::visitors::{self, Answer, Question, SiteAnswer, Visitors};
 use sokmo_engine::{SiteTarget, WebServer};
 
@@ -30,11 +30,14 @@ pub fn apply(host: &impl Host, visitors: &Visitors, records: &[Record], panel: O
     let mut loaded = false;
     write(host, visitors, records, panel, || {
         loaded = true;
-        visit(host, visitors)?;
+        visit(host, visitors).map_err(|error| anyhow!("{error} The answers of before are back."))?;
         save(host, visitors)
     })?;
-    // Matching files skip the reload, but the note may still be missing.
+    // Matching files skip the reload, but the note may still be missing. Then nobody has seen these answers work.
     if !loaded {
+        if state(host).ok().flatten().unwrap_or_default() != *visitors {
+            visit(host, visitors)?;
+        }
         save(host, visitors)?;
     }
     Ok(())
@@ -159,10 +162,7 @@ fn visit(host: &impl Host, visitors: &Visitors) -> Result<()> {
             std::thread::sleep(host.session_poll_interval());
         }
         if !right {
-            bail!(
-                "A test visitor got {last} for the question {:?}. The answers of before are back.",
-                question.as_str()
-            );
+            bail!("A test visitor got {last} for the question {:?}.", question.as_str());
         }
     }
     Ok(())
@@ -320,6 +320,24 @@ mod tests {
         apply(&host, &visitors, &[], None).unwrap();
         assert_eq!(state(&host).unwrap(), Some(visitors));
         assert!(!host.calls.borrow().iter().any(|call| call.starts_with("systemctl")));
+    }
+
+    #[test]
+    fn files_that_nobody_saw_work_are_visited_again_at_every_try() {
+        let host = Fake::default();
+        host.gives.set(Some(404));
+        apply(&host, &page("Shown"), &[], None).unwrap();
+        // As after a cut-off before the visit: the files are here, and the note is not.
+        host.install(STATE, None).unwrap();
+        host.install("/var/lib/sokmo/web-server-loading", Some("")).unwrap();
+        host.gives.set(Some(308));
+        for _ in 0..3 {
+            assert!(apply(&host, &page("Shown"), &[], None).is_err());
+            assert_eq!(state(&host).unwrap(), None);
+        }
+        host.gives.set(Some(404));
+        apply(&host, &page("Shown"), &[], None).unwrap();
+        assert_eq!(state(&host).unwrap(), Some(page("Shown")));
     }
 
     #[test]

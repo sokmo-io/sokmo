@@ -172,7 +172,10 @@ export function VisitorsCard({
                                             {questions[question].about}
                                         </p>
                                     </div>
-                                    <When waiting={visitors.waiting} changed={changed.includes(question)} />
+                                    <When
+                                        waiting={visitors[question]?.waiting ?? false}
+                                        changed={changed.includes(question)}
+                                    />
                                 </div>
                                 {flow(question)}
                             </section>
@@ -322,7 +325,7 @@ function Row({
                 <span className="-my-1 block truncate py-1 text-[14px] leading-5 font-medium text-fg">
                     {draft.answer ? said[draft.answer] : 'Not chosen yet'}
                 </span>
-                {visitors.waiting && draft.answer && (
+                {visitors[question]?.waiting && draft.answer && (
                     <span className="block text-[12px] leading-4 text-fg-muted">Seen in a few minutes</span>
                 )}
             </span>
