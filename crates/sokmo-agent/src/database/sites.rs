@@ -66,11 +66,20 @@ pub fn create(
     source: IpAddr,
     encrypted: bool,
 ) -> Result<()> {
-    let hosts = own(host, site)?;
-    let sql = create_sql(site.kind, &site.name, password, &site.owner, source, encrypted, &hosts)
-        .map_err(anyhow::Error::msg)?;
+    let sql = creation(host, site, password, source, encrypted)?;
     ask(host, &sql).with_context(|| format!("{} did not make the database", site.kind.name()))?;
     Ok(())
+}
+
+pub fn creation(
+    host: &impl Host,
+    site: &DatabaseIdentity,
+    password: &str,
+    source: IpAddr,
+    encrypted: bool,
+) -> Result<String> {
+    let hosts = own(host, site)?;
+    create_sql(site.kind, &site.name, password, &site.owner, source, encrypted, &hosts).map_err(anyhow::Error::msg)
 }
 
 /// Lets nobody in any more, and removes the data only when a person chose that.

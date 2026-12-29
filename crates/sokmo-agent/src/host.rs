@@ -23,6 +23,15 @@ use crate::redis::client::{self, Reply};
 use crate::registry::{self, Record};
 use crate::usage;
 
+#[derive(Debug)]
+pub struct ForeignDatabase(pub String);
+
+impl std::fmt::Display for ForeignDatabase {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// The refusal of PostgreSQL with the name it means, and nothing else of the line. A panel from before this knows
 /// the first sentence.
 fn foreign_role(line: &str) -> String {
@@ -38,6 +47,12 @@ fn foreign_role(line: &str) -> String {
 
 pub trait Host {
     fn run(&self, program: &str, args: &[&str], input: &[u8], allowed: &[i32]) -> Result<String>;
+
+    fn send_certificate(&self, pem: &str) -> Result<()> {
+        let mut out = std::io::stdout().lock();
+        out.write_all(pem.as_bytes())?;
+        Ok(out.flush()?)
+    }
 
     fn check_directory(&self, path: &str) -> Result<()> {
         let m = fs::symlink_metadata(path).with_context(|| path.to_owned())?;
@@ -425,6 +440,45 @@ pub struct Room {
 
 pub struct System;
 
+/// What a database client that failed says about its statements. `NotConnected`: none reached the server.
+/// `ConnectionAborted`: the server can still be carrying one out. `None`: the server refused one.
+fn client_failure(args: &[&str], code: Option<i32>, stderr: &str) -> Option<ErrorKind> {
+    let postgres = args.contains(&"/usr/bin/psql");
+    if !postgres && !args.contains(&"/usr/bin/mysql") && !args.contains(&"/usr/bin/mariadb") {
+        return None;
+    }
+    match code {
+        // `runuser` and `timeout` could not start the client.
+        Some(126 | 127) => return Some(ErrorKind::NotConnected),
+        None | Some(124 | 128..) => return Some(ErrorKind::ConnectionAborted),
+        _ => {}
+    }
+    if postgres {
+        let refused = |line: &str| line.starts_with("psql: error: connection to server") && line.contains(" failed: ");
+        return (code == Some(2)).then(|| {
+            if stderr.lines().any(refused) {
+                ErrorKind::NotConnected
+            } else {
+                ErrorKind::ConnectionAborted
+            }
+        });
+    }
+    let errors = || {
+        stderr
+            .lines()
+            .filter_map(|line| Some((line, line.strip_prefix("ERROR ")?.split_whitespace().next()?)))
+    };
+    if errors().any(|(_, number)| matches!(number, "2006" | "2013" | "2055")) {
+        return Some(ErrorKind::ConnectionAborted);
+    }
+    match errors().next() {
+        // With the number of a line it is a second try, after a statement.
+        Some((line, "2002" | "2003")) if line.contains(" at line ") => Some(ErrorKind::ConnectionAborted),
+        Some((_, "2002" | "2003")) => Some(ErrorKind::NotConnected),
+        _ => None,
+    }
+}
+
 impl Host for System {
     fn entries(&self) -> Result<Vec<(String, Result<Record>)>> {
         if self.exists(registry::DIR)? {
@@ -450,24 +504,24 @@ impl Host for System {
             pipe.write_all(input)?;
         }
         let out = child.wait_with_output()?;
+        let accepted = out.status.code().is_some_and(|s| allowed.contains(&s));
+        let failure = || format!("{program} {} failed ({})", args.join(" "), out.status);
         if !out.status.success() && !input.is_empty() {
             // Only relay the fixed ownership errors. psql can quote a failed statement.
             let error = String::from_utf8_lossy(&out.stderr);
             if let Some(line) = error.lines().find(|line| line.contains("Sokmo did not make it")) {
-                bail!("{}", foreign_role(line));
+                bail!(ForeignDatabase(foreign_role(line)));
             }
             ensure!(
                 !error.contains("another owner"),
-                "The PostgreSQL database has another owner."
+                ForeignDatabase("The PostgreSQL database has another owner.".into())
             );
             ensure!(!error.contains(LOCKED), "PostgreSQL gave up {LOCKED}.");
+            if let Some(kind) = client_failure(args, out.status.code(), &error).filter(|_| !accepted) {
+                return Err(std::io::Error::new(kind, failure()).into());
+            }
         }
-        ensure!(
-            out.status.code().is_some_and(|s| allowed.contains(&s)),
-            "{program} {} failed ({})",
-            args.join(" "),
-            out.status
-        );
+        ensure!(accepted, failure());
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 }
@@ -871,6 +925,60 @@ mod tests {
             return;
         }
         assert_eq!(System.names(dir.path().to_str().unwrap()).unwrap(), ["caf\\xe9.sql"]);
+    }
+
+    #[test]
+    fn failed_grant_keeps_only_the_ownership_refusal_from_postgres() {
+        for (said, expected) in [
+            (
+                "A PostgreSQL role named shop already exists and Sokmo did not make it for this site",
+                "A PostgreSQL role already exists for another site. It is named shop.",
+            ),
+            (
+                "A PostgreSQL database named shop already exists with another owner",
+                "The PostgreSQL database has another owner.",
+            ),
+        ] {
+            let input = format!("ERROR: {said}\nquoted statement");
+            let error = System
+                .run("/bin/sh", &["-c", "cat >&2; exit 3"], input.as_bytes(), &[0])
+                .unwrap_err();
+            assert!(error.is::<ForeignDatabase>());
+            assert_eq!(error.to_string(), expected);
+            assert!(!format!("{error:?}").contains("quoted statement"));
+        }
+    }
+
+    #[test]
+    fn failed_grant_distinguishes_a_lost_client_from_a_rejected_statement() {
+        const LOST: Option<ErrorKind> = Some(ErrorKind::ConnectionAborted);
+        const NEVER: Option<ErrorKind> = Some(ErrorKind::NotConnected);
+        let socket = "connection to server on socket \"/var/run/postgresql/.s.PGSQL.5432\" failed: No such file";
+        for (client, exit, message, kind) in [
+            ("psql", 2, "psql:<stdin>:4: error: connection to server was lost", LOST),
+            ("psql", 2, &format!("psql: error: {socket}"), NEVER),
+            ("psql", 3, "ERROR: rejected", None),
+            ("psql", 127, "runuser: failed to execute /usr/bin/psql", NEVER),
+            ("mysql", 124, "", LOST),
+            ("mysql", 127, "timeout: failed to run command", NEVER),
+            ("mysql", 1, "ERROR 2013 (HY000) at line 3: Lost connection", LOST),
+            ("mariadb", 1, "ERROR 2006 (HY000) at line 3: Gone", LOST),
+            ("mariadb", 1, "ERROR 2002 (HY000) at line 3: Cannot connect", LOST),
+            ("mariadb", 1, "ERROR 2002 (HY000): Cannot connect", NEVER),
+            ("mariadb", 1, "ERROR 1006 (HY000) at line 3: Rejected", None),
+        ] {
+            let script = format!("cat >/dev/null; echo '{message}' >&2; exit {exit}");
+            let error = System
+                .run(
+                    "/bin/sh",
+                    &["-c", &script, &format!("/usr/bin/{client}")],
+                    b"SELECT 1",
+                    &[0],
+                )
+                .unwrap_err();
+            let found = error.downcast_ref::<std::io::Error>().map(std::io::Error::kind);
+            assert_eq!(found, kind, "{client} {exit} {message}");
+        }
     }
 
     #[test]

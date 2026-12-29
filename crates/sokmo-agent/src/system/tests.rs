@@ -206,6 +206,8 @@ struct Machine {
     /// PostgreSQL refuses a pg_hba.conf with this.
     bad_hba: Cell<Option<&'static str>>,
     foreign_role: Cell<bool>,
+    shop_database: Cell<bool>,
+    connection: Cell<Option<std::io::ErrorKind>>,
     /// What PostgreSQL says about the other databases of the site's role.
     copies: Cell<&'static str>,
     preload: Cell<&'static str>,
@@ -250,6 +252,27 @@ const POOL: &str = "/etc/systemd/system/app-1-web.conf";
 const CHECK: &str = "/etc/systemd/system/app-1-web.php";
 
 impl Machine {
+    fn grant_sql(&self, sql: &str) -> Result<()> {
+        if !sql.contains("CREATE DATABASE") {
+            return Ok(());
+        }
+        if let Some(kind) = self.connection.get() {
+            return Err(std::io::Error::from(kind).into());
+        }
+        let step = self.reject.get();
+        if !step.is_empty()
+            && let Some((done, _)) = sql.split_once(step)
+        {
+            self.shop_database.set(done.contains("\\gexec"));
+            if step == "CREATE DATABASE" {
+                self.power.set(Some(0));
+            }
+            bail!("Statement failed");
+        }
+        self.shop_database.set(true);
+        Ok(())
+    }
+
     fn step(&self) -> Result<()> {
         if let Some(left) = self.steps.get() {
             self.steps.set(Some(left.checked_sub(1).context("cut off")?));
@@ -300,6 +323,12 @@ impl Machine {
 }
 
 impl Host for Machine {
+    fn send_certificate(&self, pem: &str) -> Result<()> {
+        assert_eq!(pem, "pg-ca.pem");
+        ensure!(self.reject.get() != "send certificate", "Broken pipe");
+        Ok(())
+    }
+
     fn names(&self, folder: &str) -> Result<Vec<String>> {
         Ok(self
             .files
@@ -718,6 +747,13 @@ impl Host for Machine {
                 self.calls.borrow_mut().push(sql.into());
                 match sql {
                     "SHOW listen_addresses;" => self.listen.get(),
+                    "SELECT COUNT(*) FROM pg_database WHERE datname = 'shop';" => {
+                        if self.shop_database.get() {
+                            "1"
+                        } else {
+                            "0"
+                        }
+                    }
 
                     _ if sql.contains("= 'listen_addresses'") => {
                         let next = self.next_listen.borrow().clone();
@@ -847,8 +883,11 @@ impl Host for Machine {
                     self.next_listen.replace(Some(next.into()));
                 }
                 if self.foreign_role.get() && sql.contains("Sokmo did not make it") {
-                    bail!("Foreign role");
+                    bail!(crate::host::ForeignDatabase(
+                        "A PostgreSQL role already exists for another site. It is named shop.".into()
+                    ));
                 }
+                self.grant_sql(sql)?;
                 assert!(
                     sql.contains("ALTER ROLE %I CONNECTION LIMIT 31")
                         || sql.contains("NOLOGIN")
@@ -2673,6 +2712,131 @@ fn grant(name: &str) -> serde_json::Value {
 
 fn remote(host: &Machine, body: serde_json::Value) -> Result<()> {
     crate::remote_db::execute(host, &serde_json::to_vec(&body)?)
+}
+
+fn failed_grant(step: &'static str, left: bool) {
+    let host = Machine::default();
+    host.reject.set(step);
+    let body = grant("shop");
+    let password = body["password"].as_str().unwrap();
+    let error = remote(&host, body.clone()).unwrap_err();
+    let answer = format!("{error:?}");
+    assert!(!answer.contains(password));
+    assert_eq!(answer.contains(sokmo_engine::agent::DATABASE_LEFT), left, "{step}");
+    assert!(!host.calls.borrow().iter().any(|call| call.contains("DROP DATABASE")));
+}
+
+#[test]
+fn failed_grant_before_postgres_creates_the_database() {
+    for step in ["CREATE ROLE", "COMMENT ON ROLE", "CREATE DATABASE %I OWNER"] {
+        failed_grant(step, false);
+    }
+}
+
+#[test]
+fn failed_grant_checking_the_certificate_before_creation() {
+    let host = Machine::default();
+    host.listen.set("localhost,10.8.2.8");
+    host.reject.set("pg-check");
+    let mut body = grant("shop");
+    body["public"] = true.into();
+    let error = remote(&host, body).unwrap_err();
+    assert!(error.to_string().contains("TLS verification failed"));
+    assert!(!format!("{error:?}").contains(sokmo_engine::agent::DATABASE_LEFT));
+    assert!(!host.calls.borrow().iter().any(|call| call.contains("CREATE DATABASE")));
+}
+
+#[test]
+fn failed_grant_when_postgres_stops_during_creation() {
+    failed_grant("CREATE DATABASE", true);
+}
+
+#[test]
+fn failed_grant_when_postgres_can_still_be_creating_the_database() {
+    let host = Machine::default();
+    host.connection.set(Some(std::io::ErrorKind::ConnectionAborted));
+    let error = remote(&host, grant("shop")).unwrap_err();
+    assert_eq!(error.to_string(), sokmo_engine::agent::DATABASE_LEFT);
+}
+
+#[test]
+fn failed_grant_on_a_retry_while_postgres_is_stopped() {
+    let host = Machine::default();
+    host.reject.set("ufw allow");
+    assert!(remote(&host, grant("shop")).is_err());
+    host.reject.set("");
+    host.connection.set(Some(std::io::ErrorKind::NotConnected));
+    let error = remote(&host, grant("shop")).unwrap_err();
+    assert!(!format!("{error:?}").contains(sokmo_engine::agent::DATABASE_LEFT));
+}
+
+#[test]
+fn failed_grant_sending_the_postgres_certificate() {
+    let host = Machine::default();
+    host.listen.set("localhost,10.8.2.8");
+    host.reject.set("send certificate");
+    let mut body = grant("shop");
+    body["public"] = true.into();
+    let error = remote(&host, body).unwrap_err();
+    assert_eq!(error.to_string(), sokmo_engine::agent::DATABASE_LEFT);
+    assert!(!host.calls.borrow().iter().any(|call| call.contains("delete allow")));
+}
+
+#[test]
+fn failed_grant_revoking_public_access() {
+    failed_grant("REVOKE ALL ON DATABASE", true);
+}
+
+#[test]
+fn failed_grant_giving_the_owner_access() {
+    failed_grant("GRANT ALL ON DATABASE", true);
+}
+
+#[test]
+fn failed_grant_setting_the_postgres_password() {
+    failed_grant("WITH LOGIN PASSWORD", true);
+}
+
+#[test]
+fn failed_grant_updating_sign_in_rules() {
+    for step in [
+        "pg_lsclusters",
+        "read pg_hba.conf",
+        "write pg_hba.conf",
+        "main reload",
+        "ufw allow",
+    ] {
+        failed_grant(step, true);
+    }
+    let host = Machine::default();
+    host.bad_hba.set(Some("shop"));
+    let error = remote(&host, grant("shop")).unwrap_err();
+    assert_eq!(error.to_string(), sokmo_engine::agent::DATABASE_LEFT);
+}
+
+#[test]
+fn failed_grant_for_a_foreign_postgres_role_even_on_retry() {
+    let host = Machine::default();
+    host.reject.set("ufw allow");
+    assert!(remote(&host, grant("shop")).is_err());
+    host.reject.set("");
+    host.foreign_role.set(true);
+    let error = remote(&host, grant("shop")).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "A PostgreSQL role already exists for another site. It is named shop."
+    );
+    assert!(!format!("{error:?}").contains(sokmo_engine::agent::DATABASE_LEFT));
+}
+
+#[test]
+fn failed_grant_for_a_foreign_postgres_role_on_a_live_site() {
+    let host = Machine::default();
+    remote(&host, grant("shop")).unwrap();
+    host.foreign_role.set(true);
+    let error = remote(&host, grant("shop")).unwrap_err();
+    assert!(format!("{error:?}").contains("already exists for another site"));
+    assert!(!format!("{error:?}").contains(sokmo_engine::agent::DATABASE_LEFT));
 }
 
 #[test]

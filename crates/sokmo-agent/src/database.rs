@@ -140,7 +140,10 @@ pub fn execute(args: &[&str], data: &[u8]) -> Result<()> {
 
 /// A missing owner mark says nothing about whether the name is free.
 fn exists(host: &impl Host, data: &[u8]) -> Result<bool> {
-    let request: sokmo_engine::copies::DatabaseName = serde_json::from_slice(data).context("Invalid request")?;
+    present(host, serde_json::from_slice(data).context("Invalid request")?)
+}
+
+pub fn present(host: &impl Host, request: sokmo_engine::copies::DatabaseName) -> Result<bool> {
     ensure!(request.valid(), "Invalid database name");
     let name = request.name;
     let count = match request.kind {

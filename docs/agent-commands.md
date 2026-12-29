@@ -133,6 +133,13 @@ damaged. It still refuses a specification it cannot validate.
 
 The JSON on standard input names one operation. Those for a site compare its name, owner and program with the grant that the agent keeps.
 
+When `grant` fails, the panel keeps the name if the database is there or the server cannot tell whether it was
+made. The agent uses the same words as in 0.15.0, “The database is there, but the server could not open it”.
+If a statement fails, the agent checks whether the database exists. If the connection breaks or the time runs
+out, creation can still be in progress. Two answers never carry those words: the name belongs to someone else, or
+the database program is not running. In the second case the panel keeps the name when an earlier try can have made
+the database. A failed grant never deletes the database.
+
 | Operation | Called by | Changes | Checks first | Send twice |
 |---|---|---|---|---|
 | `sizes` | Panel | Nothing, it reads | Only databases with an active grant | Safe |
