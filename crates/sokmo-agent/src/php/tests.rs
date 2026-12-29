@@ -7,6 +7,8 @@ use sokmo_engine::php::jobs;
 use crate::kept_answers::keep;
 use crate::tests::spec;
 
+mod purge;
+
 const NOW: PhpVersion = PhpVersion::V8_4;
 
 /// Stands in for apt, dpkg, systemd and gpg.
@@ -21,7 +23,7 @@ struct Server {
     also_removed: Cell<&'static str>,
     /// Another program holds a lock for this many attempts.
     busy: Cell<u32>,
-    /// apt commands with this word fail.
+    /// apt commands with this word and writes to this path fail.
     broken: Cell<&'static str>,
     /// Every program with the name `php`, and the one somebody chose by hand.
     programs: RefCell<BTreeSet<String>>,
@@ -39,11 +41,25 @@ impl Host for Server {
         Ok(self.files.borrow().contains_key(path))
     }
 
+    fn check_directory(&self, path: &str) -> Result<()> {
+        ensure!(path == "/var/lib/sokmo", "Unknown directory");
+        ensure!(path != self.broken.get(), "Unsafe directory {path}");
+        Ok(())
+    }
+
     fn config(&self, path: &str) -> Result<Option<String>> {
         Ok(self.files.borrow().get(path).cloned())
     }
 
+    fn config_start(&self, path: &str, most: u64) -> Result<Option<String>> {
+        let files = self.files.borrow();
+        let Some(text) = files.get(path) else { return Ok(None) };
+        ensure!(text != "unreadable", "Cannot read the file");
+        Ok(Some(text.chars().take(most as usize).collect()))
+    }
+
     fn install(&self, path: &str, content: Option<&str>) -> Result<()> {
+        ensure!(path != self.broken.get(), "Cannot write {path}");
         self.calls.borrow_mut().push(format!("write {path}"));
         match content {
             Some(text) => self.files.borrow_mut().insert(path.into(), text.into()),

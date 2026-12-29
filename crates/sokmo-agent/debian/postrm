@@ -69,7 +69,18 @@ if [ "${1:-}" = purge ]; then
     rm -f /etc/apt/apt.conf.d/55sokmo-updates /run/sokmo-dpkg-began /run/sokmo-dpkg-began.seen /run/sokmo-dpkg-began.failed
     # `php` is then the newest installed version again, as Debian has it.
     if [ -f /usr/lib/sokmo-php ]; then update-alternatives --remove php /usr/lib/sokmo-php; fi
-    rm -f /usr/lib/sokmo-php /etc/sokmo-php
+    # A second purge can find the choice already moved. Never move it through a link.
+    kept=/var/lib/sokmo/php-terminal
+    state=${kept%/*}
+    if [ -L /etc/sokmo-php ] || [ -f /etc/sokmo-php ]; then
+        if [ ! -L "$state" ] && { [ -d "$state" ] || mkdir -m 700 "$state"; } && rm -f "$kept" &&
+            [ ! -L /etc/sokmo-php ] && [ -f /etc/sokmo-php ]; then
+            mv -f /etc/sokmo-php "$kept" || true
+        fi
+        rm -f /usr/lib/sokmo-php /etc/sokmo-php
+    else
+        rm -f /usr/lib/sokmo-php
+    fi
     rm -f /usr/lib/sokmo-php-jobs/memory.ini
     if [ -d /usr/lib/sokmo-php-jobs ]; then rmdir --ignore-fail-on-non-empty /usr/lib/sokmo-php-jobs; fi
     rm -f /usr/lib/sokmo-php-cache/look.php /usr/lib/sokmo-php-cache/compile.php
