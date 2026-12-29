@@ -414,3 +414,46 @@ async fn the_diary_names_the_restore_copy_kept_without_the_main_database(app: Ap
     assert_eq!(entry["names"], json!([copy]));
     Ok(())
 }
+
+#[laravel::test]
+async fn retrying_setup_cannot_bring_back_a_missing_restore_copy(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    let runner = FakeRemote::new().install(&app);
+    let (_, host, mut site) = Box::pin(store(&app, true, "postgresql")).await?;
+    let copy = "shop_before_20261223_040506";
+    Box::pin(restored(&site, &host, copy)).await?;
+    update!(site {
+        database_login_unsure: true,
+        database_network: "private"
+    })
+    .await?;
+    runner.on_key("agent.version", version("0.21.0"));
+    runner.on_key("database.grant", FakeResponse::exit(1).stderr("Enable ufw first"));
+    runner.on(
+        move |cmd| cmd.key == "database.exists" && stdin(cmd).contains(copy),
+        FakeResponse::ok().stdout("false"),
+    );
+    runner.on_key("database.exists", FakeResponse::ok().stdout("true"));
+    Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+        .await
+        .assert_succeeded();
+    let mut failed = Site::find_or_fail(site.id).await?;
+    assert!(!failed.database_login_unsure && failed.database_network.is_none());
+    assert_eq!(kept_on(&host).await?, ["shop"]);
+
+    // Another setup was cut off. It could make the main database, but never a restore copy.
+    update!(failed {
+        database_login_unsure: true
+    })
+    .await?;
+    runner.forget_answers();
+    runner.on_key("agent.version", version("0.21.0"));
+    runner.on_key("database.grant", FakeResponse::exit(1).stderr("Enable ufw first"));
+    runner.on_key("database.exists", FakeResponse::exit(255));
+    Box::pin(app.job(SetUpSite { site: failed }).into_future())
+        .await
+        .assert_succeeded();
+    assert!(!Site::find_or_fail(site.id).await?.database_login_unsure);
+    assert_eq!(kept_on(&host).await?, ["shop"]);
+    Ok(())
+}

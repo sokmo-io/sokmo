@@ -1,6 +1,7 @@
 //! The login of a database on another server, when a setup failed and nobody knows whether it is open.
 
 mod people;
+mod reservations;
 
 use std::sync::{Arc, Mutex};
 
