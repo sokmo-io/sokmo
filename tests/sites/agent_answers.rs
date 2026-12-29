@@ -32,6 +32,15 @@ async fn understands(app: &Application, shop: &Shop, command: &str, text: &str) 
         "database-start" => database_answers::start(&*remote, &server, DatabaseKind::Mysql)
             .await
             .map(drop)?,
+        "database-exists" => {
+            return Ok(app::actions::kept_databases::exists(
+                &*connection.runner,
+                site.database_program(),
+                &site.database_name(),
+            )
+            .await
+            .is_some());
+        }
         "database-status" => database_programs::refresh(&connection, &server).await?,
         "php-status" => php_extensions::refresh(&connection, &server).await?,
         "php-usage" => php_usage::refresh(&connection, &server).await?,

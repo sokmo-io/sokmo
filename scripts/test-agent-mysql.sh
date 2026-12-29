@@ -331,6 +331,8 @@ time.sleep(600)' &
     if command -v pg_lsclusters >/dev/null; then
         check "PostgreSQL runs" grep -qE '"kind":"postgresql","version":"[0-9.]+","running":true,"memory_bytes":[0-9]+' <<<"$answer"
     fi
+    check "it finds a database by its name" is "$(printf '{"kind":"%s","name":"shop"}' "$program" | "$agent" database exists)" true
+    check "and says when there is none" is "$(printf '{"kind":"%s","name":"shop_gone"}' "$program" | "$agent" database exists)" false
     stopped=$(main_pid)
     kill -STOP "$stopped"
     before=$SECONDS

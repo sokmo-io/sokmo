@@ -2631,3 +2631,59 @@ fn public_access_to_mariadb_waits_for_a_start_with_the_certificate() -> Result<(
     }
     Ok(())
 }
+
+/// There may be no site, account or ownership mark left to ask about.
+#[test]
+fn database_exists_reads_only_the_catalogue_of_the_right_program() -> Result<()> {
+    struct Catalogue(DatabaseKind, &'static str);
+
+    impl Host for Catalogue {
+        fn config(&self, path: &str) -> Result<Option<String>> {
+            assert_eq!(path, STATE);
+            Ok(Some(serde_json::json!({"kind":self.0, "version":"1"}).to_string()))
+        }
+
+        fn exists(&self, _: &str) -> Result<bool> {
+            Ok(false)
+        }
+
+        fn run(&self, program: &str, args: &[&str], input: &[u8], _: &[i32]) -> Result<String> {
+            assert_eq!(program, "/usr/bin/timeout");
+            let sql = std::str::from_utf8(input)?;
+            assert!(sql.starts_with("SELECT COUNT(*)"));
+            if self.0 == DatabaseKind::Postgresql {
+                assert!(sql.contains("FROM pg_database WHERE datname = 'shop_before_20261223_040506'"));
+            } else {
+                assert!(args.contains(&Program::of(self.0)?.client));
+                assert!(sql.contains("FROM information_schema.schemata WHERE schema_name = 'shop'"));
+            }
+            Ok(self.1.into())
+        }
+    }
+
+    for kind in DatabaseKind::ALL {
+        let name = if kind == DatabaseKind::Postgresql {
+            "shop_before_20261223_040506"
+        } else {
+            "shop"
+        };
+        let request = serde_json::to_vec(&serde_json::json!({"kind":kind,"name":name}))?;
+        let absent = exists(&Catalogue(kind, "0\n"), &request)?;
+        assert!(!absent);
+        keep("database-exists", &absent);
+        assert!(exists(&Catalogue(kind, "1\n"), &request)?);
+        for bad in ["", "0\n1", "unknown"] {
+            assert!(exists(&Catalogue(kind, bad), &request).is_err());
+        }
+    }
+    // The command takes its question before the check that nothing else gets input.
+    let error = execute(&["exists"], b"{}").unwrap_err();
+    assert_eq!(error.to_string(), "Invalid request");
+    let mysql = Catalogue(DatabaseKind::Mysql, "0");
+    assert!(exists(&mysql, br#"{"kind":"mariadb","name":"shop"}"#).is_err());
+    for name in ["", "shop'", &"a".repeat(64)] {
+        let request = serde_json::to_vec(&serde_json::json!({"kind":"postgresql","name":name}))?;
+        assert!(exists(&mysql, &request).is_err());
+    }
+    Ok(())
+}

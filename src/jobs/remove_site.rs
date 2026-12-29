@@ -1,3 +1,5 @@
+use std::pin::Pin;
+
 use laravel::container::Inject;
 use laravel::db::{self, Json};
 use laravel::model::{create, update};
@@ -120,7 +122,11 @@ impl RemoveSite {
             let found = Box::pin(look(ssh, host, site)).await?;
             agreed(host, site, &found, "Nothing of the site was changed")?;
         }
-        if let Err(error) = Box::pin(backups::stop_for_removal(remote, resolver, site)).await {
+        // The futures below this one reach down to the storage client. Without a place where the type ends, the
+        // compiler can give up on their depth (E0275).
+        let stop: Pin<Box<dyn Future<Output = laravel::Result<()>> + Send + '_>> =
+            Box::pin(backups::stop_for_removal(remote, resolver, site));
+        if let Err(error) = stop.await {
             tracing::warn!(site_id = site.id, %error, "could not stop the backup before the removal");
         }
         Box::pin(end_restores(remote, site)).await?;
@@ -222,6 +228,7 @@ impl RemoveSite {
                 "file" => "dropped",
                 _ if left => "left",
                 _ if site.drop_database => "dropped",
+                _ if removed.missing.contains(&site.database_name()) => "gone",
                 _ => "kept",
             };
             let mut meta = json!({"database":database, "drop_database":site.drop_database});
@@ -243,11 +250,11 @@ impl RemoveSite {
             if removed.database_left {
                 open_logins::remember(keeper, &site).await?;
             }
-            if site.uses_program() && database != "none" {
+            if site.uses_program() && (!number_taken || elsewhere) {
                 if database == "dropped" {
                     kept_databases::forget(keeper, &site).await?;
                 } else if known {
-                    kept_databases::remember(keeper, &site).await?;
+                    kept_databases::remember_except(keeper, &site, &removed.missing).await?;
                 }
             }
             create!(AuditLog {
@@ -322,6 +329,8 @@ async fn end_restores(remote: &dyn Remote, site: &Site) -> Result<(), Stopped> {
 /// How a removal ended.
 #[derive(Default)]
 struct Removed {
+    /// Names confirmed absent, regardless of which attempt removed them.
+    missing: Vec<String>,
     /// The database and its access were left on a server that does not answer.
     database_left: bool,
     /// What the server of the site deleted. A database server says it earlier: [`Site::dropped_databases`].
@@ -442,6 +451,7 @@ async fn remove(
         .await
         .map_err(|_| "Could not change what visitors without a site see. Check the server and retry.")?;
     let mut here = copies;
+    let mut missing = Vec::new();
     if let Some((host, db)) = database {
         let failed = "Could not revoke database access. Check the database server and retry.";
         // The site stays when a later step fails, and then its next setup makes the login again. Not when the app has
@@ -465,7 +475,7 @@ async fn remove(
                     dropped_databases: Some(Json(gone(site, names)))
                 })
                 .await?;
-                databases::closed_for_removal(site, true).await
+                databases::closed_for_removal(site, true, &[]).await
             };
             Box::pin(saved)
                 .await
@@ -474,7 +484,8 @@ async fn remove(
             databases::revoke(db, site.database_identity())
                 .await
                 .map_err(|_| failed)?;
-            Box::pin(databases::closed_for_removal(site, false))
+            missing = Box::pin(kept_databases::missing(host, &*db.runner, site)).await;
+            Box::pin(databases::closed_for_removal(site, false, &missing))
                 .await
                 .map_err(|_| "The database access ended, but Sokmo could not save that. Retry.")?;
         }
@@ -484,7 +495,11 @@ async fn remove(
         refusal(&error, app)
             .unwrap_or_else(|| "Could not remove the site on its server. Check the agent and retry.".into())
     })?;
+    if site.database == "local" && !site.drop_database {
+        missing = Box::pin(kept_databases::missing(app, &*connection.runner, site)).await;
+    }
     Ok(Removed {
+        missing,
         database_left: site.database_server_id.is_some() && database.is_none(),
         databases: RemovedDatabases::parse(&answer.lines).unwrap_or_default().databases,
         number_taken: false,

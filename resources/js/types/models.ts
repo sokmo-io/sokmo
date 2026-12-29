@@ -1602,7 +1602,7 @@ export interface AuditMeta {
     domain?: string;
     restart?: boolean;
     restarted?: boolean;
-    database?: 'dropped' | 'kept' | 'left' | 'none';
+    database?: 'dropped' | 'gone' | 'kept' | 'left' | 'none';
     /** Only the panel’s records went, because the server did not answer. */
     panel_only?: boolean;
     /** The server had another site under the number of this one, and kept it. */

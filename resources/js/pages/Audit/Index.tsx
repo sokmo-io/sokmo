@@ -28,7 +28,8 @@ import { useStuck } from '@/hooks/useStuck';
 import { useRoomy } from '@/hooks/useWide';
 import { announce } from '@/lib/announce';
 import { cn } from '@/lib/cn';
-import { calendarDay, dayHeading, dayKey, formatList, formatNumber, plural, pluralWord } from '@/lib/format';
+import { calendarDay, dayHeading, dayKey, formatNumber, plural, pluralWord } from '@/lib/format';
+import { removedSite } from '@/lib/removedSite';
 import { ariaKeys } from '@/lib/hotkeys';
 import { mergePages, type Pages } from '@/lib/liveFeed';
 import { aRole } from '@/lib/roles';
@@ -472,18 +473,7 @@ function sentence(entry: AuditEntry): string {
             ? `couldn’t close the database access of ${target} on ${entry.meta.server}. Its database user may still be there.`
             : `closed the database access of ${target} on ${entry.meta.server}.`;
     }
-    if (entry.action === 'site.delete' && entry.result === 'succeeded') {
-        if (entry.meta?.panel_only) return `removed the site ${target} from the panel only.`;
-        if (entry.meta?.number_taken)
-            return `removed the site ${target} from the panel. It was not on its server, so nothing was removed there.${entry.meta.database === 'left' ? ' Its database on another server was not deleted.' : ''}`;
-        if (entry.meta?.database === 'left')
-            return `removed the site ${target}. Its database stays on a server that did not answer.`;
-        if (entry.meta?.database === 'dropped' && entry.meta.names)
-            return `removed the site ${target} and deleted its databases ${formatList(entry.meta.names)}.`;
-        if (entry.meta?.database === 'dropped') return `removed the site ${target} and deleted its database and role.`;
-        if (entry.meta?.database === 'kept')
-            return `removed the site ${target} and kept its database with access revoked.`;
-    }
+    if (entry.action === 'site.delete' && entry.result === 'succeeded') return removedSite(target, entry.meta);
     if (entry.action === 'ssh_key.delete' && entry.meta?.key) {
         // The servers hear of it after this entry.
         return kind === 'failed'
