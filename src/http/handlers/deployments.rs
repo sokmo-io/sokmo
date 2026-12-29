@@ -11,11 +11,11 @@ use serde::{Deserialize, Serialize};
 use sokmo_engine::php::extensions::Extension;
 
 use crate::actions::deploy_news::failed_after_live_step;
-use crate::actions::deployments::{AFTER_LIVE, BEFORE_LIVE, rollback_target};
+use crate::actions::deployments::{BEFORE_LIVE, rollback_target};
 use crate::actions::failed_builds;
 use crate::http::deploy_changes::DeployChanges;
 use crate::http::handlers::deployment_builds::DeploymentBuild;
-use crate::http::resources::{ProjectRef, SiteDetail};
+use crate::http::resources::{ProjectRef, SiteDetail, failed_after_live_steps};
 use crate::models::{
     Deployment, DeploymentPolicy, DeploymentStatus, DeploymentStep, OUT_OF_REACH, Project, Runtime, Site, SitePolicy,
     StepStatus, Team, Trigger, User,
@@ -353,31 +353,10 @@ async fn site_options(
 
 async fn listed_deployments(finished: &[Deployment]) -> laravel::Result<Vec<ListedDeployment>> {
     let serving = serving_deployments(finished).await?;
-    let ids: Vec<_> = finished
-        .iter()
-        .filter(|deploy| deploy.has_worked())
-        .map(|deploy| deploy.id.cast_signed())
-        .collect();
-    let mut warnings = HashMap::new();
-    if !ids.is_empty() {
-        let key = AFTER_LIVE.0;
-        let failed: Vec<(i64, i16)> = db::query!(
-            "SELECT deployment_id, position FROM deployment_steps
-             WHERE deployment_id IN ({...ids}) AND key = {key} AND status = 'failed'"
-        )
-        .select_as()
-        .await?;
-        warnings.extend(failed);
-    }
+    let warnings = failed_after_live_steps(finished).await?;
     Ok(finished
         .iter()
-        .map(|deploy| {
-            ListedDeployment::new(
-                deploy,
-                serving.contains(&deploy.id),
-                warnings.get(&deploy.id.cast_signed()).copied(),
-            )
-        })
+        .map(|deploy| ListedDeployment::new(deploy, serving.contains(&deploy.id), warnings.get(&deploy.id).copied()))
         .collect())
 }
 

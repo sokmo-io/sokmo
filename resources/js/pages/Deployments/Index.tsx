@@ -6,6 +6,7 @@ import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { openPalette } from '@/components/CommandPalette';
 import { Cell, columnsFrom, DataTable, Row, type Column } from '@/components/DataTable';
+import { AfterLiveWarning } from '@/components/deploy/AfterLiveWarning';
 import { previewDeploy } from '@/components/deploy/DeployDialog';
 import { Elapsed } from '@/components/deploy/Elapsed';
 import { FailedBuilds } from '@/components/deploy/FailedBuilds';
@@ -388,14 +389,7 @@ function DeployRow({ deployment, changed, ...keys }: DeployRowProps) {
                 >
                     {firstLine(deployment.message) || 'Commit message unavailable'}
                 </Link>
-                {deployment.failed_after_live_step != null && (
-                    <Link
-                        href={`/deployments/${deployment.id}#step-${deployment.failed_after_live_step}`}
-                        className="tap-compact relative mt-0.5 block w-fit text-[12px] text-attention-fg underline underline-offset-2"
-                    >
-                        The command after going live failed
-                    </Link>
-                )}
+                <AfterLiveWarning deployment={deployment} />
                 <small className="mt-0.5 block font-mono text-[11px] text-fg-subtle [overflow-wrap:anywhere]">
                     <span className="max-sm:sr-only">
                         {site.branch} · {byWhom(deployment.trigger, deployment.actor)} ·{' '}

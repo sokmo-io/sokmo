@@ -1342,6 +1342,8 @@ export interface DeploymentRow {
     restored_healthy: boolean | null;
     /** Somebody stopped its build, so nothing went wrong. */
     build_stopped?: boolean;
+    /** The step of its command that failed after the release went live. */
+    failed_after_live_step?: number;
     duration_ms?: number | null;
     /** When its release went live. Only on a deploy that worked. */
     live_at?: Timestamp;

@@ -107,8 +107,11 @@ it('marks the failed command on the deploy that went live and links to its step'
         ],
     });
 
-    const warning = document.querySelector('a[href="/deployments/live#step-9"]');
+    const warning = document.querySelector<HTMLAnchorElement>('a[href="/deployments/live#step-9"]');
     expect(warning).not.toBeNull();
+    warning!.focus();
+    expect(document.activeElement).toBe(warning);
+    expect(warning!.closest('.stretch-link')).toBeNull();
     expect(warning?.textContent).toContain('The command after going live failed');
     expect(warning?.closest('tr')?.textContent).toContain('Serving');
     expect(document.querySelectorAll('a[href*="#step-"]')).toHaveLength(1);

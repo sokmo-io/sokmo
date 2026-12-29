@@ -337,6 +337,38 @@ it('waits for setup when the server says the site is not ready, even without the
     expect(document.body.textContent).not.toContain('Deploy now');
 });
 
+it('keeps the failed step reachable beside a long commit in both Releases lists', () => {
+    const message = 'Search'.repeat(100);
+    const deploy = {
+        status: 'succeeded',
+        trigger: 'push',
+        actor: 'GitHub',
+        cause: null,
+        findings: null,
+        restored_healthy: null,
+        created_at: '2026-12-22T11:00:00Z',
+    } as const;
+    for (const tab of ['overview', 'deployments'] as const) {
+        show({
+            tab,
+            site: { ...site, release_id: 2 },
+            deployments: [
+                { ...deploy, id: 'live', release_id: 2, sha: 'abc', message, failed_after_live_step: 10 },
+                { ...deploy, id: 'older', release_id: 1, sha: 'def', message: 'Before' },
+            ],
+        });
+        const row = document.querySelector('tr[data-item="live"]')!;
+        expect(row.textContent).toContain('Serving');
+        expect(row.querySelector('a[href="/deployments/live"]')?.getAttribute('title')).toBe(message);
+        const warning = row.querySelector<HTMLAnchorElement>('a[href="/deployments/live#step-10"]')!;
+        expect(warning?.textContent).toBe('The command after going live failed');
+        expect(warning.closest('.stretch-link')).toBeNull();
+        warning.focus();
+        expect(document.activeElement).toBe(warning);
+        expect(document.querySelectorAll('tr a[href*="#step-"]')).toHaveLength(1);
+    }
+});
+
 it('dates the serving release and the rollback dialog from the switch after the build', () => {
     const live_at = '2026-12-22T11:08:00Z';
     const deployment = {

@@ -3,7 +3,7 @@
 use crate::support;
 
 use app::models::{
-    BackupEvery, BackupPlan, Deployment, DeploymentStatus, ProtectionNeed, Server, Site, TeamRole, User,
+    BackupEvery, BackupPlan, Deployment, DeploymentStatus, ProtectionNeed, Server, Site, StepStatus, TeamRole, User,
 };
 use app::seeders;
 use laravel::model::{create, update};
@@ -485,6 +485,43 @@ async fn the_sites_pages_list_and_show_sites(app: Application) -> laravel::Resul
         .equals("can_manage", true)
         .equals("can_deploy", true);
 
+    Ok(())
+}
+
+#[laravel::test]
+async fn releases_link_to_a_failed_command_only_when_the_deploy_went_live(app: Application) -> laravel::Result<()> {
+    let owner = demo_owner(&app).await?;
+    let shop = site("shop.example.com").await?;
+    let deployments = shop.deployments().order_by(Deployment::created_at.desc()).get().await?;
+    let [rolled_back, live, older] = deployments.as_slice() else {
+        panic!("Expected the shop's three deploys");
+    };
+    for (deployment, position, status) in [
+        (rolled_back, 9, StepStatus::Failed),
+        (live, 10, StepStatus::Failed),
+        (older, 11, StepStatus::Ok),
+    ] {
+        create!(deployment.steps() {
+            position,
+            key: "after_live",
+            label: "After going live",
+            command: "",
+            status,
+        })
+        .await?;
+    }
+
+    for tab in ["", "/deployments"] {
+        app.get(format!("/sites/{}{tab}", shop.public_id))
+            .acting_as(&owner)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .missing("deployments.0.failed_after_live_step")
+            .equals("deployments.1.id", live.public_id)
+            .equals("deployments.1.failed_after_live_step", 10)
+            .missing("deployments.2.failed_after_live_step");
+    }
     Ok(())
 }
 
