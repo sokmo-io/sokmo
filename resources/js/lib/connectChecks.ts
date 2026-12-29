@@ -17,7 +17,7 @@ export interface CheckGroup {
 
 /** Checks that show only when they fail, by the name of their row. */
 const others: Record<string, { icon: IconName; name: string; value: string }> = {
-    'Sokmo agent for this web server': { icon: 'agent', name: 'Agent', value: 'Not for this web server yet' },
+    'Sokmo agent for this web server': { icon: 'sokmo', name: 'Agent', value: 'Not for this web server yet' },
     'Not in Sokmo yet': { icon: 'server', name: 'Server', value: 'In Sokmo already' },
     'Room for Sokmo': { icon: 'terminal', name: 'Programs', value: 'Another program is in the way' },
     'Programs on this server': { icon: 'terminal', name: 'Programs', value: 'Could not be checked' },
@@ -110,7 +110,7 @@ export function checkGroups(server: Checked): CheckGroup[] {
             .map(([label]) => ({
                 key: label,
                 state: 'failed' as const,
-                ...(others[label] ?? { icon: 'agent' as const, name: 'Agent', value: label }),
+                ...(others[label] ?? { icon: 'sokmo' as const, name: 'Agent', value: label }),
             })),
     ];
 }

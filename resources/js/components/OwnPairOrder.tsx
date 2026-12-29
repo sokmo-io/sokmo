@@ -354,7 +354,7 @@ export function OwnPairOrder({ attempt, pair_databases, pair_servers, blocked }:
                 label="Sokmo links them"
             />
             <Card as="section" aria-labelledby="does-title">
-                <CardHeader id="does-title" icon="agent" title="Sokmo does this by itself" />
+                <CardHeader id="does-title" icon="sokmo" title="Sokmo does this by itself" />
                 <Chain
                     parts={[
                         ...(fresh.length > 0

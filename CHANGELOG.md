@@ -7,6 +7,9 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**The Sokmo agent has the logo of Sokmo.** On the pages of a server it had the same robot as AI clients. The robot now
+stands only for AI clients ([#1172](https://github.com/sokmo-io/sokmo/issues/1172)).
+
 **The Updates page explains when a hold stops other updates too.** Even after the first 50 names, the page
 says what waits and leaves out the install command. When a source key ends soon, the dialog mentions a hold
 on the agent even if it is up to date ([#1157](https://github.com/sokmo-io/sokmo/issues/1157)).

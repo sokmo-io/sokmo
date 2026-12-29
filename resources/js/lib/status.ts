@@ -75,6 +75,7 @@ export type IconName =
     | 'settings'
     | 'sidebar'
     | 'site'
+    | 'sokmo'
     | 'sort'
     | 'ssh-key'
     | 'system'

@@ -1,6 +1,7 @@
 import { SiGithub } from '@icons-pack/react-simple-icons';
 import type { GlyphComponent } from './glyph';
 import { glyph } from './glyph';
+import { SOKMO_MARK } from './sokmoMark';
 
 export { glyph, type GlyphComponent, type GlyphProps, type IconSize } from './glyph';
 
@@ -74,6 +75,7 @@ export const Diary = glyph(
 );
 export const Book = Diary;
 
+/** An AI client. What Sokmo does itself, its agent on a server too, has the mark of Sokmo. */
 export const Agent = glyph(
     'Agent',
     <>
@@ -82,6 +84,15 @@ export const Agent = glyph(
     </>,
 );
 export const Bot = Agent;
+/** The mark of Sokmo in the ink of the line icons. Beside other logos, use Logo. */
+export const Sokmo = glyph(
+    'Sokmo',
+    <g transform="translate(1 1) scale(.29167)" {...ink}>
+        {SOKMO_MARK.map((d) => (
+            <path key={d} d={d} />
+        ))}
+    </g>,
+);
 
 export const Sliders = glyph(
     'Sliders',

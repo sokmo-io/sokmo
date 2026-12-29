@@ -10,6 +10,7 @@ import { ServerSource } from '@/components/ServerSource';
 import { cn } from '@/lib/cn';
 import type { ServerRole, WebServer } from '@/types/models';
 import { Icon } from '@/components/Icon';
+import { Logo } from '@/components/Logo';
 import type { ReactNode } from 'react';
 import { FormLayout, Context } from '@/layouts/FormLayout';
 import { ActionBar } from '@/components/ActionBar';
@@ -112,7 +113,7 @@ export default function ServersCreate({
                               },
                           ]
                         : []),
-                    { mark: <Icon name="agent" size={16} />, text: 'The Sokmo agent' },
+                    { mark: <Logo wordmark={false} size={15} />, text: 'The Sokmo agent' },
                 ]}
             />
             <p className="border-t border-line pt-3">
