@@ -57,7 +57,9 @@ function SiteFacts({ site }: { site: SiteDetail }) {
                 />
                 <span className="inline-flex shrink-0 items-center gap-1.5">
                     <PartMark part="laravel" size={15} />
-                    <span className={cn(!facts && 'max-sm:sr-only')}>Laravel</span>
+                    <span className={cn(!facts && 'max-sm:sr-only')}>
+                        Laravel{site.laravel_major && ` ${site.laravel_major}`}
+                    </span>
                     <RuntimeChip
                         runtime={site.runtime}
                         runs={site.php_version}

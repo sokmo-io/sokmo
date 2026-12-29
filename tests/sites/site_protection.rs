@@ -52,6 +52,7 @@ async fn was_read(shop: &Shop, pages: Option<Vec<Check>>, livewire: bool) -> lar
     let release_id = site.current_release_id.or_abort(404)?;
     let code = pages.map(|pages| LiveCode {
         release_id,
+        laravel_major: None,
         pages: Some(pages),
         livewire,
         horizon: None,

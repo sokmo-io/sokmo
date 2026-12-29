@@ -7,12 +7,14 @@ use laravel::model::IntoEager;
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use serde::Serialize;
+use sokmo_engine::php::{LaravelSupport, laravel_support};
 
 use super::deployments::{note, release_sha};
 use crate::actions::build_frontends::has_one;
 use crate::actions::health::Unchecked;
+use crate::actions::php_versions::today;
 use crate::actions::server_builds::builds_here;
-use crate::actions::site_protection;
+use crate::actions::site_protection::{self, live_code};
 use crate::models::{
     BuildsOn, Deployment, DeploymentStatus, GitHubApp, HealthCheck, OUT_OF_REACH, Project, ProtectionMode, Provider,
     Runtime, ServerStatus, SetupStatus, Site, SiteStatus, VisitorAnswer, VisitorQuestion,
@@ -97,6 +99,12 @@ pub struct SiteDetail {
     pub binary_name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub php_version: Option<String>,
+    /// The major version of Laravel PHP in the live release, from its `composer.lock`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub laravel_major: Option<u32>,
+    /// How long that version gets security fixes. Missing for one that Sokmo does not know.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub laravel_support: Option<LaravelSupport>,
     /// Missing for Laravel PHP, which listens on a socket.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub port: Option<i32>,
@@ -243,7 +251,10 @@ async fn out_of_reach(site: &Site) -> laravel::Result<bool> {
 
 impl From<&Site> for SiteDetail {
     fn from(site: &Site) -> Self {
+        let laravel_major = live_code(site).and_then(|code| code.laravel_major);
         Self {
+            laravel_major,
+            laravel_support: laravel_major.and_then(|major| laravel_support(major, today())),
             favicon_url: site.favicon_url(),
             id: site.public_id,
             project_id: None,

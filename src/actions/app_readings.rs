@@ -99,6 +99,7 @@ async fn keep_live(site: &Site, release: &Release, facts: Option<&AppFacts>) -> 
     let live = Site::id.eq(site.id) & Site::current_release_id.eq(release.id);
     let code = LiveCode {
         release_id: release.id,
+        laravel_major: facts.and_then(|facts| facts.laravel_major),
         pages: facts.and_then(|facts| facts.pages.clone()),
         livewire: facts.is_some_and(|facts| facts.livewire),
         horizon: facts.map(|facts| facts.horizon),
@@ -125,6 +126,7 @@ fn facts(project: &Project, had_jobs: Option<bool>) -> AppFacts {
         matches!(running.feature, Feature::Queue | Feature::Horizon) && running.certainty == Certainty::Found
     });
     AppFacts {
+        laravel_major: project.locked_laravel_major(),
         php: project.php.as_ref().map(|php| AskedPhp {
             asked: php.asked.value.clone(),
             suggested: php.suggested.map(|version| version.as_str().to_owned()),

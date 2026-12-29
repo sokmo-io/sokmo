@@ -952,6 +952,15 @@ export interface FreeSpace {
     used_percent: number;
 }
 
+export interface LaravelSupport {
+    /** The last day with security fixes, such as "2027-02-24". */
+    until: string;
+    /** `ending` within two months of that day. */
+    state: 'supported' | 'ending' | 'ended';
+    /** The version to update to, when there is a newer one. */
+    newer: number | null;
+}
+
 export interface SiteDetail {
     /** Where it is built. Missing for GitHub Actions. */
     builds_on?: BuildsOn;
@@ -990,6 +999,10 @@ export interface SiteDetail {
     binary_name?: string;
     /** Only for Laravel PHP, such as `8.5`. */
     php_version?: string;
+    /** The version of Laravel PHP in the live release, such as 12. */
+    laravel_major?: number;
+    /** How long it gets security fixes. Missing for a version that Sokmo does not know. */
+    laravel_support?: LaravelSupport;
     /** Missing for Laravel PHP, which listens on a socket. */
     port?: number;
     health_path?: string;
