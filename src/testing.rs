@@ -30,6 +30,22 @@ pub(crate) fn in_memory() -> Application {
     configure_without_transaction().create()
 }
 
+/// Poll a live worker past its first claim, moving the cache clock with the renewal timer.
+#[cfg(test)]
+pub(crate) async fn keep_working(app: &Application, mut worker: impl Future + Unpin) {
+    use laravel::time::ToSpan;
+    use std::time::Duration;
+
+    for _ in 0..6 {
+        tokio::select! {
+            biased;
+            _ = &mut worker => panic!("the worker stopped early"),
+            () = tokio::time::sleep(Duration::from_secs(21)) => {}
+        }
+        app.travel(21.seconds());
+    }
+}
+
 pub fn configure() -> ApplicationBuilder {
     configure_without_transaction().refresh_database()
 }
