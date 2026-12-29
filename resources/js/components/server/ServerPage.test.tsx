@@ -213,11 +213,28 @@ it('lists the databases with their sites, and adds one where it belongs', () => 
         kind: 'postgresql',
         domain: 'old.example.com',
         kept_at: '2026-12-20T10:00:00Z',
+        confirmed: false,
     } as const;
     const left = page('databases', 1, { databases: [], kept_databases: [kept] });
     expect(left.querySelector('[aria-labelledby="kept-title"]')?.textContent).toContain(
         'shop_2From old.example.com, kept',
     );
+});
+
+it.each([1, 10, 400])('shows what the server confirmed for each kept name with %i sites', (count) => {
+    const kept = { kind: 'postgresql', domain: 'old.example.com', kept_at: '2026-12-20T10:00:00Z' } as const;
+    const box = page('databases', count, {
+        databases: [],
+        kept_databases: [
+            { ...kept, name: 'shop', confirmed: false },
+            { ...kept, name: 'blog', confirmed: true },
+        ],
+    });
+    const section = box.querySelector('[aria-labelledby="kept-title"]')!;
+    const [shop, blog] = section.querySelectorAll('li');
+    expect(shop.textContent).toContain('Not confirmed by the server');
+    expect(blog.textContent).toContain('Still here at the last check');
+    expect(section.textContent?.match(/Still here at the last check/g)).toHaveLength(1);
 });
 
 it('says which access of removed sites is still open, one line each', () => {

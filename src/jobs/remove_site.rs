@@ -233,7 +233,7 @@ impl RemoveSite {
                 _ if left && unlisted => "none",
                 _ if left => "left",
                 _ if site.drop_database => "dropped",
-                _ if removed.missing.contains(&main) => "gone",
+                _ if removed.missing.names.contains(&main) => "gone",
                 _ if unlisted => "none",
                 _ => "kept",
             };
@@ -341,8 +341,8 @@ async fn end_restores(remote: &dyn Remote, site: &Site) -> Result<(), Stopped> {
 /// How a removal ended.
 #[derive(Default)]
 struct Removed {
-    /// Names confirmed absent, regardless of which attempt removed them.
-    missing: Vec<String>,
+    /// What the database host confirmed about each name.
+    missing: kept_databases::Missing,
     /// The database and its access were left on a server that does not answer.
     database_left: bool,
     /// What the server of the site deleted. A database server says it earlier: [`Site::dropped_databases`].
@@ -463,7 +463,7 @@ async fn remove(
         .await
         .map_err(|_| "Could not change what visitors without a site see. Check the server and retry.")?;
     let mut here = copies;
-    let mut missing = Vec::new();
+    let mut missing = kept_databases::Missing::default();
     if let Some((host, db)) = database {
         let failed = "Could not revoke database access. Check the database server and retry.";
         // The site stays when a later step fails, and then its next setup makes the login again. Not when the app has
@@ -487,7 +487,7 @@ async fn remove(
                     dropped_databases: Some(Json(gone(site, names)))
                 })
                 .await?;
-                databases::closed_for_removal(site, true, &[]).await
+                databases::closed_for_removal(site, true, &missing).await
             };
             Box::pin(saved)
                 .await
@@ -496,7 +496,7 @@ async fn remove(
             databases::revoke(db, site.database_identity())
                 .await
                 .map_err(|_| failed)?;
-            missing = Box::pin(kept_databases::missing(host, &*db.runner, site)).await.names;
+            missing = Box::pin(kept_databases::missing(host, &*db.runner, site)).await;
             Box::pin(databases::closed_for_removal(site, false, &missing))
                 .await
                 .map_err(|_| "The database access ended, but Sokmo could not save that. Retry.")?;
@@ -508,9 +508,7 @@ async fn remove(
             .unwrap_or_else(|| "Could not remove the site on its server. Check the agent and retry.".into())
     })?;
     if site.database == "local" && !site.drop_database {
-        missing = Box::pin(kept_databases::missing(app, &*connection.runner, site))
-            .await
-            .names;
+        missing = Box::pin(kept_databases::missing(app, &*connection.runner, site)).await;
     }
     Ok(Removed {
         missing,

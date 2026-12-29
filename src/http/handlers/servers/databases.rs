@@ -38,6 +38,7 @@ struct KeptDatabaseRow {
     kind: String,
     domain: String,
     kept_at: Timestamp,
+    confirmed: bool,
 }
 
 /// The login of a removed site that the server did not say is closed.
@@ -142,6 +143,7 @@ async fn kept(server_id: u64) -> laravel::Result<Vec<KeptDatabaseRow>> {
             kind: kept.kind,
             domain: kept.domain,
             kept_at: kept.created_at,
+            confirmed: kept.confirmed,
         })
         .collect())
 }

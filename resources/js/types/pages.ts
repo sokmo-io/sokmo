@@ -595,7 +595,13 @@ export interface ServerShowPageProps {
     /** Database programs that take no connections while sites need them. */
     stopped?: StoppedDatabase[];
     /** On the databases tab: those that stayed here without a site. */
-    kept_databases?: Array<{ name: string; kind: DatabaseKind; domain: string; kept_at: Timestamp }>;
+    kept_databases?: Array<{
+        name: string;
+        kind: DatabaseKind;
+        domain: string;
+        kept_at: Timestamp;
+        confirmed: boolean;
+    }>;
     /** On the databases tab: logins of removed sites that this server did not say are closed. */
     open_logins?: Array<{ name: string; domain: string }>;
     /** On the databases tab. */

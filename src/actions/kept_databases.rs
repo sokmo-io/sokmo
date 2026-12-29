@@ -1,16 +1,18 @@
 //! Databases that stayed on a server without their site. The server refuses their names to a new site,
 //! and that is right, so the panel gives it another one.
 
-use laravel::db;
 use laravel::model::{create, update};
+use laravel::time::{Timestamp, ToSpan};
+use laravel::{cache, db};
 use sokmo_engine::Runner;
 use sokmo_engine::agent::DATABASE_NAME_AGENT;
 use sokmo_engine::copies::{DATABASE_EXISTS_AGENT, DatabaseName};
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::target::suggest_name;
+use tokio::time::{Instant, timeout_at};
 
 use super::agent_updates::keep_current_now;
-use super::{database_people, databases, restores, sites};
+use super::{claims, database_people, databases, restores, sites};
 use crate::models::{KeptDatabase, Server, Site};
 use crate::services::commands;
 use crate::services::remote::Remote;
@@ -119,11 +121,107 @@ pub async fn exists(runner: &dyn Runner, kind: DatabaseKind, name: &str) -> Opti
 #[derive(Default)]
 pub(crate) struct Missing {
     pub names: Vec<String>,
+    pub present: Vec<String>,
     pub silent: bool,
 }
 
 pub(super) fn can_ask(server: &Server) -> bool {
     super::log_sources::has_agent(server, DATABASE_EXISTS_AGENT)
+}
+
+/// Upkeep runs with the metrics. Give each server one turn an hour.
+pub async fn refresh(server: &Server, runner: &dyn Runner) -> laravel::Result<()> {
+    if !can_ask(server) {
+        return Ok(());
+    }
+    let key = format!("server:{}:kept-databases", server.id);
+    if !cache::add(&key, true, 1.hour()).await? {
+        return Ok(());
+    }
+    // Boxed: with the questions and the save in it, the future is too large for the stack.
+    let check = Box::pin(async {
+        let kept = KeptDatabase::query()
+            .filter(KeptDatabase::server_id.eq(server.id))
+            .order_by(KeptDatabase::updated_at)
+            .order_by(KeptDatabase::id)
+            .limit(20)
+            .get()
+            .await?;
+        if kept.is_empty() {
+            return Ok(());
+        }
+        let answers = ask_kept(runner, kept).await;
+        db::transaction(async |_| save_answers(server, answers).await).await
+    });
+    claims::alone(&format!("{key}:checking"), check).await
+}
+
+async fn ask_kept(runner: &dyn Runner, kept: Vec<KeptDatabase>) -> Vec<(KeptDatabase, Option<bool>)> {
+    let deadline = Instant::now() + QUESTIONS;
+    let mut answers = Vec::new();
+    let mut silent = Vec::new();
+    for row in kept {
+        if Instant::now() >= deadline {
+            break;
+        }
+        // The other database program of this server can still answer.
+        if silent.contains(&row.kind) {
+            continue;
+        }
+        let answer = match DatabaseKind::from_key(&row.kind) {
+            Some(kind) => timeout_at(deadline, exists(runner, kind, &row.name))
+                .await
+                .ok()
+                .flatten(),
+            None => None,
+        };
+        if answer.is_none() {
+            silent.push(row.kind.clone());
+        }
+        answers.push((row, answer));
+    }
+    answers
+}
+
+/// A setup can use a name again without changing its reservation until the setup ends.
+async fn save_answers(server: &Server, answers: Vec<(KeptDatabase, Option<bool>)>) -> laravel::Result<()> {
+    let Some(host) = Server::query()
+        .filter(Server::id.eq(server.id) & Server::team_id.eq(server.team_id))
+        .lock_for_update()
+        .first()
+        .await?
+    else {
+        return Ok(());
+    };
+    let local = Site::server_id.eq(host.id) & Site::database_server_id.is_null() & Site::database.eq("local");
+    let names = answers.iter().map(|(kept, _)| kept.name.as_str());
+    let sites = Site::query()
+        .filter(local | Site::database_server_id.eq(host.id))
+        .filter(Site::database_role.is_in(names) | Site::database_role.is_null())
+        .order_by(Site::id)
+        .lock_for_update()
+        .get()
+        .await?;
+    let rows = KeptDatabase::query()
+        .filter(KeptDatabase::server_id.eq(host.id))
+        .filter(KeptDatabase::id.is_in(answers.iter().map(|(kept, _)| kept.id)))
+        .order_by(KeptDatabase::id)
+        .lock_for_update()
+        .get()
+        .await?;
+    for mut row in rows {
+        let Some((_, answer)) = answers.iter().find(|(asked, _)| {
+            asked.id == row.id && asked.updated_at == row.updated_at && asked.kind == row.kind && asked.name == row.name
+        }) else {
+            continue;
+        };
+        if *answer == Some(false) && !sites.iter().any(|site| site.database_name() == row.name) {
+            row.delete().await?;
+        } else {
+            record(&mut row, *answer == Some(true)).await?;
+        }
+    }
+    Ok(())
 }
 
 /// Ask the database host before locking it. A restore copy can outlive the main database. The first question without an
@@ -139,7 +237,7 @@ pub(crate) async fn missing(server: &Server, runner: &dyn Runner, site: &Site) -
     for name in names_of(site).await.unwrap_or_default() {
         match exists(runner, kind, &name).await {
             Some(false) => missing.names.push(name),
-            Some(true) => {}
+            Some(true) => missing.present.push(name),
             None => {
                 missing.silent = true;
                 break;
@@ -151,32 +249,53 @@ pub(crate) async fn missing(server: &Server, runner: &dyn Runner, site: &Site) -
 
 /// Its site is leaving. Call it in the transaction that says so, with the server locked.
 pub async fn remember(server_id: u64, site: &Site) -> laravel::Result<()> {
-    remember_except(server_id, site, &[]).await
+    remember_except(server_id, site, &Missing::default()).await
 }
 
 /// A previous attempt can already have recorded a name the server now says is free.
-pub(crate) async fn remember_except(server_id: u64, site: &Site, missing: &[String]) -> laravel::Result<()> {
+pub(crate) async fn remember_except(server_id: u64, site: &Site, missing: &Missing) -> laravel::Result<()> {
     for name in names_of(site).await? {
-        if missing.contains(&name) {
+        if missing.names.contains(&name) {
             forget_names(server_id, site, &[name]).await?;
         } else {
-            remember_name(server_id, site, name).await?;
+            let confirmed = missing.present.contains(&name);
+            remember_name(server_id, site, name, confirmed).await?;
         }
     }
     Ok(())
 }
 
 /// A setup can make only the main database, never a missing restore copy.
-pub(super) async fn remember_name(server_id: u64, site: &Site, name: String) -> laravel::Result<()> {
-    if !named(server_id, site, std::slice::from_ref(&name)).exists().await? {
+pub(super) async fn remember_name(server_id: u64, site: &Site, name: String, confirmed: bool) -> laravel::Result<()> {
+    if let Some(mut kept) = named(server_id, site, std::slice::from_ref(&name)).first().await? {
+        record(&mut kept, confirmed).await?;
+    } else {
         create!(KeptDatabase {
             server_id,
             name,
             kind: site.database_program().key(),
             domain: &site.domain,
+            confirmed,
         })
         .await?;
     }
+    Ok(())
+}
+
+/// A previous attempt already closed the login. Only update names it actually reserved.
+pub(super) async fn revisit(server_id: u64, site: &Site, missing: &Missing) -> laravel::Result<()> {
+    forget_names(server_id, site, &missing.names).await?;
+    for mut kept in named(server_id, site, &names_of(site).await?).get().await? {
+        let confirmed = missing.present.contains(&kept.name);
+        record(&mut kept, confirmed).await?;
+    }
+    Ok(())
+}
+
+/// A second reservation invalidates any question already out, even in the same microsecond.
+async fn record(kept: &mut KeptDatabase, confirmed: bool) -> laravel::Result<()> {
+    let updated_at = claims::time().max(Timestamp::from_microsecond(kept.updated_at.as_microsecond() + 1)?);
+    update!(kept { confirmed, updated_at }).await?;
     Ok(())
 }
 
@@ -286,7 +405,7 @@ pub async fn take_next_name(
     if change_user {
         tried.users.push(user);
     }
-    let mut keep_old = false;
+    let mut old = Some(false);
     if registered && change_database {
         let mut server = Server::find_or_fail(site.server_id).await?;
         let connection = remote.connect(&server).await?;
@@ -296,7 +415,7 @@ pub async fn take_next_name(
         }
         // A setup that was cut off can have opened the way to the database already, under the name it had.
         if site.database_server_id.is_some() {
-            keep_old = close_for_rename(remote, site, error).await?;
+            old = close_for_rename(remote, site, error).await?;
         }
     }
     let changed = db::transaction(async |_| {
@@ -312,9 +431,9 @@ pub async fn take_next_name(
         }
         if change_database {
             if let Some(id) = latest.database_server_id {
-                if keep_old {
+                if old != Some(false) {
                     // This only blocks reuse. Removal sends the site's new identity, never this reservation.
-                    remember_name(id, &latest, latest.database_name()).await?;
+                    remember_name(id, &latest, latest.database_name(), old == Some(true)).await?;
                 } else if latest.database_login_unsure {
                     forget_names(id, &latest, &[latest.database_name()]).await?;
                 }
@@ -348,14 +467,17 @@ pub async fn take_next_name(
 }
 
 /// Closing the login does not say whether an interrupted setup made the database.
-async fn close_for_rename(remote: &dyn Remote, site: &Site, error: &laravel::Error) -> laravel::Result<bool> {
+async fn close_for_rename(remote: &dyn Remote, site: &Site, error: &laravel::Error) -> laravel::Result<Option<bool>> {
     let host = databases::host(site).await?;
     let db = remote.connect(&host).await?;
     databases::revoke(&db, site.database_identity()).await?;
     if !site.database_login_unsure || error.is::<databases::NameRefused>() {
-        return Ok(false);
+        return Ok(Some(false));
     }
-    Ok(!can_ask(&host) || exists(&*db.runner, site.database_program(), &site.database_name()).await != Some(false))
+    if !can_ask(&host) {
+        return Ok(None);
+    }
+    Ok(exists(&*db.runner, site.database_program(), &site.database_name()).await)
 }
 
 /// What a person edits meanwhile, such as the health path, is no reason to stop.
@@ -385,6 +507,43 @@ async fn lock_for_rename(site: &Site) -> laravel::Result<Option<Site>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sokmo_engine::{FakeResponse, FakeRunner, RemoteCommand, RunnerError, RunningCommand};
+    use std::time::Duration;
+
+    struct Slow(FakeRunner);
+
+    #[async_trait::async_trait]
+    impl Runner for Slow {
+        async fn run(&self, command: &RemoteCommand) -> Result<RunningCommand, RunnerError> {
+            tokio::time::sleep(Duration::from_secs(11)).await;
+            self.0.run(command).await
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn all_kept_names_share_one_time_limit_and_the_last_question_counts() {
+        let runner = Slow(FakeRunner::new());
+        runner.0.on_key("database.exists", FakeResponse::ok().stdout("false"));
+        let kept = (1..=3)
+            .map(|id| KeptDatabase {
+                id,
+                server_id: 1,
+                name: format!("shop_{id}"),
+                kind: "postgresql".into(),
+                domain: "shop.example.com".into(),
+                confirmed: false,
+                created_at: Timestamp::UNIX_EPOCH,
+                updated_at: Timestamp::UNIX_EPOCH,
+                __connection: Default::default(),
+            })
+            .collect();
+        let start = Instant::now();
+        let answers = ask_kept(&runner, kept).await;
+        assert_eq!(start.elapsed(), QUESTIONS);
+        assert_eq!(answers.len(), 2);
+        assert_eq!(answers[0].1, Some(false));
+        assert_eq!(answers[1].1, None);
+    }
 
     #[test]
     fn the_server_says_which_name_it_means() {

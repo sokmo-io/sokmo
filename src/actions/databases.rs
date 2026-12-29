@@ -808,7 +808,7 @@ pub(super) async fn begin_revoke(site: &mut Site) -> laravel::Result<Server> {
 }
 
 /// A closed login comes with the names confirmed absent. None means the close failed.
-pub(super) async fn finish_revoke(site: &Site, missing: Option<&[String]>) -> laravel::Result<Site> {
+pub(super) async fn finish_revoke(site: &Site, missing: Option<&kept_databases::Missing>) -> laravel::Result<Site> {
     let server_id = super::kept_databases::lock_server(site).await?;
     let mut latest = Site::query()
         .filter(Site::id.eq(site.id) & Site::team_id.eq(site.team_id))
@@ -823,7 +823,7 @@ pub(super) async fn finish_revoke(site: &Site, missing: Option<&[String]>) -> la
         let missing = if latest.updated_at == site.updated_at {
             missing
         } else {
-            &[]
+            &kept_databases::Missing::default()
         };
         end_placement(server_id, &mut latest, missing).await?;
     } else {
@@ -833,7 +833,7 @@ pub(super) async fn finish_revoke(site: &Site, missing: Option<&[String]>) -> la
 }
 
 /// The server closed the login. The database is only kept there now.
-async fn end_placement(server_id: u64, site: &mut Site, missing: &[String]) -> laravel::Result<()> {
+async fn end_placement(server_id: u64, site: &mut Site, missing: &kept_databases::Missing) -> laravel::Result<()> {
     site.databases().delete().await?;
     super::kept_databases::remember_except(server_id, site, missing).await?;
     // The server dropped them with the grant.
@@ -853,7 +853,11 @@ async fn end_placement(server_id: u64, site: &mut Site, missing: &[String]) -> l
 
 /// The server closed the login for a removal, and `dropped` the database too. The site can stay after that, when its
 /// own server fails, and then its next setup makes both.
-pub async fn closed_for_removal(site: &Site, dropped: bool, missing: &[String]) -> laravel::Result<()> {
+pub(crate) async fn closed_for_removal(
+    site: &Site,
+    dropped: bool,
+    missing: &kept_databases::Missing,
+) -> laravel::Result<()> {
     db::transaction(async |_| {
         let server_id = super::kept_databases::lock_server(site).await?;
         let mut latest = lock_placement(site).await?;
@@ -865,9 +869,8 @@ pub async fn closed_for_removal(site: &Site, dropped: bool, missing: &[String]) 
         } else if latest.database_login_unsure {
             end_placement(server_id, &mut latest, missing).await?;
             Box::pin(super::site_keys::placement_changed(&mut latest)).await?;
-        } else if !missing.is_empty() {
-            // A previous attempt already closed the login and reserved these names.
-            super::kept_databases::forget_names(server_id, &latest, missing).await?;
+        } else if !dropped {
+            kept_databases::revisit(server_id, &latest, missing).await?;
         }
         if dropped {
             super::kept_databases::forget(server_id, site).await?;
@@ -906,11 +909,10 @@ pub async fn undo_setup(remote: &dyn Remote, site: &mut Site) -> laravel::Result
         let questions = kept_databases::missing(&server, &*connection.runner, &claimed);
         Ok(tokio::time::timeout(kept_databases::QUESTIONS, questions)
             .await
-            .unwrap_or_default()
-            .names)
+            .unwrap_or_default())
     }
     .await;
-    *site = db::transaction(async |_| Box::pin(finish_revoke(&claimed, result.as_deref().ok())).await).await?;
+    *site = db::transaction(async |_| Box::pin(finish_revoke(&claimed, result.as_ref().ok())).await).await?;
     result.map(|_| ())
 }
 

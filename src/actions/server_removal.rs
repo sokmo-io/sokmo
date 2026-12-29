@@ -109,7 +109,7 @@ pub async fn remove(
 
 /// The names that a database server does not have, by what the site was when it said so. A setup in between can have made
 /// the database, and it changes the site. Under the lock, remember_except compares the names again.
-type Missing = HashMap<(u64, u64, DatabaseKind, Timestamp), Vec<String>>;
+type Missing = HashMap<(u64, u64, DatabaseKind, Timestamp), kept_databases::Missing>;
 
 fn asked(site: &Site, host: u64) -> (u64, u64, DatabaseKind, Timestamp) {
     (site.id, host, site.database_program(), site.updated_at)
@@ -148,8 +148,9 @@ async fn missing_elsewhere(server: &Server) -> laravel::Result<Missing> {
             };
             for site in sites.iter().filter(|site| site.database_server_id == Some(host.id)) {
                 let answer = kept_databases::missing(host, &*connection.runner, site).await;
-                missing.insert(asked(site, host.id), answer.names);
-                if answer.silent {
+                let silent = answer.silent;
+                missing.insert(asked(site, host.id), answer);
+                if silent {
                     break;
                 }
             }
@@ -266,15 +267,13 @@ async fn forget_except(
         }
         let keeper = site.database_server_id.unwrap_or(site.server_id);
         if site.uses_program() {
-            let names = missing
-                .get(&asked(&site, keeper))
-                .map(Vec::as_slice)
-                .unwrap_or_default();
+            let unknown = kept_databases::Missing::default();
+            let names = missing.get(&asked(&site, keeper)).unwrap_or(&unknown);
             if site.database_login_unsure || site.databases().exists().await? {
                 kept_databases::remember_except(keeper, &site, names).await?;
             } else {
                 // An earlier try closed the login and reserved what can be there, so silence adds no name.
-                kept_databases::forget_names(keeper, &site, names).await?;
+                kept_databases::revisit(keeper, &site, names).await?;
             }
         }
         let meta = json!({"panel_only": true});
