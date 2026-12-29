@@ -78,22 +78,54 @@ pub fn refresh(host: &impl Host, records: &[Record], panel: Option<u16>, site: O
 
 /// After a change of this site is saved. That is done, whatever happens here.
 pub fn follow(host: &impl Host, site: u64) {
-    let refreshed = || refresh(host, &host.records()?, registry::panel_port()?, Some(site));
+    let refreshed = || {
+        if let Some(visitors) = state(host)?.filter(|v| v.shows(site)) {
+            let records = shown(host, &visitors)?;
+            write(host, &visitors, &records, registry::panel_port()?, || Ok(()))?;
+        }
+        Ok::<_, anyhow::Error>(())
+    };
     if let Err(error) = refreshed() {
         eprintln!("Cannot renew what visitors without a site get: {error:#}");
     }
 }
 
-/// Before a site goes. The panel asked what comes in its place. If it could not, the standard page does.
-pub fn forget(host: &impl Host, records: &[Record], panel: Option<u16>, site: u64) -> Result<()> {
-    match state(host)? {
-        Some(visitors) if visitors.shows(site) => {
-            let left = visitors.without(site);
-            write(host, &left, records, panel, || Ok(()))?;
-            save(host, &left)
-        }
-        _ => Ok(()),
+/// Check the sites that still answer before stopping anything on the site that goes.
+pub struct Replacement {
+    visitors: Visitors,
+    records: Vec<Record>,
+}
+
+pub fn after_removal(host: &impl Host, site: u64) -> Result<Option<Replacement>> {
+    let Some(current) = state(host)?.filter(|v| v.shows(site)) else {
+        return Ok(None);
+    };
+    let visitors = current.without(site);
+    let records = shown(host, &visitors)?;
+    // Writing the page refuses such a site. That has to be known before anything stops.
+    for id in records.iter().map(|record| record.site.id) {
+        ensure!(!host.exists(&registry::removing(id))?, "Site {id} is being removed");
     }
+    Ok(Some(Replacement { visitors, records }))
+}
+
+impl Replacement {
+    pub fn install(self, host: &impl Host, panel: Option<u16>) -> Result<()> {
+        write(host, &self.visitors, &self.records, panel, || Ok(()))?;
+        save(host, &self.visitors)
+    }
+}
+
+pub fn shown(host: &impl Host, visitors: &Visitors) -> Result<Vec<Record>> {
+    let mut records = Vec::new();
+    for question in Question::ALL {
+        if let Some(Answer::Site { id }) = visitors.answer(question)
+            && !records.iter().any(|r: &Record| r.site.id == *id)
+        {
+            records.push(registry::one(host, *id)?.context(visitors::VisitorsError::Site)?);
+        }
+    }
+    Ok(records)
 }
 
 fn write(
@@ -185,7 +217,6 @@ mod tests {
         calls: RefCell<Vec<String>>,
         reject: Cell<&'static str>,
         gives: Cell<Option<u16>>,
-        records: RefCell<Vec<Record>>,
     }
 
     impl Host for Fake {
@@ -222,9 +253,6 @@ mod tests {
         fn web_page(&self, port: u16, _: &str, _: &str, _: Duration) -> Result<u16> {
             assert_eq!(port, 80);
             self.gives.get().context("closed")
-        }
-        fn records(&self) -> Result<Vec<Record>> {
-            Ok(self.records.borrow().clone())
         }
         fn session_poll_interval(&self) -> Duration {
             Duration::ZERO
@@ -387,11 +415,13 @@ mod tests {
             };
             apply(&host, &both, &records, None).unwrap();
             records[1].site.domain = "second.example.com".into();
-            host.records.replace(records.to_vec());
+            for record in &records {
+                record.save(&host).unwrap();
+            }
             follow(&host, 2);
             assert!(text().contains("Host new.example.com") && text().contains("Host second.example.com"));
 
-            forget(&host, &records, None, 1).unwrap();
+            after_removal(&host, 1).unwrap().unwrap().install(&host, None).unwrap();
             assert!(!text().contains("app-1") && !text().contains("8101"), "{}", text());
             let left = state(&host).unwrap().unwrap();
             assert_eq!(left.domain, Some(Answer::Page { own: None }));

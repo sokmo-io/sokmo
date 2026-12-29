@@ -300,19 +300,16 @@ impl Machine {
 }
 
 impl Host for Machine {
+    fn names(&self, folder: &str) -> Result<Vec<String>> {
+        Ok(self
+            .files
+            .borrow()
+            .keys()
+            .filter_map(|path| path.strip_prefix(folder)?.strip_prefix('/').map(str::to_owned))
+            .collect())
+    }
     fn records(&self) -> Result<Vec<registry::Record>> {
-        let files = self.files.borrow();
-        let records = [1, 2, 3].into_iter().filter_map(|id| files.get(&registry::path(id)));
-        records
-            .filter(|_| self.known.get())
-            .map(|text| {
-                let id = registry::Record::decode(text, None)?.site.id;
-                let beside = files.get(&registry::arrival_path(id));
-                let record = registry::Record::decode(text, beside.map(String::as_str))?;
-                let beside = files.get(&registry::horizon_path(id));
-                Ok(record.with_horizon(beside.map(String::as_str)))
-            })
-            .collect()
+        self.entries()?.into_iter().map(|(_, record)| record).collect()
     }
     fn web_page(&self, _: u16, _: &str, _: &str, _: std::time::Duration) -> Result<u16> {
         Ok(302)
@@ -346,10 +343,13 @@ impl Host for Machine {
         Ok(())
     }
     fn entries(&self) -> Result<Vec<(String, Result<registry::Record>)>> {
-        Ok(self
-            .records()?
-            .into_iter()
-            .map(|r| (r.site.id.to_string(), Ok(r)))
+        Ok((1..=3)
+            .filter(|_| self.known.get())
+            .filter_map(|id| {
+                registry::one(self, id)
+                    .transpose()
+                    .map(|record| (registry::path(id), record))
+            })
             .collect())
     }
     fn refused(&self, _: WebServer) -> Result<crate::protection::Lines> {
@@ -4331,7 +4331,7 @@ mod protected {
     const SHARED: &str = "/etc/nginx/sites/-protection.conf";
     const MOUNT: &str = "/etc/systemd/system/var-lib-sokmo-refused.mount";
 
-    fn all_on() -> Protection {
+    pub(super) fn all_on() -> Protection {
         Protection {
             mode: Mode::On,
             pages: Check::PAGES.into(),
@@ -5987,3 +5987,4 @@ fn a_command_for_another_owner_of_the_number_is_refused() -> Result<()> {
 
 mod horizon;
 mod reboots;
+mod records;
