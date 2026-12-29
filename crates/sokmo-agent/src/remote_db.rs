@@ -2,7 +2,7 @@ use std::{fs, io::Read, net::IpAddr};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
-use sokmo_engine::copies::{AgreedCopy, COPIES_NOT_SAID, RemovedDatabases};
+use sokmo_engine::copies::{AgreedCopy, COPIES_NOT_SAID, DatabaseName, RemovedDatabases};
 use sokmo_engine::{
     agent::{DATABASE_LEFT, DatabaseIdentity, NewDatabaseLogin, RemoteDatabase, private_pair},
     database::{
@@ -15,10 +15,10 @@ use sokmo_engine::{
 use crate::{
     copies,
     database::{
-        listen,
+        self, listen,
         sites::{self, Look},
     },
-    host::Host,
+    host::{ForeignDatabase, Host},
     logins, openings, postgres,
     system::postgres_config::{file, version},
     updates::now,
@@ -342,46 +342,73 @@ fn grant(host: &impl Host, mut grants: Vec<Grant>, grant: Grant, password: &str)
         grants.push(grant);
         grants.len() - 1
     };
-    host.save(STATE, &serde_json::to_vec(&grants)?)?;
+    let save = |grants: &[Grant]| host.save(STATE, &serde_json::to_vec(grants)?);
+    save(&grants)?;
     let ca = if postgresql {
         public.then(|| public_listener(host, address)).transpose()?
     } else {
         listen::open(host, site.kind, address, public)?
     };
     let database = || {
-        if postgresql {
+        let result = if postgresql {
             postgres(host, &sql)
         } else {
-            sites::create(host, &site, password, source, public)
-        }
+            let sql = sites::creation(host, &site, password, source, public)?;
+            database::ask(host, &sql).map(drop)
+        };
+        result.map_err(|error| creation_failed(host, &site, error))
     };
     if !live {
         database()?;
         // Persist before opening access so a retry can always finish cleanup.
         grants[index].access = Access::Active;
-        host.save(STATE, &serde_json::to_vec(&grants)?).context(DATABASE_LEFT)?;
+        save(&grants).context(DATABASE_LEFT)?;
     }
     let opened = if postgresql { hba(host, &grants) } else { Ok(()) };
-    let mut result = opened.and_then(|()| firewall(host, site.kind, source, true));
-    if live {
-        // Last, because the app still has the old password when something before it fails.
-        result = result.and_then(|()| database());
-    }
+    let result = opened.and_then(|()| firewall(host, site.kind, source, true));
     if result.is_err() && !live {
         let closed = (|| {
             grants[index].access = Access::Revoking;
-            host.save(STATE, &serde_json::to_vec(&grants)?)?;
+            save(&grants)?;
             close(host, &grants, &site, source)?;
             grants[index].access = Access::Pending;
-            host.save(STATE, &serde_json::to_vec(&grants)?)
+            save(&grants)
         })();
         closed.context(DATABASE_LEFT)?;
     }
     result.context(DATABASE_LEFT)?;
+    if live {
+        // Last, because the app still has the old password when something before it fails.
+        database()?;
+    }
     if let Some(pem) = ca {
-        print!("{pem}");
+        host.send_certificate(&pem).context(DATABASE_LEFT)?;
     }
     Ok(())
+}
+
+fn creation_failed(host: &impl Host, site: &DatabaseIdentity, error: anyhow::Error) -> anyhow::Error {
+    if error.is::<ForeignDatabase>() {
+        return error;
+    }
+    // A new connection can see an empty catalogue before the first one finishes.
+    if let Some(io) = error.downcast_ref::<std::io::Error>() {
+        use std::io::ErrorKind::*;
+        return match io.kind() {
+            NotFound | PermissionDenied | NotConnected => error,
+            _ => error.context(DATABASE_LEFT),
+        };
+    }
+    // One call can fail on either side of CREATE DATABASE. Only a definite absence frees the name.
+    let database = DatabaseName {
+        kind: site.kind,
+        name: site.name.clone(),
+    };
+    if matches!(database::present(host, database), Ok(false)) {
+        error
+    } else {
+        error.context(DATABASE_LEFT)
+    }
 }
 
 /// `drop`: the database goes, and these copies that a person agreed to delete with it. `None` keeps it. Returns the

@@ -79,6 +79,7 @@ struct Server {
     fingerprint: Cell<&'static str>,
     /// Commands and changes of files with this text fail.
     broken: Cell<&'static str>,
+    creation_timeout: Cell<bool>,
     /// The calls that did, as [`step`] names them.
     broke: RefCell<Vec<String>>,
     /// Only the call with exactly this name fails, and not each that has the text in it.
@@ -147,6 +148,7 @@ impl Server {
             listens: Cell::new(""),
             fingerprint: Cell::new(program.fingerprint),
             broken: Cell::new(""),
+            creation_timeout: Cell::new(false),
             broke: RefCell::default(),
             exactly: Cell::new(false),
             dies: Cell::new(false),
@@ -313,6 +315,9 @@ impl Server {
 
     /// What MySQL does with the statements for a site, as far as these tests look at it.
     fn sites(&self, sql: &str) -> Option<String> {
+        if sql.starts_with("SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name = 'shop'") {
+            return Some(u8::from(self.databases.borrow().contains("shop")).to_string());
+        }
         let accounts = if self.mariadb() {
             "mysql.global_priv WHERE user = '"
         } else {
@@ -411,6 +416,28 @@ impl Server {
         Some(String::new())
     }
 
+    fn grant_sql(&self, sql: &str) -> Result<()> {
+        if !sql.starts_with("CREATE USER") || !sql.contains("CREATE DATABASE") {
+            return Ok(());
+        }
+        if self.creation_timeout.get() {
+            return Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into());
+        }
+        let step = self.broken.get();
+        if !step.is_empty()
+            && let Some((done, _)) = sql.split_once(step)
+        {
+            if let Some((complete, _)) = done.rsplit_once('\n') {
+                self.sites(complete).unwrap();
+            }
+            if step == "CREATE DATABASE" {
+                self.runs.set(false);
+            }
+            bail!("Statement failed");
+        }
+        Ok(())
+    }
+
     fn make_data(&self) {
         let names = if self.mariadb() { FIRST_MARIADB } else { FIRST_DATA };
         self.data.borrow_mut().extend(names.iter().map(|name| name.to_string()));
@@ -451,6 +478,11 @@ impl Server {
 }
 
 impl Host for Server {
+    fn send_certificate(&self, pem: &str) -> Result<()> {
+        assert_eq!(pem, "the authority");
+        self.call("send certificate")
+    }
+
     fn lock_dir(&self) -> PathBuf {
         self.locks.path().into()
     }
@@ -528,7 +560,11 @@ impl Host for Server {
     }
 
     fn save(&self, path: &str, data: &[u8]) -> Result<()> {
-        Host::install(self, path, Some(std::str::from_utf8(data)?))
+        let text = std::str::from_utf8(data)?;
+        if path == "/var/lib/sokmo/databases.json" && text.contains("\"Active\"") {
+            self.call("save active grant")?;
+        }
+        Host::install(self, path, Some(text))
     }
 
     fn run(&self, program: &str, args: &[&str], input: &[u8], _: &[i32]) -> Result<String> {
@@ -540,10 +576,10 @@ impl Host for Server {
                 }
                 self.limits.borrow_mut().push(args[1].parse()?);
                 let user = args.iter().find_map(|arg| arg.strip_prefix("--user=")).unwrap();
-                self.users
-                    .borrow_mut()
-                    .push((user.into(), std::str::from_utf8(input)?.into()));
-                format!("sql {}", std::str::from_utf8(input)?)
+                let sql = std::str::from_utf8(input)?;
+                self.grant_sql(sql)?;
+                self.users.borrow_mut().push((user.into(), sql.into()));
+                format!("sql {sql}")
             }
             "/usr/bin/dash" if args[0] == "-ec" => "first data".into(),
             "/usr/bin/dash" => args[2..].join(" "),
@@ -1766,6 +1802,149 @@ fn revoke(name: &str, drop_database: bool) -> serde_json::Value {
 
 const NEAR: &str = "10.8.1.4";
 const HERE: &str = "10.8.2.8";
+
+fn failed_grant(step: &'static str, left: bool) {
+    let answers = [&MYSQL, &MARIADB].map(|program| {
+        let server = Server::installed_with(program);
+        let mut body = grant("shop", NEAR, HERE, false);
+        body["site"]["kind"] = program.kind.key().into();
+        server.broken.set(step);
+        let error = remote(&server, &body).unwrap_err();
+        let answer = format!("{error:?}");
+        assert!(!answer.contains(PASSWORD) && !answer.contains("IDENTIFIED"));
+        assert_eq!(server.called("DROP DATABASE"), 0);
+        if step != "CREATE DATABASE" {
+            assert_eq!(server.databases.borrow().contains("shop"), left);
+        }
+        answer.contains(sokmo_engine::agent::DATABASE_LEFT)
+    });
+    assert_eq!(answers, [left; 2], "{step} in MySQL and MariaDB");
+}
+
+#[test]
+fn failed_grant_creating_accounts_before_the_database() {
+    failed_grant("CREATE USER", false);
+    failed_grant("CREATE USER IF NOT EXISTS 'shop'@'localhost'", false);
+    failed_grant("IF NOT EXISTS `shop`", false);
+}
+
+#[test]
+fn failed_grant_checking_the_certificate_before_creation() {
+    for program in [&MYSQL, &MARIADB] {
+        let server = Server::installed_with(program);
+        let mut body = grant("shop", "203.0.113.4", "203.0.113.9", true);
+        body["site"]["kind"] = program.kind.key().into();
+        server.broken.set("mysql-check");
+        let error = remote(&server, &body).unwrap_err();
+        assert!(error.to_string().contains("TLS verification failed"));
+        assert!(!format!("{error:?}").contains(sokmo_engine::agent::DATABASE_LEFT));
+        assert!(server.databases.borrow().is_empty());
+    }
+}
+
+#[test]
+fn failed_grant_when_the_server_stops_during_creation() {
+    failed_grant("CREATE DATABASE", true);
+}
+
+#[test]
+fn failed_grant_when_creation_times_out() {
+    for program in [&MYSQL, &MARIADB] {
+        let server = Server::installed_with(program);
+        let mut body = grant("shop", NEAR, HERE, false);
+        body["site"]["kind"] = program.kind.key().into();
+        server.creation_timeout.set(true);
+        let error = remote(&server, &body).unwrap_err();
+        assert_eq!(error.to_string(), sokmo_engine::agent::DATABASE_LEFT);
+    }
+}
+
+#[test]
+fn failed_grant_sending_the_certificate() {
+    for program in [&MYSQL, &MARIADB] {
+        let server = Server::installed_with(program);
+        let mut body = grant("shop", "203.0.113.4", "203.0.113.9", true);
+        body["site"]["kind"] = program.kind.key().into();
+        server.broken.set("send certificate");
+        let error = remote(&server, &body).unwrap_err();
+        assert_eq!(error.to_string(), sokmo_engine::agent::DATABASE_LEFT);
+        assert!(server.databases.borrow().contains("shop"));
+        assert_eq!(server.called("delete allow"), 0);
+    }
+}
+
+#[test]
+fn failed_grant_giving_the_app_access() {
+    failed_grant("GRANT ALL ON", true);
+}
+
+#[test]
+fn failed_grant_giving_the_reader_access() {
+    failed_grant("GRANT SELECT, SHOW VIEW", true);
+}
+
+#[test]
+fn failed_grant_unlocking_the_reader() {
+    failed_grant("ALTER USER 'shop'@'localhost'", true);
+}
+
+#[test]
+fn failed_grant_setting_the_app_password() {
+    failed_grant("ALTER USER 'shop'@'10.8.1.4'", true);
+}
+
+#[test]
+fn failed_grant_saving_access_or_opening_the_firewall() {
+    failed_grant("save active grant", true);
+    failed_grant("ufw allow", true);
+}
+
+#[test]
+fn failed_grant_for_a_foreign_database_even_on_retry() {
+    for program in [&MYSQL, &MARIADB] {
+        let server = Server::installed_with(program);
+        let mut body = grant("shop", NEAR, HERE, false);
+        body["site"]["kind"] = program.kind.key().into();
+        server.broken.set("CREATE USER");
+        assert!(remote(&server, &body).is_err());
+        server.broken.set("");
+        server.databases.borrow_mut().insert("shop".into());
+        let error = remote(&server, &body).unwrap_err();
+        assert!(error.to_string().contains("already has a database or a user"));
+        assert!(!format!("{error:?}").contains(sokmo_engine::agent::DATABASE_LEFT));
+    }
+}
+
+#[test]
+fn failed_grant_for_a_new_password_on_a_live_site() {
+    for (step, left) in [("ALTER USER 'shop'@'10.8.1.4'", true), ("mysql.", false)] {
+        let server = database_server();
+        let body = grant("shop", NEAR, HERE, false);
+        remote(&server, &body).unwrap();
+        server.broken.set(step);
+        let error = format!("{:?}", remote(&server, &body).unwrap_err());
+        assert_eq!(
+            error.contains(sokmo_engine::agent::DATABASE_LEFT),
+            left,
+            "{step}: {error}"
+        );
+        assert_eq!(server.called("DROP DATABASE") + server.called("delete allow"), 0);
+    }
+}
+
+#[test]
+fn failed_grant_for_a_foreign_account_on_a_live_site() {
+    for program in [&MYSQL, &MARIADB] {
+        let server = Server::installed_with(program);
+        let mut body = grant("shop", NEAR, HERE, false);
+        body["site"]["kind"] = program.kind.key().into();
+        remote(&server, &body).unwrap();
+        server.accounts.borrow_mut().clear();
+        let error = remote(&server, &body).unwrap_err();
+        assert!(format!("{error:?}").contains("already has a database or a user"));
+        assert!(!format!("{error:?}").contains(sokmo_engine::agent::DATABASE_LEFT));
+    }
+}
 
 #[test]
 fn a_database_server_opens_mysql_for_one_address_and_closes_it_again() -> Result<()> {

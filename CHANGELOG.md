@@ -2581,6 +2581,8 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 
 ### 0.22.0 — not published
 
+- The panel keeps the name of a database on a separate server when setup stops after creating it or the
+  server cannot say whether it was made ([#1205](https://github.com/sokmo-io/sokmo/issues/1205)).
 - A damaged record or visitor setting no longer stops the services of other sites from being changed.
   When a change needs the missing information, the agent names the site, the file to check and what is wrong
   with it ([#701](https://github.com/sokmo-io/sokmo/issues/701)).
