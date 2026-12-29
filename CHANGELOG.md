@@ -2560,6 +2560,8 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 
 ### 0.21.0 — not published
 
+- A database port that was open for a test when the agent was purged is closed again after the next installation
+  or update ([#1196](https://github.com/sokmo-io/sokmo/issues/1196)).
 - After a purge and a new install of the agent, `php` outside site folders runs the chosen version again
   if it is still supported and installed ([#951](https://github.com/sokmo-io/sokmo/issues/951)).
 - For PostgreSQL, `db copies` now includes `logins`, the names of the site’s personal roles that can still sign in.

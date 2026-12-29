@@ -1439,6 +1439,24 @@ fn a_database_server_restarts_postgres_by_itself_only_while_nobody_uses_it() -> 
 }
 
 #[test]
+fn an_installation_watches_the_test_ports_that_a_purge_left_open() -> Result<()> {
+    const STATE: &str = "/var/lib/sokmo/openings.json";
+    let units = ["service", "timer"].map(|kind| format!("/etc/systemd/system/sokmo-openings.{kind}"));
+    let open = r#"[{"kind":"mysql","source":"10.8.1.4","address":"10.8.2.8","until":1}]"#;
+    for (list, watched) in [(None, false), (Some("[]"), false), (Some(open), true)] {
+        let host = Machine::default();
+        host.install(STATE, list)?;
+        configure_server(&host, ProvisionRole::Database, Ok((vec![], None)));
+        for unit in &units {
+            assert_eq!(host.exists(unit)?, watched, "{unit} {list:?}");
+        }
+        let calls = host.calls.take().join("\n");
+        assert_eq!(calls.contains("enable --now sokmo-openings.timer"), watched, "{list:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn edited_files_and_failed_caddy_reloads_leave_the_previous_site_in_place() -> Result<()> {
     for path in [
         "/etc/cron.d/sokmo-app-1",

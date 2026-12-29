@@ -1965,6 +1965,33 @@ fn a_port_opens_for_one_address_and_nobody_can_sign_in() -> Result<()> {
 }
 
 #[test]
+fn a_new_installation_ends_what_was_open_at_the_purge() -> Result<()> {
+    use crate::openings::{configure, expire};
+    const TIMER: &str = "/etc/systemd/system/sokmo-openings.timer";
+
+    let server = database_server();
+    configure(&server)?;
+    assert_eq!(server.called("sokmo-openings.timer"), 0, "nothing is open");
+
+    remote(&server, &opening("open", "mysql", NEAR, HERE, false))?;
+    for path in [TIMER, "/etc/systemd/system/sokmo-openings.service"] {
+        Host::install(&server, path, None)?;
+    }
+    let before = server.called("enable --now sokmo-openings.timer");
+    configure(&server)?;
+    assert!(server.file(TIMER).is_some());
+    assert_eq!(server.called("enable --now sokmo-openings.timer"), before + 1);
+
+    expire(&server, u64::MAX)?;
+    assert_eq!(server.called(&format!("--force delete allow from {NEAR}")), 1);
+    assert_eq!(server.file("/var/lib/sokmo/openings.json").unwrap(), "[]");
+    let before = server.called("enable --now sokmo-openings.timer");
+    configure(&server)?;
+    assert_eq!(server.called("enable --now sokmo-openings.timer"), before);
+    Ok(())
+}
+
+#[test]
 fn a_word_is_handed_over_on_a_port_that_closes_again() -> Result<()> {
     const WORD: &str = "0123456789abcdef0123456789ABCDEF";
     let prove = |source: &str, address: &str, port: u16, word: &str| serde_json::json!({ "operation": "prove", "source": source, "address": address, "port": port, "word": word });

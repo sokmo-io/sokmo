@@ -768,6 +768,7 @@ fn configure_server(host: &impl Host, role: ProvisionRole, sites: Result<(Vec<re
     if role == ProvisionRole::Database {
         report.step("PostgreSQL network", postgres_network(host));
         report.step("PostgreSQL TLS", crate::remote_db::configure(host));
+        report.step("test ports", crate::openings::configure(host));
     }
     match crate::database::there(host) {
         Ok(None) => {}
