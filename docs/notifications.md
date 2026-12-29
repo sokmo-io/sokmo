@@ -125,9 +125,18 @@ than the panel.
 2. Set its Period and Grace Time to 5 minutes.
 3. Under **Notifications**, choose **Set up** beside **Get told when Sokmo is down**, and paste the check's ping URL, such as `https://hc-ping.com/your-check`.
 
-An uptime monitor works the other way round: it opens the domain of your panel from outside, and needs nothing in Sokmo.
-It notices when the pages do not open. The pings also stop when Sokmo no longer checks your sites, and they work for a
-panel that cannot be opened from the internet. You can use both.
+Before each ping, Sokmo asks `sokmo-web` for `/up` on the panel server. It must answer with 200 within two seconds.
+Each worker (`sokmo-worker`, `sokmo-background` and `sokmo-maintenance`) also leaves a sign in the shared cache every
+20 seconds, even during a long job. Each sign lasts two minutes, so a worker has time to restart. A long queue alone
+does not stop the pings.
+
+If the page fails or a sign is missing, Sokmo holds back the ping. The row under **Notifications** says why.
+Sokmo tries again the next minute. With the times above, a minute without pings during an update or restart does
+not set off an alarm. Pings also stop if the server, the scheduler or the panel's database goes down, and while you
+restore a panel. Pause the check at the other service before a restore.
+
+The local check works even on a private panel. It cannot tell whether your public address opens from outside or
+whether a particular job finished. To check the public address too, use an outside uptime monitor.
 
 - Only the panel's owner sees and changes it.
 - Sokmo sends a plain `GET`. Any 2xx answer is fine; redirects are not followed.
@@ -135,6 +144,4 @@ panel that cannot be opened from the internet. You can use both.
 - Private and local addresses are refused, as for webhooks. `SOKMO_NOTIFY_ALLOW_PRIVATE_URLS=true` allows both.
 - A failing address shows on the page. The log gets one line when it starts to fail and one when it works again.
 
-The pings come from the scheduler, so they also stop when the scheduler or the panel's database is down. They go on when
-only the pages of the panel do not open. Send yourself a test message at the service: Sokmo cannot see whether its
-warnings reach you.
+Send yourself a test message at the service. Sokmo cannot see whether its warnings reach you.
