@@ -75,7 +75,7 @@
         "src/actions/sites.rs > save": 210,
         "src/actions/tuning.rs": 1500,
         "src/actions/what_changed.rs > other": 110,
-        "src/console/mod.rs > schedule": 220,
+        "src/console/mod.rs > schedule": 210,
         "src/http/handlers/backups.rs > index": 110,
         "src/http/handlers/github_webhooks.rs > store": 140,
         "src/http/handlers/notification_channels.rs > update": 120,

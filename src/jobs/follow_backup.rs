@@ -25,7 +25,7 @@ pub(super) const LOOKS: u32 = 9;
     tries = 9,
     max_errors = 1,
     timeout = FollowBackup::TIMEOUT_MINUTES.minutes(),
-    unique_for = (FollowBackup::TIMEOUT_MINUTES + 1).minutes()
+    unique_for = super::BACKUP_UNIQUE_MINUTES.minutes()
 )]
 impl FollowBackup {
     fn unique_id(&self) -> u64 {

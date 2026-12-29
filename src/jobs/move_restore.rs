@@ -2,7 +2,7 @@ use laravel::container::Inject;
 use laravel::queue::{Attempt, Queueable, job};
 use laravel::time::ToSpan;
 
-use crate::actions::{restore_tests, restores};
+use crate::actions::{claims, restore_tests, restores};
 use crate::services::{public_http::Resolver, remote::Remote};
 
 /// Sends the next job of a restore to its server, and asks how it is going. Every minute it gets
@@ -26,7 +26,7 @@ pub(super) const LOOKS: u32 = 19;
     tries = 19,
     max_errors = 1,
     timeout = MoveRestore::TIMEOUT_MINUTES.minutes(),
-    unique_for = (MoveRestore::TIMEOUT_MINUTES + 1).minutes()
+    unique_for = super::BACKUP_UNIQUE_MINUTES.minutes()
 )]
 impl MoveRestore {
     fn unique_id(&self) -> u64 {
@@ -39,7 +39,15 @@ impl MoveRestore {
         resolver: Inject<Resolver>,
         attempt: &Attempt,
     ) -> laravel::Result<()> {
-        let goes_on = Box::pin(restores::advance(&*remote, &resolver, self.restore_id)).await?;
+        // One that waited long for a worker outlives `unique_for`, and meets the one of a later minute.
+        let name = format!("restore:{}:move", self.restore_id);
+        claims::alone(&name, self.look(&*remote, &resolver, attempt)).await
+    }
+}
+
+impl MoveRestore {
+    async fn look(&self, remote: &dyn Remote, resolver: &Resolver, attempt: &Attempt) -> laravel::Result<()> {
+        let goes_on = Box::pin(restores::advance(remote, resolver, self.restore_id)).await?;
         if goes_on && attempt.number() < LOOKS {
             // The worker is free for others in between.
             attempt.release(2.seconds());

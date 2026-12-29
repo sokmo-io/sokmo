@@ -11,6 +11,11 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 From two months before the last day it says until when, and after that day it warns. It is read when a new
 release is deployed, so a site shows it from its next release on. Nothing is changed or blocked ([#787](https://github.com/sokmo-io/sokmo/issues/787)).
 
+**Backups and restores go on about two minutes after a crash of the panel.** Before, a crash at one exact moment could
+make one backup or restore wait for 31 minutes and other backups of the same team for 8. Some rare locks still last up to
+15 minutes for work with backups, such as those of an agent update and of database logins
+([#1077](https://github.com/sokmo-io/sokmo/issues/1077), [#1167](https://github.com/sokmo-io/sokmo/issues/1167)).
+
 **The daily clean-up of old history stays fast with old row counts.** When PostgreSQL last counted a nearly empty table
 and many rows came after that, it could choose a slow plan: 3 seconds instead of 20 milliseconds for 2,050 deploys. The
 same is repaired for GitHub deliveries, server changes, failed backups, remembered browsers, incidents and the days of

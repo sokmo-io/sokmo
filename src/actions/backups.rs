@@ -7,7 +7,6 @@
 
 use std::time::{Duration, Instant};
 
-use laravel::cache::{self, Lock};
 use laravel::db::{self, Json};
 use laravel::model::{create, update};
 use laravel::prelude::*;
@@ -24,6 +23,7 @@ use super::status_report::array;
 use super::{
     agent_updates, backup_plans,
     backup_seals::{self, File},
+    backup_storage::turn_at_storage,
     claims, database_programs, php_versions, restore_tests, restores, server_builds, site_changes, site_data, storage,
 };
 use crate::jobs::{FollowBackup, StartBackup};
@@ -46,17 +46,8 @@ const GIVE_UP_HOURS: i64 = 24;
 /// Storage that says no to the key gets some more tries in this time. Then the backup is over.
 const REFUSED_MINUTES: i64 = 5;
 
-/// The longest that putting a backup together takes: 2 minutes for the list of its parts, 5 for the answer, and
-/// what is asked around them.
-const STORE_MINUTES: i64 = 8;
-
 /// Storage that answers sooner costs nobody a worker, so the next minute may ask again.
 const QUICK_ANSWER: Duration = Duration::from_secs(10);
-
-/// How many backups wait for the answer of their storage at once, to be finished or cleaned up: of one team, and of all. There are
-/// eight workers, and checks and alerts need them too.
-const WAITING_OF_TEAM: usize = 2;
-const WAITING_OF_ALL: usize = 4;
 
 /// The server gets a short rest before the second try.
 const RETRY_MINUTES: i64 = 10;
@@ -786,15 +777,16 @@ pub async fn follow(remote: &dyn Remote, resolver: &Resolver, id: u64) -> larave
             // its job is the only one for this backup.
             let started = backup.started_at.unwrap_or(backup.created_at);
             let done = backup.job_ended_at.unwrap_or(now.timestamp());
-            update!(running(id) {
-                store_after: Some(next_try(now.timestamp(), done, started, backup.refused_since))
-            })
-            .await?;
-            let began = Instant::now();
-            let result = Box::pin(store(resolver, &backup)).await;
-            for lock in turn {
-                lock.release().await?;
-            }
+            let work = async {
+                update!(running(id) {
+                    store_after: Some(next_try(now.timestamp(), done, started, backup.refused_since))
+                })
+                .await?;
+                Ok((Instant::now(), Box::pin(store(resolver, &backup)).await))
+            };
+            let Some((began, result)) = turn.run(work).await? else {
+                return Ok(true);
+            };
             let stored = match result {
                 Ok(stored) => stored,
                 Err(error) => {
@@ -849,32 +841,6 @@ fn running(id: u64) -> laravel::db::Builder<Backup> {
 /// Whether the server is done with a backup, so that only storage has to answer. The next minute asks.
 pub async fn only_waits_for_storage(id: u64) -> laravel::Result<bool> {
     running(id).filter(Backup::job_ended_at.is_not_null()).exists().await
-}
-
-/// A place among the backups that wait for storage, or `None` when all are taken. Release what it returns.
-async fn turn_at_storage(team_id: u64) -> laravel::Result<Option<Vec<Lock>>> {
-    let mut held: Vec<Lock> = Vec::new();
-    for (name, places) in [
-        (format!("backups:storage:team:{team_id}"), WAITING_OF_TEAM),
-        ("backups:storage".to_owned(), WAITING_OF_ALL),
-    ] {
-        let mut found = None;
-        for place in 0..places {
-            let lock = cache::lock(&format!("{name}:{place}"), STORE_MINUTES.minutes())?;
-            if lock.acquire().await? {
-                found = Some(lock);
-                break;
-            }
-        }
-        let Some(lock) = found else {
-            for lock in held {
-                lock.release().await?;
-            }
-            return Ok(None);
-        };
-        held.push(lock);
-    }
-    Ok(Some(held))
 }
 
 enum Progress {
@@ -1218,23 +1184,26 @@ async fn sweep_in_turn(resolver: &Resolver, backup: &mut Backup) -> laravel::Res
         .await?;
         return Ok(Swept::NoTurn);
     };
-    // Saved first, so that a try that is cut off also waits before the next one.
-    let since = backup.finished_at.or(backup.claimed_at).unwrap_or(backup.created_at);
-    let age = now.timestamp().duration_since(since).as_secs();
-    update!(backup {
-        clean_up_at: Some(now.plus(age.clamp(60, 24 * 60 * 60).seconds()).timestamp())
-    })
-    .await?;
-    let result = match (backup.storage_connection.as_ref(), &backup.object_key) {
-        (Some(connection), Some(key)) => {
-            let swept = sweep(connection, resolver, key, backup.upload_id.as_deref());
-            Box::pin(timeout(SWEEP_TIME, swept)).await
-        }
-        _ => Ok(Ok(())),
+    let work = async {
+        // Saved first, so that a try that is cut off also waits before the next one.
+        let since = backup.finished_at.or(backup.claimed_at).unwrap_or(backup.created_at);
+        let age = now.timestamp().duration_since(since).as_secs();
+        update!(backup {
+            clean_up_at: Some(now.plus(age.clamp(60, 24 * 60 * 60).seconds()).timestamp())
+        })
+        .await?;
+        let result = match (backup.storage_connection.as_ref(), &backup.object_key) {
+            (Some(connection), Some(key)) => {
+                let swept = sweep(connection, resolver, key, backup.upload_id.as_deref());
+                Box::pin(timeout(SWEEP_TIME, swept)).await
+            }
+            _ => Ok(Ok(())),
+        };
+        Ok(result)
     };
-    for lock in turn {
-        lock.release().await?;
-    }
+    let Some(result) = turn.run(work).await? else {
+        return Ok(Swept::NoTurn);
+    };
     match result {
         Ok(Ok(())) => {}
         Ok(Err(error)) => return Ok(Swept::Trouble(error.to_string())),

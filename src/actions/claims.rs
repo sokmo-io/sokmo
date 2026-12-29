@@ -92,9 +92,13 @@ impl Claim for &Lock {
     }
 }
 
+pub(super) fn lock(name: &str) -> laravel::Result<Lock> {
+    cache::lock(name, LOST_AFTER_SECONDS.seconds())
+}
+
 /// Does `work`, unless another worker does what has this name.
 pub async fn alone(name: &str, work: impl Future<Output = laravel::Result<()>>) -> laravel::Result<()> {
-    let lock = cache::lock(name, LOST_AFTER_SECONDS.seconds())?;
+    let lock = lock(name)?;
     lock.get(|| async {
         if let Some(done) = hold(&mut &lock, work).await {
             return done;
