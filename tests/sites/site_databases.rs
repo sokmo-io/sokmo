@@ -5,8 +5,8 @@ use crate::support;
 use app::actions::database_programs;
 use app::jobs::{InstallDatabase, ServerUpkeep, SetUpSite};
 use app::models::{
-    AuditLog, ProgramState, Server, ServerDatabase, ServerDatabaseReport, ServerMetric, ServerRole, SetupStatus, Site,
-    Team, TeamRole, User,
+    ActorType, AuditLog, ProgramState, Server, ServerDatabase, ServerDatabaseReport, ServerMetric, ServerRole,
+    SetupStatus, Site, Team, TeamRole, User,
 };
 use app::services::jobs::Next;
 use app::services::ssh_keys;
@@ -787,29 +787,12 @@ async fn an_installation_confirmed_after_two_hours_still_names_who_asked(app: Ap
     let _queue = queue::fake();
     let (owner, team) = support::owner().await?;
     let (server, added) = lost(&app, &owner, &team, "app-1").await?;
-    let site = Site::factory().recycle(&team).recycle(&server).create().await?;
-    let programs = json!([there("postgresql", "18.1"), there("mariadb", "11.8.4")]);
-    care(&app, &server, support::backups::unknown(), programs).await;
-
-    let success = AuditLog::query()
-        .filter(AuditLog::action.eq("server.database_install") & AuditLog::result.eq("succeeded"))
-        .first_or_fail()
-        .await?;
-    assert_eq!(success.actor_type, app::models::ActorType::User);
-    assert_eq!(success.actor_name, added.actor);
-    let changed = app::actions::what_changed::WhatChanged::before(&site, laravel::now().timestamp()).await?;
-    let install = changed
-        .changes
-        .iter()
-        .find(|change| change.what.contains("MariaDB"))
-        .unwrap();
-    assert_eq!(install.by.as_deref(), Some(owner.name.as_str()));
-    Ok(())
+    assert_eq!(added.actor, owner.name);
+    confirm_installation(&app, &team, &server, "11.8.4", (ActorType::User, &owner.name)).await
 }
 
-/// The panel knows who sent a job only while that try is the last one.
 #[laravel::test]
-async fn a_late_installation_names_nobody_when_the_last_try_sent_no_job(app: Application) -> laravel::Result<()> {
+async fn a_lost_job_still_names_who_sent_it_after_somebody_else_retries(app: Application) -> laravel::Result<()> {
     app.freeze_second();
     let _queue = queue::fake();
     let (owner, team) = support::owner().await?;
@@ -822,18 +805,106 @@ async fn a_late_installation_names_nobody_when_the_last_try_sent_no_job(app: App
         .await?;
     choose(&app, &admin, &server, "mariadb", "11.8").await.assert_redirect();
     let silent = support::FakeRemote::new().refusing("Connection timed out");
-    Box::pin(database_programs::advance(&silent, added.id)).await?;
+    assert_eq!(
+        Box::pin(database_programs::advance(&silent, added.id)).await?,
+        Next::Over
+    );
     let retry = ServerDatabase::find_or_fail(added.id).await?;
-    assert_eq!((retry.job_id, retry.sent_at), (added.job_id, None));
+    assert_eq!(retry.job_id, added.job_id);
+    assert_eq!(retry.actor, owner.name);
+    confirm_installation(&app, &team, &server, "11.8.4", (ActorType::User, &owner.name)).await
+}
 
-    let programs = json!([there("postgresql", "18.1"), there("mariadb", "11.8.4")]);
-    care(&app, &server, support::backups::unknown(), programs).await;
+/// The agent refuses a job for another version, so that job did not install what is there.
+#[laravel::test]
+async fn a_lost_job_gets_no_credit_for_another_version(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let (server, _) = lost(&app, &owner, &team, "app-1").await?;
+    confirm_installation(&app, &team, &server, "12.3.1", (ActorType::Sokmo, "Sokmo")).await
+}
+
+/// Without a lost job there is nobody else to keep.
+#[laravel::test]
+async fn a_new_request_after_one_that_never_reached_the_server_has_its_own_name(
+    app: Application,
+) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let mut server = server(&team, "app-1", ServerRole::AppDatabase, 4 * GIB).await?;
+    update!(server {
+        agent_version: "0.17.0"
+    })
+    .await?;
+    choose(&app, &owner, &server, "mysql", "8.4").await.assert_redirect();
+    let mut added = ServerDatabase::on(server.id).await?.unwrap();
+    update!(added {
+        state: ProgramState::Failed
+    })
+    .await?;
+    let admin = User::factory()
+        .recycle(&team)
+        .with_role(TeamRole::Admin)
+        .create()
+        .name("Jo")
+        .await?;
+    choose(&app, &admin, &server, "mariadb", "11.8").await.assert_redirect();
+    let asked = ServerDatabase::find_or_fail(added.id).await?;
+    assert_eq!((asked.actor, asked.retry_actor), (admin.name, None));
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_installation_found_after_a_restore_without_a_sent_job_names_sokmo(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let mut server = server(&team, "app-1", ServerRole::AppDatabase, 4 * GIB).await?;
+    update!(server {
+        agent_version: "0.17.0"
+    })
+    .await?;
+    choose(&app, &owner, &server, "mariadb", "11.8").await.assert_redirect();
+    let mut added = ServerDatabase::on(server.id).await?.unwrap();
+    assert!(added.job_id.is_none());
+    // A panel restore interrupts the request without writing a failure in the Diary.
+    update!(added {
+        state: ProgramState::Unclear
+    })
+    .await?;
+    confirm_installation(&app, &team, &server, "11.8.4", (ActorType::Sokmo, "Sokmo")).await
+}
+
+async fn confirm_installation(
+    app: &Application,
+    team: &Team,
+    server: &Server,
+    version: &str,
+    who: (ActorType, &str),
+) -> laravel::Result<()> {
+    let programs = json!([there("postgresql", "18.1"), there("mariadb", version)]);
+    care(app, server, support::backups::unknown(), programs).await;
+    credited(team, server, who).await
+}
+
+/// Who the Diary and "What changed" name for the program that is ready on this server.
+async fn credited(team: &Team, server: &Server, (actor, name): (ActorType, &str)) -> laravel::Result<()> {
+    let site = Site::factory().recycle(team).recycle(server).create().await?;
     let success = AuditLog::query()
         .filter(AuditLog::action.eq("server.database_install") & AuditLog::result.eq("succeeded"))
+        .filter(AuditLog::target.eq(&server.name))
         .first_or_fail()
         .await?;
-    assert_eq!(success.actor_type, app::models::ActorType::Sokmo);
-    assert_eq!(success.actor_name, "Sokmo");
+    assert_eq!(success.actor_type, actor);
+    assert_eq!(success.actor_name, name);
+    let changed = app::actions::what_changed::WhatChanged::before(&site, laravel::now().timestamp()).await?;
+    let install = changed
+        .changes
+        .iter()
+        .find(|change| change.what.contains("MariaDB") || change.what.contains("MySQL"))
+        .unwrap();
+    assert_eq!(install.by.as_deref(), Some(name));
     Ok(())
 }
 
@@ -842,6 +913,12 @@ async fn a_late_installation_names_nobody_when_the_last_try_sent_no_job(app: App
 async fn a_new_try_first_asks_about_the_lost_job(app: Application) -> laravel::Result<()> {
     let _queue = queue::fake();
     let (owner, team) = support::owner().await?;
+    let admin = User::factory()
+        .recycle(&team)
+        .with_role(TeamRole::Admin)
+        .create()
+        .name("Jo")
+        .await?;
     let mariadb = json!([there("postgresql", "18.1"), there("mariadb", "11.8.4")]);
     let nothing = json!([there("postgresql", "18.1")]);
     for (name, answer, programs, state, sent) in [
@@ -890,7 +967,7 @@ async fn a_new_try_first_asks_about_the_lost_job(app: Application) -> laravel::R
         );
         choose(&app, &owner, &server, "mysql", "9.7").await.assert_status(422);
 
-        choose(&app, &owner, &server, "mariadb", "11.8").await.assert_redirect();
+        choose(&app, &admin, &server, "mariadb", "11.8").await.assert_redirect();
         let runner = support::backups::server("0.17.0");
         runner.on_key("job.status", answer);
         runner.on_key("database.status", FakeResponse::ok().stdout(programs.to_string()));
@@ -906,6 +983,10 @@ async fn a_new_try_first_asks_about_the_lost_job(app: Application) -> laravel::R
         assert_eq!(added.state, state, "{name}: {:?}", added.error);
         assert_eq!(runner.keys().iter().any(|key| key == "job.start"), sent, "{name}");
         assert_eq!(added.job_id != before.job_id, sent, "{name}");
+        assert_eq!(&added.actor, if sent { &admin.name } else { &owner.name }, "{name}");
+        if state == ProgramState::Ready {
+            credited(&team, &server, (ActorType::User, &owner.name)).await?;
+        }
     }
     Ok(())
 }
@@ -1354,6 +1435,12 @@ async fn a_new_try_takes_the_version_that_the_server_names_during_it(app: Applic
             .collect();
         assert_eq!(sent.len(), usize::from(state == ProgramState::Installing), "{name}");
         assert!(sent.iter().all(|sent| sent.contains("\"11.8\"")), "{sent:?}");
+        if name == "other" {
+            // The job was for MariaDB, so it did not install the MySQL that is ready later.
+            let programs = json!([there("postgresql", "18.1"), there("mysql", "9.7.1")]);
+            care(&app, &server, support::backups::unknown(), programs).await;
+            credited(&team, &server, (ActorType::Sokmo, "Sokmo")).await?;
+        }
     }
     Ok(())
 }
