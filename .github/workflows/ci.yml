@@ -23,8 +23,46 @@ concurrency:
     cancel-in-progress: true
 
 jobs:
-    rust:
-        name: Rust
+    lint:
+        name: Rust lint
+        runs-on: ubuntu-24.04
+        timeout-minutes: 30
+        env:
+            CARGO_TERM_COLOR: always
+            CARGO_INCREMENTAL: 0
+            CARGO_PROFILE_DEV_DEBUG: 0
+            CARGO_BUILD_BUILD_DIR: '{workspace-root}/target'
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  persist-credentials: false
+
+            - uses: dtolnay/rust-toolchain@stable
+              with:
+                  components: rustfmt, clippy
+
+            - name: Check formatting
+              run: cargo fmt --all --check
+
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  cache-on-failure: true
+                  save-if: ${{ github.ref == 'refs/heads/main' }}
+
+            # The root crate (the panel) and every crate in crates/.
+            - name: Lint
+              run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+            - name: No function gets more complicated
+              run: node scripts/check-ways.mjs rust
+
+    # scripts/test-part.sh says which tests are in which part.
+    tests:
+        name: Rust tests, ${{ matrix.part }}
+        strategy:
+            fail-fast: false
+            matrix:
+                part: [first, second, rest]
         runs-on: ubuntu-24.04
         timeout-minutes: 45
         services:
@@ -51,42 +89,38 @@ jobs:
             # Wins over .env.testing. Tests run on copies of this database (sokmo_test_1, ...).
             DATABASE_URL: postgres://postgres:password@127.0.0.1:5432/sokmo_test
         steps:
-            # The image ships SDKs this job never uses; dropping them leaves room for the test binaries.
-            - name: Free disk space
-              run: |
-                  sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-                  df -h /
-
             - uses: actions/checkout@v7
               with:
                   persist-credentials: false
 
             - uses: dtolnay/rust-toolchain@stable
-              with:
-                  components: rustfmt, clippy
 
-            - name: Check formatting
-              run: cargo fmt --all --check
-
+            # One cache for all parts. The part that builds every crate writes it.
             - uses: Swatinem/rust-cache@v2
               with:
+                  shared-key: tests
                   cache-on-failure: true
-
-            # The root crate (the panel) and every crate in crates/.
-            - name: Lint
-              run: cargo clippy --workspace --all-targets --locked -- -D warnings
-
-            - name: No function gets more complicated
-              run: node scripts/check-ways.mjs rust
+                  save-if: ${{ github.ref == 'refs/heads/main' && matrix.part == 'rest' }}
 
             - name: Test
-              run: cargo test --workspace --locked
+              run: bash scripts/test-part.sh ${{ matrix.part }}
 
-            - name: Disk left
-              if: always()
-              run: df -h /
+    # The name that a merge waits for. Without always() a failed part would skip this job, and GitHub
+    # counts a skipped job as passed.
+    rust:
+        name: Rust
+        if: always()
+        needs: [lint, tests]
+        runs-on: ubuntu-24.04
+        timeout-minutes: 5
+        steps:
+            - name: Every part passed
+              env:
+                  LINT: ${{ needs.lint.result }}
+                  TESTS: ${{ needs.tests.result }}
+              run: test "$LINT $TESTS" = "success success"
 
-    # The Rust job above has PostgreSQL 18 only.
+    # The Rust tests above have PostgreSQL 18 only.
     postgresql:
         name: PostgreSQL 15 to 19
         runs-on: ubuntu-24.04
@@ -106,6 +140,7 @@ jobs:
             - uses: Swatinem/rust-cache@v2
               with:
                   cache-on-failure: true
+                  save-if: ${{ github.ref == 'refs/heads/main' }}
 
             - name: Test with each version
               run: bash scripts/test-postgresql-versions.sh --throwaway
@@ -162,15 +197,20 @@ jobs:
             - name: Marks for security releases
               run: bash scripts/test-security-releases.sh
 
-            - name: Verify signed installer downloads
-              run: bash scripts/test-installer.sh
+            # Each works in a folder of its own, so they can run side by side.
+            - parallel:
+                  - name: Verify signed installer downloads
+                    run: bash scripts/test-installer.sh
 
-            - name: Stop and resume the installer and the updater
-              # Every 10th command keeps this short; without STEP it stops at every one.
-              run: STEP=10 bash scripts/test-installer-recovery.sh
+                  # The two together stop at every 10th command; without STEP it stops at every one.
+                  - name: Stop and resume the installer and the updater, from command 1
+                    run: START=1 STEP=20 bash scripts/test-installer-recovery.sh
 
-            - name: Go back to a backup of the panel
-              run: bash scripts/test-restore.sh
+                  - name: Stop and resume the installer and the updater, from command 11
+                    run: START=11 STEP=20 bash scripts/test-installer-recovery.sh
+
+                  - name: Go back to a backup of the panel
+                    run: bash scripts/test-restore.sh
 
             - name: bash -n
               run: |
