@@ -181,7 +181,7 @@ pub(super) async fn entries_of(site: &Site) -> laravel::Result<db::Condition> {
         | (db::raw!("meta->>'site_id' IS NULL") & AuditLog::target.is_in(names_of(site).await?)))
 }
 
-/// A name alone counts only when no other server of the team has it.
+/// A name alone counts from the server's creation, while no other server of the team has it.
 fn entries_on(server: &Server) -> db::Condition {
     let id = server.id.to_string();
     let public = server.public_id.to_string();
@@ -189,7 +189,8 @@ fn entries_on(server: &Server) -> db::Condition {
         .filter(Server::team_id.eq(server.team_id) & Server::name.eq(&server.name) & Server::id.ne(server.id));
     let identified = db::raw!("COALESCE(meta->>'server_id', meta->>'server') IN ({id}, {public})");
     let no_id = db::raw!("meta->>'server_id' IS NULL AND meta->>'server' IS NULL");
-    identified | (no_id & AuditLog::target.eq(&server.name) & !db::exists(other))
+    let named = AuditLog::target.eq(&server.name) & AuditLog::created_at.ge(server.created_at);
+    identified | (no_id & named & !db::exists(other))
 }
 
 fn server_of(entry: &AuditLog, servers: &[Server]) -> Option<Uuid> {

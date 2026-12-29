@@ -41,7 +41,11 @@ impl Shop {
             down_since: since,
         })
         .await?;
-        let server = Server::find_or_fail(site.server_id).await?;
+        let mut server = Server::find_or_fail(site.server_id).await?;
+        update!(server {
+            created_at: since.minus(48.hours())
+        })
+        .await?;
         Ok(Self {
             owner,
             team,
@@ -292,6 +296,38 @@ async fn a_change_of_another_server_with_the_same_name_does_not_count(app: Appli
 }
 
 #[laravel::test]
+async fn a_removed_servers_entries_do_not_follow_its_name_to_the_replacement(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
+    let mut shop = Shop::down().await?;
+    app.travel_to(shop.before(20));
+    let old = Server::factory().recycle(&shop.team).create().name("db").await?;
+    let actor = (ActorType::User, "Jo");
+    let restart = ("server.postgres_restart", "succeeded");
+    shop.wrote(actor, restart, &old.name, shop.before(15), json!({}))
+        .await?;
+    old.delete().await?;
+
+    app.travel_to(shop.before(10));
+    let new = Server::factory().recycle(&shop.team).create().name("db").await?;
+    update!(shop.site { database: "server", database_server_id: Some(new.id) }).await?;
+    shop.wrote(actor, restart, &new.name, shop.before(5), json!({})).await?;
+    app.travel_to(shop.since);
+
+    let changed = shop.changed().await?;
+    assert_eq!(changed.changes.len(), 1);
+    assert_eq!(changed.changes[0].at, shop.before(5));
+    assert_eq!(changed.changes[0].server, Some(new.public_id));
+    app.get("/audit")
+        .acting_as(&shop.owner)
+        .await
+        .assert_inertia()
+        .equals("entries.0.target_id", new.public_id)
+        .equals("entries.1.target_id", Value::Null)
+        .equals("entries.1.target_url", Value::Null);
+    Ok(())
+}
+
+#[laravel::test]
 async fn only_an_unambiguous_server_name_counts_without_an_id(app: Application) -> laravel::Result<()> {
     app.freeze_second();
     let shop = Shop::down().await?;
@@ -324,6 +360,26 @@ async fn only_an_unambiguous_server_name_counts_without_an_id(app: Application) 
         .missing("entries.0.meta.server_id")
         .equals("entries.3.target_url", Value::Null);
 
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_overview_keeps_internal_server_numbers_out_of_the_diary(app: Application) -> laravel::Result<()> {
+    let shop = Shop::down().await?;
+    let other = Server::factory().recycle(&shop.team).create().await?;
+    let moved = ("server.moved", "succeeded");
+    let actor = (ActorType::User, "Jo");
+    let one = json!({ "server_id": shop.server.id, "project": "Shop" });
+    shop.wrote(actor, moved, &shop.server.name, shop.before(2), one).await?;
+    let both = json!({ "server_ids": [shop.server.id, other.id], "project": "Shop" });
+    shop.wrote(actor, moved, "two servers", shop.before(1), both).await?;
+    app.get("/")
+        .acting_as(&shop.owner)
+        .await
+        .assert_inertia()
+        .equals("diary.0.meta", json!({ "project": "Shop" }))
+        .equals("diary.1.meta", json!({ "project": "Shop" }))
+        .equals("diary.1.target_id", shop.server.public_id);
     Ok(())
 }
 

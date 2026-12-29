@@ -838,15 +838,7 @@ async fn save(
             finished_at: (state != ProgramState::Unclear).then(|| laravel::now().timestamp()),
         })
         .await?;
-        let done = ready && kind == wanted;
-        if first || done {
-            let version = if done { &version } else { &added.version };
-            let mut meta = json!({ "server_id": server.id, "program": wanted.name(), "version": version });
-            if let Some(reason) = &reason {
-                meta["reason"] = reason.as_str().into();
-            }
-            tell(server.team_id, ACTION, &server.name, done, meta).await?;
-        }
+        tell_installation(server, added, &row, reason.as_deref()).await?;
         if let Some(failed) = &failed {
             // Later, only those that failed with this installation.
             let waiting = if first {
@@ -861,14 +853,8 @@ async fn save(
                 })
                 .await?;
                 if first {
-                    tell(
-                        site.team_id,
-                        "site.setup",
-                        &site.domain,
-                        false,
-                        json!({ "reason": failed }),
-                    )
-                    .await?;
+                    let meta = json!({ "reason": failed });
+                    tell(site.team_id, "site.setup", &site.domain, false, meta, None).await?;
                 }
             }
         }
@@ -915,11 +901,43 @@ async fn name_pairs(server: &Server, kind: DatabaseKind, version: &str) -> larav
     Ok(())
 }
 
-async fn tell(team_id: u64, action: &str, target: &str, succeeded: bool, meta: Value) -> laravel::Result<()> {
+async fn tell_installation(
+    server: &Server,
+    added: &ServerDatabase,
+    row: &ServerDatabase,
+    reason: Option<&str>,
+) -> laravel::Result<()> {
+    let wanted = added.program();
+    let done = row.state == ProgramState::Ready && row.program() == wanted;
+    if !added.installing() && !done {
+        return Ok(());
+    }
+    let version = if done { &row.version } else { &added.version };
+    let mut meta = json!({ "server_id": server.id, "program": wanted.name(), "version": version });
+    if let Some(reason) = reason {
+        meta["reason"] = reason.into();
+    }
+    // The earlier failure already closed the request in the Diary. A try that sent no job installed nothing.
+    let requester = (!added.installing() && row.sent_at.is_some()).then_some(row.actor.as_str());
+    tell(server.team_id, ACTION, &server.name, done, meta, requester).await
+}
+
+async fn tell(
+    team_id: u64,
+    action: &str,
+    target: &str,
+    succeeded: bool,
+    meta: Value,
+    requester: Option<&str>,
+) -> laravel::Result<()> {
+    let (actor_type, actor_name) = match requester {
+        Some(name) => (ActorType::User, name),
+        None => (ActorType::Sokmo, "Sokmo"),
+    };
     create!(AuditLog {
         team_id,
-        actor_type: ActorType::Sokmo,
-        actor_name: "Sokmo",
+        actor_type,
+        actor_name,
         action,
         target,
         result: if succeeded { "succeeded" } else { "failed" },

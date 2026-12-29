@@ -408,13 +408,15 @@ pub async fn look_for_sign_in(user: &User, server: &Server, remote: &dyn Remote)
         if let Some(mut token) = token {
             token.note_sign_in(key).await?;
         }
-        let name = current.name.clone();
-        start(current, false).await?;
-        let meta = json!({ "server_id": server.id, "console_access": false });
-        AuditLog::user(user, "server.provision", &name, "queued", Some(meta)).await?;
-        Ok(())
+        start_after_command(user, current).await
     })
     .await
+}
+
+async fn start_after_command(user: &User, server: Server) -> laravel::Result<()> {
+    let meta = json!({ "console_access": false });
+    AuditLog::on_server(user, &server, "server.provision", "queued", Some(meta)).await?;
+    start(server, false).await
 }
 
 pub async fn start(mut server: Server, console_access: bool) -> laravel::Result<()> {
@@ -1033,20 +1035,16 @@ pub(crate) async fn record(
     })
     .await?;
     let proceed = failures.is_empty() && !answer && way_in(&server, Some(&token)).await? == WayIn::Proven;
-    AuditLog::user(
-        user,
-        if confirmed {
-            "server.connect.confirm"
-        } else {
-            "server.connect.use"
-        },
-        &name,
-        if failures.is_empty() { "succeeded" } else { "failed" },
-        Some(json!({"server":server.public_id,"source":source,"queued":proceed})),
-    )
-    .await?;
+    let action = if confirmed {
+        "server.connect.confirm"
+    } else {
+        "server.connect.use"
+    };
+    let result = if failures.is_empty() { "succeeded" } else { "failed" };
+    let meta = json!({"server":server.public_id,"source":source,"queued":proceed});
+    AuditLog::user(user, action, &name, result, Some(meta)).await?;
     if proceed {
-        start(server, false).await?;
+        start_after_command(user, server).await?;
     }
     let mut reply = json!({"proceed":proceed,"connected":failures.is_empty(),"retryable":retryable});
     if answer {

@@ -407,6 +407,16 @@ async fn validated_report_pins_once_and_starts_for_matching_owner(app: Applicati
         json!({"action":"server.connect.use","team_id":user.current_team_id}),
     )
     .await;
+    let setup = AuditLog::query()
+        .filter(AuditLog::action.eq("server.provision"))
+        .first_or_fail()
+        .await?;
+    assert_eq!(setup.team_id, saved.team_id);
+    assert_eq!(setup.target, saved.name);
+    assert_eq!(setup.result, "queued");
+    assert_eq!(setup.actor_type, app::models::ActorType::User);
+    assert_eq!(setup.actor_name, user.name);
+    assert_eq!(setup.meta.unwrap()["server_id"], saved.id);
     Ok(())
 }
 
@@ -535,6 +545,12 @@ async fn failed_checks_block_even_console_override_and_missing_owner_requires_co
         assert_eq!(response.json()["proceed"], false);
         let saved = Server::find_or_fail(server.id).await?;
         assert_eq!(saved.status, ServerStatus::Waiting);
+        assert!(
+            !AuditLog::query()
+                .filter(AuditLog::action.eq("server.provision"))
+                .exists()
+                .await?
+        );
         let token = ConnectToken::for_server(server.id).await?.unwrap();
         assert_eq!(token.used_at.is_none(), failed);
         assert_eq!(response.json()["retryable"], failed);

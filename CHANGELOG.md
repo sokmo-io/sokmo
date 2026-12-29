@@ -7,6 +7,11 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**A new server no longer inherits changes from a removed server with the same name.** The Diary leaves
+the old entries without a link. "What changed" names the person who started setup with a connection
+command or asked for a database installation that the server confirmed late
+([#1154](https://github.com/sokmo-io/sokmo/issues/1154)).
+
 **The Updates page says when a package is on hold.** Before, it promised that such a package installs by itself.
 Now it names the package and shows how to lift the hold, and the list of servers says that the fix waits for you.
 It needs sokmo-agent 0.20.0, which is not published yet ([#1138](https://github.com/sokmo-io/sokmo/issues/1138)).

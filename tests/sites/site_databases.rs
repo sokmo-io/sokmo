@@ -781,6 +781,62 @@ async fn lost(app: &Application, user: &User, team: &Team, name: &str) -> larave
     Ok((server, added))
 }
 
+#[laravel::test]
+async fn an_installation_confirmed_after_two_hours_still_names_who_asked(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let (server, added) = lost(&app, &owner, &team, "app-1").await?;
+    let site = Site::factory().recycle(&team).recycle(&server).create().await?;
+    let programs = json!([there("postgresql", "18.1"), there("mariadb", "11.8.4")]);
+    care(&app, &server, support::backups::unknown(), programs).await;
+
+    let success = AuditLog::query()
+        .filter(AuditLog::action.eq("server.database_install") & AuditLog::result.eq("succeeded"))
+        .first_or_fail()
+        .await?;
+    assert_eq!(success.actor_type, app::models::ActorType::User);
+    assert_eq!(success.actor_name, added.actor);
+    let changed = app::actions::what_changed::WhatChanged::before(&site, laravel::now().timestamp()).await?;
+    let install = changed
+        .changes
+        .iter()
+        .find(|change| change.what.contains("MariaDB"))
+        .unwrap();
+    assert_eq!(install.by.as_deref(), Some(owner.name.as_str()));
+    Ok(())
+}
+
+/// The panel knows who sent a job only while that try is the last one.
+#[laravel::test]
+async fn a_late_installation_names_nobody_when_the_last_try_sent_no_job(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let (server, added) = lost(&app, &owner, &team, "app-1").await?;
+    let admin = User::factory()
+        .recycle(&team)
+        .with_role(TeamRole::Admin)
+        .create()
+        .name("Jo")
+        .await?;
+    choose(&app, &admin, &server, "mariadb", "11.8").await.assert_redirect();
+    let silent = support::FakeRemote::new().refusing("Connection timed out");
+    Box::pin(database_programs::advance(&silent, added.id)).await?;
+    let retry = ServerDatabase::find_or_fail(added.id).await?;
+    assert_eq!((retry.job_id, retry.sent_at), (added.job_id, None));
+
+    let programs = json!([there("postgresql", "18.1"), there("mariadb", "11.8.4")]);
+    care(&app, &server, support::backups::unknown(), programs).await;
+    let success = AuditLog::query()
+        .filter(AuditLog::action.eq("server.database_install") & AuditLog::result.eq("succeeded"))
+        .first_or_fail()
+        .await?;
+    assert_eq!(success.actor_type, app::models::ActorType::Sokmo);
+    assert_eq!(success.actor_name, "Sokmo");
+    Ok(())
+}
+
 /// The job whose end nobody heard can still work, or be done, so a new try begins with it.
 #[laravel::test]
 async fn a_new_try_first_asks_about_the_lost_job(app: Application) -> laravel::Result<()> {

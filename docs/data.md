@@ -54,10 +54,14 @@ of them and deletes the oldest first.
 
 The Diary keeps the server's ID with its name. The link follows that ID even if the server is renamed. If the
 server is removed, its entries stay in the Diary without a link. An older entry with only a name links to a
-server only when exactly one server in the team has that name.
+server only when exactly one server in the team has that name and it already existed when the entry was
+written. A new server that takes the name of a removed one does not inherit its entries.
 
 When a site goes down, **What changed before it** uses the same rule for the site's server and its database
 server. It selects the last 100 relevant Diary entries and matches each request to the result on that server.
+When setup starts automatically after a connection command, the Diary records who started it. If a server
+stops answering for two hours and later confirms that it installed a database program, the result still
+names the person who asked for the installation. It says Sokmo when the last try sent no job.
 
 ## After a site is removed
 

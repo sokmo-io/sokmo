@@ -52,7 +52,7 @@
         "src/actions/connect.rs > record": 180,
         "src/actions/database_people.rs > make": 110,
         "src/actions/database_programs.rs": 1200,
-        "src/actions/database_programs.rs > save": 180,
+        "src/actions/database_programs.rs > save": 160,
         "src/actions/databases.rs > create_on": 250,
         "src/actions/deployments.rs > enqueue": 180,
         "src/actions/environments.rs": 1800,
