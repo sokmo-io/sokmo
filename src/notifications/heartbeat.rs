@@ -1,10 +1,12 @@
-//! A sign of life for the panel itself. Every minute it calls an address its owner chose. When the
-//! panel's server is down the calls stop, and the service behind that address raises the alarm.
+//! The scheduler sends a sign of life only while the panel and its workers answer.
 
+use laravel::cache;
 use laravel::crypt::Encrypted;
+use laravel::foundation::Host;
 use laravel::http::client::{self, reqwest};
 use laravel::model::{model, update};
-use laravel::time::Timestamp;
+use laravel::task::Ticks;
+use laravel::time::{Timestamp, ToSpan};
 use laravel::validation::InvalidInput;
 use tokio::time::Instant;
 use url::Url;
@@ -12,6 +14,34 @@ use url::Url;
 use crate::notifications::channel::{UrlProblem, public_url};
 use crate::notifications::{NotificationSettings, truncate};
 use crate::services::public_http::{ResolveError, Resolver};
+
+/// The panel's workers, each with a queue that only it takes. `ops/install.sh` starts them.
+const WORKERS: [(&str, &str); 3] = [
+    ("sokmo-worker", "high"),
+    ("sokmo-background", "background"),
+    ("sokmo-maintenance", "maintenance"),
+];
+
+fn takes(host: &Host, queue: &str) -> bool {
+    matches!(host, Host::Worker { queues, .. } if queues.iter().any(|taken| taken == queue))
+}
+
+fn sign(service: &str) -> String {
+    format!("panel:alive:{service}")
+}
+
+/// A timer in the worker keeps running even when every slot has a long job.
+pub(crate) fn worker_signs(ticks: &mut Ticks) {
+    for (service, queue) in WORKERS {
+        ticks
+            .every(20.seconds(), move || async move {
+                cache::put(&sign(service), true, 2.minutes()).await
+            })
+            .name(service)
+            .when(move |host| takes(host, queue))
+            .immediately();
+    }
+}
 
 /// Where the panel sends its sign of life, and how it went. The table has exactly one row.
 #[model]
@@ -22,7 +52,7 @@ pub struct PanelHeartbeat {
     pub url: Option<Encrypted<String>>,
     pub host: Option<String>,
     pub last_ok_at: Option<Timestamp>,
-    /// Since when the address fails, or `None` while it answers.
+    /// When pings first failed or were held back, until the next success.
     pub failing_since: Option<Timestamp>,
     pub last_error: Option<String>,
     pub created_at: Timestamp,
@@ -107,8 +137,38 @@ pub async fn send_heartbeat() -> laravel::Result<()> {
     Ok(())
 }
 
+async fn check_panel() -> Result<(), String> {
+    let port = laravel::config().server.port;
+    let answer = client::get(format!("http://127.0.0.1:{port}/up"))
+        .timeout(2.seconds())
+        .configure_transport(|transport| transport.no_proxy().redirect(reqwest::redirect::Policy::none()))
+        .stream()
+        .await;
+    if !answer.is_ok_and(|response| response.status().as_u16() == 200) {
+        return Err(held_back("the panel's pages do not open", "sokmo-web"));
+    }
+
+    let signs = cache::many::<bool>(WORKERS.map(|(service, _)| sign(service)))
+        .await
+        .map_err(|_| "Sokmo could not see whether its workers run. Check the panel’s database.")?;
+    for ((service, _), alive) in WORKERS.into_iter().zip(signs) {
+        if alive != Some(true) {
+            return Err(held_back(&format!("{service} does not run"), service));
+        }
+    }
+    Ok(())
+}
+
+fn held_back(reason: &str, service: &str) -> String {
+    format!(
+        "Sokmo held back the ping because {reason}. See why on the panel server with: \
+         sudo journalctl -u {service} -n 50"
+    )
+}
+
 /// Calls the address once. The reason of a failure never holds the URL.
 async fn call(raw: &str, resolver: &Resolver, settings: &NotificationSettings) -> Result<(), String> {
+    check_panel().await?;
     let mut request = client::get(raw);
     if !settings.allow_private_urls {
         let url = Url::parse(raw).map_err(|_| "The address is not valid.".to_owned())?;
@@ -140,5 +200,130 @@ async fn call(raw: &str, resolver: &Resolver, settings: &NotificationSettings) -
         Ok(())
     } else {
         Err(format!("The address answered {}.", response.status().as_u16()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use laravel::Application;
+    use laravel::time::ToSpan;
+
+    const UP: &str = "http://127.0.0.1:8000/up";
+    const PING: &str = "https://ping.example.com/check";
+    const WORKERS: [&str; 3] = ["sokmo-worker", "sokmo-background", "sokmo-maintenance"];
+
+    async fn ping() -> Result<(), String> {
+        let resolver = Resolver::fake(vec![[203, 0, 113, 8].into()]);
+        call(PING, &resolver, &NotificationSettings::current()).await
+    }
+
+    /// A test's `tick` skips the condition, so this holds it against the services of the installer.
+    #[test]
+    fn each_service_signs_for_itself_only() {
+        let installer = include_str!("../../ops/install.sh");
+        let mut signs = Vec::new();
+        for line in installer.lines().filter(|line| line.contains("queue:work --queue=")) {
+            let service = line.trim().strip_prefix("write_unit ").unwrap();
+            let queues = line.split_once("--queue=").unwrap().1;
+            let host = Host::Worker {
+                connection: "database".into(),
+                queues: queues
+                    .split(' ')
+                    .next()
+                    .unwrap()
+                    .split(',')
+                    .map(str::to_owned)
+                    .collect(),
+            };
+            let signed = super::WORKERS
+                .iter()
+                .filter(|(_, queue)| takes(&host, queue))
+                .map(|(name, _)| *name);
+            signs.push((service.split(' ').next().unwrap(), signed.collect::<Vec<_>>()));
+        }
+        let own = |name| (name, vec![name]);
+        assert_eq!(
+            signs,
+            [own("sokmo-worker"), own("sokmo-maintenance"), own("sokmo-background")]
+        );
+    }
+
+    #[laravel::test(app = crate::testing::in_memory)]
+    async fn no_ping_without_worker_signs() {
+        let http = client::fake().with(UP, 200).with(PING, 200);
+        let result = ping().await;
+        http.assert_not_sent(|request| request.url() == PING);
+        assert!(result.unwrap_err().contains("sokmo-worker"));
+    }
+
+    #[laravel::test(app = crate::testing::in_memory)]
+    async fn the_ping_does_not_wait_behind_a_long_queue(app: Application) -> laravel::Result<()> {
+        use crate::jobs::NoteDeployChanges;
+
+        let queue = laravel::queue::fake();
+        for deployment_id in 1..=400 {
+            NoteDeployChanges { deployment_id }.dispatch().await?;
+        }
+        let http = client::fake().with(UP, 200).with(PING, 200);
+        for _ in 0..4 {
+            app.travel(1.minute());
+            for worker in WORKERS {
+                app.tick(worker).await?;
+            }
+            ping().await.unwrap();
+        }
+        queue.assert_pushed_times::<NoteDeployChanges>(400);
+        http.assert_sent_count(8);
+        for [up, ping] in http.sent().as_chunks::<2>().0 {
+            assert_eq!(up.url(), UP);
+            assert_eq!(ping.url(), PING);
+        }
+        Ok(())
+    }
+
+    #[laravel::test(app = crate::testing::in_memory)]
+    async fn no_ping_when_the_web_service_does_not_answer(app: Application) -> laravel::Result<()> {
+        for worker in WORKERS {
+            app.tick(worker).await?;
+        }
+        let http = client::fake().with(UP, client::failed_connection()).with(PING, 200);
+        let result = ping().await;
+        http.assert_not_sent(|request| request.url() == PING);
+        assert!(result.unwrap_err().contains("sokmo-web"));
+        for status in [204, 302, 503] {
+            let http = client::fake().with(UP, status).with(PING, 200);
+            assert!(ping().await.unwrap_err().contains("sokmo-web"));
+            http.assert_not_sent(|request| request.url() == PING);
+        }
+        Ok(())
+    }
+
+    #[laravel::test(app = crate::testing::in_memory)]
+    async fn each_worker_can_restart_but_cannot_stay_silent(app: Application) -> laravel::Result<()> {
+        app.freeze_time();
+        for stopped in WORKERS {
+            for worker in WORKERS {
+                app.tick(worker).await?;
+            }
+            app.travel(90.seconds());
+            let http = client::fake().with(UP, 200).with(PING, 200);
+            ping().await.unwrap();
+            http.assert_sent(|request| request.url() == PING);
+
+            app.travel(31.seconds());
+            for worker in WORKERS {
+                if worker != stopped {
+                    app.tick(worker).await?;
+                }
+            }
+            let http = client::fake().with(UP, 200).with(PING, 200);
+            assert!(ping().await.unwrap_err().contains(stopped));
+            http.assert_not_sent(|request| request.url() == PING);
+            app.tick(stopped).await?;
+            ping().await.unwrap();
+            http.assert_sent(|request| request.url() == PING);
+        }
+        Ok(())
     }
 }

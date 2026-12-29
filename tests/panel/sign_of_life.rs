@@ -15,6 +15,14 @@ use laravel::testing::prelude::*;
 
 const URL: &str = "https://ping.example.com/secret-token-123";
 const PATH: &str = "/notifications/sign-of-life";
+const UP: &str = "http://127.0.0.1:8000/up";
+
+async fn workers(app: &Application) -> laravel::Result<()> {
+    for name in ["sokmo-worker", "sokmo-background", "sokmo-maintenance"] {
+        app.tick(name).await?;
+    }
+    Ok(())
+}
 
 fn dns(answers: &[[u8; 4]]) -> Resolver {
     Resolver::fake(answers.iter().map(|&ip| IpAddr::from(ip)).collect())
@@ -40,23 +48,64 @@ impl tracing::Subscriber for Log {
 }
 
 #[laravel::test]
+async fn a_held_ping_keeps_the_last_success_and_names_the_worker_until_recovery(
+    app: Application,
+) -> laravel::Result<()> {
+    let (owner, _) = support::owner().await?;
+    app.swap(dns(&[[203, 0, 113, 8]]));
+    let http = client::fake().with(UP, 200).with(URL, 200);
+    PanelHeartbeat::point_at(Some(URL.parse()?)).await?;
+    workers(&app).await?;
+    send_heartbeat().await?;
+    let last = PanelHeartbeat::current().await?.last_ok_at.unwrap();
+
+    app.travel(3.minutes());
+    app.tick("sokmo-worker").await?;
+    app.tick("sokmo-background").await?;
+    send_heartbeat().await?;
+    assert_eq!(http.sent().iter().filter(|request| request.url() == URL).count(), 1);
+    let held = PanelHeartbeat::current().await?;
+    assert_eq!(held.last_ok_at, Some(last));
+    assert!(held.failing_since.is_some());
+    assert!(held.last_error.as_deref().unwrap().contains("sokmo-maintenance"));
+    support::assert_page_hides(&app, &owner, "/notifications", &["secret-token-123"])
+        .await
+        .assert_inertia()
+        .equals("heartbeat.error", held.last_error);
+
+    app.tick("sokmo-maintenance").await?;
+    send_heartbeat().await?;
+    let back = PanelHeartbeat::current().await?;
+    assert!(back.last_ok_at > Some(last));
+    assert_eq!(back.failing_since, None);
+    assert_eq!(back.last_error, None);
+    assert_eq!(http.sent().iter().filter(|request| request.url() == URL).count(), 2);
+    Ok(())
+}
+
+#[laravel::test]
 async fn the_owner_sets_it_and_it_is_called_every_minute(app: Application) -> laravel::Result<()> {
     let (owner, _) = support::owner().await?;
     app.swap(dns(&[[203, 0, 113, 8]]));
-    let http = client::fake().with(URL, "OK").with("*", 500);
+    let http = client::fake().with(UP, 200).with(URL, "OK").with("*", 500);
     send_heartbeat().await?;
     http.assert_sent_count(0);
 
+    workers(&app).await?;
     app.put(PATH)
         .acting_as(&owner)
         .json(json!({ "url": URL }))
         .await
         .assert_redirect_to("/notifications");
-    http.assert_sent_count(1);
+    http.assert_sent_count(2);
+    assert_eq!(http.sent()[0].url(), UP);
+    assert_eq!(http.sent()[1].url(), URL);
     app.travel(1.minute());
     send_heartbeat().await?;
-    http.assert_sent_count(2);
-    assert_eq!(http.sent()[1].method(), "GET");
+    http.assert_sent_count(4);
+    assert_eq!(http.sent()[2].url(), UP);
+    assert_eq!(http.sent()[3].url(), URL);
+    assert_eq!(http.sent()[3].method(), "GET");
 
     let response = support::assert_page_hides(&app, &owner, "/notifications", &["secret-token-123"]).await;
     response
@@ -72,7 +121,7 @@ async fn the_owner_sets_it_and_it_is_called_every_minute(app: Application) -> la
         .await
         .assert_redirect_to("/notifications");
     send_heartbeat().await?;
-    http.assert_sent_count(2);
+    http.assert_sent_count(4);
     let diary: Vec<String> = laravel::db::table("audit_logs").order_by("id").pluck("action").await?;
     assert_eq!(diary, ["panel.heartbeat.set", "panel.heartbeat.remove"]);
     Ok(())
@@ -82,7 +131,8 @@ async fn the_owner_sets_it_and_it_is_called_every_minute(app: Application) -> la
 async fn a_dead_address_is_logged_once_and_never_in_the_diary(app: Application) -> laravel::Result<()> {
     let (owner, _) = support::owner().await?;
     app.swap(dns(&[[203, 0, 113, 8]]));
-    let _http = client::fake().with(URL, 503);
+    workers(&app).await?;
+    let _http = client::fake().with(UP, 200).with(URL, 503);
     app.put(PATH)
         .acting_as(&owner)
         .json(json!({ "url": URL }))
@@ -91,7 +141,7 @@ async fn a_dead_address_is_logged_once_and_never_in_the_diary(app: Application) 
     let failing = PanelHeartbeat::current().await?;
     assert_eq!(failing.last_error.as_deref(), Some("The address answered 503."));
     {
-        let _http = client::fake().with(URL, client::failed_connection());
+        let _http = client::fake().with(UP, 200).with(URL, client::failed_connection());
         send_heartbeat().await?;
     }
     assert_eq!(
@@ -100,15 +150,18 @@ async fn a_dead_address_is_logged_once_and_never_in_the_diary(app: Application) 
     );
     PanelHeartbeat::point_at(Some(URL.parse()?)).await?;
 
-    let http = client::fake().with(URL, 503);
+    let http = client::fake().with(UP, 200).with(URL, 503);
     let lines = Arc::new(AtomicUsize::new(0));
     let _log = tracing::subscriber::set_default(Log(Arc::clone(&lines)));
+    app.travel(0.minutes());
     let first = laravel::now().timestamp();
     for _ in 0..30 {
+        workers(&app).await?;
         send_heartbeat().await?;
         app.travel(1.minute());
     }
-    http.assert_sent_count(30);
+    http.assert_sent_count(60);
+    assert_eq!(http.sent().iter().filter(|request| request.url() == URL).count(), 30);
     assert_eq!(lines.load(Ordering::SeqCst), 1);
     let failing = PanelHeartbeat::current().await?;
     assert!(
@@ -119,7 +172,7 @@ async fn a_dead_address_is_logged_once_and_never_in_the_diary(app: Application) 
     app.assert_database_count("audit_logs", 1).await;
     app.assert_database_empty("notification_deliveries").await;
 
-    let _http = client::fake().with(URL, 200);
+    let _http = client::fake().with(UP, 200).with(URL, 200);
     send_heartbeat().await?;
     send_heartbeat().await?;
     assert_eq!(lines.load(Ordering::SeqCst), 2);
@@ -151,13 +204,15 @@ async fn it_never_reaches_the_panels_own_network(app: Application) -> laravel::R
     assert_eq!(PanelHeartbeat::current().await?.host, None);
 
     // A public name that leads inside, also when only one of its addresses does.
+    workers(&app).await?;
     app.swap(dns(&[[203, 0, 113, 8], [10, 0, 0, 5]]));
     app.put(PATH)
         .acting_as(&owner)
         .json(json!({ "url": URL }))
         .await
         .assert_redirect_to("/notifications");
-    http.assert_sent_count(0);
+    http.assert_sent_count(1);
+    assert_eq!(http.sent()[0].url(), UP);
     let failing = PanelHeartbeat::current().await?;
     assert_eq!(
         failing.last_error.as_deref(),

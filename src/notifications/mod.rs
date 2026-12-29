@@ -50,6 +50,7 @@ pub use events::{
     SeenOutage, database_password_stuck, environment_failure, provision_finished, site_down, site_recovered,
     site_removal_failure, test_message,
 };
+pub(crate) use heartbeat::worker_signs;
 pub use heartbeat::{PanelHeartbeat, heartbeat_url, send_heartbeat};
 pub use held::release_held;
 pub use monitor::{SiteMonitor, observe, observe_way, tells_next};

@@ -10,6 +10,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 **Open a commit from a build or deploy.** The short hash opens the commit in the site's repository in a new tab.
 Where the row opens a deploy, use the arrow beside the hash ([#1008](https://github.com/sokmo-io/sokmo/issues/1008)).
 
+**Sokmo stops pinging when the panel or a worker stops.** Before, the pings went on even when nobody could open
+the panel or run a deploy. The Notifications page says why a ping was held back. A long queue alone does not stop
+the pings ([#1080](https://github.com/sokmo-io/sokmo/issues/1080)).
+
 **An open page follows when you switch the team on another device.** The next time it looks for news, it opens the
 overview of the team you work in now. Before, it could show the servers and sites of one team under the name of another
 ([#1143](https://github.com/sokmo-io/sokmo/issues/1143)).

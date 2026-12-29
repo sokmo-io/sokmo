@@ -53,7 +53,7 @@ const Picture = () => (
     <div className="flex flex-col gap-3 rounded-lg border border-line bg-raised/40 px-3 py-3.5 sm:px-4">
         <ol className="flex flex-col gap-3.5">
             <Case when="Every minute" up />
-            <Case when="Sokmo’s server is down" up={false} />
+            <Case when="The panel or a worker is down" up={false} />
         </ol>
         <p aria-hidden="true" className="flex justify-between text-[12px] leading-4 text-fg-muted">
             <span>Sokmo</span>
@@ -109,7 +109,7 @@ export function PanelDown({ heartbeat }: { heartbeat: Heartbeat }) {
                                 <span className="font-mono text-[12px] text-fg-2">{heartbeat.host}</span>{' '}
                                 {heartbeat.failing_since ? (
                                     <>
-                                        does not accept the pings since <Time at={heartbeat.failing_since} />.{' '}
+                                        has had no successful ping since <Time at={heartbeat.failing_since} />.{' '}
                                         {heartbeat.error}
                                     </>
                                 ) : heartbeat.last_ok_at ? (

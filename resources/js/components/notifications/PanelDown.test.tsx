@@ -75,11 +75,21 @@ it('says how the calls go', () => {
     expect(box.textContent).toContain('Works');
     show({ ...off, host: 'hc-ping.com', last_ok_at: at, failing_since: at, error: 'It answered 404.' });
     expect(box.textContent).toContain('Failing');
-    expect(box.textContent).toContain('does not accept the pings since');
+    expect(box.textContent).toContain('has had no successful ping since');
     expect(box.textContent).toContain('It answered 404.');
     expect([...box.querySelectorAll('button')].map((button) => button.textContent)).toEqual(['Turn off', 'Change']);
     press('Change');
     expect(box.textContent).toContain('The new address replaces hc-ping.com. Pause the old check');
+});
+
+it('shows why Sokmo held back a ping without blaming the other service', () => {
+    const error =
+        'Sokmo held back the ping because sokmo-maintenance does not run. See why on the panel server with: sudo journalctl -u sokmo-maintenance -n 50';
+    show({ host: 'ping.example.com', last_ok_at: at, failing_since: at, error });
+    expect(box.textContent).toContain('Failing');
+    expect(box.textContent).toContain('ping.example.com');
+    expect(box.textContent).toContain(error);
+    expect(box.textContent).not.toContain('does not accept');
 });
 
 it('gives only brands their own colours', () => {
