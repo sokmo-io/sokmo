@@ -11,8 +11,9 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 report for proof that the newer version is running ([#634](https://github.com/sokmo-io/sokmo/issues/634)).
 
 **An alert in Telegram is easier to read on a phone.** The title is bold, one link opens the page in Sokmo, and
-a path such as `/up` is no longer a link. In every channel, an alert names who made a recent change and when at its
-end, in brackets ([#1149](https://github.com/sokmo-io/sokmo/issues/1149)).
+a path such as `/up` is no longer a link. The line about a recent change ends with who made it and when. An alert
+about many outages names all that fit and counts the others; Discord showed the first ten and Slack cut the end
+([#1149](https://github.com/sokmo-io/sokmo/issues/1149)).
 
 **A Servers page that stays open says when the health checks stopped.** So does the page of one server. Before,
 both went on showing every site as healthy. The bar of a server with many sites now counts the ones that nobody
