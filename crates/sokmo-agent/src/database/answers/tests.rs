@@ -105,6 +105,11 @@ impl Host for Server {
     }
 }
 
+/// With a dpkg lock of its own: the one of this machine can belong to root.
+fn read(server: &Server) -> Result<DatabaseAnswers> {
+    read_beside(server, &server.locks.path().join("dpkg"))
+}
+
 #[test]
 fn a_program_that_answers_costs_one_small_command() {
     let server = Server::new("app_database", true);

@@ -141,6 +141,10 @@ fn major(host: &impl Host) -> Result<String> {
 
 /// What one program does not tell never hides the other.
 pub fn read(host: &impl Host) -> Result<DatabaseAnswers> {
+    read_beside(host, Path::new(DPKG_LOCK))
+}
+
+fn read_beside(host: &impl Host, dpkg: &Path) -> Result<DatabaseAnswers> {
     let uptime = host.config("/proc/uptime")?.context("Missing /proc/uptime")?;
     let uptime = uptime.split('.').next().context("Invalid /proc/uptime")?.parse()?;
     let mut asked = Vec::new();
@@ -162,7 +166,7 @@ pub fn read(host: &impl Host) -> Result<DatabaseAnswers> {
         });
     }
     // Looked at last: work that began while a program was asked can be why it was silent.
-    let busy = programs.iter().any(|program| !program.answers) && at_work(host, Path::new(DPKG_LOCK));
+    let busy = programs.iter().any(|program| !program.answers) && at_work(host, dpkg);
     Ok(DatabaseAnswers {
         uptime,
         busy,
