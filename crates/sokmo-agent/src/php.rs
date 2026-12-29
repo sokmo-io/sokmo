@@ -55,6 +55,7 @@ const TERMINAL: &str = include_str!("php/terminal.sh");
 const TERMINAL_PATH: &str = "/usr/lib/sokmo-php";
 /// The version outside the folders of the sites. Everyone can read it.
 const CHOICE_PATH: &str = "/etc/sokmo-php";
+const KEPT_CHOICE: &str = "/var/lib/sokmo/php-terminal";
 const ALTERNATIVES: &str = "/usr/bin/update-alternatives";
 /// Debian gives PHP 8.5 the priority 85, and the highest one wins.
 const PRIORITY: &str = "1000";
@@ -282,9 +283,21 @@ impl<'a, H: Host> Php<'a, H> {
         Ok(text.and_then(|text| text.trim_end().parse().ok()))
     }
 
-    /// Lets `php` lead to [`TERMINAL`]. Without a choice, the version that `php` ran until now becomes
-    /// the choice, so one that is installed later changes nothing. The caller holds the lock.
+    /// Lets `php` lead to [`TERMINAL`]. The caller holds the lock.
     fn offer(&self) -> Result<()> {
+        if self.host.check_directory("/var/lib/sokmo").is_err() || !self.host.exists(KEPT_CHOICE).unwrap_or(false) {
+            return self.offer_terminal(None);
+        }
+        // One byte past "8.4\n" so a longer file cannot pass.
+        let kept = self.host.config_start(KEPT_CHOICE, 5).ok().flatten();
+        let version = kept.and_then(|text| text.strip_suffix('\n').unwrap_or(&text).parse().ok());
+        self.offer_terminal(version)?;
+        // Only after a successful write, so the next configure can finish an interrupted install.
+        let _ = self.host.install(KEPT_CHOICE, None);
+        Ok(())
+    }
+
+    fn offer_terminal(&self, kept: Option<PhpVersion>) -> Result<()> {
         // 2: nothing has the name `php`.
         let known = self.host.run(ALTERNATIVES, &["--query", "php"], &[], &[0, 2])?;
         let ours = |path: &&str| *path == TERMINAL_PATH;
@@ -312,7 +325,12 @@ impl<'a, H: Host> Php<'a, H> {
             self.host.install_script(TERMINAL_PATH, TERMINAL)?;
         }
         if self.chosen()?.is_none() {
-            self.host.install(CHOICE_PATH, Some(&format!("{before}\n")))?;
+            let choice = kept.filter(|version| {
+                let path = format!("/usr/bin/php{version}");
+                programs.contains(&path.as_str()) && self.host.exists(&path).unwrap_or(false)
+            });
+            self.host
+                .install(CHOICE_PATH, Some(&format!("{}\n", choice.unwrap_or(before))))?;
         }
         if !registered {
             self.host.exec(

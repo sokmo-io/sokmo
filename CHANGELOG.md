@@ -2560,6 +2560,8 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 
 ### 0.21.0 — not published
 
+- After a purge and a new install of the agent, `php` outside site folders runs the chosen version again
+  if it is still supported and installed ([#951](https://github.com/sokmo-io/sokmo/issues/951)).
 - For PostgreSQL, `db copies` now includes `logins`, the names of the site’s personal roles that can still sign in.
   A role with `NOLOGIN` stays out of the list ([#901](https://github.com/sokmo-io/sokmo/issues/901)).
 - After a deletion stops, the agent can tell the panel whether it has begun removing the site, and whether it

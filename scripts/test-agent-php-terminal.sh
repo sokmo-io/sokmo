@@ -7,8 +7,11 @@
 # Run it only on a server you can throw away. It needs what scripts/test-agent-php-sites.sh asks for in its
 # first lines, that script beside this one, and 2 GB of memory. It removes every PHP version first.
 #
-#   test-agent-php-terminal.sh all     every check, about 8 minutes
+#   test-agent-php-terminal.sh all     terminal and site checks, about 8 minutes
 #   test-agent-php-terminal.sh clean   remove what the checks made, also after a run that was cut off
+#   test-agent-php-terminal.sh purge /path/to/sokmo-agent.deb
+#       On a disposable Ubuntu 24.04 or 26.04 server without PHP or sites. Run as root with the
+#       package's dependencies installed. This purges the agent and removes the PHP 8.4 command.
 set -Eeuo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -128,6 +131,67 @@ tidy() {
     if [[ -e $work/composer.before ]]; then mv "$work/composer.before" /usr/local/bin/composer; fi
     if [[ -x $program ]]; then update-alternatives --auto php >/dev/null 2>&1 || true; fi
     clean
+}
+
+# The `php` that the PATH of this shell leads to. `terminal` looks only in /bin and /usr/bin.
+by_path() { (cd / && hash -r && php -r "$ask"); }
+
+purge() {
+    local deb=$1 kept=/var/lib/sokmo/php-terminal saved
+    if [[ $(dpkg-deb -f "$deb" Package) != sokmo-agent ]]; then
+        echo "This is not the agent package. Give the path to its .deb file." >&2
+        exit 1
+    fi
+    if compgen -G "$registry/*.json" >/dev/null || command -v php >/dev/null ||
+        [[ -e /usr/local/bin/php || -L /usr/local/bin/php ]]; then
+        echo "This server has sites or PHP. Use a disposable server without either." >&2
+        exit 1
+    fi
+    dpkg -i "$deb"
+    same "8.4 comes" "$(job install 8.4 | field state)" succeeded
+    same "8.5 comes" "$(job install 8.5 | field state)" succeeded
+    "$agent" php terminal 8.4 </dev/null
+    same "the server chose 8.4" "$(terminal)" 8.4
+    apt-get purge -y sokmo-agent
+    check "the program is gone" test ! -e "$program"
+    check "the choice is gone from /etc" test ! -e "$choice"
+    same "Debian runs 8.5" "$(terminal)" 8.5
+    dpkg -i "$deb"
+    same "the agent brings back 8.4" "$(terminal) $(<"$choice")" "8.4 8.4"
+    check "the choice was used once" test ! -e "$kept"
+    "$agent" php terminal 8.5 </dev/null
+    "$agent" configure
+    same "the new choice stays" "$(terminal)" 8.5
+
+    "$agent" php terminal 8.4 </dev/null
+    ln -s /usr/bin/php8.5 /usr/local/bin/php
+    trap 'rm -f /usr/local/bin/php' EXIT
+    same "a php put there by hand comes first" "$(by_path)" 8.5
+    apt-get purge -y sokmo-agent
+    same "purge leaves it alone" "$(readlink /usr/local/bin/php)" /usr/bin/php8.5
+    dpkg -i "$deb"
+    same "it still comes first" "$(by_path) $(<"$choice")" "8.5 8.4"
+    rm /usr/local/bin/php
+    trap - EXIT
+    same "without it the server runs 8.4" "$(terminal)" 8.4
+
+    apt-get purge -y sokmo-agent
+    saved=$(mktemp -d)
+    mv "$kept" "$saved/choice"
+    ln -s "$saved/choice" "$kept"
+    dpkg -i "$deb"
+    same "the agent ignores a link" "$(terminal) $(<"$choice")" "8.5 8.5"
+    same "the file it points to stays" "$(<"$saved/choice")" 8.4
+    rm "$saved/choice"
+    rmdir "$saved"
+
+    "$agent" php terminal 8.4 </dev/null
+    apt-get purge -y sokmo-agent
+    apt-get remove -y php8.4-cli
+    check "8.4 is gone" test ! -e /usr/bin/php8.4
+    dpkg -i "$deb"
+    same "only 8.5 is left" "$(terminal) $(<"$choice")" "8.5 8.5"
+    ((failures == 0))
 }
 
 all() {
@@ -383,6 +447,7 @@ all() {
 case "${1:-}" in
 all) all ;;
 clean) tidy ;;
+purge) purge "${2:?Give the path to the agent package.}" ;;
 *)
     sed -n '2,/^set/{/^#/s/^# \{0,1\}//p;}' "$0"
     exit 1

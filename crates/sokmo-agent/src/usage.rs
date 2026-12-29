@@ -1178,7 +1178,7 @@ mod tests {
         let last = at("etc/ssh/sshd_config.d/90-sokmo.conf");
         fs::create_dir_all(last.parent().unwrap()).unwrap();
         let mut postrm = include_str!("../debian/postrm").replace("sed -i ", "sed -i.old ");
-        for part in ["/etc/", "/run/", "/usr/lib/"] {
+        for part in ["/etc/", "/run/", "/usr/lib/", "/var/lib/sokmo/"] {
             postrm = postrm.replace(part, &format!("{folder}{part}"));
         }
         // The state is what systemd says now, and after a second.
