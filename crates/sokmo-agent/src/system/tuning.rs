@@ -3,6 +3,9 @@ use anyhow::{Context, Result, ensure};
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::php::room::{database_cache, postgres_buffers, postgres_connections, sites_memory_beside};
 
+// One name, because `configure` holds the lock of the server. Step 2 of the setup has its own.
+const UNFINISHED_SWAP: &str = "/swapfile.sokmo.tmp";
+
 pub struct Tuning {
     ram: u64,
     other: Option<DatabaseKind>,
@@ -85,11 +88,25 @@ impl Tuning {
 
     pub fn swap(&self, host: &impl Host) -> Result<()> {
         let active = host.exec("/usr/sbin/swapon", &["--show=NAME", "--noheadings"])?;
+        let cleared = clear_unfinished_swap(host, &active);
+        let on = self.turn_swap_on(host, &active);
+        match (on, cleared) {
+            // The file that stays may be what fills the disk.
+            (Err(on), Err(cleared)) => anyhow::bail!("{on:#}. {cleared:#}"),
+            (on, cleared) => on.and(cleared),
+        }
+    }
+
+    fn turn_swap_on(&self, host: &impl Host, active: &str) -> Result<()> {
         if active.trim().is_empty() {
             if host.exists("/swapfile")? {
                 let kind = host.exec("/usr/sbin/blkid", &["-o", "value", "-s", "TYPE", "/swapfile"])?;
                 ensure!(kind.trim() == "swap", "Existing /swapfile is not swap");
             } else {
+                ensure!(
+                    !host.exists(UNFINISHED_SWAP)?,
+                    "{UNFINISHED_SWAP} is in the way of a swap file. Remove it and run the setup again"
+                );
                 let free = host.exec("/usr/bin/df", &["-BM", "--output=avail", "/"])?;
                 let available: u64 = free
                     .lines()
@@ -107,13 +124,16 @@ impl Tuning {
                     "/usr/bin/dash",
                     &[
                         "-ec",
-                        r#"tmp=$(mktemp /swapfile.sokmo.XXXXXXXX)
+                        r#"tmp=$2
+umask 077
+(set -C; : > "$tmp")
 trap 'rm -f "$tmp"' EXIT
 fallocate -l "$1"M "$tmp" || dd if=/dev/zero of="$tmp" bs=1M count="$1" status=none
 mkswap "$tmp"
 mv -nT "$tmp" /swapfile"#,
                         "swap",
                         &self.swap.to_string(),
+                        UNFINISHED_SWAP,
                     ],
                 )?;
             }
@@ -136,6 +156,31 @@ mv -nT "$tmp" /swapfile"#,
         }
         Ok(())
     }
+}
+
+/// What a setup left behind that lost its power while it made the swap file.
+fn clear_unfinished_swap(host: &impl Host, active: &str) -> Result<()> {
+    let script = r#"export LC_ALL=C
+tmp=$1
+shift
+for file in "$tmp" /swapfile.sokmo.????????; do
+    case "${file#*.sokmo.}" in *[!a-zA-Z0-9]*) continue ;; esac
+    for name do
+        [ "$file" != "$name" ] || continue 2
+    done
+    [ ! -L "$file" ] && [ -f "$file" ] || continue
+    [ "$(stat -c %u:%h "$file")" = 0:1 ] || continue
+    rm -f "$file" || echo "$file"
+done"#;
+    let mut args = vec!["-ec", script, "swap-clean", UNFINISHED_SWAP];
+    args.extend(active.lines().map(str::trim));
+    let left = host.exec("/usr/bin/dash", &args)?;
+    ensure!(
+        left.trim().is_empty(),
+        "Could not remove an unfinished swap file: {}. Remove it by hand",
+        left.split_whitespace().collect::<Vec<_>>().join(", ")
+    );
+    Ok(())
 }
 
 #[cfg(test)]

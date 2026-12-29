@@ -7,6 +7,9 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**Setup frees the space left by an unfinished swap file.** If setup stops while writing the file, the next run
+removes it before checking free space, even when swap is already on ([#890](https://github.com/sokmo-io/sokmo/issues/890)).
+
 **The Database tab says when a login is gone.** If the database server’s answer is lost during site removal,
 setup checks the logins for people and tools when it reopens the site’s login. Sokmo keeps the name of a login
 confirmed gone and writes a line in the Diary. For a login marked **Not confirmed**, owners and admins can
