@@ -313,6 +313,11 @@ vm.swappiness = 10'
     sysctl -q -p /etc/sysctl.d/60-sokmo-swap.conf >/dev/null 2>&1 ||
         warn "Could not set vm.swappiness (a container?). It applies after the next reboot."
 
+    # Left by a run that lost its power. It takes space, also when there is swap by now.
+    if ! grep -Fqx "$swap_file.sokmo-new" <<<"$(swapon --show=NAME --noheadings 2>/dev/null || true)"; then
+        rm -f "$swap_file.sokmo-new"
+    fi
+
     if [[ -n $(swapon --show --noheadings 2>/dev/null || true) ]]; then
         info "Swap already on: $(swapon --show --noheadings --bytes 2>/dev/null | awk '{ printf "%s%s (%d MB)", sep, $1, $3 / 1048576; sep = ", " }')"
         ensure_swap_in_fstab
@@ -336,7 +341,6 @@ vm.swappiness = 10'
             return 0
         fi
         info "Creating a ${size_mb} MB swap file at $swap_file (${mem_mb} MB of memory)"
-        rm -f "$swap_file.sokmo-new"
         # Private from the first byte: swap can hold any process's memory.
         install -m 600 /dev/null "$swap_file.sokmo-new"
         # fallocate is instant on ext4; some file systems need real zeroes.

@@ -682,6 +682,7 @@ impl Host for Machine {
                 }
                 return Ok(report);
             }
+            ("/usr/bin/dash", "-ec") if args[2] == "swap-clean" => "",
             ("/usr/bin/dash", "-ec") => {
                 assert!(call.contains("mkswap"));
                 assert_eq!(args[3], "2048");
@@ -1609,6 +1610,8 @@ fn provision_and_configure_agree() {
         }
     }
 }
+
+mod swap;
 
 #[test]
 fn swap_is_created_once_and_the_boot_entry_is_unique() -> Result<()> {

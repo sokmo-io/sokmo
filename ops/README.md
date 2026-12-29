@@ -188,7 +188,14 @@ Step 2 writes only its own files, each marked `Managed by Sokmo` and replaced on
 | `/usr/lib/sokmo-php-cache/look.php` and `compile.php` | From the agent (0.19.0), with the first deploy of a PHP site that already serves one. The PHP of a site says with the first what it keeps in memory, and compiles the next release with the second. No web server shows them. |
 | `/etc/systemd/journald.conf.d/60-sokmo.conf` | `SystemMaxUse=500M`, `SystemMaxFileSize=50M`, `ForwardToSyslog=no`. journald is restarted only when the file changes. `logrotate.timer` is turned on for `/var/log` (auth, fail2ban). |
 | `/etc/sysctl.d/60-sokmo-swap.conf` | `vm.swappiness = 10`: swap only under real memory pressure. |
-| `/swapfile` and its `/etc/fstab` line | Only when the server has **no active swap**. Allocate 1 GiB for 1500–2999 MiB of RAM, otherwise 2 GiB. Keep existing swap at its original size. Skipped, with a `[warn]`, when fewer than swap + 2 GB would stay free on `/`, or when the kernel refuses it (containers). It is built as `/swapfile.sokmo-new` (mode 600) and renamed after `mkswap`, so a cut-off run never leaves a half-made swap file. An existing `/swapfile` that is not a swap file is left alone. |
+| `/swapfile` and its `/etc/fstab` line | Only when the server has **no active swap**. Allocate 1 GiB for 1500–2999 MiB of RAM, otherwise 2 GiB. Keep existing swap at its original size. Skipped, with a `[warn]`, when fewer than swap + 2 GB would stay free on `/`, or when the kernel refuses it (containers). Step 2 builds `/swapfile.sokmo-new` (mode 600) and renames it only when ready. An existing `/swapfile` that is not a swap file is left alone. |
+
+The agent builds swap as `/swapfile.sokmo.tmp` (mode 600). Before checking free space, it removes unfinished
+files even when swap is already on. It checks only that name and the old names in `/` with exactly eight
+ASCII letters or digits after `swapfile.sokmo.`. It removes only regular files owned by root, skips links, files
+with a second name and active swap, and never removes `/swapfile`. If it cannot read the list of active swap, it
+removes nothing. A file that it cannot remove does not stop the setup. The page of the server then shows the
+reason. Step 2 does the same for its own `/swapfile.sokmo-new`.
 
 Automatic reboots default to off. On an enrolled server an owner or admin can opt in to 03:30 server time. The agent adds or removes `/etc/apt/apt.conf.d/53sokmo-reboot` and verifies apt’s effective policy. The panel audits each change. This follows Ubuntu’s reboot-required signal, which can include updates beyond kernels. The step prints a `[warn]` when `/var/run/reboot-required` exists and it does not restart the server itself. The panel can read the same state later with `health/reboot-required.sh`.
 
