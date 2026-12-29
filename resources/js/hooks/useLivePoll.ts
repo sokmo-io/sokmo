@@ -1,6 +1,8 @@
 import { usePoll } from '@inertiajs/react';
 import { useEffect } from 'react';
 
+import { markPoll } from '@/lib/shownTeam';
+
 /**
  * Reloads the given props every `interval` ms while `active` is true, and
  * stops once it turns false (a deploy finished, a server is ready). In a hidden
@@ -16,10 +18,14 @@ export function useLivePoll(
     headers?: Record<string, string>,
 ): void {
     // A poll must not take away the errors of a form that someone is filling in.
-    const { start, stop } = usePoll(interval, () => ({ only, reset, headers, preserveErrors: true }), {
-        autoStart: false,
-        background,
-    });
+    const { start, stop } = usePoll(
+        interval,
+        () => ({ only, reset, headers, preserveErrors: true, onBefore: markPoll }),
+        {
+            autoStart: false,
+            background,
+        },
+    );
 
     useEffect(() => {
         if (active) {

@@ -2,6 +2,23 @@ import { router } from '@inertiajs/react';
 import { clearToasts } from '@/components/Toast';
 import { panelConnected } from './panelConnection';
 
+let leaving = false;
+
+function invalidate() {
+    router.clearHistory();
+    clearToasts();
+    panelConnected();
+}
+
+/** Loads the panel again in the team of now. What this page shows belongs to another one. */
+export function leavePage() {
+    if (leaving) return;
+    leaving = true;
+    invalidate();
+    document.body.hidden = true;
+    location.replace('/');
+}
+
 export function watchWorkspace() {
     try {
         localStorage.removeItem('sokmo:recents');
@@ -9,19 +26,11 @@ export function watchWorkspace() {
         // Private browsing can block storage.
     }
     const channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('sokmo:workspace');
-    function invalidate() {
-        router.clearHistory();
-        clearToasts();
-        panelConnected();
-    }
-    function leave() {
-        invalidate();
-        document.body.hidden = true;
-        location.replace('/');
-    }
-    channel?.addEventListener('message', leave);
+    channel?.addEventListener('message', leavePage);
     window.addEventListener('pageshow', (event) => {
-        if (event.persisted) leave();
+        if (!event.persisted) return;
+        leaving = false;
+        leavePage();
     });
     router.on('navigate', ({ detail: { page } }) => {
         if (!page.props.auth?.user) invalidate();

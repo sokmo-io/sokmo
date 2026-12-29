@@ -24,7 +24,7 @@ fn is_open(request: &Request) -> bool {
         || (path == "/teams" && *request.method() == http::Method::POST)
 }
 
-/// The team that the page shows. The panel's own pages send it with everything that changes something.
+/// The team on screen when the page asks for an update or sends a change.
 const SHOWN: &str = "x-sokmo-team";
 
 /// What belongs to the person and not to a team: signing in and out, the profile, and the teams themselves.
@@ -66,6 +66,15 @@ fn load_again() -> Response {
 /// The person switched to another team somewhere else, and this page still shows the old one. What it sends
 /// would land in the wrong team, so nothing runs and the panel opens again in the team of now.
 async fn other_team(user: &User, now: &Team, request: &Request) -> laravel::Result<Option<Response>> {
+    if request.method() == http::Method::GET
+        && request.header("x-inertia").is_some()
+        && request.header("x-sokmo-poll") == Some("true")
+        && let Some(shown) = request.header(SHOWN)
+        && shown != now.public_id.to_string()
+    {
+        inertia::clear_history()?;
+        return Ok(Some(inertia::location("/")?.into_response()));
+    }
     if request.method().is_safe() || is_personal(request.path()) {
         return Ok(None);
     }

@@ -11,6 +11,9 @@ also changes the team in your other tabs. You can go back to the overview to sta
 
 Until you join that team, these links show the same page as a missing address, even if you have an invitation.
 
+If you switch teams on another device, an open page goes to the current team’s overview the next time
+it checks for updates. The team name appears in the panel menu.
+
 ## Channels
 
 A channel is one place that gets messages: a webhook, Slack, Discord, Telegram or an email address. Each channel has its

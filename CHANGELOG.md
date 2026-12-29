@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**An open page follows when you switch the team on another device.** The next time it looks for news, it opens the
+overview of the team you work in now. Before, it could show the servers and sites of one team under the name of another
+([#1143](https://github.com/sokmo-io/sokmo/issues/1143)).
+
 **The Sokmo agent has the logo of Sokmo.** On the pages of a server it had the same robot as AI clients. The robot now
 stands only for AI clients ([#1172](https://github.com/sokmo-io/sokmo/issues/1172)).
 

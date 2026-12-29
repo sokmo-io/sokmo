@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 import { useSitesPoll } from '@/hooks/useSitesPoll';
 import { useSiteSwitcher } from '@/hooks/useSiteSwitcher';
 import { loadSearchIndex, startSearchIndex } from '@/lib/searchIndex';
+import { markPoll } from '@/lib/shownTeam';
 import type { PaletteIndex, PaletteSite } from '@/types/shared';
 
 import { CommandPalette, openPalette } from './CommandPalette';
@@ -461,5 +462,5 @@ it('asks for what changed since the last answer, and for all sites when one is g
     });
     page.props = { sites: [{}, {}], sites_total: 1, read_at: '2026-12-22T10:00:04Z' };
     act(() => root.render(<Poll />));
-    expect(reload).toHaveBeenCalledWith({ only: ['sites', 'sites_total', 'read_at', 'fleet'] });
+    expect(reload).toHaveBeenCalledWith({ only: ['sites', 'sites_total', 'read_at', 'fleet'], onBefore: markPoll });
 });
