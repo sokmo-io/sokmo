@@ -7,6 +7,9 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**Setup could lose track of a database when its server’s reply was lost.** Sokmo now reserves the name
+for the next try and checks it when you remove the site ([#1199](https://github.com/sokmo-io/sokmo/issues/1199)).
+
 **Removing a server from the panel could list a deleted database under Kept without a site.** Sokmo now
 asks the separate database server first, and leaves the name off when that server says the database is gone.
 The Diary also names any restore copy that is still listed ([#1193](https://github.com/sokmo-io/sokmo/issues/1193)).

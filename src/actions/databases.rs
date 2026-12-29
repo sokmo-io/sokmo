@@ -617,14 +617,8 @@ async fn create_on(
             Err(error) if commands::never_ran(&error) => return Err(error),
             failure => {
                 let wanted = format!("Restart {}", kind.name());
-                let left = failure
-                    .as_ref()
-                    .is_ok_and(|out| out.lines.iter().any(|line| line.contains(agent::DATABASE_LEFT)));
-                let silent = failure.as_ref().map_or(true, |out| out.disconnected || out.timed_out);
-                let said = failure.map(|out| out.last_line().to_owned()).unwrap_or_default();
-                let pending = said.contains(&wanted);
-                let refused = super::kept_databases::refused(&said);
-                if pending {
+                let output = failure.as_ref().ok();
+                if output.is_some_and(|out| out.last_line().contains(&wanted)) {
                     // It takes no second grant for another address, so the private one of this try is closed. One
                     // from before can be active at this address. The page looks for exactly this message.
                     *open &= !elsewhere;
@@ -642,32 +636,28 @@ async fn create_on(
                     }
                     return Err(WaitsForRestart(restart_message(server, kind)).into());
                 }
-                let closed = Box::pin(clean_up(&db, site, left, live)).await;
+                let grant = Grant::failed(output);
+                let closed = Box::pin(clean_up(&db, site, grant, live)).await;
                 // A name of somebody else opens nothing.
-                *open = !closed && (*open || !refused);
-                if refused {
-                    return Err(laravel::Error::msg(format!(
-                        "{} already has a user {} that is not of this site.",
-                        server.name,
-                        site.database_name()
-                    )));
-                }
+                *open = !closed && (*open || !matches!(grant, Grant::Refused));
                 let (name, kind) = (&server.name, kind.name());
-                return Err(laravel::Error::msg(if left {
-                    format!(
+                return Err(laravel::Error::msg(match grant {
+                    Grant::Refused => format!(
+                        "{name} already has a user {} that is not of this site.",
+                        site.database_name()
+                    ),
+                    Grant::Made => format!(
                         "{name} made the database, but could not open it for this site. Check the firewall of {name}, \
                          then retry setup."
-                    )
-                } else if silent {
-                    format!(
+                    ),
+                    Grant::Silent => format!(
                         "{name} did not say whether it made the database. Check that it is online, then retry setup."
-                    )
-                } else {
+                    ),
                     // An agent before 0.15.0 never says that the database is there.
-                    format!(
+                    Grant::Unfinished => format!(
                         "{name} did not finish setting up the database. Check on its page that {kind} is running, then \
                          retry setup."
-                    )
+                    ),
                 }));
             }
         };
@@ -684,7 +674,7 @@ async fn create_on(
         }
         if probe.is_ok_and(|out| out.succeeded) {
             if public && let Err(error) = Box::pin(install_ca(connection, server, site, output)).await {
-                *open = !Box::pin(clean_up(&db, site, true, live)).await;
+                *open = !Box::pin(clean_up(&db, site, Grant::Made, live)).await;
                 return Err(error);
             }
             break (source, address, public);
@@ -697,7 +687,7 @@ async fn create_on(
             && before.is_used(environment, php) == Some(true)
             && here.is_used(environment, php) == Some(false)
             && here.is_in(environment, "DATABASE_URL", php) != Some(true);
-        *open = !Box::pin(clean_up(&db, site, true, live && !unused)).await;
+        *open = !Box::pin(clean_up(&db, site, Grant::Made, live && !unused)).await;
         elsewhere = true;
     };
     let name = site.database_name();
@@ -752,26 +742,56 @@ async fn create_on(
     }))
     .await;
     if saved.is_err() {
-        *open = !Box::pin(clean_up(&db, site, true, live)).await;
+        *open = !Box::pin(clean_up(&db, site, Grant::Made, live)).await;
     }
     saved
 }
 
-/// Closes the way to a database that the site cannot use from there. One that is `there` stays for the next try,
-/// which also closes what this one could not. The setup already failed for a reason, and that one counts. Returns
-/// whether the way is certainly closed. One that an app may be using stays open.
-async fn clean_up(connection: &Connection, site: &Site, there: bool, in_use: bool) -> bool {
+#[derive(Clone, Copy)]
+enum Grant {
+    Made,
+    Silent,
+    Refused,
+    Unfinished,
+}
+
+impl Grant {
+    fn failed(output: Option<&commands::Captured>) -> Self {
+        let Some(out) = output else { return Self::Silent };
+        if super::kept_databases::refused(out.last_line()) {
+            Self::Refused
+        } else if out.lines.iter().any(|line| line.contains(agent::DATABASE_LEFT)) {
+            Self::Made
+        } else if out.disconnected || out.timed_out {
+            Self::Silent
+        } else {
+            Self::Unfinished
+        }
+    }
+
+    fn reserves_name(self) -> bool {
+        matches!(self, Self::Made | Self::Silent)
+    }
+}
+
+/// Returns whether the login is certainly closed. One that an app may be using stays open.
+async fn clean_up(connection: &Connection, site: &Site, grant: Grant, in_use: bool) -> bool {
     if in_use {
         return false;
     }
-    let remembered = if there {
+    let remembered = if matches!(grant, Grant::Unfinished) {
+        Ok(())
+    } else {
         db::transaction(async |_| {
             let server_id = super::kept_databases::lock_server(site).await?;
-            super::kept_databases::remember(server_id, site).await
+            if grant.reserves_name() {
+                super::kept_databases::remember(server_id, site).await
+            } else {
+                // A retry can reveal that the name reserved after a lost answer belongs to somebody else.
+                super::kept_databases::forget_names(server_id, site, &[site.database_name()]).await
+            }
         })
         .await
-    } else {
-        Ok(())
     };
     let revoked = revoke(connection, site.database_identity()).await;
     let closed = revoked.is_ok();
@@ -966,6 +986,27 @@ pub async fn sizes(server: &Server) -> laravel::Result<std::collections::HashMap
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_lost_grant_reserves_the_name_unless_the_server_refused_it() {
+        use sokmo_engine::{FakeResponse, FakeRunner};
+
+        let taken = "A PostgreSQL role already exists for another site.";
+        for (exit, said, reserve) in [
+            (1, agent::DATABASE_LEFT, true),
+            (1, "No firewall", false),
+            (255, taken, false),
+            (255, "", true),
+            (124, "", true),
+        ] {
+            let runner = FakeRunner::new();
+            let command = agent::version();
+            runner.on_key(&command.key, FakeResponse::exit(exit).stderr(said));
+            let output = commands::capture_data(&runner, &command).await.unwrap();
+            assert_eq!(Grant::failed(Some(&output)).reserves_name(), reserve, "{exit}: {said}");
+        }
+        assert!(Grant::failed(None).reserves_name());
+    }
 
     #[test]
     fn the_managed_url_selects_only_the_ip_of_its_program() {

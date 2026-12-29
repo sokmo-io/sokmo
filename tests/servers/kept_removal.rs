@@ -3,7 +3,7 @@
 use crate::support::{self, FakeRemote, SignsIn as _};
 use app::actions::{kept_databases, server_removal};
 use app::jobs::RemoveSite;
-use app::models::{Server, ServerRole, Site, SiteDatabase, Team, User};
+use app::models::{BackupRestore, KeptDatabase, RestoreStatus, Server, ServerRole, Site, SiteDatabase, Team, User};
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 use sokmo_engine::FakeResponse;
@@ -98,6 +98,76 @@ async fn a_deleted_database_is_not_kept_when_its_app_server_goes(app: Applicatio
         asked.lock().unwrap().as_slice(),
         [(host.ip_address.to_string(), host.ssh_port, host.host_key)]
     );
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_name_reserved_after_a_lost_setup_is_asked_about_too(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    for (answer, left) in [
+        (FakeResponse::ok().stdout("false"), 0),
+        (FakeResponse::ok().stdout("true"), 1),
+        (FakeResponse::exit(255), 1),
+    ] {
+        let (owner, web, host, mut site) = Box::pin(lost_answer(&app)).await?;
+        // The setup closed the login, so only the reserved name is left of it.
+        update!(site {
+            database_login_unsure: false,
+            database_network: None::<String>,
+        })
+        .await?;
+        site.databases().delete().await?;
+        kept_databases::remember(host.id, &site).await?;
+        let runner = FakeRemote::new().install(&app);
+        runner.on_key("database.exists", answer);
+        Box::pin(remove(&app, &owner, &web)).await?;
+        assert_eq!(runner.keys(), ["database.exists"]);
+        assert_eq!(kept_databases::names_on(host.id).await?.len(), left);
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn silence_does_not_bring_back_a_name_beside_its_restore_copy(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    let copy = "shop_replaced_20261223_040500";
+    let (owner, web, host, mut site) = Box::pin(lost_answer(&app)).await?;
+    let now = laravel::now().timestamp();
+    create!(BackupRestore {
+        team_id: site.team_id,
+        site_id: Some(site.id),
+        server_id: Some(host.id),
+        site_name: &site.name,
+        domain: &site.domain,
+        database_name: "shop",
+        restored_name: "shop_restored_20261223_040500",
+        kept_name: Some(copy.to_owned()),
+        actor: "Ada",
+        status: RestoreStatus::Live,
+        backup_at: now,
+        backup_bytes: 1_i64,
+        ready_at: Some(now),
+        switched_at: Some(now),
+    })
+    .await?;
+    // An earlier try closed the login and heard that only the copy is there.
+    update!(site {
+        database_login_unsure: false,
+        database_network: None::<String>,
+    })
+    .await?;
+    site.databases().delete().await?;
+    kept_databases::remember(host.id, &site).await?;
+    KeptDatabase::query()
+        .filter(KeptDatabase::name.eq("shop"))
+        .delete()
+        .await?;
+    assert_eq!(kept_databases::names_on(host.id).await?, [copy]);
+    let runner = FakeRemote::new().install(&app);
+    runner.on_key("database.exists", FakeResponse::exit(255));
+    Box::pin(remove(&app, &owner, &web)).await?;
+    assert_eq!(runner.keys(), ["database.exists"]);
+    assert_eq!(kept_databases::names_on(host.id).await?, [copy]);
     Ok(())
 }
 

@@ -3349,6 +3349,7 @@ async fn a_refused_name_leaves_nothing_open(app: Application) -> laravel::Result
     let error = failed.setup_error.unwrap_or_default();
     assert!(error.contains("already has a user shop"), "{error}");
     assert!(!failed.database_login_unsure);
+    assert!(kept_on(&host).await?.is_empty());
     Ok(())
 }
 
@@ -3363,13 +3364,14 @@ async fn a_database_that_the_server_could_not_open_is_remembered(app: Applicatio
     let opened = "made the database, but could not open it";
     let unfinished = "did not finish setting up the database";
     let silent = "did not say whether it made the database";
-    for (left, exit, cleanup, reason) in [
-        (true, 1, 0, opened),
-        (true, 1, 255, opened),
-        (false, 1, 0, unfinished),
-        (false, 1, 1, unfinished),
-        (false, 255, 0, silent),
-        (false, 255, 255, silent),
+    for (left, exit, cleanup, reason, reserved) in [
+        (true, 1, 0, opened, true),
+        (true, 1, 255, opened, true),
+        (false, 1, 0, unfinished, false),
+        (false, 1, 1, unfinished, false),
+        (false, 255, 0, silent, true),
+        (false, 255, 255, silent, true),
+        (false, 124, 0, silent, true),
     ] {
         let runner = support::FakeRemote::new().install(&app);
         removal_agent(&runner);
@@ -3394,7 +3396,7 @@ async fn a_database_that_the_server_could_not_open_is_remembered(app: Applicatio
         assert_eq!(failed.database_login_unsure, cleanup != 0, "{error}");
         assert!(runner.keys().contains(&"database.revoke".to_owned()));
         let kept = kept_on(&host).await?;
-        assert_eq!(kept.len(), usize::from(left), "{kept:?}");
+        assert_eq!(kept.len(), usize::from(reserved), "{exit}: {kept:?}");
         failed.delete().await?;
     }
     Ok(())
