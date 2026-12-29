@@ -63,14 +63,16 @@ use crate::http::handlers::site_redis::{RedisChangeRow, RedisNow, SiteRedisPage}
 use crate::http::handlers::site_ssh_keys::SshAccess;
 use crate::http::outages::OutageRow;
 use crate::http::php_sites::{PhpChoices, PhpFilter, PhpQuery};
-use crate::http::resources::{DatabaseCopy, METRICS_FRESH_SECONDS, OtherCopies, ProjectRef, PulseCheck, SiteDetail};
+use crate::http::resources::{
+    DatabaseCopy, DeploymentRow, METRICS_FRESH_SECONDS, OtherCopies, ProjectRef, PulseCheck, SiteDetail,
+};
 use crate::http::server_programs::{DatabaseHost, SetupDatabase};
 use crate::http::site_protection::SiteProtection;
 use crate::jobs::SetUpSite;
 use crate::models::{
-    AuditLog, Deployment, DeploymentStatus, GitHubApp, HealthCheck, KeptDatabase, OUT_OF_REACH, PULSE_LENGTH, Project,
-    Runtime, Server, ServerComposer, ServerMetric, ServerPair, ServerStatus, SetupStatus, Site, SiteDatabaseLogin,
-    SitePolicy, SiteStatus, StorageOption, Team, TeamRole, Trigger, User, VisitorAnswer, shown_teams,
+    AuditLog, Deployment, GitHubApp, HealthCheck, KeptDatabase, OUT_OF_REACH, PULSE_LENGTH, Project, Runtime, Server,
+    ServerComposer, ServerMetric, ServerPair, ServerStatus, SetupStatus, Site, SiteDatabaseLogin, SitePolicy,
+    SiteStatus, StorageOption, Team, TeamRole, User, VisitorAnswer, shown_teams,
 };
 use crate::support::writes::boxed_transaction;
 
@@ -269,33 +271,6 @@ impl Room {
             disk: free(metric.disk_free_bytes(), metric.disk_used_percent()),
         }
     }
-}
-
-#[derive(Serialize)]
-struct DeploymentRow {
-    release_id: u64,
-    id: Uuid,
-    sha: String,
-    message: String,
-    trigger: Trigger,
-    actor: String,
-    status: DeploymentStatus,
-    cause: Option<String>,
-    findings: Option<laravel::db::Json<Vec<sokmo_engine::Finding>>>,
-    restored_healthy: Option<bool>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    reached: bool,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    build_stopped: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    duration_ms: Option<i64>,
-    /// When its release went live. Only on a deploy that worked.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    live_at: Option<Timestamp>,
-    /// When the release from before was back. Only on a deploy that was rolled back.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    went_back_at: Option<Timestamp>,
-    created_at: Timestamp,
 }
 
 fn watch_removal(session: &Session, site: &Site) {
@@ -820,14 +795,7 @@ pub async fn show(
             })),
             deployments => inertia::lazy(async move || {
                 let recent = recent_deployments(site_id).await?;
-                let ids = recent.iter().map(|deployment| deployment.id).collect();
-                let steps = Deployment::live_steps(ids, runtime).await?;
-                let rows = recent.iter().map(|deployment| {
-                    let mut row = DeploymentRow::from(deployment);
-                    row.live_at = deployment.live_at(runtime, &steps);
-                    row
-                });
-                Ok::<_, laravel::Error>(rows.collect::<Vec<_>>())
+                DeploymentRow::list(&recent, runtime).await
             }),
             latest_steps => inertia::lazy(async move || {
                 match recent_deployments(site_id).await?.first() {
@@ -1269,31 +1237,6 @@ pub async fn update(
     }
 
     Ok(redirect!(show, &site, "settings"))
-}
-
-impl From<&Deployment> for DeploymentRow {
-    fn from(deployment: &Deployment) -> Self {
-        Self {
-            release_id: deployment.release_id,
-            id: deployment.public_id,
-            duration_ms: deployment.duration_ms(),
-            sha: deployment.release.sha.clone(),
-            message: deployment.release.message.clone(),
-            trigger: deployment.trigger,
-            actor: deployment.actor.clone(),
-            status: deployment.status,
-            cause: deployment.cause.clone(),
-            findings: deployment.findings.clone(),
-            restored_healthy: deployment.restored_healthy,
-            reached: deployment.reached_at.is_some(),
-            build_stopped: deployment.build_stopped,
-            live_at: None,
-            went_back_at: deployment
-                .finished_at
-                .filter(|_| deployment.status == DeploymentStatus::RolledBack),
-            created_at: deployment.created_at,
-        }
-    }
 }
 
 /// One copy in the dialog that deletes a site.

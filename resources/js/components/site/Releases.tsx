@@ -4,6 +4,7 @@ import { Link } from '@inertiajs/react';
 import { StatusPill } from '@/components/Badge';
 import { Card, CardHeader } from '@/components/Card';
 import { Cell, columnsFrom, DataTable, Row, type Column } from '@/components/DataTable';
+import { AfterLiveWarning } from '@/components/deploy/AfterLiveWarning';
 import { previewDeploy } from '@/components/deploy/DeployDialog';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { releaseLook } from '@/components/Release';
@@ -104,6 +105,7 @@ function ReleaseLineage({
                                 >
                                     {firstLine(deployment.message) || 'Commit message unavailable'}
                                 </Link>
+                                <AfterLiveWarning deployment={deployment} />
                                 <small className="block font-mono text-[11px] text-fg-subtle max-sm:hidden">
                                     {byWhom(deployment.trigger, deployment.actor)}
                                     {deployment.duration_ms !== null &&

@@ -12,6 +12,9 @@ setup checks the logins for people and tools when it reopens the site’s login.
 confirmed gone and writes a line in the Diary. For a login marked **Not confirmed**, owners and admins can
 choose **Check again**. Setup also retries the check ([#901](https://github.com/sokmo-io/sokmo/issues/901)).
 
+**The Releases card warns when a command fails after going live.** The warning links to the failed step in
+the deploy log ([#1190](https://github.com/sokmo-io/sokmo/issues/1190)).
+
 **Finish deleting a partly removed site.** When the server says it has started removing the site, the page
 offers **Retry deletion** alone, and settings that would no longer reach the server are refused with the reason.
 If the server cannot say, **Run setup** stays available to bring back the database login
