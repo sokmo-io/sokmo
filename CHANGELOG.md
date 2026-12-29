@@ -7,6 +7,11 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**The daily clean-up of old history stays fast with old row counts.** When PostgreSQL last counted a nearly empty table
+and many rows came after that, it could choose a slow plan: 3 seconds instead of 20 milliseconds for 2,050 deploys. The
+same is repaired for GitHub deliveries, server changes, failed backups, remembered browsers, incidents and the days of
+Protection ([#1150](https://github.com/sokmo-io/sokmo/issues/1150)).
+
 **A new server no longer inherits changes from a removed server with the same name.** The Diary leaves
 the old entries without a link. "What changed" names the person who started setup with a connection
 command or requested the database job that the server confirmed late, even if someone else retried.

@@ -1,6 +1,7 @@
 //! Deletes history nobody needs any more, once a day. The files on the servers are not touched.
 
 use laravel::db;
+use laravel::model::{Column, Model};
 use laravel::time::{Dates, Timestamp, ToSpan};
 
 use crate::actions::incidents::INCIDENT_DAYS;
@@ -33,6 +34,10 @@ pub const RESTORE_TESTS_KEPT_DAYS: i64 = 90;
 pub const GITHUB_DELIVERIES_KEPT_DAYS: i64 = 30;
 
 /// Each batch is its own statement, so a large first run does not hold its locks for long.
+///
+/// The statements collect their rows with `= ANY(ARRAY(…))`, which runs the search once. With `IN (…)` and
+/// statistics from a nearly empty table, PostgreSQL read all rows found so far again for each row of the table: 3
+/// seconds instead of 20 milliseconds for 2,050 deployments.
 const BATCH: u64 = 1_000;
 
 /// Each table is on its own: one that fails is logged, and the others are still cleaned up.
@@ -71,13 +76,29 @@ fn log(table: &str, deleted: laravel::Result<u64>) {
     }
 }
 
+/// Finds the rows first and deletes them by their IDs. A delete with a limit would put both in one statement with
+/// `IN (…)`. See [`BATCH`].
+async fn delete_in_batches<M: Model>(rows: db::Builder<M>, id: Column<M, u64>) -> laravel::Result<u64> {
+    let mut total = 0;
+    loop {
+        // A read replica that is behind would give the same rows for ever.
+        let ids = rows.clone().use_write_connection().limit(BATCH).pluck(id).await?;
+        let last = u64::try_from(ids.len())? < BATCH;
+        // The conditions again: a row can change in between.
+        total += rows.clone().filter(id.is_in(ids)).delete().await?;
+        if last {
+            return Ok(total);
+        }
+    }
+}
+
 /// Goes team by team, because every index on the table starts with the team.
 async fn delete_audit_logs(before: Timestamp) -> laravel::Result<u64> {
     let batch = i64::try_from(BATCH)?;
     let mut total = 0;
     loop {
         let deleted = db::query!(
-            "DELETE FROM audit_logs WHERE id IN (
+            "DELETE FROM audit_logs WHERE id = ANY(ARRAY(
                 SELECT old.id FROM teams
                 CROSS JOIN LATERAL (
                     SELECT id FROM audit_logs
@@ -86,7 +107,7 @@ async fn delete_audit_logs(before: Timestamp) -> laravel::Result<u64> {
                     LIMIT {batch}
                 ) AS old
                 LIMIT {batch}
-            )"
+            ))"
         )
         .delete()
         .await?;
@@ -106,7 +127,7 @@ async fn delete_deployments(before: Timestamp) -> laravel::Result<u64> {
     let mut total = 0;
     loop {
         let deleted = db::query!(
-            "DELETE FROM deployments WHERE id IN (
+            "DELETE FROM deployments WHERE id = ANY(ARRAY(
                 SELECT old.id FROM sites
                 CROSS JOIN LATERAL (
                     SELECT created_at, id FROM deployments
@@ -122,7 +143,7 @@ async fn delete_deployments(before: Timestamp) -> laravel::Result<u64> {
                                    AND (deployments.started_at IS NULL OR bool_or(step.status = 'failed'))
                             FROM deployment_steps AS step WHERE step.deployment_id = deployments.id
                         ) IS TRUE)), MAX(id))]) FROM deployments
-                        WHERE status NOT IN ('queued', 'running') AND release_id IN (
+                        WHERE status NOT IN ('queued', 'running') AND release_id = ANY(ARRAY(
                             SELECT id FROM releases
                             WHERE site_id = sites.id
                               AND (kept_position IS NOT NULL OR id = sites.current_release_id
@@ -131,7 +152,7 @@ async fn delete_deployments(before: Timestamp) -> laravel::Result<u64> {
                                        WHERE active.site_id = sites.id AND active.status IN ('queued', 'running')
                                          AND releases.id IN (active.release_id, active.previous_release_id)
                                    ))
-                        )
+                        ))
                         GROUP BY release_id
                     ) AS ids
                 ) AS last_attempts
@@ -145,7 +166,7 @@ async fn delete_deployments(before: Timestamp) -> laravel::Result<u64> {
                     LIMIT {batch}
                 ) AS old
                 LIMIT {batch}
-            )"
+            ))"
         )
         .delete()
         .await?;
@@ -162,7 +183,7 @@ async fn delete_releases(before: Timestamp) -> laravel::Result<u64> {
     let mut total = 0;
     loop {
         let deleted = db::query!(
-            "DELETE FROM releases WHERE id IN (
+            "DELETE FROM releases WHERE id = ANY(ARRAY(
                 SELECT old.id FROM sites
                 CROSS JOIN LATERAL (
                     SELECT id FROM releases
@@ -173,7 +194,7 @@ async fn delete_releases(before: Timestamp) -> laravel::Result<u64> {
                     LIMIT {batch}
                 ) AS old
                 LIMIT {batch}
-            )"
+            ))"
         )
         .delete()
         .await?;
@@ -186,19 +207,13 @@ async fn delete_releases(before: Timestamp) -> laravel::Result<u64> {
 
 /// One whose upload may still be open in storage stays until that is cleaned up.
 async fn delete_failed_backups(before: Timestamp) -> laravel::Result<u64> {
-    let mut total = 0;
-    loop {
-        let deleted = Backup::query()
+    delete_in_batches(
+        Backup::query()
             .filter(Backup::status.is_in([BackupStatus::Failed, BackupStatus::Stopped]))
-            .filter(Backup::upload_open.eq(false) & Backup::created_at.lt(before))
-            .limit(BATCH)
-            .delete()
-            .await?;
-        total += deleted;
-        if deleted < BATCH {
-            return Ok(total);
-        }
-    }
+            .filter(Backup::upload_open.eq(false) & Backup::created_at.lt(before)),
+        Backup::id,
+    )
+    .await
 }
 
 async fn delete_failed_panel_copies(before: Timestamp) -> laravel::Result<u64> {
@@ -216,7 +231,7 @@ async fn delete_restore_tests(before: Timestamp) -> laravel::Result<u64> {
     let mut total = 0;
     loop {
         let deleted = db::query!(
-            "DELETE FROM backup_restores WHERE id IN (
+            "DELETE FROM backup_restores WHERE id = ANY(ARRAY(
                 SELECT id FROM backup_restores old
                 WHERE purpose <> 'keep' AND finished_at < {before}
                     AND (ready_at IS NULL OR site_id IS NULL OR EXISTS (
@@ -229,7 +244,7 @@ async fn delete_restore_tests(before: Timestamp) -> laravel::Result<u64> {
                             AND (newer.status = 'failed' OR newer.ready_at IS NOT NULL)
                     ))
                 LIMIT {batch}
-            )"
+            ))"
         )
         .delete()
         .await?;
@@ -241,79 +256,44 @@ async fn delete_restore_tests(before: Timestamp) -> laravel::Result<u64> {
 }
 
 async fn delete_github_deliveries(before: Timestamp) -> laravel::Result<u64> {
-    let mut total = 0;
-    loop {
-        let deleted = GitHubDelivery::query()
-            .filter(GitHubDelivery::created_at.lt(before))
-            .limit(BATCH)
-            .delete()
-            .await?;
-        total += deleted;
-        if deleted < BATCH {
-            return Ok(total);
-        }
-    }
+    delete_in_batches(
+        GitHubDelivery::query().filter(GitHubDelivery::created_at.lt(before)),
+        GitHubDelivery::id,
+    )
+    .await
 }
 
 async fn delete_server_changes(before: Timestamp) -> laravel::Result<u64> {
-    let mut total = 0;
-    loop {
-        let deleted = ServerChange::query()
-            .filter(ServerChange::happened_at.lt(before))
-            .limit(BATCH)
-            .delete()
-            .await?;
-        total += deleted;
-        if deleted < BATCH {
-            return Ok(total);
-        }
-    }
+    delete_in_batches(
+        ServerChange::query().filter(ServerChange::happened_at.lt(before)),
+        ServerChange::id,
+    )
+    .await
 }
 
 /// An expired device can no longer sign in, so nothing is lost with its row.
 async fn delete_expired_devices(now: Timestamp) -> laravel::Result<u64> {
-    let mut total = 0;
-    loop {
-        let deleted = RememberedDevice::query()
-            .filter(RememberedDevice::expires_at.le(now))
-            .limit(BATCH)
-            .delete()
-            .await?;
-        total += deleted;
-        if deleted < BATCH {
-            return Ok(total);
-        }
-    }
+    delete_in_batches(
+        RememberedDevice::query().filter(RememberedDevice::expires_at.le(now)),
+        RememberedDevice::id,
+    )
+    .await
 }
 
 async fn delete_protection_days() -> laravel::Result<u64> {
     let first = protection_sums::first_day(protection_sums::DAYS_KEPT)?;
-    let mut total = 0;
-    loop {
-        let deleted = SiteProtectionDay::query()
-            .filter(SiteProtectionDay::day.lt(first))
-            .limit(BATCH)
-            .delete()
-            .await?;
-        total += deleted;
-        if deleted < BATCH {
-            return Ok(total);
-        }
-    }
+    delete_in_batches(
+        SiteProtectionDay::query().filter(SiteProtectionDay::day.lt(first)),
+        SiteProtectionDay::id,
+    )
+    .await
 }
 
 /// No status page shows them any more. Their notes go with them.
 async fn delete_old_incidents(before: Timestamp) -> laravel::Result<u64> {
-    let mut total = 0;
-    loop {
-        let deleted = SiteIncident::query()
-            .filter(SiteIncident::ended_at.lt(before))
-            .limit(BATCH)
-            .delete()
-            .await?;
-        total += deleted;
-        if deleted < BATCH {
-            return Ok(total);
-        }
-    }
+    delete_in_batches(
+        SiteIncident::query().filter(SiteIncident::ended_at.lt(before)),
+        SiteIncident::id,
+    )
+    .await
 }
