@@ -152,6 +152,8 @@ async fn a_dead_address_is_logged_once_and_never_in_the_diary(app: Application) 
 
     let http = client::fake().with(UP, 200).with(URL, 503);
     let lines = Arc::new(AtomicUsize::new(0));
+    // With a single listener in the program, a line that another test reaches first is switched off for this one too.
+    let _second = tracing::Dispatch::new(Log(Arc::default()));
     let _log = tracing::subscriber::set_default(Log(Arc::clone(&lines)));
     app.travel(0.minutes());
     let first = laravel::now().timestamp();
