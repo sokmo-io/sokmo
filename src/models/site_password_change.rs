@@ -53,6 +53,29 @@ pub struct SitePasswordChange {
 }
 
 impl SitePasswordChange {
+    pub(crate) fn waiting(&self) -> bool {
+        self.state == PasswordChangeState::Undoing
+            && self.finished_at.is_none()
+            && !self.holds_site
+            && self.claim_id.is_none()
+            && self.seen_at.is_some()
+    }
+
+    /// The first line says why we went back. Only the second changes when a different repair is needed.
+    pub(crate) fn reasons(error: &str) -> (&str, Option<&str>) {
+        match error.split_once('\n') {
+            Some((first, repair)) => (first, Some(repair)),
+            None => (error, None),
+        }
+    }
+
+    pub(crate) fn repair(&self) -> Option<&str> {
+        if self.state != PasswordChangeState::Undoing {
+            return None;
+        }
+        Self::reasons(self.error.as_deref()?).1
+    }
+
     pub async fn latest(site_id: u64) -> laravel::Result<Option<Self>> {
         Self::query()
             .filter(Self::site_id.eq(site_id))

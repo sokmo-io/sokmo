@@ -30,7 +30,7 @@ async fn a_good_deploy_brings_the_app_key_to_the_panel(app: Application) -> lara
     // A key that cannot be read does not fail the deploy.
     let runner = support::FakeRemote::new().install(&app);
     support::switch_from(&runner, &releases[0].sha);
-    runner.on_key("site.app_key", FakeResponse::exit(2).stderr("unreadable"));
+    runner.on_key("site.app_key", FakeResponse::exit(4).stderr("unreadable"));
     app.job(RunDeployment {
         deployment: deployment.clone(),
     })
@@ -89,6 +89,32 @@ async fn sites_that_are_live_already_give_their_key_once(app: Application) -> la
     Ok(())
 }
 
+#[laravel::test]
+async fn upkeep_saves_the_next_key_when_sudo_refuses_one_site(app: Application) -> laravel::Result<()> {
+    let (_, team) = support::owner().await?;
+    let (site, _) = support::site_with_releases(&team, 1).await?;
+    let (mut next, _) = support::site_with_releases(&team, 1).await?;
+    update!(next {
+        server_id: site.server_id
+    })
+    .await?;
+    let runner = support::FakeRemote::new().install(&app);
+    let home = site.base_dir();
+    runner.on(
+        move |command| command.key == "site.app_key" && command.script.contains(&home),
+        FakeResponse::exit(1),
+    );
+    server_has_a_key(&runner);
+    app.job(ServerUpkeep {
+        server_id: site.server_id,
+    })
+    .await
+    .assert_succeeded();
+    assert!(!saved(&site).await?);
+    assert!(saved(&next).await?);
+    Ok(())
+}
+
 /// Each key is a command of its own, and the rest of the upkeep has to get its turn.
 #[laravel::test]
 async fn a_server_that_stops_answering_is_not_asked_for_every_key(app: Application) -> laravel::Result<()> {
@@ -106,7 +132,7 @@ async fn a_server_that_stops_answering_is_not_asked_for_every_key(app: Applicati
     };
     let asked = |runner: &sokmo_engine::FakeRunner| runner.keys().iter().filter(|key| *key == "site.app_key").count();
     for (answer, times) in [
-        (FakeResponse::exit(2).stderr("unreadable"), 4),
+        (FakeResponse::exit(4).stderr("unreadable"), 4),
         (FakeResponse::exit(255).stderr("Connection timed out"), 1),
     ] {
         let runner = support::FakeRemote::new().install(&app);
@@ -267,6 +293,14 @@ async fn the_backups_page_says_where_the_app_key_is_and_saves_it(app: Applicatio
         .await
         .assert_status(422)
         .assert_invalid(&["app_key"]);
+    let runner = support::FakeRemote::new().install(&app);
+    runner.on_key("site.app_key", FakeResponse::exit(3).stderr("private-output"));
+    let linked = app.post(&path).acting_as(&owner).json(json!({})).await;
+    linked.assert_status(422).assert_invalid(&["app_key"]);
+    assert_eq!(
+        linked.json()["errors"]["app_key"][0],
+        "shared/.env is a link. Replace it with the app’s own file, then retry."
+    );
     state().await.equals("backups.app_key", "server");
 
     let runner = support::FakeRemote::new().install(&app);

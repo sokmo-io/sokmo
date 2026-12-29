@@ -298,7 +298,7 @@ async fn nothing_is_written_while_the_server_does_not_answer(app: Application) -
             "because the server did not answer. So that file was not updated",
         ),
         (
-            FakeResponse::exit(2).stderr("unreadable"),
+            FakeResponse::exit(4).stderr("unreadable"),
             "could not read the APP_KEY in shared/.env, so that file was not updated",
         ),
     ] {

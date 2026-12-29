@@ -11,8 +11,9 @@ pub struct PasswordChange {
     pub id: u64,
     pub state: PasswordChangeState,
     pub error: Option<String>,
-    /// Sokmo tries again by itself, because a server was away.
+    pub repair: bool,
     pub waiting: bool,
+    pub retry_queued: bool,
     pub at: Timestamp,
 }
 
@@ -28,12 +29,17 @@ impl PasswordChange {
         if change.finished_at.is_some_and(|at| at.plus(days.days()).is_past()) {
             return Ok(None);
         }
+        let repair = database_passwords::repair(&change);
         Ok(Some(Self {
             id: change.id,
             state: change.state,
-            waiting: change.finished_at.is_none() && !change.holds_site,
+            waiting: change.waiting(),
+            retry_queued: change.state == PasswordChangeState::Undoing
+                && !change.holds_site
+                && change.seen_at.is_none(),
+            repair: repair.is_some(),
             at: change.finished_at.unwrap_or(change.created_at),
-            error: change.error,
+            error: repair.or(change.error),
         }))
     }
 }
@@ -42,4 +48,18 @@ pub async fn store(Authenticated(user): Authenticated<User>, site: Site) -> lara
     user.authorize(SitePolicy::update, &site).await?;
     Box::pin(database_passwords::start(&user, &site)).await?;
     Ok(redirect!(super::sites::show, site, "database"))
+}
+
+pub mod retries {
+    use super::*;
+
+    pub async fn store(
+        Authenticated(user): Authenticated<User>,
+        site: Site,
+        Params((_, change_id)): Params<(String, u64)>,
+    ) -> laravel::Result<Redirect> {
+        user.authorize(SitePolicy::update, &site).await?;
+        Box::pin(database_passwords::retry(&site, change_id)).await?;
+        Ok(redirect!(super::super::sites::show, site, "database"))
+    }
 }

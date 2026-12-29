@@ -9,7 +9,7 @@ import { NewPassword, passwordMoves } from './NewPassword';
 
 const mock = vi.hoisted(() => ({ post: vi.fn(), notify: vi.fn() }));
 vi.mock('@inertiajs/react', () => ({ Link: 'a', router: { post: mock.post } }));
-vi.mock('@/components/Toast', () => ({ notify: mock.notify }));
+vi.mock('@/components/Toast', () => ({ notify: mock.notify, visitToast: () => ({}) }));
 
 const site = { id: 'shop', name: 'shop', runtime: 'php' as const };
 const change = (state: PasswordChange['state'], more: Partial<PasswordChange> = {}): PasswordChange => ({
@@ -17,6 +17,8 @@ const change = (state: PasswordChange['state'], more: Partial<PasswordChange> = 
     state,
     error: null,
     waiting: false,
+    retry_queued: false,
+    repair: false,
     at: '2026-12-24T01:00:00Z',
     ...more,
 });
@@ -79,6 +81,36 @@ it('says why the old password stays, and does not cheer', () => {
     expect(text()).toContain('The password change did not finish');
     expect(button('Try again')).toBeDefined();
     expect(mock.notify).not.toHaveBeenCalled();
+});
+
+it('retries the same change in one press after the key line is repaired', () => {
+    const error = 'Write APP_KEY line 4 of shared/.env as APP_KEY=value, then try again.';
+    const last = change('undoing', { waiting: true, repair: true, error });
+    show(last);
+    expect(text()).toContain(error);
+    expect(text()).toContain('The old password is not back yet');
+    expect(text()).not.toContain('The app may be without its database.');
+    expect(text()).toContain('Sokmo also tries again by itself every 30 minutes.');
+    expect(button('New password')).toBeUndefined();
+    expect(button('Try again')?.textContent).toBe('Try again');
+    act(() => button('Try again')!.click());
+    expect(dialog()).toBeNull();
+    expect(mock.post.mock.calls[0].slice(0, 2)).toEqual(['/sites/shop/database/password/1/retry', {}]);
+
+    show({ ...last, waiting: false });
+    expect(button('Try again')).toBeUndefined();
+    show(last, false);
+    expect(text()).toContain(error);
+    expect(document.querySelector('button')).toBeNull();
+    show(change('undoing', { waiting: true }));
+    expect(button('Try again')).toBeUndefined();
+});
+
+it('waits for the site before saying that the password goes back', () => {
+    show(change('undoing', { repair: true, retry_queued: true }));
+    expect(text()).not.toContain('The old password goes back');
+    expect(text()).toContain('Waiting for the site');
+    expect(button('Try again')).toBeUndefined();
 });
 
 it('shows people who may not change it only how a change went', () => {

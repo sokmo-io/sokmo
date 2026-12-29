@@ -51,16 +51,7 @@ pub async fn store(
         Ok(same) => same,
         Err(error) => {
             tracing::warn!(site_id = site.id, %error, "could not read the app key");
-            // A second try says the same until somebody repairs that line.
-            let line = matches!(
-                error.downcast_ref(),
-                Some(NoAppKey::Unsure(_) | NoAppKey::Several(_) | NoAppKey::TooLong)
-            );
-            invalid!(app_key => if line {
-                error.to_string()
-            } else {
-                format!("Sokmo could not read the app key on {}. Try again.", server.name)
-            });
+            invalid!(app_key => read_error(&error, &server.name));
         }
     };
     if !environments::app_key_saved(&site) {
@@ -74,4 +65,28 @@ pub async fn store(
     inertia::flash("success", "Sokmo has the app key now.")?;
 
     Ok(Redirect::back())
+}
+
+fn read_error(error: &laravel::Error, server: &str) -> String {
+    match error.downcast_ref() {
+        Some(NoAppKey::Link | NoAppKey::Unsure(_) | NoAppKey::Several(_) | NoAppKey::TooLong(_)) => error.to_string(),
+        _ => format!("Sokmo could not read the app key on {server}. Try again."),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saving_a_key_from_a_link_explains_how_to_replace_it() {
+        assert_eq!(
+            read_error(&NoAppKey::Link.into(), "Shop"),
+            "shared/.env is a link. Replace it with the app’s own file, then retry."
+        );
+        assert_eq!(
+            read_error(&laravel::Error::msg("private-output"), "Shop"),
+            "Sokmo could not read the app key on Shop. Try again."
+        );
+    }
 }

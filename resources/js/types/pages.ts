@@ -905,8 +905,12 @@ export interface PasswordChange {
     state: 'queued' | 'running' | 'undoing' | 'done' | 'kept';
     /** Why the old password stays. */
     error: string | null;
-    /** The old password could not go back yet, because a server is away. */
+    /** A line or file needs attention before the old password can go back. */
+    repair: boolean;
+    /** No attempt is running or queued. */
     waiting: boolean;
+    /** A retry was requested but has not claimed the site. */
+    retry_queued: boolean;
     at: string;
 }
 

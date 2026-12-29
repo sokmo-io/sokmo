@@ -654,11 +654,11 @@ fn names_app_key(line: &str) -> bool {
 
 /// Shell lines that put those lines of `$env` into `$keys`, each with its number. grep exits 1 for no match, which is
 /// fine, and 2 when it cannot read the file, which must end the script.
-fn find_app_key() -> String {
+fn find_app_key(on_read_error: &str) -> String {
     format!(
         r#"keys=
 if [ -f "$env" ]; then
-  keys=$(LC_ALL=C grep -anE '{APP_KEY_LINE}' "$env" || [ $? -eq 1 ])
+  keys=$(LC_ALL=C grep -anE '{APP_KEY_LINE}' "$env" || [ $? -eq 1 ]{on_read_error})
   keys=$(printf '%s' "$keys" | LC_ALL=C tr '\r' ' ')
 fi
 "#
@@ -672,7 +672,8 @@ pub fn app_key_command(site: &SiteTarget, root: bool) -> RemoteCommand {
     let body = format!(
         "set -eu\nenv={}/shared/.env\n[ ! -L \"$env\" ] || exit 3\n{}[ -z \"$keys\" ] || printf '%s\\n' \"$keys\"\n",
         quote(&site.base_dir),
-        find_app_key(),
+        // Keep a failed read distinct from sudo refusing (1), a shell error (2) and a link (3).
+        find_app_key(" || exit 4"),
     );
     RemoteCommand {
         key: "site.app_key".to_owned(),
@@ -699,7 +700,7 @@ fn same_key_or_stop(seen: &[String]) -> String {
 [ -z "$keys" ] || now=$(printf '%s\n' "$keys" | sha256sum | cut -d ' ' -f 1)
 [ "$now" = {expected} ] || {{ rm -f "$new"; echo {said} >&2; exit 7; }}
 "#,
-        find = find_app_key(),
+        find = find_app_key(""),
         said = quote(ENV_KEY_MOVED),
     )
 }
@@ -1561,6 +1562,30 @@ mod tests {
         }
         assert!(running.wait().await.unwrap().success(), "the lines could not be read");
         lines
+    }
+
+    #[tokio::test]
+    async fn a_failed_key_read_has_its_own_exit_beside_sudo_the_shell_and_a_link() {
+        let (dir, site, env, path) = env_lab("read-exits");
+        let read = async || {
+            let command = app_key_command(&site, false);
+            let mut running = LocalRunner::new().with_path(&path).run(&command).await.unwrap();
+            while running.next_line().await.is_some() {}
+            running.wait().await.unwrap().code
+        };
+        std::os::unix::fs::symlink("missing", &env).unwrap();
+        assert_eq!(read().await, Some(3));
+        std::fs::remove_file(&env).unwrap();
+        std::fs::write(&env, "APP_KEY=value").unwrap();
+        let bin = dir.join("stub-bin");
+        write_stub(&bin.join("grep"), "exit 2");
+        let failed_read = read().await;
+        write_stub(&bin.join("sudo"), "exit 1");
+        assert_eq!(read().await, Some(1));
+        write_stub(&bin.join("sudo"), "exec sh -c 'if'");
+        assert_eq!(read().await, Some(2));
+        assert_eq!(failed_read, Some(4));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

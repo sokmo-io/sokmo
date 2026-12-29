@@ -194,7 +194,7 @@ async fn agent_setup_registers_before_creating_the_database(app: Application) ->
 async fn failed_key_read_stops_an_agent_environment_write(_app: Application) -> laravel::Result<()> {
     let fake = support::FakeRemote::new();
     let runner = fake.runner.clone();
-    runner.on_key("site.app_key", FakeResponse::exit(2).stderr("unreadable"));
+    runner.on_key("site.app_key", FakeResponse::exit(4).stderr("unreadable"));
     let (mut server, mut site) = existing().await?;
     install_agent(&mut server).await?;
     let connection = fake.connect(&server).await?;

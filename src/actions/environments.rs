@@ -2,6 +2,7 @@
 //! to `shared/.env` on the server.
 
 mod queue;
+mod write;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr};
@@ -18,10 +19,7 @@ use regex::Regex;
 use serde::Serialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use sokmo_engine::{
-    ENV_KEY_MOVED, ENV_NOT_KNOWN, ENV_NOT_REPLACED, ENV_UNCHANGED, RemoteCommand, app_key_command, env_replace_command,
-    env_write_command,
-};
+use sokmo_engine::{ENV_KEY_MOVED, ENV_NOT_KNOWN, app_key_command, env_replace_command, env_write_command};
 use sokmo_mcp::{EnvKey, EnvType};
 
 use super::database_logins::OwnDatabase;
@@ -40,6 +38,7 @@ use crate::support::writes::{boxed_transaction, once};
 use queue::waits_for_restart;
 pub use queue::{Queue, failed_store, queue};
 pub(super) use queue::{is_blank, queue_in, uses_own_file, writes_to_own_database};
+pub(super) use write::{WriteFailure, send};
 
 #[laravel::input]
 #[validate(authorize(SitePolicy::update, route))]
@@ -1256,22 +1255,27 @@ pub(crate) struct NoAnswer;
 /// The server has a key, or may have one, and nobody can say which. The number is the one of the line.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum NoAppKey {
+    #[error("Sokmo could not act as the user of this site.")]
+    SiteUser,
     #[error(
         "Sokmo could not read the APP_KEY in shared/.env, so that file was not updated. Check who owns it, then retry."
     )]
     Unreadable,
+    #[error("shared/.env is a link. Replace it with the app’s own file, then retry.")]
+    Link,
     #[error(
-        "The APP_KEY in shared/.env is too long to read, so that file was not updated. Shorten its line, then retry."
+        "The APP_KEY{} in shared/.env is too long to read, so that file was not updated. Shorten its line to APP_KEY=value, then retry.",
+        .0.map(|number| format!(" on line {number}")).unwrap_or_default()
     )]
-    TooLong,
+    TooLong(Option<u32>),
     #[error(
         "Sokmo cannot tell which APP_KEY line {0} of shared/.env gives the app, so that file was not updated. Write \
          it there as APP_KEY=value, with nothing behind it, then retry."
     )]
     Unsure(String),
     #[error(
-        "shared/.env on the server has more than one APP_KEY. The one in line {0} is another than the one before it, so \
-         that file was not updated. Take out the wrong one, then retry."
+        "The APP_KEY on line {0} of shared/.env differs from an earlier one, so that file was not updated. \
+         Keep only the right one as APP_KEY=value, then retry."
     )]
     Several(String),
     #[error(
@@ -1283,7 +1287,8 @@ pub(crate) enum NoAppKey {
 
 /// What a person can read about a failed write. Other errors can echo what is in `.env`.
 pub(crate) fn told(error: &laravel::Error) -> Option<String> {
-    (error.is::<EnvCutOff>() || error.is::<NoAnswer>() || error.is::<NoAppKey>()).then(|| error.to_string())
+    (error.is::<EnvCutOff>() || error.is::<NoAnswer>() || error.is::<NoAppKey>() || error.is::<WriteFailure>())
+        .then(|| error.to_string())
 }
 
 /// The lines about `APP_KEY` as they were on the server. They are secret, so nothing prints them.
@@ -1328,19 +1333,22 @@ async fn read_key_lines(connection: &Connection, site: &Site) -> laravel::Result
     let read = commands::capture_data(&*connection.runner, &command)
         .await
         .map_err(|error| -> laravel::Error {
-            if error.is::<sokmo_engine::RunnerError>() {
-                NoAnswer.into()
-            } else {
-                NoAppKey::TooLong.into()
+            match error.downcast_ref::<commands::LineTooLong>() {
+                Some(line) => NoAppKey::TooLong(line.0).into(),
+                None => NoAnswer.into(),
             }
         })?;
-    if read.disconnected {
-        return Err(NoAnswer.into());
+    key_lines(read)
+}
+
+fn key_lines(read: commands::Captured) -> laravel::Result<KeyLines> {
+    match read.code {
+        Some(0) => Ok(KeyLines(read.lines)),
+        Some(1) => Err(NoAppKey::SiteUser.into()),
+        Some(3) => Err(NoAppKey::Link.into()),
+        Some(4) => Err(NoAppKey::Unreadable.into()),
+        _ => Err(NoAnswer.into()),
     }
-    if !read.succeeded {
-        return Err(NoAppKey::Unreadable.into());
-    }
-    Ok(KeyLines(read.lines))
 }
 
 struct KeyThere {
@@ -1355,7 +1363,7 @@ fn key_in(site: &Site, lines: &KeyLines) -> Result<Option<KeyThere>, NoAppKey> {
     for line in &lines.0 {
         let numbered = line
             .split_once(':')
-            .filter(|(number, _)| number.bytes().all(|byte| byte.is_ascii_digit()));
+            .filter(|(number, _)| number.parse::<u32>().is_ok_and(|n| n > 0 && n.to_string() == *number));
         let (number, line) = numbered.unwrap_or(("?", line));
         let unsure = || NoAppKey::Unsure(number.to_owned());
         let raw = app_key::assigned(line).ok_or_else(unsure)?;
@@ -1628,54 +1636,6 @@ impl NotSaved {
     }
 }
 
-pub(super) async fn send(connection: &Connection, command: &RemoteCommand) -> Result<(), NotSaved> {
-    write_result(commands::capture(&*connection.runner, command).await)
-}
-
-fn write_result(answer: laravel::Result<commands::Captured>) -> Result<(), NotSaved> {
-    let written = match answer {
-        Ok(written) => written,
-        Err(error) if commands::never_ran(&error) => return Err(NotSaved::Unchanged(error)),
-        Err(error) => return Err(NotSaved::Lost(error)),
-    };
-    if written.succeeded {
-        return Ok(());
-    }
-    let says = |words: &str| written.lines.iter().any(|line| line == words);
-    if written.disconnected {
-        return Err(NotSaved::Lost(EnvCutOff(
-            "The connection to the server broke while saving. Its .env is whole: the old one, or the new one already. \
-             Retry to be sure.",
-        ).into()));
-    }
-    let failure = || {
-        let reason = written
-            .lines
-            .iter()
-            .rev()
-            .map(String::as_str)
-            .find(|line| !line.trim().is_empty() && *line != ENV_UNCHANGED);
-        laravel::Error::msg(format!(
-            "Writing shared/.env failed with {}: {}",
-            written.exit,
-            reason.unwrap_or_default()
-        ))
-    };
-    Err(if written.timed_out {
-        NotSaved::Lost(failure())
-    } else if says(ENV_KEY_MOVED) {
-        NotSaved::unchanged(KeyMoved)
-    } else if says(ENV_NOT_KNOWN) {
-        NotSaved::unchanged(EnvNotKnown)
-    } else if says(ENV_NOT_REPLACED) {
-        NotSaved::unchanged(EnvCutOff(ENV_NOT_REPLACED))
-    } else if says(ENV_UNCHANGED) {
-        NotSaved::Unchanged(failure())
-    } else {
-        NotSaved::Uncertain(failure())
-    })
-}
-
 /// The scheme and what comes before the host, the host, and the rest.
 fn split_host(url: &str) -> Option<(&str, &str, &str)> {
     let start = url.find("://")? + 3;
@@ -1774,31 +1734,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_failed_write_is_unchanged_only_with_proof() {
-        use sokmo_engine::RunnerError;
-
-        let failed = |code: i32, line: &str| {
-            write_result(Ok(commands::Captured {
+    fn only_a_link_or_a_failed_read_calls_for_a_file_repair() {
+        for (code, repair) in [(1, false), (2, false), (3, true), (4, true)] {
+            let Err(error) = key_lines(commands::Captured {
                 succeeded: false,
-                lines: vec![line.to_owned()],
+                lines: vec!["private-output".into()],
                 exit: code.to_string(),
-                disconnected: code == 255,
-                timed_out: code == 124,
-            }))
-        };
-        for code in [124, 255] {
-            assert!(matches!(failed(code, ""), Err(NotSaved::Lost(_))));
+                code: Some(code),
+                disconnected: false,
+                timed_out: false,
+            }) else {
+                panic!("the read failed");
+            };
+            assert_eq!(error.is::<NoAnswer>(), code == 2, "exit {code}");
+            if code == 1 {
+                assert_eq!(
+                    told(&error).as_deref(),
+                    Some("Sokmo could not act as the user of this site.")
+                );
+            }
+            assert_eq!(
+                matches!(error.downcast_ref(), Some(NoAppKey::Link | NoAppKey::Unreadable)),
+                repair,
+                "exit {code}"
+            );
+            assert!(!error.to_string().contains("private-output"));
         }
-        for reason in [ENV_UNCHANGED, ENV_NOT_REPLACED] {
-            assert!(matches!(failed(1, reason), Err(NotSaved::Unchanged(_))));
-        }
-        assert!(matches!(failed(1, "rename failed"), Err(NotSaved::Uncertain(_))));
-        let refused = RunnerError::Refused("stopped before sending".into());
-        assert!(matches!(write_result(Err(refused.into())), Err(NotSaved::Unchanged(_))));
-        assert!(matches!(
-            write_result(Err(RunnerError::Lost.into())),
-            Err(NotSaved::Lost(_))
-        ));
     }
 
     #[test]
