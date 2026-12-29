@@ -14,6 +14,11 @@ stands only for AI clients ([#1172](https://github.com/sokmo-io/sokmo/issues/117
 says what waits and leaves out the install command. When a source key ends soon, the dialog mentions a hold
 on the agent even if it is up to date ([#1157](https://github.com/sokmo-io/sokmo/issues/1157)).
 
+**The clean-up of backups goes on about two minutes after a crash of the panel.** A lost request to remove old backups,
+to check their keys, to clean up after a restore or to copy the panel held its place for as long as that work can take.
+Two locks still last up to 15 minutes: those of an agent update and of database logins, because the server can still be
+at work after the panel is gone ([#1167](https://github.com/sokmo-io/sokmo/issues/1167)).
+
 **Switching a site to a restored database asks once.** The dialog still shows both databases and how much data will be
 missing, and the way back stays. The name of the site is no longer typed
 ([#1169](https://github.com/sokmo-io/sokmo/issues/1169)).
@@ -23,9 +28,8 @@ From two months before the last day it says until when, and after that day it wa
 release is deployed, so a site shows it from its next release on. Nothing is changed or blocked ([#787](https://github.com/sokmo-io/sokmo/issues/787)).
 
 **Backups and restores go on about two minutes after a crash of the panel.** Before, a crash at one exact moment could
-make one backup or restore wait for 31 minutes and other backups of the same team for 8. Some rare locks still last up to
-15 minutes for work with backups, such as those of an agent update and of database logins
-([#1077](https://github.com/sokmo-io/sokmo/issues/1077), [#1167](https://github.com/sokmo-io/sokmo/issues/1167)).
+make one backup or restore wait for 31 minutes and other backups of the same team for 8.
+([#1077](https://github.com/sokmo-io/sokmo/issues/1077)).
 
 **The daily clean-up of old history stays fast with old row counts.** When PostgreSQL last counted a nearly empty table
 and many rows came after that, it could choose a slow plan: 3 seconds instead of 20 milliseconds for 2,050 deploys. The

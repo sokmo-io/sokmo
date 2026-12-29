@@ -93,6 +93,50 @@ mod tests {
     use laravel::testing::prelude::*;
 
     #[laravel::test(app = crate::testing::in_memory)]
+    async fn a_late_maintenance_message_leaves_the_work_to_the_live_worker(app: Application) -> laravel::Result<()> {
+        tokio::time::pause();
+        app.freeze_time();
+        let storage_connection_id = 7;
+        late(&app, "backups:7:delete-old", DeleteOldBackups { storage_connection_id }).await?;
+        late(&app, "backups:7:seal", SealBackups { storage_connection_id }).await?;
+        late(&app, "restores:7:clear-leftovers", ClearLeftovers { server_id: 7 }).await?;
+        late(&app, "panel:copy:7", CopyPanel { copy_id: 7 }).await
+    }
+
+    async fn late(app: &Application, name: &str, job: impl Job) -> laravel::Result<()> {
+        use crate::actions::claims;
+
+        let mut worker = Box::pin(claims::alone(name, std::future::pending()));
+        crate::testing::keep_working(app, &mut worker).await;
+        // A duplicate must finish without even asking the database for work.
+        app.job(job).await.assert_succeeded();
+        app.travel(2.minutes());
+        assert!(laravel::cache::lock(name, 1.minute())?.acquire().await?, "{name}");
+        Ok(())
+    }
+
+    #[laravel::test(app = crate::testing::in_memory)]
+    async fn lost_backup_maintenance_messages_can_be_sent_again_in_two_minutes(
+        app: Application,
+    ) -> laravel::Result<()> {
+        app.freeze_time();
+        let _queue = laravel::queue::fake();
+        let storage_connection_id = 7;
+        for expected in [true, false, true] {
+            let deleted = DeleteOldBackups { storage_connection_id }.dispatch().await?;
+            let sealed = SealBackups { storage_connection_id }.dispatch().await?;
+            let cleared = ClearLeftovers { server_id: 7 }.dispatch().await?;
+            let copied = CopyPanel { copy_id: 7 }.dispatch().await?;
+            assert_eq!(
+                [deleted, sealed, cleared, copied].map(|job| job.is_some()),
+                [expected; 4]
+            );
+            app.travel(1.minute());
+        }
+        Ok(())
+    }
+
+    #[laravel::test(app = crate::testing::in_memory)]
     async fn a_unique_lock_left_without_a_message_allows_another_try_soon(app: Application) -> laravel::Result<()> {
         let queue = laravel::queue::fake();
         let send = async || {

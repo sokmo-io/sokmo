@@ -1,7 +1,7 @@
 use laravel::container::Inject;
 use laravel::queue::{Queueable, job};
 
-use crate::actions::restore_leftovers;
+use crate::actions::{claims, restore_leftovers};
 use crate::services::remote::Remote;
 
 /// Asks one server to remove what its lost restores may have left. The next minute tries again.
@@ -19,7 +19,7 @@ impl ClearLeftovers {
     queue = "background",
     tries = 1,
     timeout = ClearLeftovers::TIMEOUT_MINUTES.minutes(),
-    unique_for = (ClearLeftovers::TIMEOUT_MINUTES + 1).minutes()
+    unique_for = super::BACKUP_UNIQUE_MINUTES.minutes()
 )]
 impl ClearLeftovers {
     fn unique_id(&self) -> u64 {
@@ -27,6 +27,8 @@ impl ClearLeftovers {
     }
 
     async fn handle(self, remote: Inject<dyn Remote>) -> laravel::Result<()> {
-        Box::pin(restore_leftovers::clear(&*remote, self.server_id)).await
+        let name = format!("restores:{}:clear-leftovers", self.server_id);
+        let work = Box::pin(restore_leftovers::clear(&*remote, self.server_id));
+        claims::alone(&name, work).await
     }
 }
