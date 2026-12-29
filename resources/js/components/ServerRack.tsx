@@ -829,7 +829,7 @@ export function PhoneServer({
                         <span className="flex shrink-0 items-center gap-2">
                             {waits && !noted && (
                                 <span title={waits} className="text-attention-fg">
-                                    <Icon name={server.reboot_required ? 'restart' : 'agent'} size={14} />
+                                    <Icon name={server.reboot_required ? 'restart' : 'sokmo'} size={14} />
                                     <span className="sr-only">{waits}</span>
                                 </span>
                             )}

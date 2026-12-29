@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { router } from '@inertiajs/react';
-import { act, type ReactNode } from 'react';
+import { act, type ReactElement, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, expect, it, vi } from 'vite-plus/test';
@@ -13,6 +13,8 @@ import type { ServerDetail, ServerSummary, ServerUpdates, SiteUnit } from '@/typ
 import type { ServerBackups, ServerShowPageProps, ServerTab } from '@/types/pages';
 import type { SecurityReport } from '@/types/security';
 
+import { Icon } from '../Icon';
+import { Logo } from '../Logo';
 import { ServerFoot } from '../ServerRack';
 import { FixDialog } from './FixDialog';
 import { tuned } from './tuningTesting';
@@ -593,6 +595,23 @@ it('says what a server carries and what it is made of', () => {
     expect(nginx.querySelector('[aria-label="The machine"]')?.textContent).toContain('Web serverNginx');
     const none = page('overview', 0, { contents, server: { ...server, role: 'database', web_server: null } });
     expect(none.querySelector('[aria-label="The machine"]')?.textContent).not.toContain('Web server');
+});
+
+it('marks the agent of Sokmo with the logo, not with the icon of AI clients', () => {
+    const drawn = (node: ReactElement) => {
+        const box = document.createElement('div');
+        box.innerHTML = renderToStaticMarkup(node);
+        return [...box.querySelectorAll('path')].map((path) => path.getAttribute('d'));
+    };
+    const box = page('overview', 0, { server: { ...server, agent_version: '0.20.0' } });
+    const row = [...box.querySelectorAll('[aria-label="The machine"] *')].find((element) =>
+        /^Sokmo agent0\.20\.0$/.test(element.textContent),
+    )!;
+    expect([...row.querySelectorAll('path')].map((path) => path.getAttribute('d'))).toEqual(
+        drawn(<Logo wordmark={false} />),
+    );
+    expect(drawn(<Icon name="sokmo" />)).toEqual(drawn(<Logo wordmark={false} />));
+    expect(drawn(<Icon name="agent" />)).not.toEqual(drawn(<Icon name="sokmo" />));
 });
 
 it('opens what the machine is made of in a sheet on a phone', () => {

@@ -370,7 +370,7 @@ export function PairOrder({
                 label={<PrivateNetwork />}
             />
             <Card as="section" aria-labelledby="connects-title">
-                <CardHeader id="connects-title" icon="agent" title="Sokmo connects them by itself" />
+                <CardHeader id="connects-title" icon="sokmo" title="Sokmo connects them by itself" />
                 <Chain
                     parts={[
                         { icon: 'network', title: 'Private network', text: 'Both servers join the same one' },

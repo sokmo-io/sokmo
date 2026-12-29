@@ -7,6 +7,9 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**The Sokmo agent has the logo of Sokmo.** On the pages of a server it had the same robot as AI clients. The robot now
+stands only for AI clients ([#1172](https://github.com/sokmo-io/sokmo/issues/1172)).
+
 **Switching a site to a restored database asks once.** The dialog still shows both databases and how much data will be
 missing, and the way back stays. The name of the site is no longer typed
 ([#1169](https://github.com/sokmo-io/sokmo/issues/1169)).

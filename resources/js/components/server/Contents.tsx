@@ -16,6 +16,7 @@ import {
     runtimeTint,
 } from '@/components/icons/Chips';
 import { ChevronRight } from '@/components/icons';
+import { Logo } from '@/components/Logo';
 import { Time } from '@/components/Time';
 import { networkLabel } from '@/components/Topology';
 import { useRoomy } from '@/hooks/useWide';
@@ -279,7 +280,7 @@ function Machine({ page, under }: { page: ServerShowPageProps; under: boolean })
                       name: partName(kind),
                       value: version,
                   }))),
-        { mark: <Line name="agent" />, name: 'Sokmo agent', value: server.agent_version },
+        { mark: <Logo wordmark={false} size={15} />, name: 'Sokmo agent', value: server.agent_version },
         { mark: <Line name="cpu" />, name: 'Specs', value: specs, more: room && `${room} disk` },
         {
             mark: <ProviderMark provider={server.provider} size={16} />,

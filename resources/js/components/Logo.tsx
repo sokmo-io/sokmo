@@ -1,5 +1,7 @@
 import { cn } from '@/lib/cn';
 
+import { SOKMO_MARK } from './icons/sokmoMark';
+
 interface LogoProps {
     /** Height of the mark in pixels; the wordmark scales with it. */
     size?: number;
@@ -7,9 +9,6 @@ interface LogoProps {
     wordmark?: boolean;
     className?: string;
 }
-
-// The mark: two half-discs, one step apart, in a 48 x 48 box (design/logo/sokmo-mark.svg).
-const MARK = ['M11 21A18 18 0 0 1 47 21Z', 'M1 27H37A18 18 0 0 1 1 27Z'];
 
 // "sokmo" in Inter Bold at -0.03em, outlined (design/logo/sokmo-logo.svg).
 const WORDMARK =
@@ -36,7 +35,7 @@ export function Logo({ size = 20, wordmark = true, className }: LogoProps) {
             className={cn('shrink-0', className)}
         >
             <g className="fill-(--s-logo)">
-                {MARK.map((d) => (
+                {SOKMO_MARK.map((d) => (
                     <path key={d} d={d} />
                 ))}
             </g>

@@ -73,6 +73,7 @@ export const lineIcons: Record<IconName, GlyphComponent> = {
     settings: G.Sliders,
     sidebar: G.Sidebar,
     site: G.Site,
+    sokmo: G.Sokmo,
     sort: G.Sort,
     'ssh-key': G.Token,
     system: G.Bolt,
