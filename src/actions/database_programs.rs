@@ -411,12 +411,18 @@ pub(super) async fn begin(
         Some(mut added) => {
             // It can still work there, or be done, so the new try asks about it first.
             let lost_job = added.job_id.filter(|_| added.state == ProgramState::Unclear);
+            // That job keeps its name until this try sends one of its own.
+            let (actor, retry_actor) = match lost_job {
+                Some(_) => (added.actor.clone(), Some(&user.name)),
+                None => (user.name.clone(), None),
+            };
             update!(added {
                 kind: kind.key(),
                 version,
                 state: ProgramState::Installing,
                 error: None::<String>,
-                actor: &user.name,
+                actor,
+                retry_actor,
                 job_id: lost_job,
                 log,
                 output_seen: None::<i32>,
@@ -785,16 +791,13 @@ async fn save(
         });
     }
     // The last job is over, and this try has not sent its own yet.
-    let goes_on = added.installing()
-        && added.job_id.is_some()
-        && added.sent_at.is_none()
-        && state == ProgramState::Failed
-        && kind == wanted;
+    let first = added.installing();
+    let goes_on =
+        first && added.job_id.is_some() && added.sent_at.is_none() && state == ProgramState::Failed && kind == wanted;
     db::transaction(async |_| {
         let Some(mut row) = ServerDatabase::query().lock_for_update().find(added.id).await? else {
             return Ok(Next::Over);
         };
-        let first = added.installing();
         // Another worker may have saved it, or somebody tries again. The log of a try begins with who asked, and when.
         let same = row.state == added.state && row.job_id == added.job_id && row.log.first() == added.log.first();
         let known = row.state == ProgramState::Failed && !ready;
@@ -813,25 +816,16 @@ async fn save(
         let told = row.error.as_deref().map(|reason| failed_on(server, &row, reason));
         let failed = reason.as_deref().map(|reason| failed_on(server, &row, reason));
         let (mut log, seen) = heard_of(&row, job);
-        log.push(match &reason {
-            Some(reason) if !ready => PhpLine::new(LineTone::Bad, reason.as_str()),
-            _ if first => PhpLine::new(
-                LineTone::Good,
-                format!("{} {version} is ready on {}", kind.name(), server.name),
-            ),
-            _ => PhpLine::new(
-                LineTone::Good,
-                format!(
-                    "{} answers again: {} {version} is ready there",
-                    server.name,
-                    kind.name()
-                ),
-            ),
-        });
+        let trouble = reason.as_deref().filter(|_| !ready);
+        log.push(last_line(server, kind, &version, trouble, first));
+        // The job of another program or version did not install this one, now or later.
+        let its_job = row.job_id.filter(|_| kind == wanted && version == added.version);
         update!(row {
             kind: kind.key(),
             version: &version,
             state,
+            job_id: its_job,
+            retry_actor: None::<String>,
             error: reason.clone().filter(|_| !ready),
             log: Json(log),
             output_seen: seen,
@@ -879,6 +873,19 @@ async fn save(
     .await
 }
 
+/// How the log of a try ends. A later answer says that the server was away.
+fn last_line(server: &Server, kind: DatabaseKind, version: &str, trouble: Option<&str>, first: bool) -> PhpLine {
+    let (server, kind) = (&server.name, kind.name());
+    match trouble {
+        Some(reason) => PhpLine::new(LineTone::Bad, reason),
+        None if first => PhpLine::new(LineTone::Good, format!("{kind} {version} is ready on {server}")),
+        None => PhpLine::new(
+            LineTone::Good,
+            format!("{server} answers again: {kind} {version} is ready there"),
+        ),
+    }
+}
+
 async fn locked(sites: db::Builder<Site>) -> laravel::Result<Vec<Site>> {
     Ok(sites
         .order_by(Site::id)
@@ -917,8 +924,12 @@ async fn tell_installation(
     if let Some(reason) = reason {
         meta["reason"] = reason.into();
     }
-    // The earlier failure already closed the request in the Diary. A try that sent no job installed nothing.
-    let requester = (!added.installing() && row.sent_at.is_some()).then_some(row.actor.as_str());
+    // A retry or a restore can leave a request open that never sent this job.
+    let late = done && (!added.installing() || added.retry_actor.is_some());
+    if late {
+        meta["confirmed_late"] = true.into();
+    }
+    let requester = (late && row.job_id.is_some()).then_some(row.actor.as_str());
     tell(server.team_id, ACTION, &server.name, done, meta, requester).await
 }
 
@@ -986,6 +997,8 @@ async fn send(remote: &dyn Remote, added: &mut ServerDatabase, mut server: Serve
     let sent_at = Some(laravel::now().timestamp());
     let saved = update!(running(added) {
         job_id: Some(job),
+        actor: added.retry_actor.as_ref().unwrap_or(&added.actor),
+        retry_actor: None::<String>,
         sent_at,
     })
     .await

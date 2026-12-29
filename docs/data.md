@@ -60,8 +60,8 @@ written. A new server that takes the name of a removed one does not inherit its 
 When a site goes down, **What changed before it** uses the same rule for the site's server and its database
 server. It selects the last 100 relevant Diary entries and matches each request to the result on that server.
 When setup starts automatically after a connection command, the Diary records who started it. If a server
-stops answering for two hours and later confirms that it installed a database program, the result still
-names the person who asked for the installation. It says Sokmo when the last try sent no job.
+confirms a database installation late, the result names the person who requested the job. A retry changes
+that name only when Sokmo sends a new job. If the panel has no record of sending a job, the result says Sokmo.
 
 ## After a site is removed
 
