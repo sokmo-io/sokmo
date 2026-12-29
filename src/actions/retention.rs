@@ -33,6 +33,10 @@ pub const RESTORE_TESTS_KEPT_DAYS: i64 = 90;
 pub const GITHUB_DELIVERIES_KEPT_DAYS: i64 = 30;
 
 /// Each batch is its own statement, so a large first run does not hold its locks for long.
+///
+/// The statements collect their rows with `= ANY(ARRAY(…))`, which runs the search once. With `IN (…)` and
+/// statistics from a nearly empty table, PostgreSQL read all rows found so far again for each row of the table: 3
+/// seconds instead of 20 milliseconds for 2,050 deployments.
 const BATCH: u64 = 1_000;
 
 /// Each table is on its own: one that fails is logged, and the others are still cleaned up.
@@ -77,7 +81,7 @@ async fn delete_audit_logs(before: Timestamp) -> laravel::Result<u64> {
     let mut total = 0;
     loop {
         let deleted = db::query!(
-            "DELETE FROM audit_logs WHERE id IN (
+            "DELETE FROM audit_logs WHERE id = ANY(ARRAY(
                 SELECT old.id FROM teams
                 CROSS JOIN LATERAL (
                     SELECT id FROM audit_logs
@@ -86,7 +90,7 @@ async fn delete_audit_logs(before: Timestamp) -> laravel::Result<u64> {
                     LIMIT {batch}
                 ) AS old
                 LIMIT {batch}
-            )"
+            ))"
         )
         .delete()
         .await?;
@@ -106,7 +110,7 @@ async fn delete_deployments(before: Timestamp) -> laravel::Result<u64> {
     let mut total = 0;
     loop {
         let deleted = db::query!(
-            "DELETE FROM deployments WHERE id IN (
+            "DELETE FROM deployments WHERE id = ANY(ARRAY(
                 SELECT old.id FROM sites
                 CROSS JOIN LATERAL (
                     SELECT created_at, id FROM deployments
@@ -145,7 +149,7 @@ async fn delete_deployments(before: Timestamp) -> laravel::Result<u64> {
                     LIMIT {batch}
                 ) AS old
                 LIMIT {batch}
-            )"
+            ))"
         )
         .delete()
         .await?;
@@ -162,7 +166,7 @@ async fn delete_releases(before: Timestamp) -> laravel::Result<u64> {
     let mut total = 0;
     loop {
         let deleted = db::query!(
-            "DELETE FROM releases WHERE id IN (
+            "DELETE FROM releases WHERE id = ANY(ARRAY(
                 SELECT old.id FROM sites
                 CROSS JOIN LATERAL (
                     SELECT id FROM releases
@@ -173,7 +177,7 @@ async fn delete_releases(before: Timestamp) -> laravel::Result<u64> {
                     LIMIT {batch}
                 ) AS old
                 LIMIT {batch}
-            )"
+            ))"
         )
         .delete()
         .await?;
@@ -216,7 +220,7 @@ async fn delete_restore_tests(before: Timestamp) -> laravel::Result<u64> {
     let mut total = 0;
     loop {
         let deleted = db::query!(
-            "DELETE FROM backup_restores WHERE id IN (
+            "DELETE FROM backup_restores WHERE id = ANY(ARRAY(
                 SELECT id FROM backup_restores old
                 WHERE purpose <> 'keep' AND finished_at < {before}
                     AND (ready_at IS NULL OR site_id IS NULL OR EXISTS (
@@ -229,7 +233,7 @@ async fn delete_restore_tests(before: Timestamp) -> laravel::Result<u64> {
                             AND (newer.status = 'failed' OR newer.ready_at IS NOT NULL)
                     ))
                 LIMIT {batch}
-            )"
+            ))"
         )
         .delete()
         .await?;

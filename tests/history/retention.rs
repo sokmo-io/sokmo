@@ -1,5 +1,8 @@
 use crate::support;
 
+use std::fmt::Write as _;
+use std::sync::{Arc, Mutex};
+
 use app::actions::deployments::{deploy_target, rollback_target};
 use app::actions::retention::delete_old_history;
 use app::http::resources::AuditTarget;
@@ -12,6 +15,8 @@ use laravel::db;
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
+use tracing::instrument::WithSubscriber as _;
+use tracing::span;
 
 /// The oldest moment a year of history still covers.
 fn year_ago() -> Timestamp {
@@ -265,11 +270,51 @@ async fn a_rollback_that_never_began_keeps_the_deploy_before_it(_app: Applicatio
     Ok(())
 }
 
+/// Keeps what the clean-up logs as an error, because it goes on with the next table.
+#[derive(Clone, Default)]
+struct CleanupErrors(Arc<Mutex<String>>);
+
+impl tracing::Subscriber for CleanupErrors {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        metadata.target() == "app::actions::retention" && metadata.level() == &tracing::Level::ERROR
+    }
+    fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
+        span::Id::from_u64(1)
+    }
+    fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
+    fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
+    fn enter(&self, _: &span::Id) {}
+    fn exit(&self, _: &span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut errors = self.0.lock().unwrap();
+        event.record(&mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+            write!(errors, "{field}={value:?} ").unwrap();
+        });
+        errors.push('\n');
+    }
+}
+
+/// Cleans up, and returns the tables that failed with their reasons.
+async fn cleanup_errors() -> laravel::Result<String> {
+    let errors = CleanupErrors::default();
+    // With only one listener, a parallel test can disable a log line for both tests on its first use.
+    let _second = tracing::Dispatch::new(CleanupErrors::default());
+    delete_old_history().with_subscriber(errors.clone()).await?;
+    Ok(errors.0.lock().unwrap().clone())
+}
+
+/// PostgreSQL counted no deployments in a table that still has the pages of removed ones, and then many came. Other
+/// tests leave such pages too. A plan for one row must not search all of them again for each row.
 #[laravel::test]
 async fn a_large_first_run_deletes_everything_in_batches(app: Application) -> laravel::Result<()> {
     let (_, team) = support::owner().await?;
     let (site, releases) = support::site_with_releases(&team, 1).await?;
     let old = laravel::now().minus(3.years()).timestamp();
+    deployments(&site, &releases[0], 2_050, old).await?;
+    site.deployments().delete().await?;
+    db::query!("ANALYZE sites, releases, deployments, deployment_steps, deployment_changes, site_builds")
+        .statement()
+        .await?;
     let ids = deployments(&site, &releases[0], 2_050, old).await?;
     let team_id = i64::try_from(team.id)?;
     db::query!(
@@ -286,7 +331,8 @@ async fn a_large_first_run_deletes_everything_in_batches(app: Application) -> la
     .insert()
     .await?;
 
-    delete_old_history().await?;
+    db::query!("SET LOCAL statement_timeout = '1s'").statement().await?;
+    assert_eq!(cleanup_errors().await?, "");
 
     assert_eq!(left(&site).await?, ids[2_000..]);
     app.assert_database_count("audit_logs", 0).await;
@@ -339,7 +385,8 @@ async fn a_table_that_fails_does_not_stop_the_others(app: Application) -> larave
         .statement()
         .await?;
 
-    delete_old_history().await?;
+    let errors = cleanup_errors().await?;
+    assert!(errors.contains("audit_logs"), "{errors:?}");
 
     assert_eq!(left(&site).await?.len(), 50);
     app.assert_database_count("github_deliveries", 0).await;
