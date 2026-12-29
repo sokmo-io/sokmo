@@ -133,7 +133,7 @@ async fn a_database_server_says_which_job_made_a_copy(app: Application) -> larav
         database_server_id: Some(server.id)
     })
     .await?;
-    Box::pin(it.switch(&ready, &site.name)).await.assert_redirect();
+    Box::pin(it.switch(&ready)).await.assert_redirect();
     Box::pin(it.sent()).await?;
     it.world.app.travel(2.hours());
     Box::pin(on_new_agent(&it)).await?;
@@ -417,7 +417,7 @@ async fn both_names_of_an_unclear_switch_are_confirmed_when_both_are_there(app: 
     let mut site = Site::find_or_fail(it.world.site.id).await?;
     update!(site { database: "local" }).await?;
     let ready = Box::pin(it.ready()).await?;
-    Box::pin(it.switch(&ready, &site.name)).await.assert_redirect();
+    Box::pin(it.switch(&ready)).await.assert_redirect();
     Box::pin(it.sent()).await?;
     it.world.app.travel(2.hours());
     Box::pin(it.advance(&forgetful())).await?;

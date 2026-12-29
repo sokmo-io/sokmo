@@ -1,5 +1,5 @@
-import { router, useForm } from '@inertiajs/react';
-import { useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { router } from '@inertiajs/react';
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 
 import { ActionBar } from '@/components/ActionBar';
@@ -10,7 +10,6 @@ import { StatusPill } from '@/components/Badge';
 import { Button } from '@/components/Button';
 import { Card, CardHeader, CardBody } from '@/components/Card';
 import { Dialog } from '@/components/Dialog';
-import { Field, TextInput } from '@/components/Field';
 import { FormAlert } from '@/components/FormAlert';
 import { ChevronRight } from '@/components/icons';
 import { StepChecklist, StepIcon, type ChecklistItem } from '@/components/Steps';
@@ -564,85 +563,51 @@ function SwitchDialog({
     restore: Restore;
     siteName: string;
 }) {
-    const form = useForm({ confirmation: '' });
-    const errors = form.errors as Record<string, string | undefined>;
-    const confirmed = form.data.confirmation === siteName;
+    const { busy, error, clear, visit } = useAsk();
 
     function close() {
-        form.reset();
-        form.clearErrors();
+        clear();
         onClose();
     }
 
-    function submit(event: FormEvent<HTMLFormElement>) {
-        event.preventDefault();
-        if (!confirmed || form.processing) return;
-        form.post(`/restores/${restore.id}/switch`, { preserveScroll: true, onSuccess: close });
-    }
-
     return (
-        <Dialog
-            open={open}
-            onClose={close}
-            locked={form.processing}
-            className={wide}
-            title="Switch the site to this backup?"
-        >
-            <form onSubmit={submit} noValidate className="flex flex-col gap-4">
-                <MissingTime
-                    from={restore.backup_at}
-                    fromLabel="Backup"
-                    deploys={restore.deploys}
-                    holder="the backup"
-                    what="will be missing from the site. It stays in the old database, so you can go back."
-                />
-                <DatabasePicture
-                    label={`${siteName} uses its own database now, and the restored one after the switch.`}
-                    site={siteName}
-                    boxes={asked(
-                        restore,
-                        1,
-                        <StatusPill tone="info" pulse={false}>
-                            After the switch
-                        </StatusPill>,
-                    )}
-                    used={0}
-                    next={1}
-                />
-                <Points deployed={restore.deploys.length > 0}>
-                    <li>The restored database takes the name of the current one, so the app needs no new setting.</li>
-                    <li>The site has no database for a few seconds.</li>
-                    <li>Jobs that waited at the time of the backup run again, such as emails.</li>
-                </Points>
-                <Field label={`Type ${siteName} to confirm`} error={errors.confirmation}>
-                    {({ id, describedBy, invalid }) => (
-                        <TextInput
-                            id={id}
-                            aria-describedby={describedBy}
-                            aria-invalid={invalid}
-                            data-autofocus
-                            value={form.data.confirmation}
-                            autoComplete="off"
-                            autoCapitalize="none"
-                            spellCheck={false}
-                            disabled={form.processing}
-                            onChange={(event) => form.setData('confirmation', event.target.value)}
-                        />
-                    )}
-                </Field>
-                <FormAlert messages={[errors.restore]} />
-                <ActionBar cancel={close} busy={form.processing}>
-                    <Button
-                        type="submit"
-                        variant="primary"
-                        disabled={!confirmed}
-                        loading={form.processing}
-                        loadingText="Switching"
-                    >
-                        Switch the site
-                    </Button>
-                </ActionBar>
-            </form>
+        <Dialog open={open} onClose={close} locked={busy} className={wide} title="Switch the site to this backup?">
+            <MissingTime
+                from={restore.backup_at}
+                fromLabel="Backup"
+                deploys={restore.deploys}
+                holder="the backup"
+                what="will be missing from the site. It stays in the old database, so you can go back."
+            />
+            <DatabasePicture
+                label={`${siteName} uses its own database now, and the restored one after the switch.`}
+                site={siteName}
+                boxes={asked(
+                    restore,
+                    1,
+                    <StatusPill tone="info" pulse={false}>
+                        After the switch
+                    </StatusPill>,
+                )}
+                used={0}
+                next={1}
+            />
+            <Points deployed={restore.deploys.length > 0}>
+                <li>The restored database takes the name of the current one, so the app needs no new setting.</li>
+                <li>The site has no database for a few seconds.</li>
+                <li>Jobs that waited at the time of the backup run again, such as emails.</li>
+            </Points>
+            <FormAlert messages={[error]} />
+            <ActionBar cancel={close} busy={busy}>
+                <Button
+                    variant="primary"
+                    loading={busy}
+                    loadingText="Switching"
+                    onClick={() => router.post(`/restores/${restore.id}/switch`, {}, visit(close))}
+                >
+                    Switch the site
+                </Button>
+            </ActionBar>
         </Dialog>
     );
 }

@@ -67,21 +67,13 @@ pub mod runs {
 pub mod switches {
     use super::*;
 
-    #[laravel::input]
-    #[validate(authorize(BackupRestorePolicy::change, route))]
-    pub struct Switch {
-        /// The site's name, typed.
-        #[validate(required)]
-        pub confirmation: String,
-    }
-
     /// The site uses the restored database from now on.
     pub async fn store(
         Authenticated(user): Authenticated<User>,
         backup_restore: BackupRestore,
-        Valid(input): Valid<Switch>,
     ) -> laravel::Result<Redirect> {
-        Box::pin(restores::switch(&user, &backup_restore, &input.confirmation)).await?;
+        user.authorize(BackupRestorePolicy::change, &backup_restore).await?;
+        Box::pin(restores::switch(&user, &backup_restore)).await?;
         inertia::flash(
             "started",
             format!("Switching {} to the restored database.", backup_restore.site_name),
