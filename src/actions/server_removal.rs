@@ -13,9 +13,7 @@ use serde_json::json;
 use sokmo_engine::database::DatabaseKind;
 
 use super::{database_programs, kept_databases, open_logins, restores, server_pairs};
-use crate::models::{
-    AuditLog, Droplet, ProvisionStep, Server, ServerRole, ServerStatus, Site, SiteDatabase, StepStatus, User,
-};
+use crate::models::{AuditLog, Droplet, ProvisionStep, Server, ServerRole, ServerStatus, Site, StepStatus, User};
 use crate::services::remote::Remote;
 
 const NAMED: usize = 3;
@@ -122,14 +120,20 @@ fn asked(site: &Site, host: u64) -> (u64, u64, DatabaseKind, Timestamp) {
 
 async fn missing_elsewhere(server: &Server) -> laravel::Result<Missing> {
     let mut missing = HashMap::new();
-    let made = SiteDatabase::query().select_column(SiteDatabase::site_id);
-    let sites = Site::query()
+    let mut sites = Vec::new();
+    let elsewhere = Site::query()
         .filter(Site::server_id.eq(server.id) & Site::team_id.eq(server.team_id))
         .filter(Site::database.eq("server") & Site::database_server_id.is_not_null())
-        .filter(Site::database_login_unsure.eq(true) | Site::id.is_in(made))
         .order_by(Site::id)
         .get()
         .await?;
+    for site in elsewhere {
+        if let Some(host) = site.database_server_id
+            && kept_databases::can_have(host, &site).await?
+        {
+            sites.push(site);
+        }
+    }
     if sites.is_empty() {
         return Ok(missing);
     }
@@ -260,13 +264,18 @@ async fn forget_except(
         if let Some(host) = site.database_server_id {
             open.push(open_logins::remember(host, &site).await?);
         }
-        if site.uses_program() && (site.database_login_unsure || site.databases().exists().await?) {
-            let keeper = site.database_server_id.unwrap_or(site.server_id);
+        let keeper = site.database_server_id.unwrap_or(site.server_id);
+        if site.uses_program() {
             let names = missing
                 .get(&asked(&site, keeper))
                 .map(Vec::as_slice)
                 .unwrap_or_default();
-            kept_databases::remember_except(keeper, &site, names).await?;
+            if site.database_login_unsure || site.databases().exists().await? {
+                kept_databases::remember_except(keeper, &site, names).await?;
+            } else {
+                // An earlier try closed the login and reserved what can be there, so silence adds no name.
+                kept_databases::forget_names(keeper, &site, names).await?;
+            }
         }
         let meta = json!({"panel_only": true});
         AuditLog::for_team(user, site.team_id, "site.delete", &site.domain, "succeeded", Some(meta)).await?;

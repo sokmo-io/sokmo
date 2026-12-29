@@ -197,6 +197,14 @@ fn named(server_id: u64, site: &Site, names: &[String]) -> laravel::db::Builder<
     )
 }
 
+/// Whether this server can have a database of the site. Once its login is closed, only a reserved name says so.
+pub(super) async fn can_have(server_id: u64, site: &Site) -> laravel::Result<bool> {
+    Ok(site.uses_program()
+        && (site.database_login_unsure
+            || site.databases().exists().await?
+            || !listed(server_id, site).await?.is_empty()))
+}
+
 pub(crate) async fn listed(server_id: u64, site: &Site) -> laravel::Result<Vec<String>> {
     named(server_id, site, &names_of(site).await?)
         .pluck(KeptDatabase::name)

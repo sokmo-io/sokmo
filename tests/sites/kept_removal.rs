@@ -1,7 +1,8 @@
 //! A successful retry can find the site or its database already gone.
 
-use crate::site_setup_job::{ask_and_remove, kept_on, ready_server, shop, stdin};
+use crate::site_setup_job::{CA, TAKEN, ask_and_remove, kept_on, ready_server, shop, stdin};
 use crate::support::{self, FakeRemote};
+use app::jobs::SetUpSite;
 use app::models::{
     AuditLog, BackupRestore, KeptDatabase, RestoreStatus, Server, ServerRole, SetupStatus, Site, SiteDatabase, User,
 };
@@ -274,6 +275,89 @@ async fn removal_entry(site: &Site) -> laravel::Result<serde_json::Value> {
         .first_or_fail()
         .await?;
     Ok(log.meta.unwrap())
+}
+
+async fn lost_grant(app: &Application, runner: &FakeRunner) -> laravel::Result<(User, Server, Site)> {
+    let (owner, team) = support::owner().await?;
+    let web = ready_server(&team, ServerRole::App).await?;
+    let host = ready_server(&team, ServerRole::Database).await?;
+    let site = shop(app, &owner, &web, Some(&host)).await?;
+    runner.on_key("agent.version", version("0.21.0"));
+    runner.on_key("database.grant", FakeResponse::exit(255));
+    runner.on_key("database.revoke", FakeResponse::ok());
+    Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+        .await
+        .assert_succeeded();
+    let site = Site::find_or_fail(site.id).await?;
+    assert_eq!(site.setup_status, SetupStatus::Failed);
+    assert!(!site.database_login_unsure);
+    assert!(runner.keys().contains(&"database.revoke".into()));
+    assert_eq!(kept_on(&host).await?, ["shop"]);
+    let reason = format!(
+        "{} did not say whether it made the database. Check that it is online, then retry setup.",
+        host.name
+    );
+    app.get(format!("/sites/{}", site.public_id))
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .equals("site.setup_error", reason)
+        .equals("database_host.may_be_open", false);
+    runner.forget_answers();
+    runner.on_key("agent.version", version("0.21.0"));
+    Ok((owner, host, site))
+}
+
+#[laravel::test]
+async fn retry_after_a_lost_grant_reclaims_the_name_unless_it_was_refused(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    for refused in [false, true] {
+        let runner = FakeRemote::new().install(&app);
+        let (_, host, site) = Box::pin(lost_grant(&app, &runner)).await?;
+        if refused {
+            runner.on(
+                |cmd| cmd.key == "database.grant" && stdin(cmd).contains("\"name\":\"shop\""),
+                FakeResponse::exit(1).stderr(TAKEN),
+            );
+        }
+        runner.on_key("database.grant", FakeResponse::ok().stdout(CA));
+        Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+            .await
+            .assert_succeeded();
+        let site = Site::find_or_fail(site.id).await?;
+        assert_eq!(site.setup_status, SetupStatus::Ok, "{:?}", site.setup_error);
+        assert_eq!(site.database_name(), if refused { "shop_2" } else { "shop" });
+        assert!(kept_on(&host).await?.is_empty());
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn removal_after_a_lost_grant_checks_the_name_for_the_list_and_diary(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    for (answer, outcome) in [
+        (FakeResponse::ok().stdout("true"), "kept"),
+        (FakeResponse::ok().stdout("false"), "gone"),
+        (FakeResponse::exit(255), "kept"),
+    ] {
+        let runner = FakeRemote::new().install(&app);
+        let (owner, host, site) = Box::pin(lost_grant(&app, &runner)).await?;
+        runner.on_key("database.exists", answer);
+        Box::pin(ask_and_remove(&app, &owner, &site, false)).await?;
+        app.assert_model_missing(&site).await;
+        assert!(runner.keys().contains(&"database.exists".into()));
+        assert_eq!(removal_entry(&site).await?["database"], outcome);
+        let web = Server::find_or_fail(site.server_id).await?;
+        let next = Box::pin(shop(&app, &owner, &web, Some(&host))).await?;
+        if outcome == "kept" {
+            assert_eq!(kept_on(&host).await?, ["shop"]);
+            assert_eq!(next.database_name(), "shop_2");
+        } else {
+            assert!(kept_on(&host).await?.is_empty());
+            assert_eq!(next.database_name(), "shop");
+        }
+    }
+    Ok(())
 }
 
 #[laravel::test]
