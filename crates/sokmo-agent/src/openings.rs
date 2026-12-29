@@ -164,12 +164,26 @@ fn start(host: &impl Host, opening: Opening) -> Result<()> {
     openings.push(opening);
     // Before the rule, so nothing is ever open without an end.
     save(host, &openings)?;
+    watch(host)?;
+    openings.last().context("Missing opening")?.rule(host, true)
+}
+
+/// Turns on the timer that ends what nobody closes.
+fn watch(host: &impl Host) -> Result<()> {
     crate::system::change(host, [(SERVICE_PATH, Some(SERVICE)), (TIMER_PATH, Some(TIMER))], || {
         host.exec(SYSTEMCTL, &["daemon-reload"])?;
         Ok(())
     })?;
     host.exec(SYSTEMCTL, &["enable", "--now", TIMER_NAME])?;
-    openings.last().context("Missing opening")?.rule(host, true)
+    Ok(())
+}
+
+/// A purge of the package takes the timer away, and the list and the rule in the firewall stay.
+pub fn configure(host: &impl Host) -> Result<()> {
+    if load(host)?.is_empty() {
+        return Ok(());
+    }
+    watch(host)
 }
 
 /// Takes the rule away, unless a site comes the same way. The program keeps listening: a site often comes
