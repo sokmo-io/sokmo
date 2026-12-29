@@ -39,6 +39,9 @@ pub struct UpdatesStatus {
     pub sources: Known<UpdateSource>,
     /// What waits. `None` when apt could not say.
     pub waiting: Option<Known<WaitingUpdate>>,
+    /// The agent itself is on hold, even if no update waits for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent_held: bool,
     /// What still runs files that an update replaced.
     pub old_files: Known<OldFiles>,
     /// What changed by itself. `None` from an agent before 0.15.0.
@@ -131,6 +134,9 @@ pub struct WaitingUpdate {
     /// The package on hold. Absent on older agents and when the holds could not be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held: Option<String>,
+    /// A hold stops this group, without naming a package to release.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub blocked_by_hold: bool,
     /// Database packages the nightly rules leave alone. Empty when checked and clear, absent on older agents.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept_database: Option<Vec<String>>,
@@ -179,7 +185,7 @@ impl WaitingUpdate {
     /// The one place that decides it, for every page and list. Nobody knows it of a kind from a newer agent.
     pub fn installer(&self) -> Option<Installer> {
         match self.kind {
-            _ if self.by_hand || self.held.is_some() => Some(Installer::Person),
+            _ if self.by_hand || self.held.is_some() || self.blocked_by_hold => Some(Installer::Person),
             WaitingKind::UbuntuSecurity | WaitingKind::Postgresql => self.kept_database.as_ref().map(|names| {
                 if names.is_empty() {
                     Installer::Server
@@ -367,6 +373,7 @@ mod tests {
             packages: 1,
             by_hand: false,
             held: None,
+            blocked_by_hold: false,
             kept_database: None,
         }
     }
@@ -376,6 +383,7 @@ mod tests {
             now: NOW,
             sources: vec![source(SourceKind::Ubuntu, Some(1)), source(SourceKind::Php, Some(2))].into(),
             waiting: Some(Known::default()),
+            agent_held: false,
             old_files: Known::default(),
             changes: None,
         }

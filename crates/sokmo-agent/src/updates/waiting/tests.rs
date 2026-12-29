@@ -41,6 +41,10 @@ Unattended-Upgrade::Origins-Pattern:: "origin=MySQL,codename=${distro_codename}"
 Unattended-Upgrade::Origins-Pattern:: "origin=MariaDB,codename=${distro_codename}";
 "#;
 
+fn count(host: &impl Host) -> Result<Vec<WaitingUpdate>> {
+    super::count(host, &holds(host))
+}
+
 fn waiting(lines: &[&str], rules: &'static str, nightly: &'static str) -> Vec<WaitingUpdate> {
     let summary = format!(
         "{} upgraded, 0 newly installed, 0 to remove and 0 not upgraded.",
@@ -85,6 +89,7 @@ fn waits(kind: WaitingKind, program: Option<&str>, release: Option<&str>, packag
         packages,
         by_hand: false,
         held: None,
+        blocked_by_hold: false,
         kept_database: matches!(kind, WaitingKind::UbuntuSecurity | WaitingKind::Postgresql).then(Vec::new),
     }
 }
@@ -185,6 +190,7 @@ fn a_hold_can_name_one_architecture_and_a_database_can_also_be_excluded() {
     assert_eq!(updates.len(), 3);
     assert!(updates.contains(&WaitingUpdate {
         by_hand: true,
+        blocked_by_hold: true,
         ..waits(WaitingKind::UbuntuSecurity, None, None, 1)
     }));
     let held = |name| updates.iter().find(|u| u.held.as_deref() == Some(name)).unwrap();
@@ -205,11 +211,13 @@ fn another_architecture_waits_for_a_person_without_being_on_hold() {
         ],
         RULES,
         true,
-        Some("libc6:i386\n"),
+        &HashSet::from(["libc6:i386".into()]),
+        &HashSet::new(),
     );
     let one = waits(WaitingKind::UbuntuSecurity, None, None, 1);
     assert!(updates.contains(&WaitingUpdate {
         by_hand: true,
+        blocked_by_hold: true,
         ..one.clone()
     }));
     assert!(updates.contains(&one));
@@ -217,6 +225,22 @@ fn another_architecture_waits_for_a_person_without_being_on_hold() {
         updates.iter().filter_map(|u| u.held.as_deref()).collect::<Vec<_>>(),
         ["libc6:i386"]
     );
+}
+
+#[test]
+fn the_fifty_first_hold_is_separate_from_other_manual_updates() {
+    let names: Vec<_> = (1..=51).map(|i| format!("libtest{i}")).collect();
+    let mut packages: Vec<_> = names
+        .iter()
+        .map(|name| package(name, "2", WaitingKind::UbuntuSecurity))
+        .collect();
+    packages.push(package("libfree", "2", WaitingKind::UbuntuSecurity));
+    let updates = group(packages, RULES, false, &names.into_iter().collect(), &HashSet::new());
+    assert_eq!(updates.len(), 52);
+    assert_eq!(updates.iter().filter(|u| u.held.is_some()).count(), 50);
+    let unnamed: Vec<_> = updates.iter().filter(|u| u.held.is_none()).collect();
+    assert!(unnamed.iter().all(|u| u.by_hand && u.packages == 1));
+    assert_eq!(unnamed.iter().filter(|u| u.blocked_by_hold).count(), 1);
 }
 
 #[test]
@@ -243,6 +267,7 @@ fn many_holds_fit_in_the_panels_answer_and_still_wait_for_a_person() {
         now: 0,
         sources: Default::default(),
         waiting: Some(updates.into()),
+        agent_held: true,
         old_files: Default::default(),
         changes: None,
     };
@@ -257,6 +282,7 @@ fn many_holds_fit_in_the_panels_answer_and_still_wait_for_a_person() {
     );
     assert!(updates.contains(&WaitingUpdate {
         by_hand: true,
+        blocked_by_hold: true,
         ..waits(WaitingKind::UbuntuSecurity, None, None, 2450)
     }));
     assert!(updates.contains(&waits(WaitingKind::UbuntuSecurity, None, None, 1)));
@@ -363,7 +389,7 @@ caddy:
         100 /var/lib/dpkg/status
 ";
     let nginx = candidate(policy, "nginx", None).unwrap();
-    assert_eq!((nginx.kind, nginx.release.as_str()), (WaitingKind::Nginx, "1.30.9"));
+    assert_eq!((nginx.kind, release(&nginx.version)), (WaitingKind::Nginx, "1.30.9"));
     assert_eq!(candidate(policy, "caddy", None).unwrap().kind, WaitingKind::Caddy);
     // The same host has the packages of many others.
     let other = policy.replace("public/caddy", "public/example");
@@ -495,9 +521,12 @@ php8.5-cli:
         100 /var/lib/dpkg/status
 ";
     let redis = candidate(policy, "php8.5-redis", None).unwrap();
-    assert_eq!((redis.kind, redis.release.as_str()), (WaitingKind::Php, "6.3.0"));
+    assert_eq!((redis.kind, release(&redis.version)), (WaitingKind::Php, "6.3.0"));
     let cli = candidate(policy, "php8.5-cli", None).unwrap();
-    assert_eq!((cli.kind, cli.release.as_str()), (WaitingKind::UbuntuSecurity, "8.5.4"));
+    assert_eq!(
+        (cli.kind, release(&cli.version)),
+        (WaitingKind::UbuntuSecurity, "8.5.4")
+    );
     assert!(candidate(policy, "linux-generic", None).is_err());
 }
 
@@ -561,7 +590,7 @@ fn packages_of_one_program_are_one_update() {
     ))
     .unwrap();
     assert_eq!(
-        group(plan.packages, RULES, true, None),
+        group(plan.packages, RULES, true, &HashSet::new(), &HashSet::new()),
         [
             waits(WaitingKind::Php, Some("8.4"), Some("8.4.29"), 4),
             waits(WaitingKind::Php, Some("8.5"), Some("8.5.14"), 1),

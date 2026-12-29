@@ -280,6 +280,31 @@ async fn a_hold_names_the_package_on_the_page_and_marks_the_server_in_the_list(
 }
 
 #[laravel::test]
+async fn an_unnamed_hold_and_an_agent_hold_reach_the_page_without_an_agent_update(
+    app: Application,
+) -> laravel::Result<()> {
+    let (owner, team) = support::owner().await?;
+    let server = server(&team, Some("0.20.0")).await?;
+    let mut report = fine();
+    report["sources"][1]["key_ends"] = json!(report["now"].as_i64().unwrap() + 24 * HOUR);
+    report["sources"][1]["agent_renews_key"] = json!(true);
+    report["agent_held"] = json!(true);
+    report["waiting"] = json!([{"kind":"ubuntu_security","packages":2,"by_hand":true,"blocked_by_hold":true}]);
+    store(&server, report, 0).await?;
+    app.get(format!("/servers/{}", server.public_id))
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .equals("updates.agent_held", true)
+        .equals("updates.sources.0.agent_renews_key", true)
+        .equals("updates.waiting.0.blocked_by_hold", true)
+        .equals("updates.waiting.0.installer", "person")
+        .missing("updates.waiting.0.held")
+        .missing("updates.waiting.1");
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_web_server_that_waits_for_a_person_is_named(app: Application) -> laravel::Result<()> {
     let (owner, team) = support::owner().await?;
     let server = server(&team, Some("0.17.0")).await?;
