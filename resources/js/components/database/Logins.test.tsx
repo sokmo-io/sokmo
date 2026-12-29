@@ -13,12 +13,13 @@ const mock = vi.hoisted(() => ({
     request: vi.fn(),
     reload: vi.fn(),
     remove: vi.fn(),
+    check: vi.fn(),
     page: { props: {} as Record<string, unknown> },
     roomy: true,
 }));
 vi.mock('@inertiajs/react', () => ({
     Link: 'a',
-    router: { reload: mock.reload, delete: mock.remove, on: () => () => {} },
+    router: { post: mock.check, reload: mock.reload, delete: mock.remove, on: () => () => {} },
     usePage: () => mock.page,
     http: { getClient: () => ({ request: mock.request }) },
 }));
@@ -72,6 +73,7 @@ beforeEach(() => {
     mock.request.mockReset().mockResolvedValue({ data: JSON.stringify(answer) });
     mock.reload.mockReset();
     mock.remove.mockReset();
+    mock.check.mockReset();
     mock.roomy = true;
     root = createRoot(document.body.appendChild(document.createElement('div')));
 });
@@ -222,4 +224,100 @@ it('leads to Settings without a key for the tunnel', async () => {
     type('Jo');
     await send();
     expect(open()!.querySelector('a')!.getAttribute('href')).toBe('/sites/shop/settings');
+});
+
+it.each([
+    ['gone', 'Gone', 'Remove it and add it again.'],
+    ['unconfirmed', 'Not confirmed', 'did not confirm that this login still works.'],
+] as const)('explains a %s login on desktop and phone without offering to copy it', async (problem, state, next) => {
+    const login = { ...report, ready: false, problem };
+    show([login]);
+    expect(text()).toContain(state);
+    expect(text()).toContain(next);
+    expect(text()).not.toContain('Read only');
+    expect(buttons('Remove the login')).toHaveLength(1);
+
+    mock.roomy = false;
+    show([login]);
+    expect(text()).toContain(state);
+    await press('Monthly report');
+    expect(open()!.textContent).toContain(next);
+    expect(open()!.querySelector('[aria-label="Copy user"]')).toBeNull();
+    await press('Remove login', open()!);
+    expect(open()!.textContent).toContain('Remove the login of Monthly report?');
+    expect(mock.remove).not.toHaveBeenCalled();
+});
+
+it('stops offering a new login if a later setup reports it gone', async () => {
+    show([]);
+    await press('Add login');
+    type(report.label);
+    await send();
+    expect(buttons('Copy all')).toHaveLength(1);
+    show([{ ...report, ready: false, problem: 'gone' }]);
+    expect(buttons('Copy all')).toHaveLength(0);
+    expect(open()!.textContent).toContain('Remove it and add it again.');
+    expect(open()!.textContent).not.toContain('can read the database');
+});
+
+const waiting = { ...report, ready: false, problem: 'unconfirmed' } as const;
+
+it.each([true, false])('checks only the unconfirmed login (roomy %s)', async (roomy) => {
+    mock.roomy = roomy;
+    show([waiting, alex, { ...alex, id: 'c', ready: false, problem: 'gone' }]);
+    if (!roomy) await press(report.label);
+    expect(buttons('Check again')).toHaveLength(1);
+    await press('Check again');
+    expect(mock.check).toHaveBeenCalledWith(
+        '/sites/shop/database/logins/a/check',
+        {},
+        expect.objectContaining({
+            preserveScroll: true,
+            onError: expect.any(Function),
+        }),
+    );
+    expect(mock.remove).not.toHaveBeenCalled();
+});
+
+it.each([true, false])('waits for site setup, and can still take an access away (roomy %s)', async (roomy) => {
+    mock.roomy = roomy;
+    mock.page.props = { database_logins: { most: 5, needs_setup: true, logins: [waiting, { ...alex, ready: false }] } };
+    act(() => root.render(<Logins siteId="shop" canManage />));
+    expect(text()).toContain('Not finished');
+    if (!roomy) await press(report.label);
+    expect(text()).toContain('Run site setup again');
+    expect(text()).toContain('Sokmo does not know yet whether it still works.');
+    for (const name of ['Add login', 'Check again']) expect(buttons(name)).toHaveLength(0);
+    await press(roomy ? 'Remove the login of Monthly report' : 'Remove login');
+    expect(open()!.textContent).toContain('Remove the login of Monthly report?');
+});
+
+it.each([
+    ['failed', true, 'Run site setup again.'],
+    ['failed', false, 'Ask an owner or admin to run site setup again.'],
+    ['running', true, 'Sokmo checks these logins at the end of the site setup.'],
+] as const)('says who acts while setup is %s (may change it: %s)', (setup_status, canManage, words) => {
+    mock.page.props = { site: { setup_status }, database_logins: { most: 5, needs_setup: true, logins: [waiting] } };
+    act(() => root.render(<Logins siteId="shop" canManage={canManage} />));
+    expect(text()).toContain(words);
+    if (setup_status === 'running') expect(text()).not.toContain('Run site setup');
+});
+
+it.each([true, false])('directs readers to an owner or admin (roomy %s)', async (roomy) => {
+    mock.roomy = roomy;
+    show([waiting, { ...alex, ready: false, problem: 'gone' }, { ...report, id: 'c', ready: false }], {
+        canManage: false,
+    });
+    if (!roomy) await press('Alex');
+    expect(text()).not.toContain('Remove it and add it again');
+    expect(text()).toContain('Ask an owner or admin');
+    if (roomy) expect(text()).toContain('Ask an owner or admin to check it.');
+    expect(buttons('Check again')).toHaveLength(0);
+});
+
+it('still offers removal after an unrelated setup failure, but cannot add a login', () => {
+    mock.page.props = { site: { setup_status: 'failed' }, database_logins: { most: 5, logins: [alex] } };
+    act(() => root.render(<Logins siteId="shop" canManage />));
+    expect(buttons('Add login')).toHaveLength(0);
+    expect(buttons('Remove the login')).toHaveLength(1);
 });

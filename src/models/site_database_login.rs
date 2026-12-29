@@ -22,11 +22,20 @@ pub struct SiteDatabaseLogin {
     pub access: LoginAccess,
     /// The server said that it made the login. Until then nobody knows if it is there.
     pub ready_at: Option<Timestamp>,
+    /// What setup or a manual check found after the database server’s answer was lost.
+    pub problem: Option<LoginProblem>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 
     #[belongs_to]
     pub site: BelongsTo<Site>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum LoginProblem {
+    Unconfirmed,
+    Gone,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]

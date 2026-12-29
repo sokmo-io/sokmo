@@ -7,6 +7,11 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**The Database tab says when a login is gone.** If the database server’s answer is lost during site removal,
+setup checks the logins for people and tools when it reopens the site’s login. Sokmo keeps the name of a login
+confirmed gone and writes a line in the Diary. For a login marked **Not confirmed**, owners and admins can
+choose **Check again**. Setup also retries the check ([#901](https://github.com/sokmo-io/sokmo/issues/901)).
+
 **Finish deleting a partly removed site.** When the server says it has started removing the site, the page
 offers **Retry deletion** alone, and settings that would no longer reach the server are refused with the reason.
 If the server cannot say, **Run setup** stays available to bring back the database login
@@ -2546,6 +2551,8 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 
 ### 0.21.0 — not published
 
+- For PostgreSQL, `db copies` now includes `logins`, the names of the site’s personal roles that can still sign in.
+  A role with `NOLOGIN` stays out of the list ([#901](https://github.com/sokmo-io/sokmo/issues/901)).
 - After a deletion stops, the agent can tell the panel whether it has begun removing the site, and whether it
   still knows it ([#900](https://github.com/sokmo-io/sokmo/issues/900)).
 - Turning off automatic restarts also cancels the restart that updates planned for the next night. One that a

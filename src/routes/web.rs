@@ -53,6 +53,23 @@ fn redis_of_a_site(route: &mut Router) {
         });
 }
 
+fn few_login_changes() -> Throttle {
+    Throttle::per_minute(10).bucket("site-database-people")
+}
+
+fn database_login_routes(route: &mut Router) {
+    route.middleware(few_login_changes()).group(|route| {
+        route.post(
+            "/sites/{site}/database/logins/{site_database_login}/check",
+            site_database_people::checks::store,
+        );
+        route.delete(
+            "/sites/{site}/database/logins/{site_database_login}",
+            site_database_people::destroy,
+        );
+    });
+}
+
 fn github_routes(route: &mut Router) {
     route.get("/github", github_settings::show);
     route.patch("/github/webhook", github_pushes::update);
@@ -153,7 +170,7 @@ pub fn routes(route: &mut Router) {
             route.post("/sites/{site}/database/login", site_database_logins::store);
             route
                 .post("/sites/{site}/database/logins", site_database_people::store)
-                .middleware(Throttle::per_minute(10).bucket("site-database-people"));
+                .middleware(few_login_changes());
             // Each one restarts the app.
             route
                 .post("/sites/{site}/database/password", site_database_passwords::store)
@@ -378,12 +395,7 @@ pub fn routes(route: &mut Router) {
                 route.delete("/sites/{site}/php-leftover", site_php_leftovers::destroy);
             });
         redis_of_a_site(route);
-        route
-            .delete(
-                "/sites/{site}/database/logins/{site_database_login}",
-                site_database_people::destroy,
-            )
-            .middleware(Throttle::per_minute(10).bucket("site-database-people"));
+        database_login_routes(route);
         route
             .put("/sites/{site}/build", site_builds::update)
             .middleware(Throttle::per_minute(20).bucket("site-builds"));

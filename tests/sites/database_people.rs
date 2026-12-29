@@ -244,7 +244,10 @@ async fn only_owners_and_admins_of_the_team_change_logins(app: Application) -> l
         .json(json!({"label": "Jo", "access": "read"}))
         .await
         .assert_status(401);
+    let check = format!("{path}/{}/check", row.public_id);
+    app.post(&check).json(json!({})).await.assert_status(401);
     let (stranger, _) = support::owner().await?;
+    app.post(&check).acting_as(&stranger).await.assert_not_found();
     add(&app, &stranger, &site, "Jo", "read").await.assert_not_found();
     app.delete(format!("{path}/{}", row.public_id))
         .acting_as(&stranger)
@@ -254,6 +257,13 @@ async fn only_owners_and_admins_of_the_team_change_logins(app: Application) -> l
         let (member, own) = support::member(role).await?;
         let theirs = shop(&own).await?;
         let known = login(&theirs, "Jo", "shop_jo").await?;
+        app.post(format!(
+            "/sites/{}/database/logins/{}/check",
+            theirs.public_id, known.public_id
+        ))
+        .acting_as(&member)
+        .await
+        .assert_forbidden();
         add(&app, &member, &theirs, "Kim", "read").await.assert_forbidden();
         app.delete(format!(
             "/sites/{}/database/logins/{}",
@@ -265,6 +275,13 @@ async fn only_owners_and_admins_of_the_team_change_logins(app: Application) -> l
     }
     // The login of another site, under an address of one's own.
     let mine = Site::factory().recycle(&team).create().await?;
+    app.post(format!(
+        "/sites/{}/database/logins/{}/check",
+        mine.public_id, row.public_id
+    ))
+    .acting_as(&owner)
+    .await
+    .assert_not_found();
     app.delete(format!("/sites/{}/database/logins/{}", mine.public_id, row.public_id))
         .acting_as(&owner)
         .await
@@ -279,6 +296,35 @@ async fn only_owners_and_admins_of_the_team_change_logins(app: Application) -> l
     }
     assert!(runner.history().is_empty());
     assert_eq!(SiteDatabaseLogin::query().count().await?, 3);
+    Ok(())
+}
+
+#[laravel::test]
+async fn checking_and_removing_logins_share_the_limit_for_adding_them(app: Application) -> laravel::Result<()> {
+    app.freeze_time();
+    let runner = agent("0.21.0");
+    install(&app, &runner);
+    let (owner, team) = support::owner().await?;
+    let site = shop(&team).await?;
+    let mut row = login(&site, "Jo", "shop_jo").await?;
+    update!(row {
+        problem: app::models::LoginProblem::Unconfirmed
+    })
+    .await?;
+    let path = format!("/sites/{}/database/logins/{}", site.public_id, row.public_id);
+    for _ in 0..10 {
+        app.post(format!("{path}/check"))
+            .acting_as(&owner)
+            .await
+            .assert_redirect();
+    }
+    app.delete(path)
+        .acting_as(&owner)
+        .json(json!({}))
+        .await
+        .assert_status(429);
+    add(&app, &owner, &site, "Sam", "read").await.assert_status(429);
+    assert_eq!(sent(&runner, "db.copies").len(), 10);
     Ok(())
 }
 

@@ -34,6 +34,19 @@ pub(super) fn words(told: &Told) -> Option<String> {
                 format!("looked at the database password of {target}.")
             }
         }
+        ("site.database_login.check", result) => {
+            let who = told.text("login").unwrap_or("a person or tool");
+            let verb = if result == "succeeded" {
+                "checked"
+            } else {
+                "couldn’t check"
+            };
+            format!("{verb} the database login for {who} on {target}.")
+        }
+        ("site.database_login.gone", _) => {
+            let who = told.text("login").unwrap_or("a person or tool");
+            format!("found that the database login for {who} on {target} was gone.")
+        }
         ("site.database_login.add" | "site.database_login.remove", result) => {
             let who = told.text("login").unwrap_or("a person or tool");
             let may = match told.text("access") {

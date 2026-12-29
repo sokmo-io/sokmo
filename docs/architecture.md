@@ -293,6 +293,20 @@ The new main domain is always one the site already has, so its certificate is th
 
 The slug, folder, units, Unix user, database, port, releases and backups keep their names. `site_domain_changes` remembers the old domains, so the Diary still finds the site by them.
 
+### Personal PostgreSQL logins after a lost answer
+
+When the database server confirms that it closed a site’s login, `end_placement` deletes the personal login rows.
+If that answer is lost, setup marks previously ready logins in `site_database_logins.problem` as `unconfirmed`
+before it clears `sites.database_login_unsure`. Every successful setup retries pending checks. Owners and admins
+can also check one row. Both ask under the lock used to add and remove logins. A busy lock or a failed check
+leaves the question open and setup finishes independently.
+
+From sokmo-agent 0.21.0, the PostgreSQL answer to `db copies` includes an optional `logins` array. It lists roles
+with the site’s name prefix and owner mark that can sign in (`rolcanlogin`). A removal can stop after `NOLOGIN`
+while the role still exists. Only a complete, valid list for the live database can mark an unchanged row `gone`.
+An empty list confirms that none can sign in. An omitted list confirms nothing. The change to `gone` and its
+Diary line share a transaction. The name stays reserved until removal.
+
 ### How an app reaches PostgreSQL on its own server
 
 `DATABASE_URL` of a new site is `postgres://shop:<password>@127.0.0.1:5432/shop?host=/var/run/postgresql`. The option `host` decides over the host before it: Laravel for PHP (it goes to libpq), Laravel for Rust and Laravel for Go (pgx) then use the socket of PostgreSQL. A program that does not know the option comes in at 127.0.0.1 with the password, as before.

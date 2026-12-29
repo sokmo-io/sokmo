@@ -8,7 +8,7 @@ use super::words::describe;
 use crate::models::{ActorType, AuditLog};
 
 /// Actions whose row shows the whole sentence.
-const TOLD_IN_FULL: [&str; 17] = [
+const TOLD_IN_FULL: [&str; 19] = [
     "github.webhook",
     "deploy",
     "rollback",
@@ -17,6 +17,8 @@ const TOLD_IN_FULL: [&str; 17] = [
     "site.arrival",
     "set_arrival",
     "site.database_way",
+    "site.database_login.gone",
+    "site.database_login.check",
     "site.build",
     "server.composer",
     "site.protection",
