@@ -9,7 +9,8 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 **A new server no longer inherits changes from a removed server with the same name.** The Diary leaves
 the old entries without a link. "What changed" names the person who started setup with a connection
-command or asked for a database installation that the server confirmed late
+command or requested the database job that the server confirmed late, even if someone else retried.
+Without a record of a sent job, the installation stays under Sokmo
 ([#1154](https://github.com/sokmo-io/sokmo/issues/1154)).
 
 **The Updates page says when a package is on hold.** Before, it promised that such a package installs by itself.

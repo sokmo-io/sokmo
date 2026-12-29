@@ -318,7 +318,9 @@ fn change(
         "backup.finish" if at < since.minus(BACKUP_MINUTES.minutes()) => return None,
         _ => other(entry)?,
     };
-    let who = request.unwrap_or(entry);
+    let late_installation = entry.action == "server.database_install"
+        && entry.meta.as_ref().is_some_and(|meta| meta["confirmed_late"] == true);
+    let who = request.filter(|_| !late_installation).unwrap_or(entry);
     Some(Change {
         kind,
         what,

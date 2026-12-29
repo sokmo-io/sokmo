@@ -30,8 +30,10 @@ pub struct ServerDatabase {
     /// Settings wait for a restart, as the agent said last.
     #[default]
     pub restart_pending: bool,
-    /// Who asked for it.
+    /// Who asked for the job.
     pub actor: String,
+    /// Who asked to try again, in case the server needs a new job.
+    pub retry_actor: Option<String>,
     /// The job on the server. Saved before it is sent, so a lost connection never loses it. Without a
     /// `sent_at` it is the lost job of the try before this one, which is asked about first.
     pub job_id: Option<Uuid>,
