@@ -43,6 +43,137 @@ async fn every_page_lists_the_users_teams_with_their_role(app: Application) -> l
 }
 
 #[laravel::test]
+async fn a_stale_poll_opens_the_current_overview_without_a_message(app: Application) -> laravel::Result<()> {
+    let (user, current) = support::owner().await?;
+    let previous = Team::factory().create().await?;
+    join(&user, &previous, TeamRole::Viewer).await?;
+    let server = app::models::Server::factory().recycle(&previous).create().await?;
+    let link = format!("/servers/{}", server.public_id);
+    let shown = previous.public_id.to_string();
+    let first = app.get("/").acting_as(&user).await;
+    let version = first.assert_inertia().page().version.clone();
+
+    for (path, component, props) in [
+        ("/servers", "Servers/Index", "servers,fleet"),
+        ("/sites", "Sites/Index", "sites,sites_total,read_at"),
+        ("/", "Overview", "summary,fleet"),
+        (link.as_str(), "Servers/Show", "server,reading,fleet"),
+    ] {
+        let poll = app
+            .get(path)
+            .acting_as(&user)
+            .header("x-inertia", "true")
+            .header("x-inertia-version", &version)
+            .header("x-sokmo-poll", "true")
+            .header("x-inertia-partial-component", component)
+            .header("x-inertia-partial-data", props)
+            .header("x-sokmo-team", &shown)
+            .await;
+        poll.assert_status(409)
+            .assert_header("x-inertia-location", "/")
+            .assert_header_missing("x-inertia");
+        let overview = app.get("/").acting_as(&user).with_cookies_from(&poll).await;
+        overview
+            .assert_ok()
+            .assert_inertia()
+            .component("Overview")
+            .equals("team.id", current.public_id)
+            .missing_flash("info");
+    }
+
+    app.get(&link)
+        .acting_as(&user)
+        .header("x-inertia", "true")
+        .header("x-inertia-version", &version)
+        .header("x-sokmo-team", &shown)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Error")
+        .equals("other_team.id", previous.public_id);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_partial_site_tab_visit_still_offers_to_switch_teams(app: Application) -> laravel::Result<()> {
+    let (user, _) = support::owner().await?;
+    let previous = Team::factory().create().await?;
+    join(&user, &previous, TeamRole::Viewer).await?;
+    let (site, _) = support::site_with_releases(&previous, 1).await?;
+    let first = app.get("/").acting_as(&user).await;
+
+    app.get(format!("/sites/{}/logs", site.public_id))
+        .acting_as(&user)
+        .header("x-inertia", "true")
+        .header("x-inertia-version", &first.assert_inertia().page().version)
+        .header("x-inertia-partial-component", "Sites/Show")
+        .header("x-inertia-partial-data", "tab,head,site,database_host,app_output")
+        .header("x-sokmo-team", previous.public_id.to_string())
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Error")
+        .equals("other_team.id", previous.public_id);
+    Ok(())
+}
+
+#[laravel::test]
+async fn only_a_poll_naming_a_different_team_reopens_the_panel(app: Application) -> laravel::Result<()> {
+    let (user, current) = support::owner().await?;
+    let (_, stranger) = support::owner().await?;
+    let shown = stranger.public_id.to_string();
+    let login = app
+        .post("/login")
+        .form([("email", user.email.as_str()), ("password", "password")])
+        .await;
+    login.assert_redirect_to("/");
+    let first = app.get("/").with_cookies_from(&login).await;
+    first
+        .assert_ok()
+        .assert_inertia()
+        .component("Overview")
+        .equals("team.id", current.public_id)
+        .missing_flash("info");
+    let version = first.assert_inertia().page().version.clone();
+    app.get("/servers")
+        .acting_as(&user)
+        .header("x-inertia", "true")
+        .header("x-inertia-version", &version)
+        .header("x-sokmo-team", &shown)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Servers/Index");
+
+    let poll = || {
+        app.get("/servers")
+            .acting_as(&user)
+            .header("x-inertia", "true")
+            .header("x-inertia-version", &version)
+            .header("x-sokmo-poll", "true")
+            .header("x-inertia-partial-component", "Servers/Index")
+            .header("x-inertia-partial-data", "servers")
+    };
+    poll().await.assert_ok().assert_inertia().has("servers");
+    poll()
+        .header("x-sokmo-team", current.public_id.to_string())
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .has("servers");
+
+    let stale = poll().header("x-sokmo-team", &shown).await;
+    stale.assert_status(409).assert_header("x-inertia-location", "/");
+    app.get("/")
+        .acting_as(&user)
+        .with_cookies_from(&stale)
+        .await
+        .assert_inertia()
+        .missing_flash("info");
+    Ok(())
+}
+
+#[laravel::test]
 async fn members_switch_to_another_of_their_teams(app: Application) -> laravel::Result<()> {
     let (user, _) = support::owner().await?;
     let other = Team::factory().create().await?;

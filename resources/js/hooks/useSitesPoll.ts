@@ -1,6 +1,7 @@
 import { router, usePage } from '@inertiajs/react';
 import { useEffect } from 'react';
 
+import { markPoll } from '@/lib/shownTeam';
 import { useLivePoll } from './useLivePoll';
 
 /**
@@ -30,6 +31,6 @@ export function useSitesPoll(
     // Changed rows say nothing about a site that is gone. Then the list comes whole.
     const complete = sites_total === undefined || sites?.length === sites_total;
     useEffect(() => {
-        if (!complete) router.reload({ only });
+        if (!complete) router.reload({ only, onBefore: markPoll });
     }, [complete, read_at]);
 }
