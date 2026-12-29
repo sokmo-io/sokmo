@@ -22,7 +22,7 @@ impl StartBackup {
     queue = "background",
     tries = 1,
     timeout = StartBackup::TIMEOUT_MINUTES.minutes(),
-    unique_for = (StartBackup::TIMEOUT_MINUTES + 1).minutes()
+    unique_for = super::BACKUP_UNIQUE_MINUTES.minutes()
 )]
 impl StartBackup {
     fn unique_id(&self) -> u64 {

@@ -245,8 +245,15 @@ async fn once_a_week_the_newest_backup_is_restored_and_removed_again(app: Applic
     Box::pin(move_restores_along()).await?;
     assert_eq!(it.count().await?, 0, "it is not due yet");
 
-    let (one, two) = tokio::join!(Box::pin(it.due()), Box::pin(it.due()));
-    let test = one.and(two)?;
+    // An old and a new version of the panel can look at the same time during an update.
+    it.world.app.travel_to(first.plus(30.seconds()));
+    let (one, two) = tokio::join!(
+        Box::pin(restore_tests::start_due()),
+        Box::pin(restore_tests::start_due())
+    );
+    one.and(two)?;
+    Box::pin(move_restores_along()).await?;
+    let test = it.latest().await?;
     assert_eq!(it.count().await?, 1, "two schedulers start one test");
     assert_eq!(
         (test.purpose, test.status, test.backup_id),

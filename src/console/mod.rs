@@ -8,10 +8,10 @@ use laravel::schedule::{self, Schedule};
 use laravel::time::ToSpan;
 
 use crate::actions::{
-    backup_plans, backup_retention, backup_seals, backups, builds, cloudflare, connect, database_programs, droplets,
-    favicons, health, metrics, missed_builds, panel_copies, panel_updates, php_versions, recovery, restore_leftovers,
-    restore_tests, restores, retention, server_builds, server_changes, server_composers, server_pairs, site_redis,
-    status_domains,
+    backup_plans, backup_retention, backup_seals, backups, builds, claims, cloudflare, connect, database_programs,
+    droplets, favicons, health, metrics, missed_builds, panel_copies, panel_updates, php_versions, recovery,
+    restore_leftovers, restore_tests, restores, retention, server_builds, server_changes, server_composers,
+    server_pairs, site_redis, status_domains,
 };
 use crate::jobs::{AskDatabases, CheckSites, TidyPanelCopies};
 use crate::notifications;
@@ -97,11 +97,7 @@ fn schedule(schedule: &mut Schedule, config: &Config) {
         .every_minute()
         .without_overlapping_for(5.minutes());
 
-    schedule
-        .call(move_backups_along)
-        .name("backups.move-along")
-        .every_minute()
-        .without_overlapping_for(5.minutes());
+    schedule.call(move_backups_along).name(BACKUPS).every_minute();
 
     schedule
         .call(panel_copies::move_along)
@@ -121,11 +117,7 @@ fn schedule(schedule: &mut Schedule, config: &Config) {
         .hourly()
         .without_overlapping_for(5.minutes());
 
-    schedule
-        .call(move_restores_along)
-        .name("restores.move-along")
-        .every_minute()
-        .without_overlapping_for(5.minutes());
+    schedule.call(move_restores_along).name(RESTORES).every_minute();
 
     changes_of_sites(schedule);
 
@@ -265,9 +257,12 @@ pub async fn recover_lost_runs() -> laravel::Result<()> {
     Ok(())
 }
 
+const BACKUPS: &str = "backups.move-along";
+const RESTORES: &str = "restores.move-along";
+
 /// Starts waiting backups and asks about running ones. See [`backups`].
 pub async fn move_backups_along(resolver: Inject<Resolver>) -> laravel::Result<()> {
-    Box::pin(backups::move_along(&resolver)).await
+    claims::alone(BACKUPS, Box::pin(backups::move_along(&resolver))).await
 }
 
 /// Old copies of the panel itself, every hour. See [`panel_copies`].
@@ -279,6 +274,10 @@ pub async fn tidy_panel_copies() -> laravel::Result<()> {
 /// Puts the weekly tests that are due in line, sends the waiting steps of restores and asks about
 /// running ones. See [`restores`] and [`restore_tests`].
 pub async fn move_restores_along() -> laravel::Result<()> {
+    claims::alone(RESTORES, check_restores()).await
+}
+
+async fn check_restores() -> laravel::Result<()> {
     if let Err(error) = Box::pin(restore_tests::start_due()).await {
         tracing::error!(%error, "could not start the weekly restore tests");
     }
@@ -326,4 +325,46 @@ pub async fn move_installations_along() -> laravel::Result<()> {
 /// Starts a panel update that waits, and records one that ended.
 pub async fn follow_panel_update(updater: Inject<PanelUpdater>) -> laravel::Result<()> {
     Box::pin(panel_updates::follow_up(&updater)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use laravel::Application;
+    use std::time::Duration;
+
+    #[laravel::test(app = crate::testing::in_memory)]
+    async fn a_cut_off_check_gives_way_within_two_minutes(app: Application) -> laravel::Result<()> {
+        tokio::time::pause();
+        app.freeze_time();
+        for name in [BACKUPS, RESTORES] {
+            let mut check = Box::pin(claims::alone(name, std::future::pending()));
+            // A slow check lives past its first 90 seconds.
+            for _ in 0..6 {
+                tokio::select! {
+                    biased;
+                    _ = &mut check => panic!("the check ended early"),
+                    () = tokio::time::sleep(Duration::from_secs(21)) => {}
+                }
+                app.travel(21.seconds());
+            }
+
+            // The panel stops here without releasing the lock.
+            let mut runs = 0;
+            claims::alone(name, async {
+                runs += 1;
+                Ok(())
+            })
+            .await?;
+            assert_eq!(runs, 0, "{name} ran twice");
+            app.travel(2.minutes());
+            claims::alone(name, async {
+                runs += 1;
+                Ok(())
+            })
+            .await?;
+            assert_eq!(runs, 1, "{name} is still waiting");
+        }
+        Ok(())
+    }
 }

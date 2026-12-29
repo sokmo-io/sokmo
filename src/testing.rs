@@ -25,6 +25,11 @@ pub fn create() -> Application {
     configure().create()
 }
 
+#[cfg(test)]
+pub(crate) fn in_memory() -> Application {
+    configure_without_transaction().create()
+}
+
 pub fn configure() -> ApplicationBuilder {
     configure_without_transaction().refresh_database()
 }

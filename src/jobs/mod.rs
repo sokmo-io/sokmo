@@ -83,10 +83,39 @@ pub use tell_about_rescue::TellAboutRescue;
 pub use tidy_panel_copies::TidyPanelCopies;
 pub use tune_server::TuneServer;
 
+/// A lost message must not keep a backup or restore waiting. The claim guards the work itself.
+const BACKUP_UNIQUE_MINUTES: i64 = 2;
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use laravel::queue::Job;
+    use laravel::testing::prelude::*;
+
+    #[laravel::test(app = crate::testing::in_memory)]
+    async fn a_unique_lock_left_without_a_message_allows_another_try_soon(app: Application) -> laravel::Result<()> {
+        let queue = laravel::queue::fake();
+        let send = async || {
+            StartBackup { backup_id: 7 }.dispatch().await?;
+            FollowBackup { backup_id: 8 }.dispatch().await?;
+            MoveRestore { restore_id: 9 }.dispatch().await?;
+            Ok::<_, laravel::Error>(())
+        };
+
+        send().await?;
+        app.travel(1.minute());
+        send().await?;
+        queue.assert_pushed_times::<StartBackup>(1);
+        queue.assert_pushed_times::<FollowBackup>(1);
+        queue.assert_pushed_times::<MoveRestore>(1);
+
+        app.travel(1.minute());
+        send().await?;
+        queue.assert_pushed_times::<StartBackup>(2);
+        queue.assert_pushed_times::<FollowBackup>(2);
+        queue.assert_pushed_times::<MoveRestore>(2);
+        Ok(())
+    }
 
     #[test]
     fn github_retries_outlast_server_setup_without_expiring_in_the_queue() {

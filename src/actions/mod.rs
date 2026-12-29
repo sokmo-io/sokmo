@@ -8,6 +8,7 @@ pub mod backup_keys;
 pub mod backup_plans;
 pub mod backup_retention;
 pub mod backup_seals;
+mod backup_storage;
 pub mod backups;
 pub mod baseline;
 pub mod browser_values;

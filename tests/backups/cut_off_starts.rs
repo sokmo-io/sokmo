@@ -4,13 +4,81 @@
 use crate::restores::{Restores, answer};
 use crate::support::backups::*;
 use crate::support::s3::local_storage;
-use app::actions::{backups, restores};
-use app::jobs::FollowBackup;
+use app::actions::{backups, claims, restores};
+use app::console::{move_backups_along, move_restores_along};
+use app::jobs::{FollowBackup, MoveRestore, StartBackup};
 use app::models::{Backup, BackupRestore, BackupStatus, RestoreStatus};
 use app::services::public_http::Resolver;
+use laravel::cache;
+use laravel::container::Inject;
 use laravel::model::update;
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
+
+#[laravel::test(app = local_storage)]
+async fn a_cut_off_check_does_not_cost_a_switch_its_five_minutes(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Restores::new(app)).await?;
+    let ready = Box::pin(it.ready()).await?;
+    Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
+    // The message of the switch never reached a worker, and its unique lock stays for a while.
+    let sent = || it.world.queue.pushed::<MoveRestore>().len();
+    let before = sent();
+    it.world.app.travel(1.minute());
+    let check = claims::alone("restores.move-along", std::future::pending());
+    tokio::pin!(check);
+    tokio::select! {
+        biased;
+        _ = &mut check => panic!("the check ended early"),
+        () = std::future::ready(()) => {}
+    }
+
+    it.world.app.travel(80.seconds());
+    Box::pin(move_restores_along()).await?;
+    assert_eq!(sent(), before, "two checks at once");
+    it.world.app.travel(40.seconds());
+    Box::pin(move_restores_along()).await?;
+    assert_eq!(sent(), before + 1);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_cut_off_check_of_backups_gives_way_soon(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    world.request().await?;
+    let sent = || world.queue.pushed::<StartBackup>().len();
+    let before = sent();
+    let check = claims::alone("backups.move-along", std::future::pending());
+    tokio::pin!(check);
+    tokio::select! {
+        biased;
+        _ = &mut check => panic!("the check ended early"),
+        () = std::future::ready(()) => {}
+    }
+    let resolver = || Inject::from(std::sync::Arc::new(Resolver::default()));
+
+    world.app.travel(80.seconds());
+    Box::pin(move_backups_along(resolver())).await?;
+    assert_eq!(sent(), before, "two checks at once");
+    world.app.travel(40.seconds());
+    Box::pin(move_backups_along(resolver())).await?;
+    assert_eq!(sent(), before + 1);
+    Ok(())
+}
+
+/// Two messages for one restore can wait for a worker. The slower answer would put an old step back.
+#[laravel::test(app = local_storage)]
+async fn only_one_worker_asks_about_a_restore(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Restores::new(app)).await?;
+    let restore = Box::pin(it.requested()).await?;
+    let other = cache::lock(&format!("restore:{}:move", restore.id), 90.seconds())?;
+    assert!(other.acquire().await?);
+    let runner = server("0.15.0");
+    remote(&runner).install(&it.world.app);
+    let job = MoveRestore { restore_id: restore.id };
+    it.world.app.job(job).await.assert_succeeded();
+    assert!(runner.history().is_empty(), "two workers ask at once");
+    Ok(())
+}
 
 /// Waits until the worker says that it is still there, which takes it 20 seconds.
 async fn a_sign(

@@ -768,6 +768,10 @@ async fn a_first_copy_waits_for_the_test_of_the_one_before_it(app: Application) 
 /// theirs in the same database.
 async fn somebody_waits() -> laravel::Result<bool> {
     for _ in 0..60 {
+        // A transaction keeps its first list of connections, without those that are opened later.
+        laravel::db::query!("SELECT pg_stat_clear_snapshot()::text")
+            .scalar::<String>()
+            .await?;
         let waits = laravel::db::query!(
             "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid)))"
         )
