@@ -216,6 +216,11 @@ pub trait Host {
         lines.forget().map(|_| ())
     }
 
+    /// Held by apt's daily work while it looks for updates and installs them.
+    fn daily_lock(&self) -> PathBuf {
+        crate::updates::DAILY_LOCK.into()
+    }
+
     /// Held while a PHP site is applied and while a version is removed. Otherwise the removal could
     /// look for sites just before one is written.
     fn php_lock(&self) -> PathBuf {

@@ -223,6 +223,8 @@ export interface ServerUpdates {
     waiting: WaitingUpdate[];
     /** The agent can be on hold even when it has no update. */
     agent_held?: boolean;
+    /** Null when no restart is planned, missing when the server could not say. */
+    reboot_at?: Timestamp | null;
     old_files: OldFiles[];
     skipped: number;
     /** The first agent that can say what waits. */

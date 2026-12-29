@@ -159,6 +159,10 @@ struct Machine {
     /// The folders that the agent made. The others are [`FOLDERS`].
     folders: RefCell<BTreeSet<String>>,
     reject: Cell<&'static str>,
+    /// A person replaces the schedule while the agent checks the local time.
+    replacement_reboot: Cell<Option<&'static str>>,
+    /// Now, and the restart time of yesterday, today and tomorrow, in seconds since 1970.
+    nights: Cell<Option<[Option<u64>; 4]>>,
     /// The database of the site goes away while somebody reads it.
     leaves: Cell<bool>,
     /// How many files can still be written before the power goes. After that nothing works.
@@ -316,6 +320,9 @@ impl Host for Machine {
     fn php_lock(&self) -> std::path::PathBuf {
         let lock = self.php_lock.get_or_init(|| tempfile::NamedTempFile::new().unwrap());
         lock.path().into()
+    }
+    fn daily_lock(&self) -> std::path::PathBuf {
+        self.lock_dir().join("daily_lock")
     }
     fn lock_dir(&self) -> std::path::PathBuf {
         self.locks.get_or_init(|| tempfile::tempdir().unwrap()).path().into()
@@ -880,9 +887,22 @@ impl Host for Machine {
                     "authorizedkeysfile /etc/ssh/sokmo/authorized_keys/%u\nAllowTcpForwarding local\nPermitListen none\nAllowStreamLocalForwarding no\nPermitOpen {permit}"
                 ));
             }
+            ("/usr/bin/date", "-d") => {
+                if let Some(plan) = self.replacement_reboot.take() {
+                    self.files.borrow_mut().insert(reboots::SCHEDULED.into(), plan.into());
+                }
+                let days = ["now", "yesterday 03:30", "today 03:30", "tomorrow 03:30"];
+                let day = days.iter().position(|day| *day == args[1]).context("another date")?;
+                let nights = self.nights.get().unwrap_or(reboots::AFTERNOON);
+                return Ok(format!("{}\n", nights[day].context("invalid date")?));
+            }
+            ("/usr/sbin/shutdown", "-c") => {
+                self.files.borrow_mut().remove(reboots::SCHEDULED);
+                ""
+            }
             ("/usr/bin/apt-config", _) => {
                 if reboot_enabled(self)? {
-                    REBOOT
+                    return Ok(reboot_rule());
                 } else {
                     "Unattended-Upgrade::Automatic-Reboot \"false\";"
                 }
@@ -1497,7 +1517,7 @@ fn ssh_pg_and_apt_restore_rejected_changes() -> Result<()> {
     host.reject.set("");
     reboot_window(&host, true)?;
     assert!(reboot_enabled(&host)?);
-    assert!(REBOOT.contains("\"03:30\""));
+    assert!(reboot_rule().contains("\"03:30\""));
     reboot_window(&host, false)?;
     assert!(!host.exists(REBOOT_PATH)?);
     Ok(())
@@ -5933,3 +5953,4 @@ fn a_command_for_another_owner_of_the_number_is_refused() -> Result<()> {
 }
 
 mod horizon;
+mod reboots;

@@ -15,7 +15,7 @@ import { useLivePoll } from '@/hooks/useLivePoll';
 import { plural } from '@/lib/format';
 import { tabHref } from '@/lib/serverParts';
 import { isStale } from '@/lib/serverState';
-import type { ServerDetail, SiteUnit } from '@/types/models';
+import type { ServerDetail } from '@/types/models';
 import type { ServerShowPageProps } from '@/types/pages';
 
 import { InfoRow } from './bits';
@@ -34,7 +34,7 @@ export function Updates({
     /** Opens the command for a fix. Missing when the viewer can't act on the server. */
     onFix?: (kind: FixKind) => void;
 }) {
-    const { server, sites, updates: waiting, can_manage: manage } = page;
+    const { server, updates: waiting, can_manage: manage } = page;
     const m = page.snapshot ?? page.metrics?.latest;
     const silent = Boolean(server.unreachable_since);
     // All on one page, the overview has said it.
@@ -191,8 +191,7 @@ export function Updates({
                         </Banner>
                     )}
                     <NightRestart
-                        server={server}
-                        sites={sites}
+                        page={page}
                         canChange={manage && enrolled}
                         enrolled={enrolled}
                         busy={busy}
@@ -239,23 +238,23 @@ function setReboots(server: ServerDetail, on: boolean, onBusy: (busy: boolean) =
 }
 
 function NightRestart({
-    server,
-    sites,
+    page,
     canChange,
     enrolled,
     busy,
     turnOn,
     turnOff,
 }: {
-    server: ServerDetail;
-    sites: SiteUnit[];
+    page: ServerShowPageProps;
     canChange: boolean;
     enrolled: boolean;
     busy: boolean;
     turnOn: () => void;
     turnOff: () => void;
 }) {
+    const { server, sites, reading, updates } = page;
     const on = server.reboot_window;
+    const planned = updates?.reboot_at;
     return (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2 py-3">
             <div className="min-w-0 flex-[1_1_180px]">
@@ -277,10 +276,22 @@ function NightRestart({
                             </Link>
                             .
                         </>
-                    ) : on ? (
-                        'At 03:30 server time, only when an update needs it.'
                     ) : (
-                        'Off: you restart the server after updates that need it. Turned on, Ubuntu does it at 03:30 server time.'
+                        <>
+                            {on
+                                ? 'At 03:30 server time, only when an update needs it.'
+                                : 'Off: you restart the server after updates that need it. Turned on, Ubuntu does it at 03:30 server time.'}
+                            {planned && (
+                                <>
+                                    {' '}
+                                    A restart is planned for <Time at={planned} mode="datetime" focusable />.
+                                </>
+                            )}
+                            {on &&
+                                planned === null &&
+                                reading?.reboot_required &&
+                                ' None is planned yet. Ubuntu plans it after the next daily update.'}
+                        </>
                     )}
                 </p>
             </div>

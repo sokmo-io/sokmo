@@ -34,6 +34,7 @@ impl<H: Host> Updates<'_, H> {
         }
         Ok(UpdatesStatus {
             now: now()?,
+            reboot_plan: crate::system::reboots::plan(self.host),
             sources: sources.into(),
             waiting: state.waiting.map(Known::from),
             agent_held: state.agent_held,

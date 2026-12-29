@@ -718,6 +718,36 @@ const waiting = (...waiting: ServerUpdates['waiting']): ServerUpdates => ({
     reloads_started: true,
 });
 
+it('shows the planned restart once, even with automatic restarts off', () => {
+    const reboot_at = '2026-12-30T05:00:00Z';
+    const updates = { ...waiting(), reboot_at };
+    for (const count of [1, 10, 400]) {
+        const box = page('updates', count, { updates, reading: { at, reboot_required: true } });
+        expect(box.textContent).toContain('Off: you restart the server');
+        expect(box.textContent).toContain('A restart is planned for ');
+        expect(box.querySelectorAll(`time[datetime="${reboot_at}"]`)).toHaveLength(1);
+    }
+});
+
+it('says when a restart is needed but not planned yet', () => {
+    const on = { ...server, reboot_window: true };
+    const needed = { at, reboot_required: true };
+    const none = { ...waiting(), reboot_at: null };
+    const text = (extra: Parameters<typeof page>[2]) => page('updates', 1, extra).textContent;
+    const late = text({ server: on, reading: needed, updates: none });
+    expect(late).toContain('At 03:30 server time, only when an update needs it.');
+    expect(late).toContain('None is planned yet. Ubuntu plans it after the next daily update.');
+    // Nothing needs it, the setting is off, or an older agent does not say.
+    for (const extra of [
+        { server: on, reading: { at, reboot_required: false }, updates: none },
+        { reading: needed, updates: none },
+        { server: on, reading: needed, updates: waiting() },
+    ]) {
+        expect(text(extra)).toContain('03:30 server time');
+        expect(text(extra)).not.toMatch(/planned/);
+    }
+});
+
 function commandDialog(updates: ServerUpdates, label: string) {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const root = createRoot(document.body.appendChild(document.createElement('div')));
