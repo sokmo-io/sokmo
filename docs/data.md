@@ -131,6 +131,12 @@ What stays:
 - **A page reads what it shows.** `tests/history/large_history.rs` adds a year of history to the example team with 400 sites,
   opens every page eight times and counts the rows that PostgreSQL really read. A page that reads more than a few rows
   for each site fails the test, on every pull request. The count does not depend on how fast the machine is.
+- **The same examples every time.** The fleet chooses sites, tokens and notification channels by their place
+  in the example team. Earlier teams can use any number of IDs. The site in the history test has PHP extensions
+  of its own so that the test includes the question about the server’s PHP packages.
+- **Access is asked anew.** Each check of access reads the role of the person for itself; only the buttons of a page
+  share one look. Leave that so: the question reads one row through an index, and a remembered role could outlive
+  its change.
 - **The newest row is found by time, through an index.** `ORDER BY id DESC LIMIT 1` looks harmless, but for a site
   without any rows PostgreSQL may walk back through the whole table. `latest_of_many` reads all rows of every parent.
   Use `src/models/newest.rs`, or `ORDER BY created_at DESC, id DESC` with an index that starts with the parent.
@@ -143,7 +149,9 @@ To look at it yourself, in a local database of its own (about 2 GB, a million de
 cargo run -- db:seed old_fleet
 ```
 
-The list of pages, with their questions, time and rows:
+The test lists each page with its question count, time and rows. It also prints the questions from the first
+visit to a site’s Backups tab. The tab uses the site and storage names it already has. One question finds both
+the smallest status page showing the site and the smallest published one for telling visitors.
 
 ```sh
 cargo test --test history large_history -- --nocapture --test-threads 1

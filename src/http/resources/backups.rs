@@ -9,7 +9,9 @@ use sokmo_engine::copies::AgreedCopy;
 use sokmo_engine::database::DatabaseKind;
 
 use crate::actions::database_copies::{self, Others};
-use crate::models::{Backup, BackupPart, BackupRestore, BackupStatus, BackupTrigger, RestoreLine, RestoreStatus, Site};
+use crate::models::{
+    Backup, BackupPart, BackupRestore, BackupStatus, BackupTrigger, RestoreLine, RestoreStatus, Site, StorageOption,
+};
 use crate::services::remote::Remote;
 
 /// What the page says instead of offering a restore.
@@ -82,6 +84,26 @@ pub struct FirstTryRow {
 impl BackupRow {
     /// Needs the site and the storage connection of each.
     pub async fn list(backups: &[Backup]) -> laravel::Result<Vec<Self>> {
+        Self::rows(backups, |backup| {
+            let site = backup.site.as_ref().map(|site| site.public_id);
+            let storage = backup.storage_connection.as_ref().map(|c| (&c.name, &c.bucket));
+            Self::of(backup, site, storage)
+        })
+        .await
+    }
+
+    pub async fn for_site(backups: &[Backup], site: &Site, storage: &[StorageOption]) -> laravel::Result<Vec<Self>> {
+        let connections: HashMap<_, _> = storage.iter().map(|c| (c.key, (&c.name, &c.bucket))).collect();
+        Self::rows(backups, |backup| {
+            let storage = backup
+                .storage_connection_id
+                .and_then(|id| connections.get(&id).copied());
+            Self::of(backup, Some(site.public_id), storage)
+        })
+        .await
+    }
+
+    async fn rows(backups: &[Backup], row: impl Fn(&Backup) -> Self) -> laravel::Result<Vec<Self>> {
         let tested: Vec<u64> = backups
             .iter()
             .filter(|backup| backup.restore_tested_at.is_some())
@@ -105,17 +127,16 @@ impl BackupRow {
                 Self {
                     tested_tables: tables,
                     tested_rows: rows,
-                    ..Self::of(backup)
+                    ..row(backup)
                 }
             })
             .collect())
     }
 
-    fn of(backup: &Backup) -> Self {
-        let storage = backup.storage_connection.as_ref();
+    fn of(backup: &Backup, site_id: Option<Uuid>, storage: Option<(&String, &String)>) -> Self {
         Self {
             id: backup.public_id,
-            site_id: backup.site.as_ref().map(|site| site.public_id),
+            site_id,
             site_name: backup.site_name.clone(),
             domain: backup.domain.clone(),
             database: backup.database_name.clone(),
@@ -128,8 +149,8 @@ impl BackupRow {
             release: backup.database_release.clone(),
             unsteady: backup.unsteady_tables.0.clone(),
             restore_off: restore_by_hand(backup.program()),
-            storage: storage.map(|storage| storage.name.clone()),
-            bucket: storage.map(|storage| storage.bucket.clone()),
+            storage: storage.map(|(name, _)| name.clone()),
+            bucket: storage.map(|(_, bucket)| bucket.clone()),
             object_key: backup.object_key.clone(),
             file_name: backup.file_name(),
             trigger: backup.trigger,

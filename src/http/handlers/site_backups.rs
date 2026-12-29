@@ -133,7 +133,6 @@ impl SiteBackups {
         let of_site = || {
             Backup::query()
                 .filter(Backup::site_id.eq(site.id))
-                .with((Backup::site, Backup::storage_connection))
                 .order_by(Backup::id.desc())
         };
         let recent = of_site().limit(SHOWN).get().await?;
@@ -152,11 +151,8 @@ impl SiteBackups {
             .await?;
         let last_good_at = good.as_ref().and_then(|backup| backup.started_at);
         let mut storage = StorageOption::for_site(site.team_id).await?;
-        let used = recent
-            .iter()
-            .find_map(|backup| backup.storage_connection.as_ref())
-            .map(|connection| connection.public_id);
-        storage.sort_by_key(|option| Some(option.id) != used);
+        let used = recent.iter().find_map(|backup| backup.storage_connection_id);
+        storage.sort_by_key(|option| Some(option.key) != used);
         let nights = backup_nights::of_site(site, plan.as_ref()).await?;
         let server = match backups::database_server(site) {
             id if id == site.server_id => Server::clone(&site.server),
@@ -215,7 +211,7 @@ impl SiteBackups {
         let live_bytes = tests.live.max(restores::live(&asked_for)).map(|(_, bytes)| bytes);
         // The last good one comes at the end, so that both are one question.
         let listed: Vec<Backup> = recent.iter().chain(&good).cloned().collect();
-        let mut rows = BackupRow::list(&listed).await?;
+        let mut rows = BackupRow::for_site(&listed, site, &storage).await?;
         let mut last_good = good.as_ref().and_then(|_| rows.pop());
         for row in rows.iter_mut().chain(&mut last_good) {
             row.room_needed = row

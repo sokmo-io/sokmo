@@ -2,7 +2,7 @@
 
 use crate::support;
 
-use app::models::{Project, Server, Site, Team, User};
+use app::models::{AccessToken, Project, Server, Site, Team, TokenScope, User};
 use app::seeders;
 use laravel::testing::prelude::*;
 
@@ -39,5 +39,33 @@ async fn the_example_fleet_is_only_for_a_local_panel(_app: Application) -> larav
     let error = seeders::fleet().await.expect_err("tests do not run as local");
     assert!(error.to_string().contains("APP_ENV=local"));
     assert_eq!(Site::query().count().await?, 0);
+    Ok(())
+}
+
+#[laravel::test]
+async fn earlier_sites_do_not_change_the_example_fleet(_app: Application) -> laravel::Result<()> {
+    let (owner, team) = support::owner().await?;
+    AccessToken::issue(&owner, "Earlier", TokenScope::Read).await?;
+    let (earlier, _) = support::site_with_releases(&team, 0).await?;
+    if earlier.id % 5 == 0 {
+        support::site_with_releases(&team, 0).await?;
+    }
+    seeders::fleet::load().await?;
+    let owner = User::find_or_fail(owner.id).await?;
+    let first = Site::in_project(owner.current_team_id, None)
+        .filter(Site::php_extensions.is_not_null() & Site::repository.like("acme-clients/%"))
+        .order_by(Site::id)
+        .first_or_fail()
+        .await?;
+    assert_eq!(first.name, "grand-northern-hotel-conference");
+    assert_eq!(first.php_version.as_deref(), Some("8.4"));
+
+    let bot = AccessToken::query()
+        .filter(AccessToken::team_id.eq(owner.current_team_id) & AccessToken::name.eq("Deploy bot"))
+        .first_or_fail()
+        .await?;
+    let sites = bot.sites().get().await?;
+    assert_eq!(sites.len(), 10);
+    assert!(sites.iter().any(|site| site.name == "checkout-my"));
     Ok(())
 }
