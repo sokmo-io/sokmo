@@ -199,7 +199,14 @@ it('compares both databases, and switches only with the name of the site', () =>
     expect(dialog.textContent).toContain('2 deploys since then');
     expect(boxes(dialog)[0]).toContain('The site uses this');
     expect(boxes(dialog)[1]).toContain('After the switch');
-    expect(inDialog('Switch the site').disabled).toBe(true);
+    expect(dialog.querySelector('input')).toBeNull();
+
+    const post = vi.spyOn(router, 'post').mockImplementation(() => {});
+    act(() => inDialog('Switch the site').click());
+    expect(post.mock.calls[0][0]).toBe('/restores/restore-1/switch');
+    act(() => post.mock.calls[0][2]?.onStart?.({} as never));
+    act(() => inDialog('Switch the site').click());
+    expect(post).toHaveBeenCalledTimes(1);
 });
 
 it('shows what is lost before it goes back, and how much space a removal gives', () => {

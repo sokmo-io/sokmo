@@ -11,6 +11,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 says what waits and leaves out the install command. When a source key ends soon, the dialog mentions a hold
 on the agent even if it is up to date ([#1157](https://github.com/sokmo-io/sokmo/issues/1157)).
 
+**Switching a site to a restored database asks once.** The dialog still shows both databases and how much data will be
+missing, and the way back stays. The name of the site is no longer typed
+([#1169](https://github.com/sokmo-io/sokmo/issues/1169)).
+
 **A site says when its version of Laravel stops getting security fixes.** The page shows the version, such as Laravel 12.
 From two months before the last day it says until when, and after that day it warns. It is read when a new
 release is deployed, so a site shows it from its next release on. Nothing is changed or blocked ([#787](https://github.com/sokmo-io/sokmo/issues/787)).

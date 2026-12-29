@@ -19,7 +19,7 @@ use laravel::time::Timestamp;
 async fn a_cut_off_check_does_not_cost_a_switch_its_five_minutes(app: Application) -> laravel::Result<()> {
     let it = Box::pin(Restores::new(app)).await?;
     let ready = Box::pin(it.ready()).await?;
-    Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
+    Box::pin(it.switch(&ready)).await.assert_redirect();
     // The message of the switch never reached a worker, and its unique lock stays for a while.
     let sent = || it.world.queue.pushed::<MoveRestore>().len();
     let before = sent();
