@@ -1,10 +1,11 @@
 //! What an entry is about, and the page of the panel it leads to.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use laravel::db::{self, col};
 use laravel::prelude::*;
 use laravel::str::Uuid;
+use laravel::time::Timestamp;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -45,7 +46,7 @@ enum TargetKind {
 enum TargetKey {
     Id(u64),
     PublicId(Uuid),
-    Name(String),
+    Name(String, Timestamp),
     Unnamed,
 }
 
@@ -128,7 +129,7 @@ impl AuditTarget {
 struct Records {
     deployments: HashMap<u64, Uuid>,
     sites: Names,
-    servers: Names,
+    servers: Servers,
     tokens: Names,
     channels: Names,
     storage: Names,
@@ -165,7 +166,7 @@ impl Records {
             records.sites = Names::of_sites(team_id).await?;
         }
         if named(&[TargetKind::Server]) {
-            records.servers = Names::of("servers", "name", team_id, true).await?;
+            records.servers = Servers::of(team_id).await?;
         }
         if named(&[TargetKind::Token]) {
             records.tokens = Names::of("access_tokens", "name", team_id, true).await?;
@@ -200,13 +201,58 @@ impl Records {
                 _ => None,
             },
             TargetKind::Site | TargetKind::Environment => self.sites.find(key),
-            TargetKind::Server => self.servers.find(key),
+            TargetKind::Server => self.servers.find(key).map(Some),
             TargetKind::Token => self.tokens.find(key),
             TargetKind::Channel => self.channels.find(key),
             TargetKind::Storage => self.storage.find(key),
             TargetKind::StatusPage => self.status_pages.find(key),
             TargetKind::GitHubApp => self.has_github_app.then_some(None),
             TargetKind::Team | TargetKind::User => None,
+        }
+    }
+}
+
+/// A repeated name cannot identify a server. A unique one can only identify it from its creation on.
+#[derive(Default)]
+struct Servers {
+    public_ids: HashMap<u64, Uuid>,
+    by_name: HashMap<String, Option<(Timestamp, Uuid)>>,
+}
+
+impl Servers {
+    async fn of(team_id: u64) -> laravel::Result<Self> {
+        let team = i64::try_from(team_id).unwrap_or(i64::MAX);
+        let rows: Vec<(i64, String, Uuid, Timestamp)> = db::table("servers")
+            .select(["id", "name", "public_id", "created_at"])
+            .filter(col("team_id").eq(team))
+            .get()
+            .await?;
+        let mut servers = Self::default();
+        for (id, name, public_id, created_at) in rows {
+            if let Ok(id) = u64::try_from(id) {
+                servers.add(id, name, public_id, created_at);
+            }
+        }
+        Ok(servers)
+    }
+
+    fn add(&mut self, id: u64, name: String, public_id: Uuid, created_at: Timestamp) {
+        self.public_ids.insert(id, public_id);
+        self.by_name
+            .entry(name)
+            .and_modify(|found| *found = None)
+            .or_insert(Some((created_at, public_id)));
+    }
+
+    fn find(&self, key: &TargetKey) -> Option<Uuid> {
+        match key {
+            TargetKey::Id(id) => self.public_ids.get(id).copied(),
+            TargetKey::PublicId(id) => self.public_ids.values().find(|found| *found == id).copied(),
+            TargetKey::Name(name, at) => {
+                let (created_at, public_id) = self.by_name.get(name)?.as_ref()?;
+                (created_at <= at).then_some(*public_id)
+            }
+            TargetKey::Unnamed => None,
         }
     }
 }
@@ -228,19 +274,14 @@ impl Names {
     ) -> laravel::Result<Self> {
         let team = i64::try_from(team_id).unwrap_or(i64::MAX);
         let mut names = Self::default();
-        let mut repeated = HashSet::new();
         let mut add = |id: i64, name: String, public_id: Option<Uuid>| {
             if let Ok(id) = u64::try_from(id) {
                 names.public_ids.insert(id, public_id);
-                if table == "servers" && names.by_name.contains_key(&name) {
-                    repeated.insert(name);
-                } else {
-                    names.by_name.insert(name, id);
-                }
+                names.by_name.insert(name, id);
             }
         };
 
-        // Except for servers, a name used twice finds the newest record.
+        // A name used twice finds the newest record.
         if with_public_id {
             let rows: Vec<(i64, String, Uuid)> = db::table(table)
                 .select(["id", name_column, "public_id"])
@@ -263,9 +304,6 @@ impl Names {
             }
         }
 
-        for name in repeated {
-            names.by_name.remove(&name);
-        }
         Ok(names)
     }
 
@@ -293,7 +331,7 @@ impl Names {
         let id = match key {
             TargetKey::Id(id) => *id,
             TargetKey::PublicId(id) => return self.public_ids.values().find(|found| **found == Some(*id)).copied(),
-            TargetKey::Name(name) => *self.by_name.get(name)?,
+            TargetKey::Name(name, _) => *self.by_name.get(name)?,
             TargetKey::Unnamed => return None,
         };
         self.public_ids.get(&id).copied()
@@ -304,7 +342,7 @@ impl Names {
 /// as `site:<id>` in `meta.target`; deploys and rollbacks carry `meta.deployment_id`.
 fn target_of(entry: &AuditLog) -> Option<(TargetKind, TargetKey)> {
     let meta = entry.meta.as_ref();
-    let named = || TargetKey::Name(entry.target.clone());
+    let named = || TargetKey::Name(entry.target.clone(), entry.created_at);
 
     let tagged = meta
         .and_then(|meta| meta.get("target"))
@@ -421,16 +459,17 @@ fn path_of(url: &str) -> String {
 mod tests {
     use super::*;
     use crate::models::ActorType;
-    use laravel::time::Timestamp;
+    use laravel::time::{Dates, ToSpan};
     use serde_json::json;
 
     #[test]
     fn a_server_entry_follows_its_id_even_when_the_name_now_belongs_to_another() {
         let first = laravel::str::uuid7();
         let mut records = Records::default();
-        records.servers.public_ids.insert(1, Some(first));
-        records.servers.public_ids.insert(2, Some(laravel::str::uuid7()));
-        records.servers.by_name.insert("web".into(), 2);
+        let replacement = laravel::str::uuid7();
+        let at = Timestamp::UNIX_EPOCH.plus(1.second());
+        records.servers.add(1, "renamed".into(), first, Timestamp::UNIX_EPOCH);
+        records.servers.add(2, "web".into(), replacement, at);
 
         let link = |action: &str, meta: Value| {
             let entry = AuditLog {
@@ -458,5 +497,11 @@ mod tests {
         assert_eq!(link("server.address", json!({"server": "bad id"})), None);
         assert_eq!(link("server.risk_accept", json!({"server_id": first})), Some(first));
         assert_eq!(link("server.moved", json!({"server_ids": [1, 2]})), None);
+        // A name alone cannot link an entry from before the replacement existed.
+        assert_eq!(link("server.provision", json!({})), None);
+        assert_eq!(
+            records.servers.find(&TargetKey::Name("web".into(), at)),
+            Some(replacement)
+        );
     }
 }
