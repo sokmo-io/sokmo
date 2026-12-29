@@ -336,26 +336,27 @@ async fn save_look(page: &mut StatusPage, draft: &Draft) -> laravel::Result<()> 
     Ok(())
 }
 
-/// A page that shows this site; the one about the fewest sites when there are more.
-pub async fn of_site(site_id: u64) -> laravel::Result<Option<Uuid>> {
+/// The smallest page showing the site, and the smallest published one for telling visitors.
+#[laravel::once]
+async fn pages_of_site(site_id: u64) -> laravel::Result<(Option<Uuid>, Option<Uuid>)> {
     let site_id = i64::try_from(site_id)?;
-    db::query!(
-        "SELECT p.public_id FROM status_pages p JOIN status_page_sites l ON l.status_page_id = p.id
-         GROUP BY p.id HAVING bool_or(l.site_id = {site_id}) ORDER BY count(*), p.id LIMIT 1"
+    let pages: Vec<(Uuid, bool)> = db::query!(
+        "SELECT p.public_id, p.published FROM status_pages p JOIN status_page_sites l ON l.status_page_id = p.id
+         GROUP BY p.id HAVING bool_or(l.site_id = {site_id}) ORDER BY count(*), p.id"
     )
-    .scalar::<Uuid>()
-    .await
+    .select_as()
+    .await?;
+    let first = pages.first().map(|&(id, _)| id);
+    let published = pages.into_iter().find(|&(_, public)| public).map(|(id, _)| id);
+    Ok((first, published))
 }
 
-/// A published page that shows this site; the one about the fewest sites when there are more.
+pub async fn of_site(site_id: u64) -> laravel::Result<Option<Uuid>> {
+    Ok(pages_of_site(site_id).await?.0)
+}
+
 pub async fn public_page_of_site(site_id: u64) -> laravel::Result<Option<Uuid>> {
-    let site_id = i64::try_from(site_id)?;
-    db::query!(
-        "SELECT p.public_id FROM status_pages p JOIN status_page_sites l ON l.status_page_id = p.id
-         WHERE p.published GROUP BY p.id HAVING bool_or(l.site_id = {site_id}) ORDER BY count(*), p.id LIMIT 1"
-    )
-    .scalar::<Uuid>()
-    .await
+    Ok(pages_of_site(site_id).await?.1)
 }
 
 pub async fn publish(user: &User, page: &mut StatusPage, published: bool) -> laravel::Result<()> {

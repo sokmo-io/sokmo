@@ -73,11 +73,14 @@ pub async fn authorize(user: &User) -> laravel::Result<()> {
 }
 
 pub async fn is_panel_owner(user: &User) -> laravel::Result<bool> {
-    let Some(first) = Team::query().order_by(Team::id).value(Team::id).await? else {
-        return Ok(false);
-    };
-    let membership = user.teams().joined().find(first).await?;
-    Ok(membership.is_some_and(|membership| membership.join.role == TeamRole::Owner))
+    let user_id = i64::try_from(user.id)?;
+    let role = db::query!(
+        "SELECT role FROM team_user WHERE user_id = {user_id}
+         AND team_id = (SELECT id FROM teams ORDER BY id LIMIT 1)"
+    )
+    .scalar::<TeamRole>()
+    .await?;
+    Ok(role == Some(TeamRole::Owner))
 }
 
 #[derive(Deserialize)]

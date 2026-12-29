@@ -9,7 +9,7 @@ INSERT INTO releases(site_id, sha, message, path, created_at, updated_at)
 SELECT site_id, md5(site_id || '-' || g), 'Change ' || g, '/home/' || site_id || '/releases/' || g, at, at FROM h;
 
 INSERT INTO deployments(team_id, site_id, release_id, previous_release_id, trigger, actor, status, started_at, finished_at, told_at, created_at, updated_at)
-SELECT s.team_id, r.site_id, r.id, lag(r.id) OVER (PARTITION BY r.site_id ORDER BY r.id), 'manual', 'x', CASE WHEN r.id % 20 = 0 THEN 'failed' ELSE 'succeeded' END,
+SELECT s.team_id, r.site_id, r.id, lag(r.id) OVER (PARTITION BY r.site_id ORDER BY r.id), 'manual', 'x', CASE WHEN substr(r.message, 8)::int % 20 = 0 THEN 'failed' ELSE 'succeeded' END,
   r.created_at, r.created_at + interval '30 seconds', r.created_at + interval '30 seconds', r.created_at, r.created_at
 FROM releases r JOIN sites s ON s.id = r.site_id WHERE r.message LIKE 'Change %' ORDER BY r.id;
 

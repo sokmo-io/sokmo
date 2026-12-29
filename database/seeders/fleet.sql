@@ -11,7 +11,9 @@ SELECT (now() AT TIME ZONE 'utc')::timestamp(6) AS n, (SELECT max(id) FROM teams
 -- Everything below reads the team's own rows through these.
 CREATE TEMP VIEW my_projects AS SELECT p.* FROM projects p, t0 WHERE p.team_id = t0.team;
 CREATE TEMP VIEW my_servers AS SELECT s.* FROM servers s, t0 WHERE s.team_id = t0.team;
-CREATE TEMP VIEW my_sites AS SELECT s.* FROM sites s, t0 WHERE s.team_id = t0.team;
+-- Pick examples by their place in this team, even when earlier teams used some ids.
+CREATE TEMP VIEW my_sites AS
+SELECT s.*, row_number() OVER (ORDER BY s.id) AS place FROM sites s, t0 WHERE s.team_id = t0.team;
 CREATE TEMP VIEW my_releases AS SELECT r.* FROM releases r JOIN my_sites s ON s.id = r.site_id;
 
 -- People. They cannot sign in: the password is not a hash of anything.
@@ -134,19 +136,19 @@ WHERE sites.team_id = team AND p.name = CASE WHEN sites.name IN ('prototype-book
 
 -- A few of the PHP sites have an extension or a value of their own.
 UPDATE sites SET
-  php_version = CASE WHEN id % 6 = 0 THEN '8.3' WHEN id % 3 = 0 THEN '8.4' ELSE '8.5' END,
+  php_version = CASE WHEN place % 6 = 0 THEN '8.3' WHEN place % 3 = 0 THEN '8.4' ELSE '8.5' END,
   php_extensions = CASE
     WHEN name = 'shop-my' THEN jsonb_build_object('on', '["imagick","xdebug"]'::jsonb, 'until', to_char(now() AT TIME ZONE 'UTC' + interval '4 hours', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'))
     WHEN repository = 'acme/shop' THEN '{"on":["imagick"]}'
     WHEN repository = 'acme/accounts' THEN '{"on":["gmp"]}'
     WHEN repository = 'acme/reviews' THEN '{"on":["mongodb"]}'
-    WHEN repository = 'acme/loyalty' AND id % 2 = 0 THEN '{"on":["sybase","memcached","msgpack"]}'
-    WHEN repository LIKE 'acme-clients/%' AND id % 5 = 0 THEN '{"on":["imagick","soap"]}' END::jsonb,
+    WHEN repository = 'acme/loyalty' AND place % 2 = 0 THEN '{"on":["sybase","memcached","msgpack"]}'
+    WHEN repository LIKE 'acme-clients/%' AND place % 5 = 0 THEN '{"on":["imagick","soap"]}' END::jsonb,
   php_settings = CASE
     WHEN repository = 'acme/shop' THEN '{"memory":256}'
-    WHEN repository = 'acme/admin' AND id % 2 = 0 THEN '{"memory":512,"upload":200,"seconds":120}'
-    WHEN repository LIKE 'acme-clients/%' AND id % 7 = 0 THEN '{"upload":128}' END::jsonb
-FROM t0 WHERE team_id = team AND runtime = 'php';
+    WHEN repository = 'acme/admin' AND place % 2 = 0 THEN '{"memory":512,"upload":200,"seconds":120}'
+    WHEN repository LIKE 'acme-clients/%' AND place % 7 = 0 THEN '{"upload":128}' END::jsonb
+FROM (SELECT id AS site_id, place FROM my_sites) numbered WHERE sites.id = numbered.site_id AND runtime = 'php';
 
 -- What each server says about its updates. Most have nothing to say.
 INSERT INTO server_updates(server_id, report, answered_at, created_at, updated_at)
@@ -218,8 +220,8 @@ INSERT INTO site_databases(site_id, name, username, created_at, updated_at) SELE
 -- Three releases and one old deploy for each site that was deployed
 INSERT INTO releases(site_id, sha, message, artifact_size_bytes, path, created_at, updated_at, kept_position)
 SELECT s.id, md5(s.name || g) || substr(md5(g || s.name), 1, 8), (ARRAY['Show stock levels on product pages','Fix the total when a coupon and free delivery apply together','Upgrade dependencies','Return 404 for unknown order IDs',
-  'Send the booking confirmation from the queue so the page answers faster on slow mail servers','Add coupon codes at checkout','Cache the opening hours','Tidy up the admin menu','Log the request ID','Faster search'])[1 + (s.id + g) % 10],
-  9e6 + (s.id % 40) * 1e6, '/home/site/' || s.slug || '/releases/' || md5(s.name || g), n - (g * 9 + s.id % 20 || ' days')::interval, n, g
+  'Send the booking confirmation from the queue so the page answers faster on slow mail servers','Add coupon codes at checkout','Cache the opening hours','Tidy up the admin menu','Log the request ID','Faster search'])[1 + (s.place + g) % 10],
+  9e6 + (s.place % 40) * 1e6, '/home/site/' || s.slug || '/releases/' || md5(s.name || g), n - (g * 9 + s.place % 20 || ' days')::interval, n, g
 FROM my_sites s, t0, generate_series(1, 3) g WHERE s.status <> 'waiting';
 UPDATE sites s SET current_release_id = r.id FROM my_releases r WHERE r.site_id = s.id AND r.kept_position = 1;
 INSERT INTO deployments(team_id, site_id, release_id, trigger, actor, status, started_at, finished_at, created_at, updated_at)
@@ -247,7 +249,7 @@ WHERE d.team_id = team AND d.created_at > n - interval '3 days';
 
 -- Health: the 60 checks the panel keeps, 30 days of answer times and 90 days of uptime
 INSERT INTO health_checks(site_id, status_code, response_ms, checked_at)
-SELECT s.id, CASE WHEN s.status = 'down' AND g < 17 THEN 502 ELSE 200 END, CASE WHEN s.status = 'down' AND g < 17 THEN NULL WHEN s.id % 37 = 0 THEN 1800 + (g * 31) % 400 ELSE 30 + s.id % 160 + (g * 17) % 25 END, n - (g || ' minutes')::interval
+SELECT s.id, CASE WHEN s.status = 'down' AND g < 17 THEN 502 ELSE 200 END, CASE WHEN s.status = 'down' AND g < 17 THEN NULL WHEN s.place % 37 = 0 THEN 1800 + (g * 31) % 400 ELSE 30 + s.place % 160 + (g * 17) % 25 END, n - (g || ' minutes')::interval
 FROM my_sites s, t0, generate_series(59, 0, -1) g WHERE s.status <> 'waiting';
 -- 41 kinds of day, the last one slow, so that 288,000 hours take seconds.
 CREATE TEMP TABLE hours ON COMMIT DROP AS
@@ -255,20 +257,20 @@ SELECT kind, h, array_agg((CASE WHEN kind = 40 THEN 1800 + (m * 31 + h * 7) % 40
 FROM generate_series(0, 40) kind, generate_series(0, 23) h, generate_series(1, 60) m GROUP BY kind, h;
 INSERT INTO site_answer_hours(site_id, hour, checks, times)
 SELECT s.id, at, 60, times FROM t0, generate_series(date_trunc('hour', n - interval '30 days'), date_trunc('hour', n - interval '59 minutes') - interval '1 hour', interval '1 hour') at,
-  my_sites s JOIN hours ON kind = CASE WHEN s.id % 37 = 0 THEN 40 ELSE s.id % 160 / 4 END WHERE h = extract(hour FROM at) AND s.status <> 'waiting';
+  my_sites s JOIN hours ON kind = CASE WHEN s.place % 37 = 0 THEN 40 ELSE s.place % 160 / 4 END WHERE h = extract(hour FROM at) AND s.status <> 'waiting';
 INSERT INTO site_answer_hours(site_id, hour, checks, times)
 SELECT site_id, date_trunc('hour', checked_at), count(*), coalesce(array_agg(response_ms::smallint) FILTER (WHERE status_code = 200), '{}') FROM health_checks JOIN my_sites s ON s.id = site_id GROUP BY 1, 2;
 INSERT INTO site_uptime_days(site_id, day, checks, passed)
-SELECT s.id, (n - (g || ' days')::interval)::date, 1440, CASE WHEN (s.id + g) % 53 = 0 THEN 1405 ELSE 1440 END FROM my_sites s, t0, generate_series(0, 89) g WHERE s.status <> 'waiting';
+SELECT s.id, (n - (g || ' days')::interval)::date, 1440, CASE WHEN (s.place + g) % 53 = 0 THEN 1405 ELSE 1440 END FROM my_sites s, t0, generate_series(0, 89) g WHERE s.status <> 'waiting';
 INSERT INTO site_monitors(site_id, consecutive_failures, failing_since, down_since, created_at, updated_at)
 SELECT s.id, CASE WHEN s.status = 'down' THEN 17 ELSE 0 END, CASE WHEN s.status = 'down' THEN n - interval '17 minutes' END, CASE WHEN s.status = 'down' THEN n - interval '15 minutes' END, n, n FROM my_sites s, t0 WHERE s.status <> 'waiting';
 INSERT INTO outages(team_id, site_id, started_at, last_failed_at, created_at, updated_at) SELECT team, id, n - interval '17 minutes', n, n, n FROM my_sites, t0 WHERE status = 'down';
 INSERT INTO outages(team_id, server_id, started_at, last_failed_at, created_at, updated_at) SELECT team, id, n - interval '31 minutes', n, n, n FROM my_servers, t0 WHERE metrics_failures >= 2;
-INSERT INTO outages(team_id, site_id, started_at, last_failed_at, ended_at, created_at, updated_at) SELECT team, id, n - (id % 20 || ' days')::interval - interval '9 minutes', n - (id % 20 || ' days')::interval, n - (id % 20 || ' days')::interval, n, n FROM my_sites, t0 WHERE id % 11 = 0 AND status = 'up';
+INSERT INTO outages(team_id, site_id, started_at, last_failed_at, ended_at, created_at, updated_at) SELECT team, id, n - (place % 20 || ' days')::interval - interval '9 minutes', n - (place % 20 || ' days')::interval, n - (place % 20 || ' days')::interval, n, n FROM my_sites, t0 WHERE place % 11 = 0 AND status = 'up';
 
 -- Builds that failed on GitHub, so nothing was deployed: 9 sites
 INSERT INTO failed_builds(site_id, github_run_id, github_run_attempt, repository, branch, sha, message, reason, failed_at, created_at, updated_at)
-SELECT id, 9000000 + id, 1, lower(repository), branch, md5(name || 'build') || left(md5(name), 8), (ARRAY['Show the delivery date at checkout','Update dependencies','Move the opening hours to the footer of every page, also on the pages for large groups'])[1 + r % 3],
+SELECT id, 9000000 + place, 1, lower(repository), branch, md5(name || 'build') || left(md5(name), 8), (ARRAY['Show the delivery date at checkout','Update dependencies','Move the opening hours to the footer of every page, also on the pages for large groups'])[1 + r % 3],
   (ARRAY['failed','failed','timed_out','failed','not_started'])[1 + r % 5], n - (r * 47 || ' minutes')::interval, n, n
 FROM (SELECT s.*, row_number() OVER (ORDER BY md5(name)) AS r FROM my_sites s WHERE status = 'up' AND repository IS NOT NULL) s, t0 WHERE r <= 9;
 
@@ -283,18 +285,25 @@ CROSS JOIN LATERAL (SELECT (ARRAY['github','user','user','agent','sokmo','user',
 -- Tokens: 14, some limited to many sites
 INSERT INTO access_tokens(team_id, user_id, name, scope, token_hash, last_used_at, created_at, updated_at, limited_to_sites, expires_at)
 SELECT team, owner, v, (ARRAY['read','deploy','admin'])[1 + i % 3], md5(v) || md5(v || 'b'), n - (i || ' hours')::interval, n - interval '40 days', n, i % 2 = 0, CASE WHEN i % 4 = 0 THEN n + interval '20 days' END
-FROM t0, unnest(ARRAY['Claude Code','Deploy bot','Mei laptop','Storefront agent','Client sites agent','Nightly report','Release notes bot','On-call assistant','Priya laptop','Staging deploys','Data platform agent','Uptime export','Contractor (until January)','Grand Northern Hotel support']) WITH ORDINALITY t(v, i);
+FROM t0, unnest(ARRAY['Coding assistant','Deploy bot','Mei laptop','Storefront agent','Client sites agent','Nightly report','Release notes bot','On-call assistant','Priya laptop','Staging deploys','Data platform agent','Uptime export','Contractor (until January)','Grand Northern Hotel support']) WITH ORDINALITY t(v, i) ORDER BY i;
+WITH tokens AS (
+  SELECT id, name, limited_to_sites, row_number() OVER (ORDER BY id) AS place FROM access_tokens, t0 WHERE team_id = team
+)
 INSERT INTO access_token_site(access_token_id, site_id)
-SELECT t.id, s.id FROM t0, access_tokens t JOIN my_sites s ON t.limited_to_sites AND CASE t.name WHEN 'Storefront agent' THEN s.domain LIKE '%acme-store%' ELSE s.id % 40 = t.id % 40 END WHERE t.team_id = team;
+SELECT t.id, s.id FROM tokens t JOIN my_sites s ON t.limited_to_sites AND
+  CASE t.name WHEN 'Storefront agent' THEN s.domain LIKE '%acme-store%' ELSE s.place % 40 = t.place % 40 END;
 
 -- Channels, storage, status pages
 INSERT INTO notification_channels(team_id, kind, name, target, secrets, events, created_at, updated_at)
 SELECT team, 'email', v, lower(replace(v, ' ', '-')) || '@example.com', '{{channel}}', '["site_down","site_recovered","deploy_failed","deploy_rolled_back","server_down","server_recovered","disk_low","backup_failed","backup_missing","restore_test_failed"]', n, n
-FROM t0, unnest(ARRAY['On call','Storefront team','Client sites team','Harbour Dental owner','Grand Northern Hotel IT desk','Data platform','Management summary','Night shift','Deploy log','Contractors','Security','Finance tools']) WITH ORDINALITY t(v, i);
+FROM t0, unnest(ARRAY['On call','Storefront team','Client sites team','Harbour Dental owner','Grand Northern Hotel IT desk','Data platform','Management summary','Night shift','Deploy log','Contractors','Security','Finance tools']) WITH ORDINALITY t(v, i) ORDER BY i;
+WITH channels AS (
+  SELECT id, row_number() OVER (ORDER BY id) AS place FROM notification_channels, t0 WHERE team_id = team
+)
 INSERT INTO notification_deliveries(team_id, channel_id, event, title, message, status, attempts, response_code, error, sent_at, created_at, updated_at)
 SELECT team, c.id, 'site_down', s.name || ' is down', jsonb_build_object('title', s.name || ' is down', 'text', s.domain || ' does not answer.', 'severity', 'danger', 'url', null, 'facts', '[]'::jsonb),
   CASE WHEN g % 9 = 0 THEN 'failed' ELSE 'sent' END, 1, 250, CASE WHEN g % 9 = 0 THEN 'The mail server refused the address.' END, n - (g * 20 || ' minutes')::interval, n - (g * 20 || ' minutes')::interval, n
-FROM t0, generate_series(1, 120) g JOIN LATERAL (SELECT * FROM my_sites ORDER BY md5(name || g % 40) LIMIT 1) s ON true JOIN LATERAL (SELECT id FROM notification_channels WHERE team_id = (SELECT team FROM t0) ORDER BY md5(id::text || g) LIMIT 1) c ON true;
+FROM t0, generate_series(1, 120) g JOIN LATERAL (SELECT * FROM my_sites ORDER BY md5(name || g % 40) LIMIT 1) s ON true JOIN LATERAL (SELECT id FROM channels ORDER BY md5(place::text || g) LIMIT 1) c ON true;
 INSERT INTO storage_connections(team_id, name, endpoint, region, bucket, prefix, keys, tested_at, test_error, created_at, updated_at)
 SELECT team, v, 'https://s3.example.com', 'ap-southeast-1', 'acme-' || lower(replace(v, ' ', '-')), CASE WHEN i % 3 = 0 THEN 'production' END, '{{storage}}', n - interval '1 day', CASE WHEN i = 4 THEN 'The key was refused.' END, n, n
 FROM t0, unnest(ARRAY['Backups','Storefront media','Storefront media staging','Client uploads','Client uploads archive 2019 to 2024','Data exports','Invoices','Sandbox','Logs','Museum photo library']) WITH ORDINALITY t(v, i);
@@ -314,7 +323,7 @@ SELECT team, c.id, 'daily', 14, 'Asia/Singapore', 'Mei Tan', n, n FROM t0, stora
 INSERT INTO backups(team_id, site_id, server_id, storage_connection_id, kind, site_name, domain, database_name, actor, status, trigger, attempt, public_key, object_key, bytes, postgres_version, error, started_at, finished_at, created_at, updated_at)
 SELECT team, b.id, server_id, connection, 'database', name, domain, db, 'The schedule', x.status, 'schedule', CASE WHEN x.status = 'failed' THEN 2 ELSE 1 END, 'age1example',
   'sokmo/backups/' || domain || '/' || to_char(x.at, 'YYYYMMDD-HH24MISS') || '.dump.age',
-  CASE WHEN x.status = 'succeeded' THEN ((4e6 + (b.id * 1037389) % 900000000) * (1.2 - g * 0.01) * CASE WHEN b.r % 10 = 3 AND g < 4 THEN 2.4 ELSE 1 END)::bigint END, 18,
+  CASE WHEN x.status = 'succeeded' THEN ((4e6 + (b.place * 1037389) % 900000000) * (1.2 - g * 0.01) * CASE WHEN b.r % 10 = 3 AND g < 4 THEN 2.4 ELSE 1 END)::bigint END, 18,
   CASE WHEN x.status = 'failed' AND g = 6 THEN 'The server could not send the backup to storage, also after several tries.' WHEN x.status = 'failed' THEN 'pg_dump stopped with an error. Check that PostgreSQL is running.' END,
   x.at, x.at + (20 + b.r % 90 || ' seconds')::interval, x.at, n
 FROM backed_up b, t0, generate_series(13, 0, -1) g, LATERAL (SELECT slot - ((g + CASE WHEN slot > n THEN 1 ELSE 0 END) || ' days')::interval AS at,
@@ -343,14 +352,14 @@ SELECT team, k.id, b.id, b.server_id, b.name, b.domain, b.db, 'The schedule', 'w
 FROM backed_up b, t0, generate_series(7, 0, -1) g, LATERAL (SELECT slot + interval '2 hours' - (1 + (6 - b.r % 7) + g * 7) * interval '1 day' AS at,
   CASE WHEN b.r IN (16, 17) AND g = 0 THEN 'failed' WHEN b.r % 40 = 1 AND g < 4 THEN 'skipped' WHEN (b.r * 7 + g * 3) % 61 = 0 THEN 'not_run' ELSE 'passed' END AS status) x
   LEFT JOIN LATERAL (SELECT id FROM backups WHERE site_id = b.id AND status = 'succeeded' AND started_at < x.at AND started_at > x.at - interval '1 day' ORDER BY id DESC LIMIT 1) k ON true,
-  LATERAL (SELECT (4e6 + (b.id * 1037389) % 900000000)::bigint AS bytes) size
+  LATERAL (SELECT (4e6 + (b.place * 1037389) % 900000000)::bigint AS bytes) size
 WHERE look IN ('good', 'failing') ORDER BY x.at;
 UPDATE backups SET restore_tested_at = r.ready_at FROM backup_restores r, t0 WHERE r.backup_id = backups.id AND r.team_id = team AND r.ready_at IS NOT NULL;
 INSERT INTO status_pages(team_id, name, slug, published, created_at, updated_at)
 SELECT team, v, lower(replace(v, ' ', '-')) || '-x', i % 3 <> 0, n, n FROM t0, unnest(ARRAY['Acme Store','Client sites','Harbour Dental','Grand Northern Hotel','Internal tools','Data platform','Atlas Logistics','Summit Law']) WITH ORDINALITY t(v, i);
 INSERT INTO status_page_sites(status_page_id, site_id, public_name, position, group_name, created_at, updated_at)
 SELECT p.id, s.id, s.name, row_number() OVER (PARTITION BY p.id ORDER BY s.name), CASE WHEN p.name = 'Acme Store' THEN upper(split_part(s.name, '-', 2)) END, n, n
-FROM t0, status_pages p JOIN my_sites s ON CASE p.name WHEN 'Acme Store' THEN s.domain LIKE '%acme-store%' AND s.name NOT LIKE '%staging%' AND s.id % 3 = 0 WHEN 'Client sites' THEN s.repository LIKE 'acme-clients/%' AND s.name NOT LIKE '%-api' AND s.name NOT LIKE '%-admin'
+FROM t0, status_pages p JOIN my_sites s ON CASE p.name WHEN 'Acme Store' THEN s.domain LIKE '%acme-store%' AND s.name NOT LIKE '%staging%' AND s.place % 3 = 0 WHEN 'Client sites' THEN s.repository LIKE 'acme-clients/%' AND s.name NOT LIKE '%-api' AND s.name NOT LIKE '%-admin'
   WHEN 'Internal tools' THEN s.domain LIKE '%tools.acme%' WHEN 'Data platform' THEN s.domain LIKE '%data.acme%' WHEN 'Grand Northern Hotel' THEN s.repository LIKE '%grand-northern%' ELSE s.repository LIKE '%/' || lower(replace(p.name, ' ', '-')) END
 WHERE p.team_id = team;
 DELETE FROM status_page_sites USING status_pages p, t0 WHERE p.id = status_page_id AND p.team_id = team AND position > 50; -- the panel's limit for one page

@@ -6,23 +6,24 @@
 use crate::support;
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use app::actions::backup_coverage::{Of, SiteCoverage};
 use app::actions::deployments::{self, Build};
 use app::actions::server_builds::{self, Push};
 use app::models::{
-    AccessToken, Backup, BackupStatus, BuildsOn, Deployment, DeploymentStatus, DeploymentStep, NextPush, Project,
-    Release, Runtime, Server, ServerComposer, Site, SiteStatus, StatusPage, StepStatus, TokenScope, User,
+    AccessToken, Backup, BackupStatus, BuildsOn, ChosenExtensions, Deployment, DeploymentStatus, DeploymentStep,
+    Membership, NextPush, Project, Release, Runtime, Server, ServerComposer, Site, SiteStatus, StatusPage,
+    StatusPageSite, StepStatus, Team, TeamRole, TokenScope, User,
 };
 use app::{console, notifications, seeders};
 use laravel::db;
-use laravel::model::{create, update};
+use laravel::model::{create, joined, update};
 use laravel::queue;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
+use sokmo_engine::php::extensions::PhpExtensions;
 
 /// Tables that grow with every deploy, backup and message.
 const HISTORY: [&str; 11] = [
@@ -44,7 +45,7 @@ const HISTORY_ROWS: i64 = 6_000;
 /// `health_checks` has 23,604 here: PostgreSQL may read all of it for each of the four questions of a page.
 const BOUNDED_ROWS: [(&str, i64); 2] = [("health_checks", 100_000), ("server_metrics", 16_000)];
 /// One of them is for the theme of the account, which a new document always brings along.
-const QUESTIONS: usize = 66;
+const QUESTIONS: usize = 64;
 /// PostgreSQL plans a question for its values five times. After that it may use one plan for any values,
 /// and that plan can be much worse.
 const VISITS: usize = 8;
@@ -52,20 +53,20 @@ const VISITS: usize = 8;
 type RowsRead = BTreeMap<String, i64>;
 
 struct Watch {
-    asked: Arc<AtomicUsize>,
+    asked: Arc<Mutex<Vec<String>>>,
+    last: Vec<String>,
     quiet: bool,
     problems: Vec<String>,
 }
 
 impl Watch {
     fn start() -> Self {
-        let asked = Arc::new(AtomicUsize::new(0));
-        let count = Arc::clone(&asked);
-        db::listen(move |_| {
-            count.fetch_add(1, Ordering::Relaxed);
-        });
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let heard = Arc::clone(&asked);
+        db::listen(move |query| heard.lock().unwrap().push(query.sql.to_owned()));
         Self {
             asked,
+            last: Vec::new(),
             quiet: false,
             problems: Vec::new(),
         }
@@ -79,11 +80,12 @@ impl Watch {
         work: impl Future<Output = laravel::Result<T>>,
     ) -> laravel::Result<T> {
         let before = rows_read().await?;
-        self.asked.store(0, Ordering::Relaxed);
+        self.asked.lock().unwrap().clear();
         let started = Instant::now();
         let done = work.await?;
         let took = started.elapsed().as_millis();
-        let questions = self.asked.load(Ordering::Relaxed);
+        std::mem::swap(&mut self.last, &mut self.asked.lock().unwrap());
+        let questions = self.last.len();
         let mut read = rows_read().await?;
         for (table, rows) in &mut read {
             *rows -= before.get(table).copied().unwrap_or_default();
@@ -219,8 +221,8 @@ async fn protected_for_long(server: &mut Server) -> laravel::Result<()> {
     .await?;
     db::query!(
         "UPDATE sites SET protection_mode = 'on', protection_since = now() - interval '90 days',
-             protection_needs = CASE WHEN id % 40 = 0 THEN 'alert' END,
-             protection_alert = CASE WHEN id % 40 = 0 THEN jsonb_build_object(
+             protection_needs = CASE WHEN hashtext(domain) % 40 = 0 THEN 'alert' END,
+             protection_alert = CASE WHEN hashtext(domain) % 40 = 0 THEN jsonb_build_object(
                  'check', 'sign_in', 'since', now(), 'refused', 1265, 'addresses', 3, 'before', 46,
                  'before_days', 7, 'last', now()) END"
     )
@@ -367,6 +369,85 @@ async fn loading_history_has_a_limit_of_its_own(_app: Application) -> laravel::R
 }
 
 #[laravel::test]
+async fn a_site_checks_membership_again_after_a_role_change_or_team_switch(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let (site, _) = support::site_with_releases(&team, 1).await?;
+    let path = format!("/sites/{}/backups", site.public_id);
+    let page = async |slug: &str, published: bool| -> laravel::Result<StatusPage> {
+        let page = create!(StatusPage {
+            team_id: team.id,
+            name: slug,
+            slug,
+            published
+        })
+        .await?;
+        create!(StatusPageSite {
+            status_page_id: page.id,
+            site_id: site.id,
+            public_name: "Shop",
+            position: 0,
+        })
+        .await?;
+        Ok(page)
+    };
+    let draft = page("draft", false).await?;
+    let public = page("public", true).await?;
+    app.get(&path)
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("can_manage", true)
+        .equals("status_page", draft.public_id)
+        .equals("incident_page", public.public_id);
+    user.teams()
+        .update_join_row(team.id, joined!(Membership { role: TeamRole::Viewer }))
+        .await?;
+    app.get(&path)
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("can_manage", false)
+        .equals("can_deploy", false)
+        .equals("status_page", draft.public_id)
+        .equals("incident_page", serde_json::Value::Null);
+    let other = Team::factory().create().await?;
+    user.teams()
+        .attach((other.id, joined!(Membership { role: TeamRole::Owner })))
+        .await?;
+    app.post(format!("/teams/{}/switch", other.public_id))
+        .acting_as(&user)
+        .await
+        .assert_redirect_to("/");
+    let user = User::find_or_fail(user.id).await?;
+    app.get(&path)
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("other_team.id", team.public_id);
+    user.teams().detach(team.id).await?;
+    app.get(&path).acting_as(&user).await.assert_not_found();
+    Ok(())
+}
+
+fn check_site_backups(queries: &[String], answer: &TestResponse, site: &Site) {
+    for (index, query) in queries.iter().enumerate() {
+        println!("{}  {query}", index + 1);
+    }
+    for part in ["from status_pages p", "server_php_reports"] {
+        let count = queries.iter().filter(|sql| sql.to_lowercase().contains(part)).count();
+        assert_eq!(count, 1, "{part}");
+    }
+    answer
+        .assert_inertia()
+        .equals("backups.rows.0.site_id", site.public_id)
+        .equals("backups.rows.0.storage", "Backups")
+        .equals("backups.last_good.bucket", "acme-backups")
+        .equals("backups.storage.0.name", "Backups");
+}
+
+#[laravel::test]
 async fn a_large_old_account_reads_only_what_it_shows(app: Application) -> laravel::Result<()> {
     let _queue = queue::fake();
     let (owner, _) = support::owner().await?;
@@ -380,11 +461,20 @@ async fn a_large_old_account_reads_only_what_it_shows(app: Application) -> larav
         .await?;
     protected_for_long(&mut server).await?;
     built_for_long(&server).await?;
-    let site = Site::query()
+    let mut site = Site::query()
         .filter(Site::server_id.eq(server.id) & Site::runtime.eq(Runtime::Php))
         .order_by(Site::id)
         .first_or_fail()
         .await?;
+    // Versions offered for a site with its own extensions need the server's PHP report.
+    let chosen = ChosenExtensions {
+        on: PhpExtensions::of(["imagick", "soap"]).unwrap(),
+        until: None,
+    };
+    update!(site {
+        php_extensions: db::Json(chosen)
+    })
+    .await?;
     let project = Project::query().order_by(Project::id.desc()).first_or_fail().await?;
     let public = StatusPage::query()
         .filter(StatusPage::published.eq(true))
@@ -401,6 +491,7 @@ async fn a_large_old_account_reads_only_what_it_shows(app: Application) -> larav
     polls.push(Poll::open(&app, &owner, "/servers".to_owned(), "servers,read_at,fleet").await);
     let mut watch = Watch::start();
 
+    let site_backups = format!("/sites/{}/backups", site.public_id);
     let mut pages: Vec<String> = [
         "/",
         "/agents",
@@ -498,6 +589,9 @@ async fn a_large_old_account_reads_only_what_it_shows(app: Application) -> larav
                 .check(page, whole, async { Ok(app.get(page).acting_as(&owner).await) })
                 .await?;
             assert_eq!(answer.status(), 200, "{page}");
+            if visit == 1 && page == &site_backups {
+                check_site_backups(&watch.last, &answer, &site);
+            }
         }
         for poll in &polls {
             let name = format!("{} again", poll.path);
