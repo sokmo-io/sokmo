@@ -91,7 +91,7 @@ The agent does not know which of these called. "Called by" says who does it in o
 | `db status <id>` | Panel | Nothing, it reads. MySQL and MariaDB only | A site in the registry, and its mark before and after. No lock | Safe |
 | `db queue <id>` | Panel | Nothing, it reads. MySQL and MariaDB only | The same | Safe |
 | `db failures <id>` | Panel | Nothing, it reads the failed jobs. MySQL and MariaDB only | The same, and `--owner` is required | Safe |
-| `db copies` | Panel | Nothing, it lists the databases beside the one of a site | The owner in the mark of the database. No lock | Safe |
+| `db copies` | Panel | Nothing, it lists the databases beside the one of a site and its enabled personal PostgreSQL logins | The owner in the mark of the database. No lock | Safe |
 | `db sizes` | Panel | Nothing, it reads the sizes in MySQL and MariaDB | No input. Only names in the registry. No lock | Safe |
 | `db remote` | Panel | See [Operations of `db remote`](#operations-of-db-remote) | That this is a database server | See there |
 | `db expire` | `sokmo-openings.timer`, every minute | Closes test ports whose time is over. Stops its timer when none is left | That this is a database server. Keeps a rule that a site needs | Safe |

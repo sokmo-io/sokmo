@@ -1161,11 +1161,14 @@ export interface DatabaseLogin {
     label: string;
     username: string;
     access: 'read' | 'write';
-    /** False when the server never said that it made it. */
     ready: boolean;
+    /** A later setup checked this login. Older rows without a confirmation are unfinished. */
+    problem?: 'gone' | 'unconfirmed';
 }
 
 export interface DatabaseLogins {
+    /** The site's own login must be set up again first. */
+    needs_setup?: boolean;
     /** How many a site can have. */
     most: number;
     /** Null until the Database tab asked for them. */

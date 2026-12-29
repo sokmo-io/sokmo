@@ -187,7 +187,14 @@ async fn run(remote: &dyn Remote, mut site: Box<Site>) -> laravel::Result<()> {
     Box::pin(restore_tests::make_way_for(remote, &site)).await;
     let new_login =
         site.database_server_id.is_some() && (site.database_network.is_none() || site.database_login_unsure);
+    let reopened = site.database_login_unsure && site.login_missing();
     let result = Box::pin(set_up_with_a_name(remote, &mut site)).await;
+    if result.is_ok() {
+        Box::pin(crate::actions::database_people::checks::after_setup(
+            remote, &site, reopened,
+        ))
+        .await;
+    }
     let site = Box::pin(end(remote, site.id, result)).await?;
     site_redis::after_setup(site.id).await;
     if new_login && site.ssh_keys_version > site.ssh_keys_synced_version {

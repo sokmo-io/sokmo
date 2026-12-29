@@ -86,6 +86,23 @@ as long as the site's own server has not begun removing the site. Once that serv
 choose **Retry deletion** to finish. If the server cannot say, both choices stay. If setup then finds that
 removal has begun, the page tells you to finish deleting the site.
 
+## When the database server’s answer is lost during removal
+
+If the database server confirms that it closed the site’s login, Sokmo removes the logins for people and tools
+from the panel too. This happens even if a later step of the removal fails.
+
+If the answer is lost, the server may still have closed those logins. Run site setup again. When setup reopens
+the site’s login, Sokmo asks the database server which personal logins can still sign in.
+
+- **Gone** means the server confirmed that the login can no longer sign in. Sokmo writes a line in the Diary
+  and keeps the name on the **Database** tab. An owner or admin can choose **Remove** and add the login again
+  with the same name to get a new password. Sokmo never keeps the old one.
+- **Not confirmed** means Sokmo could not check a login that was ready before. It may still work. An owner
+  or admin can choose **Check again**. If the server has an older agent, update the agent on the server page
+  first. Each successful site setup also checks these logins again.
+
+An owner or admin can remove a login at any time, also before the site setup has run again.
+
 ## After a server is removed
 
 The panel forgets the server, its readings and its setup. Nothing on the server itself changes: it goes on running with

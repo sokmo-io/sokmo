@@ -123,7 +123,7 @@ pub use site_build::{
     BuildCommands, BuildPackages, BuildState, BuildTrouble, BuildsOn, NextPush, ServerComposer, SiteBuild, TroubleCode,
 };
 pub use site_database::SiteDatabase;
-pub use site_database_login::{LoginAccess, SiteDatabaseLogin};
+pub use site_database_login::{LoginAccess, LoginProblem, SiteDatabaseLogin};
 pub use site_domain_change::{DomainChangeState, DomainRole, SiteDomainChange};
 pub use site_favicon::{FaviconVersion, SiteFavicon};
 pub use site_frontend::{AskedNode, FoundFrontend, FrontendChoice, NamedManager};

@@ -337,6 +337,15 @@ fn valid_login(site: &str, owner: &str, login: Option<&str>) -> Result<(), &'sta
     Ok(())
 }
 
+/// The personal logins still enabled for this site, for the database inventory.
+pub fn login_names_sql(site: &str, owner: &str) -> Result<String, &'static str> {
+    valid_login(site, owner, None)?;
+    let logins = marked(site, owner, None);
+    Ok(format!(
+        "ARRAY(SELECT r.rolname FROM pg_roles r WHERE r.rolcanlogin AND {logins} ORDER BY r.rolname)"
+    ))
+}
+
 /// Makes a login with rights of its own on the site's data. It runs in the site's database, all or
 /// nothing. The login is no member of the site's role, so it cannot make or drop a table, and cannot
 /// change the app's password.

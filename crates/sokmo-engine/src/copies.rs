@@ -18,6 +18,9 @@ use crate::{RemoteCommand, ValidationError};
 /// [`crate::job::JobWork::RemoveCopy`]. An older one refuses each of them.
 pub const COPIES_AGENT: (u64, u64, u64) = (0, 17, 0);
 
+/// The first agent to include enabled personal roles in a PostgreSQL inventory.
+pub const LOGIN_INVENTORY_AGENT: (u64, u64, u64) = (0, 21, 0);
+
 /// How the agent refuses to delete a site's database when it has a copy that is not in the list. The names follow
 /// after a colon.
 pub const COPIES_NOT_CONFIRMED: &str = "Nobody confirmed these copies of the database";
@@ -74,6 +77,9 @@ impl AskCopies {
 pub struct DatabaseCopies {
     /// Whether the database with the site's own name is there.
     pub live: bool,
+    /// Personal PostgreSQL roles. Older agents give no list, even when there are logins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logins: Option<Vec<String>>,
     /// The copies that Sokmo made for this site. `None`: the program has no mark that proves it.
     pub copies: Option<Vec<DatabaseCopy>>,
     /// Databases with a name that a copy of this one has, without the mark of this site.
@@ -126,6 +132,19 @@ impl DatabaseCopies {
     /// Reads the agent's output.
     pub fn parse(output: &str) -> Option<Self> {
         serde_json::from_str(output.trim()).ok()
+    }
+
+    /// Only a complete PostgreSQL inventory can confirm that a login is absent.
+    pub fn logins_for(self, database: &str) -> Option<Vec<String>> {
+        use crate::database::{MAX_LOGINS, is_login};
+
+        let names = self.logins?;
+        let valid = names.len() <= MAX_LOGINS
+            && names
+                .iter()
+                .enumerate()
+                .all(|(i, name)| is_login(database, name) && !names[..i].contains(name));
+        (self.live && self.copies.is_some() && valid).then_some(names)
     }
 
     /// The copy with this name.
@@ -271,6 +290,35 @@ mod tests {
         AgreedCopy {
             name: name.into(),
             job: ID.into(),
+        }
+    }
+
+    #[test]
+    fn the_inventory_distinguishes_an_empty_login_list_from_an_older_answer() {
+        for list in [None, Some("[]"), Some(r#"["shop_reports"]"#)] {
+            let mut answer = serde_json::json!({"live": true, "copies": []});
+            if let Some(names) = list {
+                answer["logins"] = serde_json::from_str(names).unwrap();
+            }
+            let found = DatabaseCopies::parse(&answer.to_string()).unwrap();
+            assert_eq!(
+                serde_json::to_value(found.logins_for("shop")).unwrap(),
+                answer["logins"]
+            );
+        }
+    }
+
+    #[test]
+    fn an_inconsistent_inventory_cannot_prove_that_a_login_is_gone() {
+        for answer in [
+            r#"{"live":true,"copies":[]}"#,
+            r#"{"live":false,"copies":[],"logins":[]}"#,
+            r#"{"live":true,"logins":[]}"#,
+            r#"{"live":true,"copies":[],"logins":["other_jo"]}"#,
+            r#"{"live":true,"copies":[],"logins":["shop_jo","shop_jo"]}"#,
+            r#"{"live":true,"copies":[],"logins":["shop_a","shop_b","shop_c","shop_d","shop_e","shop_f"]}"#,
+        ] {
+            assert!(DatabaseCopies::parse(answer).unwrap().logins_for("shop").is_none());
         }
     }
 

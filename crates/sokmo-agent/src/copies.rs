@@ -32,6 +32,7 @@ const OWNED: &str = "FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba";
 struct Look {
     known: bool,
     live: bool,
+    logins: Vec<String>,
     copies: Vec<Marked>,
     unmarked: Vec<String>,
     unfinished: Vec<String>,
@@ -82,6 +83,7 @@ fn look(host: &impl Host, ask: &AskCopies) -> Result<DatabaseCopies> {
     'known', EXISTS (SELECT FROM pg_roles WHERE rolname = '{name}'
         AND shobj_description(oid, 'pg_authid') = 'sokmo:{owner}'),
     'live', EXISTS (SELECT {OWNED} WHERE d.datname = '{name}' AND r.rolname = '{name}'),
+    'logins', {logins},
     'copies', (SELECT coalesce(json_agg(json_build_object('name', d.datname,
             'job', {job_of_mark}) ORDER BY d.datname), '[]')
         {OWNED} WHERE {marked}),
@@ -94,6 +96,7 @@ fn look(host: &impl Host, ask: &AskCopies) -> Result<DatabaseCopies> {
     'others', (SELECT coalesce(json_agg(d.datname ORDER BY d.datname), '[]') {OWNED}
         WHERE r.rolname = '{name}' AND d.datname <> '{name}' AND NOT ({marked}) AND NOT {database}),
     'working', {sessions});",
+            logins = sokmo_engine::database::login_names_sql(name, owner).map_err(anyhow::Error::msg)?,
             job_of_mark = after_mark(owner),
             database = unfinished.database,
             login = unfinished.login,
@@ -125,6 +128,7 @@ fn look(host: &impl Host, ask: &AskCopies) -> Result<DatabaseCopies> {
     };
     Ok(DatabaseCopies {
         live: look.live,
+        logins: Some(look.logins),
         copies: Some(copies.collect()),
         unmarked: look
             .unmarked
@@ -328,5 +332,40 @@ mod tests {
         ] {
             assert_eq!(job_of(name), None, "{name}");
         }
+    }
+
+    #[test]
+    fn a_role_left_at_nologin_is_excluded_from_the_inventory_but_can_still_be_removed() {
+        use sokmo_engine::database::{close_logins_sql, drop_logins_sql, login_names_sql};
+
+        let close = close_logins_sql("shop", "owner-1", None).unwrap();
+        let list = login_names_sql("shop", "owner-1").unwrap();
+        let drop = drop_logins_sql("shop", "owner-1", None).unwrap();
+        assert!(close.contains("ALTER ROLE %I NOLOGIN"));
+        assert!(list.contains("WHERE r.rolcanlogin AND "));
+        assert!(drop.contains("DROP ROLE %I"));
+        assert!(!drop.contains("rolcanlogin"));
+    }
+
+    #[test]
+    fn the_inventory_includes_only_logins_of_the_site_that_can_sign_in() -> Result<()> {
+        struct Postgres;
+        impl Host for Postgres {
+            fn run(&self, _: &str, _: &[&str], sql: &[u8], _: &[i32]) -> Result<String> {
+                let sql = std::str::from_utf8(sql)?;
+                assert!(sql.contains("r.rolcanlogin"));
+                assert!(sql.contains("starts_with(r.rolname, 'shop_')"));
+                assert!(sql.contains("'sokmo:owner-1:login:'"));
+                Ok(r#"{"known":true,"live":true,"copies":[],"unmarked":[],"unfinished":[],
+                    "others":[],"working":false,"logins":["shop_reports"]}"#
+                    .into())
+            }
+        }
+        let found = execute(&Postgres, br#"{"database":{"name":"shop","owner":"owner-1"}}"#)?;
+        assert_eq!(
+            serde_json::to_value(found)?["logins"],
+            serde_json::json!(["shop_reports"])
+        );
+        Ok(())
     }
 }

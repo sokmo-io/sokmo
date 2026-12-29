@@ -50,7 +50,6 @@
         "src/actions/certificates.rs > CertificateReason::new": 140,
         "src/actions/connect.rs": 1100,
         "src/actions/connect.rs > record": 180,
-        "src/actions/database_people.rs > make": 110,
         "src/actions/database_programs.rs": 1200,
         "src/actions/database_programs.rs > save": 150,
         "src/actions/databases.rs > create_on": 250,
@@ -98,7 +97,7 @@
         "src/notifications/digest.rs > digest": 140,
         "src/notifications/events.rs": 1100,
         "src/notifications/monitor.rs > record": 120,
-        "src/routes/web.rs > routes": 560
+        "src/routes/web.rs > routes": 550
     },
     "ways": {
         "crates/sokmo-agent/src/usage.rs > count": 30,

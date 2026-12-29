@@ -661,6 +661,15 @@ fn a_backup_becomes_a_second_database_and_a_switch_can_be_undone() {
         password: "OnlyAnExample0123456789abcdefgh".into(),
     };
     logins::add(&fixture.host, &fixture.database, &new).unwrap();
+    let people = || {
+        let found = crate::copies::execute(&fixture.host, &ask(&fixture.database, None)).unwrap();
+        serde_json::to_value(found).unwrap()["logins"].clone()
+    };
+    assert_eq!(people(), serde_json::json!([login]));
+    fixture.sql("postgres", &format!(r#"ALTER ROLE "{login}" NOLOGIN;"#));
+    assert_eq!(people(), serde_json::json!([]));
+    fixture.sql("postgres", &format!(r#"ALTER ROLE "{login}" LOGIN;"#));
+    assert_eq!(people(), serde_json::json!([login]));
     let report = |database: &str| {
         let output = Command::new(format!("{}/psql", fixture.host.bin))
             .args(["-XAtq", "-h", "127.0.0.1", "-U", &login, "-d", database])
@@ -747,6 +756,7 @@ fn a_backup_becomes_a_second_database_and_a_switch_can_be_undone() {
     );
     assert_eq!(report(&live), "20001");
     logins::remove(&fixture.host, &fixture.database, None).unwrap();
+    assert_eq!(people(), serde_json::json!([]));
     let roles = format!("SELECT count(*) FROM pg_roles WHERE rolname = '{login}';");
     assert_eq!(fixture.sql("postgres", &roles), "0");
 

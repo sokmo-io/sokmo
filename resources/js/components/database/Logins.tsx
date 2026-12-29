@@ -13,13 +13,15 @@ import { Dialog } from '@/components/Dialog';
 import { EmptyState } from '@/components/EmptyState';
 import { Choice, Field, TextInput } from '@/components/Field';
 import { Banner } from '@/components/FormAlert';
-import { Eye, Key, Pencil, Trash } from '@/components/icons';
+import { Eye, Key, Pencil, Refresh, Trash } from '@/components/icons';
 import { SettingRow, SheetActions } from '@/components/PhoneRows';
 import { Cut, Line, Side } from '@/components/RemovalPicture';
 import { Skeleton } from '@/components/Skeleton';
+import { visitToast } from '@/components/Toast';
 import { useRoomy } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
-import type { AppLogin, DatabaseLogin, DatabaseLogins } from '@/types/pages';
+import type { SetupStatus } from '@/types/models';
+import type { AppLogin, DatabaseLogin, DatabaseLogins, SiteShowPageProps } from '@/types/pages';
 
 import { LoginRows, useHideWhenIdle } from './AppLogin';
 
@@ -40,14 +42,16 @@ const may: Record<Access, { word: string; about: string; icon: typeof Eye }> = {
 
 /** Logins for people and tools, each with a name of its own, beside the one of the app. */
 export function Logins({ siteId, tunnel, canManage }: { siteId: string; tunnel?: string | null; canManage: boolean }) {
-    const { database_logins } = usePage<{ database_logins?: DatabaseLogins | null }>().props;
+    const { database_logins, site } = usePage<Pick<SiteShowPageProps, 'database_logins' | 'site'>>().props;
     const roomy = useRoomy();
     const [adding, setAdding] = useState(false);
     const [removing, setRemoving] = useState<DatabaseLogin | null>(null);
     if (!database_logins || (!canManage && !database_logins.logins?.length)) return null;
-    const { logins, most } = database_logins;
-    const full = logins !== null && logins.length >= most;
-    const add = canManage && logins && !full && (
+    const { logins, most, needs_setup } = database_logins;
+    // Somebody must lose their access at any time, so removal never waits for the setup.
+    const setup = waiting(needs_setup, site?.setup_status, canManage);
+    const canAdd = canManage && !setup;
+    const add = canAdd && hasRoom(database_logins) && (site?.setup_status ?? 'ok') === 'ok' && (
         <Button size={roomy ? 'sm' : 'md'} aria-haspopup="dialog" onClick={() => setAdding(true)}>
             Add login
         </Button>
@@ -58,7 +62,7 @@ export function Logins({ siteId, tunnel, canManage }: { siteId: string; tunnel?:
                 id="people-logins-title"
                 title="Logins for people and tools"
                 icon="team"
-                actions={logins && logins.length > 0 && add}
+                actions={logins?.length ? add : undefined}
             />
             {!logins ? (
                 <div className="flex h-24 items-center border-t border-line-muted px-4">
@@ -71,46 +75,87 @@ export function Logins({ siteId, tunnel, canManage }: { siteId: string; tunnel?:
                     </EmptyState>
                 </div>
             ) : (
-                <>
-                    <p className="px-4 pb-3 text-[12.5px] leading-[18px] text-fg-muted">
-                        {canManage
-                            ? 'Give each person their own. You can remove one at any time, and the app does not notice.'
-                            : 'Each person has their own. Owners and admins add and remove them.'}
-                    </p>
-                    <ul
-                        aria-labelledby="people-logins-title"
-                        className="divide-y divide-line-muted border-t border-line-muted"
-                    >
-                        {logins.map((login) => (
-                            <li key={login.id}>
-                                {roomy ? (
-                                    <WideRow
-                                        login={login}
-                                        onRemove={canManage ? () => setRemoving(login) : undefined}
-                                    />
-                                ) : (
-                                    <SheetRow
-                                        login={login}
-                                        onRemove={canManage ? () => setRemoving(login) : undefined}
-                                    />
-                                )}
-                            </li>
-                        ))}
-                    </ul>
-                    {canManage && full && (
-                        <p className="border-t border-line-muted px-4 py-3 text-[12.5px] leading-[18px] text-fg-muted">
-                            A site can have {most} logins. Remove one to add another.
-                        </p>
-                    )}
-                </>
+                <People
+                    siteId={siteId}
+                    logins={logins}
+                    most={most}
+                    setup={setup}
+                    onRemove={canManage ? setRemoving : undefined}
+                />
             )}
             {canManage && (
                 <>
-                    <AddLogin siteId={siteId} tunnel={tunnel} open={adding} onClose={() => setAdding(false)} />
+                    <AddLogin
+                        siteId={siteId}
+                        tunnel={tunnel}
+                        logins={logins}
+                        open={adding && canAdd}
+                        onClose={() => setAdding(false)}
+                    />
                     <RemoveLogin siteId={siteId} login={removing} onClose={() => setRemoving(null)} />
                 </>
             )}
         </Card>
+    );
+}
+
+function hasRoom({ logins, most }: DatabaseLogins) {
+    return logins === null || logins.length < most;
+}
+
+/** What has to happen before anybody knows more about these logins. */
+function waiting(needed: boolean | undefined, status: SetupStatus | undefined, canManage: boolean) {
+    if (!needed) return undefined;
+    if (status === 'pending' || status === 'running') return 'Sokmo checks these logins at the end of the site setup.';
+    return canManage
+        ? 'Run site setup again. Sokmo then checks these logins.'
+        : 'Ask an owner or admin to run site setup again. Sokmo then checks these logins.';
+}
+
+function People({
+    siteId,
+    logins,
+    most,
+    setup,
+    onRemove,
+}: {
+    siteId: string;
+    logins: DatabaseLogin[];
+    most: number;
+    setup?: string;
+    onRemove?: (login: DatabaseLogin) => void;
+}) {
+    const Row = useRoomy() ? WideRow : SheetRow;
+    return (
+        <>
+            <p className="px-4 pb-3 text-[12.5px] leading-[18px] text-fg-muted">
+                {setup ??
+                    (onRemove
+                        ? 'Give each person their own. You can remove one at any time, and the app does not notice.'
+                        : 'Each person has their own. Owners and admins add and remove them.')}
+            </p>
+            <ul aria-labelledby="people-logins-title" className="divide-y divide-line-muted border-t border-line-muted">
+                {logins.map((login) => (
+                    <li key={login.id}>
+                        <Row
+                            login={login}
+                            next={setup ? problem(login).known : guidance(login, !!onRemove)}
+                            onCheck={
+                                onRemove && !setup && login.problem === 'unconfirmed'
+                                    ? () => check(siteId, login)
+                                    : undefined
+                            }
+                            onRemove={onRemove && (() => onRemove(login))}
+                        />
+                    </li>
+                ))}
+            </ul>
+            {onRemove && logins.length >= most && (
+                <p className="border-t border-line-muted px-4 py-3 text-[12.5px] leading-[18px] text-fg-muted">
+                    A site can have {most} logins. Remove one to add another.
+                </p>
+            )}
+        </>
     );
 }
 
@@ -122,11 +167,56 @@ function Mark() {
     );
 }
 
-const notFinished = <span className="text-attention-fg">Not finished</span>;
+const problems = {
+    gone: {
+        state: 'Gone',
+        known: 'This login can no longer sign in.',
+        next: 'This login can no longer sign in. Remove it and add it again.',
+    },
+    unconfirmed: {
+        state: 'Not confirmed',
+        known: 'Sokmo does not know yet whether it still works.',
+        next: 'The server did not confirm that this login still works.',
+    },
+    unfinished: {
+        state: 'Not finished',
+        known: 'This login was never finished.',
+        next: 'The server did not confirm it. Remove it and add it again.',
+    },
+};
+
+function problem(login: DatabaseLogin) {
+    return problems[login.problem ?? 'unfinished'];
+}
+
+function guidance(login: DatabaseLogin, canManage: boolean) {
+    if (canManage) return problem(login).next;
+    if (login.problem === 'unconfirmed') return `${problem(login).next} Ask an owner or admin to check it.`;
+    const reason = login.problem === 'gone' ? 'This login is gone.' : 'This login was never finished.';
+    return `${reason} Ask an owner or admin to remove it and add it again.`;
+}
+
+function check(siteId: string, login: DatabaseLogin) {
+    router.post(
+        `/sites/${siteId}/database/logins/${login.id}/check`,
+        {},
+        {
+            preserveScroll: true,
+            ...visitToast({ loading: 'Checking the login…', failed: 'Couldn’t check the login. Try again.' }),
+        },
+    );
+}
+
+interface RowProps {
+    login: DatabaseLogin;
+    next: string;
+    onCheck?: () => void;
+    onRemove?: () => void;
+}
 
 function May({ login }: { login: DatabaseLogin }) {
     if (!login.ready) {
-        return <span className="shrink-0 text-[12px] font-medium">{notFinished}</span>;
+        return <span className="shrink-0 text-[12px] font-medium text-attention-fg">{problem(login).state}</span>;
     }
     const { word, icon: Picture } = may[login.access];
     return (
@@ -144,7 +234,7 @@ function May({ login }: { login: DatabaseLogin }) {
     );
 }
 
-function WideRow({ login, onRemove }: { login: DatabaseLogin; onRemove?: () => void }) {
+function WideRow({ login, next, onCheck, onRemove }: RowProps) {
     return (
         <div className={cn('flex min-h-14 items-center gap-3 py-2.5 pl-4', onRemove ? 'pr-3' : 'pr-4')}>
             <Mark />
@@ -152,15 +242,16 @@ function WideRow({ login, onRemove }: { login: DatabaseLogin; onRemove?: () => v
                 <h3 title={login.label} className="truncate text-[13px] leading-5 font-medium text-fg">
                     {login.label}
                 </h3>
-                <p className="truncate text-[12px] leading-4 text-fg-muted" title={login.username}>
-                    {login.ready ? (
-                        <code>{login.username}</code>
-                    ) : (
-                        'The server did not confirm it. Remove it and add it again.'
-                    )}
+                <p className={cn('text-[12px] leading-4 text-fg-muted', login.ready && 'truncate')}>
+                    {login.ready ? <code title={login.username}>{login.username}</code> : next}
                 </p>
             </div>
             <May login={login} />
+            {onCheck && (
+                <Button size="sm" variant="default" onClick={onCheck}>
+                    Check again<span className="sr-only"> for {login.label}</span>
+                </Button>
+            )}
             {onRemove && (
                 <Button size="sm" variant="invisible" aria-haspopup="dialog" onClick={onRemove}>
                     Remove<span className="sr-only"> the login of {login.label}</span>
@@ -170,28 +261,48 @@ function WideRow({ login, onRemove }: { login: DatabaseLogin; onRemove?: () => v
     );
 }
 
-function SheetRow({ login, onRemove }: { login: DatabaseLogin; onRemove?: () => void }) {
+function SheetRow({ login, next, onCheck, onRemove }: RowProps) {
     return (
         <SettingRow
             mark={<Mark />}
             name={login.label}
-            note={login.ready ? `${may[login.access].word} · ${login.username}` : notFinished}
-            about={login.ready ? may[login.access].about : 'The server did not confirm it. Remove it and add it again.'}
+            note={
+                login.ready ? (
+                    `${may[login.access].word} · ${login.username}`
+                ) : (
+                    <span className="text-attention-fg">{problem(login).state}</span>
+                )
+            }
+            about={login.ready ? may[login.access].about : next}
         >
             {(close) => (
                 <>
-                    <dl className="flex items-center gap-3 rounded-lg border border-line bg-sunken py-1.5 pr-1.5 pl-3">
-                        <div className="min-w-0 flex-1">
-                            <dt className="text-[11.5px] leading-4 text-fg-muted">User</dt>
-                            <dd className="font-mono text-[12.5px] leading-5 text-fg [overflow-wrap:anywhere]">
-                                {login.username}
-                            </dd>
-                        </div>
-                        <CopyButton variant="invisible" aria-label="Copy user" value={login.username} />
-                    </dl>
+                    {login.ready && (
+                        <dl className="flex items-center gap-3 rounded-lg border border-line bg-sunken py-1.5 pr-1.5 pl-3">
+                            <div className="min-w-0 flex-1">
+                                <dt className="text-[11.5px] leading-4 text-fg-muted">User</dt>
+                                <dd className="font-mono text-[12.5px] leading-5 text-fg [overflow-wrap:anywhere]">
+                                    {login.username}
+                                </dd>
+                            </div>
+                            <CopyButton variant="invisible" aria-label="Copy user" value={login.username} />
+                        </dl>
+                    )}
                     {onRemove && (
                         <SheetActions
                             items={[
+                                ...(onCheck
+                                    ? [
+                                          {
+                                              label: 'Check again',
+                                              icon: Refresh,
+                                              onSelect: () => {
+                                                  close();
+                                                  onCheck();
+                                              },
+                                          },
+                                      ]
+                                    : []),
                                 {
                                     label: 'Remove login',
                                     icon: Trash,
@@ -232,11 +343,13 @@ function explain(error: unknown): Errors | null {
 function AddLogin({
     siteId,
     tunnel,
+    logins,
     open,
     onClose,
 }: {
     siteId: string;
     tunnel?: string | null;
+    logins: DatabaseLogins['logins'];
     open: boolean;
     onClose: () => void;
 }) {
@@ -294,6 +407,16 @@ function AddLogin({
             if (mounted.current) setBusy(false);
             router.reload({ only: ['database_logins'] });
         }
+    }
+
+    const unavailable = made && logins?.find((row) => row.username === made.login.user && !row.ready);
+    if (unavailable) {
+        const { state, next } = problem(unavailable);
+        return (
+            <Dialog open={open} onClose={onClose} title={state} size="lg" closeButton>
+                {next}
+            </Dialog>
+        );
     }
 
     return (
@@ -471,7 +594,11 @@ function RemoveLogin({ siteId, login, onClose }: { siteId: string; login: Databa
             <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_36px_minmax(0,1fr)]">
                 <Side title="Goes now" icon="token" going>
                     <Line icon="user">{shown?.username}</Line>
-                    <Line icon="link">Its open connections</Line>
+                    {shown?.problem === 'gone' ? (
+                        <Line icon="link">Gone from the server</Line>
+                    ) : (
+                        <Line icon="link">Any open connections</Line>
+                    )}
                 </Side>
                 <Cut />
                 <Side title="Stays as it is" icon="database">

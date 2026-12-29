@@ -23,6 +23,8 @@ use crate::services::commands;
 use crate::services::remote::{Connection, Remote};
 use crate::support::writes::boxed_transaction;
 
+pub mod checks;
+
 /// The longest name of its own, so that the role is easy to type.
 const OWN_NAME: usize = 24;
 
@@ -81,42 +83,7 @@ async fn make(
     label: &str,
     access: LoginAccess,
 ) -> laravel::Result<AppLogin> {
-    let (site, mut login) = boxed_transaction(async || {
-        // A new site there takes its names under the same lock.
-        kept_databases::lock_server(site).await?;
-        let (site, switch) = locked(site).await?;
-        if let Some(switch) = switch {
-            invalid!(login => if switch.unseen_switch() {
-                "Sokmo does not know which database this site uses now. The Backups tab says why."
-            } else {
-                SWITCHING
-            });
-        }
-        if site.setup_status != SetupStatus::Ok || site.login_missing() {
-            invalid!(login => "Finish the site setup first.");
-        }
-        let known = SiteDatabaseLogin::query()
-            .filter(SiteDatabaseLogin::site_id.eq(site.id))
-            .get()
-            .await?;
-        if known.len() >= MAX_LOGINS {
-            invalid!(label => format!("A site can have {MAX_LOGINS} logins. Remove one first."));
-        }
-        if known.iter().any(|login| login.label.eq_ignore_ascii_case(label)) {
-            invalid!(label => "There is a login with this name already.");
-        }
-        let taken = taken(&site).await?;
-        let login = create!(SiteDatabaseLogin {
-            site_id: site.id,
-            label,
-            username: username(&site.database_name(), label, &taken),
-            access,
-        })
-        .await?;
-        Ok((site, login))
-    })
-    .await?;
-
+    let (site, mut login) = Box::pin(reserve(site, label, access)).await?;
     let password = laravel::str::random(32);
     let new = NewDatabaseLogin {
         name: login.username.clone(),
@@ -184,6 +151,44 @@ async fn make(
     })
 }
 
+async fn reserve(site: &Site, label: &str, access: LoginAccess) -> laravel::Result<(Site, SiteDatabaseLogin)> {
+    boxed_transaction(async || {
+        // A new site there takes its names under the same lock.
+        kept_databases::lock_server(site).await?;
+        let (site, switch) = locked(site).await?;
+        if let Some(switch) = switch {
+            invalid!(login => if switch.unseen_switch() {
+                "Sokmo does not know which database this site uses now. The Backups tab says why."
+            } else {
+                SWITCHING
+            });
+        }
+        if site.setup_status != SetupStatus::Ok || site.login_missing() {
+            invalid!(login => "Finish the site setup first.");
+        }
+        let known = SiteDatabaseLogin::query()
+            .filter(SiteDatabaseLogin::site_id.eq(site.id))
+            .get()
+            .await?;
+        if known.len() >= MAX_LOGINS {
+            invalid!(label => format!("A site can have {MAX_LOGINS} logins. Remove one first."));
+        }
+        if known.iter().any(|login| login.label.eq_ignore_ascii_case(label)) {
+            invalid!(label => "There is a login with this name already.");
+        }
+        let taken = taken(&site).await?;
+        let login = create!(SiteDatabaseLogin {
+            site_id: site.id,
+            label,
+            username: username(&site.database_name(), label, &taken),
+            access,
+        })
+        .await?;
+        Ok((site, login))
+    })
+    .await
+}
+
 /// Closes the login on the server first. The row stays until the server has answered.
 pub async fn remove(user: &User, remote: &dyn Remote, site: &Site, login: SiteDatabaseLogin) -> laravel::Result<()> {
     let work = async |turn: &cache::Lock| Box::pin(close(turn, user, remote, site, login.id)).await;
@@ -237,6 +242,9 @@ impl From<laravel::Error> for Failure {
 /// The site as it is now, when a login can be changed, and the switch to another database that is not over.
 async fn locked(site: &Site) -> laravel::Result<(Site, Option<BackupRestore>)> {
     let site = databases::lock_placement(site).await?;
+    if let Some(reason) = site.finish_removal() {
+        invalid!(login => reason);
+    }
     if let Some(reason) = databases::not_yet(&site, "logins for people") {
         invalid!(login => reason);
     }
