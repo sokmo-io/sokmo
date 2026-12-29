@@ -174,7 +174,7 @@ async fn slack_discord_and_telegram_get_their_own_formats(app: Application) -> l
             && body["chat_id"] == "-100123"
             && body["parse_mode"] == "HTML"
             && body["text"]
-                == "<b>shop.example.com is down</b>\n\nGET <code>/up</code> failed 3 checks in a row &lt;script&gt; &amp; @everyone\n\nSite: shop.example.com\n\n<a href=\"http://localhost/sites/7\">Open in Sokmo</a>"
+                == "<b>shop.example.com is down</b>\n\nGET <code>/up</code> failed 3 checks in a row &lt;script&gt; &amp; @everyone\n\nSite: shop.example.com\n\nOpen in Sokmo: http://localhost/sites/7"
     });
     let statuses = Delivery::query().order_by(Delivery::id).pluck(Delivery::status).await?;
     assert_eq!(statuses, [DeliveryStatus::Sent; 3]);
@@ -196,9 +196,10 @@ async fn a_long_message_for_telegram_is_cut_between_its_tags(app: Application) -
     .await?;
     let mut delivery = pending(&telegram).await?;
     let mut message = (*delivery.message).clone();
+    message.url = Some("https://panel.example.com/sites/7".to_owned());
     message.title = "<".repeat(5_000);
     message.text = "/a&b ".repeat(5_000);
-    message.facts = vec![Fact::new(&"L".repeat(500), "/up,".repeat(500)); 40];
+    message.facts = vec![Fact::new(&"L".repeat(500), format!("first {}", "/up,".repeat(500))); 40];
     update!(delivery { message }).await?;
     app.job(DeliverNotification { delivery }).await.assert_succeeded();
 
@@ -212,8 +213,110 @@ async fn a_long_message_for_telegram_is_cut_between_its_tags(app: Application) -
         }
         text.matches("<code>").count() == text.matches("</code>").count()
             && text.ends_with("Open in Sokmo</a>")
+            && text.contains(": first ")
+            && text.contains(" more: Open Sokmo")
             && seen.chars().count() < 4_096
     });
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_alert_about_many_outages_names_all_or_counts_the_others(app: Application) -> laravel::Result<()> {
+    let slack_url = "https://hooks.slack.com/services/T0/B0/slack-token";
+    let telegram_url = format!("https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage");
+    let http = client::fake()
+        .with(slack_url, "ok")
+        .with(DISCORD_URL, 204)
+        .with(telegram_url.as_str(), json!({ "ok": true }));
+    let slack = ChannelSecrets::Slack {
+        url: slack_url.to_owned(),
+    };
+    let discord = ChannelSecrets::Discord {
+        url: DISCORD_URL.to_owned(),
+    };
+    let telegram = ChannelSecrets::Telegram {
+        bot_token: TELEGRAM_TOKEN.to_owned(),
+        chat_id: "-100123".to_owned(),
+    };
+    let channels = [
+        channel(ChannelKind::Slack, slack).await?,
+        channel(ChannelKind::Discord, discord).await?,
+        channel(ChannelKind::Telegram, telegram).await?,
+    ];
+    // Names that differ only at their end.
+    let name = |number: usize| format!("{}-{number:03}", "s".repeat(60));
+    for outages in [12, 200] {
+        for channel in &channels {
+            let mut delivery = pending(channel).await?;
+            let mut message = (*delivery.message).clone();
+            message.url = Some("https://panel.example.com/notifications".to_owned());
+            message.facts = (1..=outages)
+                .map(|number| Fact::new(&name(number), "Down for 5 minutes (/up)"))
+                .collect();
+            update!(delivery { message }).await?;
+            app.job(DeliverNotification { delivery }).await.assert_succeeded();
+        }
+    }
+
+    let sent: Vec<String> = http
+        .recorded()
+        .iter()
+        .map(|(request, _)| request.data().to_string())
+        .collect();
+    assert_eq!(sent.len(), 6);
+    for text in &sent[..3] {
+        assert!((1..=12).all(|number| text.contains(&name(number))), "{text}");
+        assert!(!text.contains(" more"), "{text}");
+    }
+    assert!(sent[2].contains("(<code>/up</code>)"), "{}", sent[2]);
+    for text in &sent[3..] {
+        let named = (1..=200).filter(|number| text.contains(&name(*number))).count();
+        assert!(named > 10, "{named}");
+        assert!(text.contains(&format!("And {} more", 200 - named)), "{text}");
+        assert!(text.contains("https://panel.example.com/notifications"), "{text}");
+    }
+    let discord: serde_json::Value = serde_json::from_str(&sent[4])?;
+    assert_eq!(discord["embeds"][0]["fields"].as_array().map(Vec::len), Some(25));
+    Ok(())
+}
+
+/// One fact can name many sites, and after quiet hours the text is a list of everything that waited.
+#[laravel::test]
+async fn a_long_list_in_one_part_of_an_alert_reaches_its_end(app: Application) -> laravel::Result<()> {
+    let slack_url = "https://hooks.slack.com/services/T0/B0/slack-token";
+    let http = client::fake().with(slack_url, "ok").with(DISCORD_URL, 204);
+    let slack = ChannelSecrets::Slack {
+        url: slack_url.to_owned(),
+    };
+    let discord = ChannelSecrets::Discord {
+        url: DISCORD_URL.to_owned(),
+    };
+    let long = |line: &str, count: usize| format!("{}THE END", line.repeat(count));
+    for channel in [
+        channel(ChannelKind::Slack, slack).await?,
+        channel(ChannelKind::Discord, discord).await?,
+    ] {
+        for (text, facts) in [
+            (
+                "A server is down.".to_owned(),
+                vec![Fact::new("Sites down", long("shop.example.com, ", 50)); 4],
+            ),
+            (long("22:14 shop.example.com is down\n", 85), Vec::new()),
+        ] {
+            let mut delivery = pending(&channel).await?;
+            let mut message = (*delivery.message).clone();
+            (message.text, message.facts) = (text, facts);
+            update!(delivery { message }).await?;
+            app.job(DeliverNotification { delivery }).await.assert_succeeded();
+        }
+    }
+    http.assert_sent_count(4);
+    for (request, _) in http.recorded() {
+        let sent = request.data().to_string();
+        // Four lists, as in a daily summary, or one long text.
+        let lists = if sent.contains("Sites down") { 4 } else { 1 };
+        assert_eq!(sent.matches("THE END").count(), lists, "{sent}");
+    }
     Ok(())
 }
 

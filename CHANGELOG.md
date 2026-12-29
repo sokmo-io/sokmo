@@ -1,15 +1,19 @@
 # Changelog
 
 All notable changes to Sokmo. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
-The panel has no stable release yet: `v0.2.0-rc.11` is a candidate for tests, with everything under Unreleased up to
+The panel has no stable release yet: `v0.2.0-rc.12` is a candidate for tests, with everything under Unreleased up to
 its tag. The server agent (`sokmo-agent`, installed as root from apt.sokmo.io) is versioned on its own: every version
 has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refuses an agent version without one.
 
 ## [Unreleased]
 
+**Going back to a backup clears the old update report.** A restored panel can no longer mistake that
+report for proof that the newer version is running ([#634](https://github.com/sokmo-io/sokmo/issues/634)).
+
 **An alert in Telegram is easier to read on a phone.** The title is bold, one link opens the page in Sokmo, and
-a path such as `/up` is no longer a link. In every channel, an alert names who made a recent change and when at its
-end, in brackets ([#1149](https://github.com/sokmo-io/sokmo/issues/1149)).
+a path such as `/up` is no longer a link. The line about a recent change ends with who made it and when. An alert
+about many outages names all that fit and counts the others; Discord showed the first ten and Slack cut the end
+([#1149](https://github.com/sokmo-io/sokmo/issues/1149)).
 
 **The Updates page names up to 50 packages on hold** and shows how to lift a hold. The install command leaves
 packages on hold alone. If nightly updates skip a database, you still need to install its update after lifting

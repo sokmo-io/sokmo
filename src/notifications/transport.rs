@@ -216,16 +216,58 @@ fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
+/// The title and the text for `room` characters. A text takes all of it when no facts follow: after quiet hours it is
+/// the list of everything that waited.
+fn opening(message: &Message, room: usize) -> (String, String) {
+    let title = truncate(&message.title, 256);
+    let most = if message.facts.iter().all(|fact| fact.data_only) {
+        room - title.chars().count()
+    } else {
+        2000
+    };
+    (title, truncate(&message.text, most))
+}
+
+/// The facts for people that fit into `room` characters, and a last line that counts the others. An alert about
+/// many outages comes once, so nobody may think that it names all of them when it does not.
+fn fitting(message: &Message, most: usize, room: usize) -> Vec<(String, String)> {
+    let facts: Vec<_> = message.facts.iter().filter(|fact| !fact.data_only).collect();
+    let mut room = room.saturating_sub(60);
+    let mut lines = Vec::new();
+    for fact in &facts {
+        let line = (truncate(&fact.label, 200), truncate(&fact.value, 1000));
+        let length = line.0.chars().count() + line.1.chars().count() + 4;
+        if length > room || (lines.len() + 1 == most && facts.len() > most) {
+            lines.push((
+                format!("And {} more", facts.len() - lines.len()),
+                "Open Sokmo to see all of them.".to_owned(),
+            ));
+            break;
+        }
+        room -= length;
+        lines.push(line);
+    }
+    lines
+}
+
+/// Slack cuts a message at 40,000 characters. Nobody reads that many in a chat.
+const SLACK: usize = 8000;
+
 fn slack_body(message: &Message) -> Value {
-    let mut text = format!("*{}*\n{}", escape(&message.title), escape(&message.text));
-    for fact in message.facts.iter().filter(|fact| !fact.data_only) {
-        text.push_str(&format!("\n• {}: {}", escape(&fact.label), escape(&fact.value)));
+    let (title, body) = opening(message, SLACK);
+    let mut text = format!("*{}*\n{}", escape(&title), escape(&body));
+    for (label, value) in fitting(
+        message,
+        usize::MAX,
+        SLACK - title.chars().count() - body.chars().count(),
+    ) {
+        text.push_str(&format!("\n• {}: {}", escape(&label), escape(&value)));
     }
     if let Some(url) = &message.url {
         text.push_str(&format!("\n<{url}|Open in Sokmo>"));
     }
 
-    json!({ "text": truncate(&text, 3000) })
+    json!({ "text": text })
 }
 
 fn discord_body(message: &Message) -> Value {
@@ -235,12 +277,11 @@ fn discord_body(message: &Message) -> Value {
         Severity::Warning => 0xd29922,
         Severity::Danger => 0xda3633,
     };
-    let fields: Vec<Value> = message
-        .facts
-        .iter()
-        .filter(|fact| !fact.data_only)
-        .take(10)
-        .map(|fact| json!({ "name": truncate(&fact.label, 256), "value": truncate(&fact.value, 1024), "inline": true }))
+    // Discord takes 25 fields, and 6,000 characters in one message.
+    let (title, text) = opening(message, 4000);
+    let fields: Vec<Value> = fitting(message, 25, 5900 - title.chars().count() - text.chars().count())
+        .into_iter()
+        .map(|(name, value)| json!({ "name": name, "value": value, "inline": true }))
         .collect();
 
     json!({
@@ -248,8 +289,8 @@ fn discord_body(message: &Message) -> Value {
         // A reason quoted from a log must not ping anyone, even if it says @everyone.
         "allowed_mentions": { "parse": [] },
         "embeds": [{
-            "title": truncate(&message.title, 256),
-            "description": truncate(&message.text, 4000),
+            "title": title,
+            "description": text,
             "url": message.url,
             "color": color,
             "fields": fields,
@@ -259,22 +300,24 @@ fn discord_body(message: &Message) -> Value {
 
 /// Telegram takes 4,096 characters and refuses a message with half a tag. So the parts are cut, never the whole.
 fn telegram_body(chat_id: &str, message: &Message) -> Value {
-    let mut text = format!(
-        "<b>{}</b>\n\n{}",
-        escape(&truncate(&message.title, 256)),
-        telegram_text(&truncate(&message.text, 2000))
-    );
-    let facts: Vec<_> = message.facts.iter().filter(|fact| !fact.data_only).take(10).collect();
+    let (title, body) = opening(message, 3900);
+    let mut text = format!("<b>{}</b>\n\n{}", escape(&title), telegram_text(&body));
+    let facts = fitting(message, usize::MAX, 3900 - title.chars().count() - body.chars().count());
     if !facts.is_empty() {
         text.push('\n');
     }
-    for fact in facts {
-        let (label, value) = (truncate(&fact.label, 40), truncate(&fact.value, 120));
+    for (label, value) in facts {
         text.push_str(&format!("\n{}: {}", escape(&label), telegram_text(&value)));
     }
     if let Some(url) = &message.url {
-        let url = escape(url).replace('"', "&quot;");
-        text.push_str(&format!("\n\n<a href=\"{url}\">Open in Sokmo</a>"));
+        let address = escape(url).replace('"', "&quot;");
+        // Telegram drops a link to a name without a dot, such as `https://sokmo`. The address then stands in the text.
+        let is_link = Url::parse(url).is_ok_and(|url| url.host_str().is_some_and(|host| host.contains(['.', ':'])));
+        text.push_str(&if is_link {
+            format!("\n\n<a href=\"{address}\">Open in Sokmo</a>")
+        } else {
+            format!("\n\nOpen in Sokmo: {address}")
+        });
     }
 
     json!({
@@ -287,15 +330,17 @@ fn telegram_body(chat_id: &str, message: &Message) -> Value {
 
 /// Telegram makes a link of a word such as `/up` and sends it to the bot when somebody taps it. Code stays code.
 fn telegram_text(text: &str) -> String {
-    let words = text.split(' ').map(|word| {
-        let path = word.trim_end_matches(['.', ',', ':', ';', ')']);
+    let words = text.split_inclusive(char::is_whitespace).map(|word| {
+        let rest = word.trim_start_matches(['(', '[', '"', '\'']);
+        let path = rest.trim_end_matches(|end: char| end.is_whitespace() || ".,:;)]\"'".contains(end));
         if path.len() > 1 && path.starts_with('/') {
-            format!("<code>{}</code>{}", escape(path), escape(&word[path.len()..]))
+            let (before, after) = (&word[..word.len() - rest.len()], &rest[path.len()..]);
+            format!("{}<code>{}</code>{}", escape(before), escape(path), escape(after))
         } else {
             escape(word)
         }
     });
-    words.collect::<Vec<_>>().join(" ")
+    words.collect()
 }
 
 pub(super) fn plain_text(message: &Message) -> String {

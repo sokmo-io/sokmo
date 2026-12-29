@@ -425,7 +425,7 @@ An owner of the first team starts it in Settings, About. The panel has no root r
 | `/var/lib/sokmo-update/status.json` | The progress, which the panel shows. The panel can read it, not change it |
 | `/var/lib/sokmo-update/log` | Everything the last update printed |
 
-- It installs only releases of `sokmo-io/sokmo`, and only a version higher than the one that runs. It never installs a prerelease or an older version.
+- It installs only releases of `sokmo-io/sokmo`, and never a prerelease. The version must be newer than both the one that runs and the one saved in `/var/lib/sokmo-installer/settings`. The panel's user can change the `current` link, so the link alone cannot tell the updater which versions to allow.
 - The installed copy of the installer downloads the release and checks its signature, tag and checksum before it unpacks anything. Then the installer inside the new release does the work, with the same steps as over SSH.
 - If a step fails, the old release keeps serving, or serves again. Migrations are not reversed; the backup from just before them is kept.
 - If the update stopped after the new release was healthy, the panel stays on the new release. The status then says `failed` and names the new version as `serving`. Update over SSH once to finish the last steps.
@@ -469,7 +469,11 @@ sudo bash /usr/local/lib/sokmo-update/current/restore.sh sokmo-20261222T081500Z-
 1. It restores the backup into a new database, `sokmo_restoring_<time>`, while the panel goes on. A backup that is not whole ends here.
 2. It stops the panel and waits until its current jobs are done. From here on the panel is also off after a restart of the server, until the script is done.
 3. It exchanges the two databases in one step and switches to the version of the backup. That version has to find all of its migrations and answer `/up` before a worker runs.
-4. When anything fails, the database and the version from before are back, and the panel runs as it did.
+4. When anything fails, the database, the version and the update report from before are back, and the panel runs as it did. Once the checks pass, the script clears `/var/lib/sokmo-update/status.json` and saves the restored version in the installer settings before it starts the panel.
+
+The root-owned updater stays in place. It reads the saved version on each request. After going back from `v0.3.0` to `v0.2.0`, you can use **Update now** for `v0.3.0` again without running the installer over SSH. Changing the `current` link by hand skips these steps.
+
+If the copy was made while a panel update waited or ran, `sokmo:after-restore` marks that update as failed in the restored database. Older releases without this command leave it open. The script says when this applies.
 
 That look happens on a port of its own (18000 to 18020), only from the server itself. People reach the restored panel only when it stays.
 

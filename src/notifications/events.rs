@@ -238,7 +238,7 @@ pub fn site_down(
         let by = change.by.as_ref().map(|by| format!("{by}, ")).unwrap_or_default();
         facts.push(Fact::new(
             "Recent change",
-            format!("{} ({by}{before} before)", change.what),
+            format!("{} ({by}{before} before)", truncate(&change.what, 300)),
         ));
     }
 
