@@ -128,6 +128,14 @@ fn main_version(asked: &str) -> Option<u32> {
     ranges.map(lowest).collect::<Option<Vec<u32>>>()?.into_iter().max()
 }
 
+impl Project {
+    /// The major version of Laravel that a release runs. `composer.json` alone only gives a range.
+    pub fn locked_laravel_major(&self) -> Option<u32> {
+        let locked = self.laravel.file.as_deref() == Some(COMPOSER_LOCK);
+        self.laravel_major.filter(|_| locked)
+    }
+}
+
 pub fn describe(files: &Files, composer: &Value, today: Day, project: &mut Project) {
     let lock = files.json(COMPOSER_LOCK);
     let packages = locked(lock.as_ref());

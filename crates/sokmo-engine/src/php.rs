@@ -138,6 +138,67 @@ pub fn iso((year, month, day): Day) -> String {
     format!("{year}-{month:02}-{day:02}")
 }
 
+/// Each major version of Laravel that Sokmo knows, with the last day of its security fixes. The newest is last.
+/// From <https://laravel.com/docs/13.x/releases#support-policy>.
+const LARAVEL: [(u32, Day); 4] = [
+    (10, (2025, 2, 4)),
+    (11, (2026, 3, 12)),
+    (12, (2027, 2, 24)),
+    (13, (2028, 3, 17)),
+];
+
+/// How long a major version of Laravel gets security fixes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LaravelSupport {
+    /// The last day with security fixes, such as `2027-02-24`.
+    pub until: String,
+    /// Whether that day is near or over.
+    pub state: LaravelState,
+    /// The version to update to. `None` when Sokmo knows no newer one that still gets security fixes.
+    pub newer: Option<u32>,
+}
+
+/// Where a version of Laravel is in its life.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LaravelState {
+    /// Gets security fixes for more than two months.
+    Supported,
+    /// Gets its last security fixes within two months.
+    Ending,
+    /// Gets no security fixes any more.
+    Ended,
+}
+
+/// `None` for a version that Sokmo does not know.
+pub fn laravel_support(major: u32, today: Day) -> Option<LaravelSupport> {
+    let (_, until) = LARAVEL.into_iter().find(|(known, _)| *known == major)?;
+    let state = if today > until {
+        LaravelState::Ended
+    } else if today >= two_months_before(until) {
+        LaravelState::Ending
+    } else {
+        LaravelState::Supported
+    };
+    Some(LaravelSupport {
+        until: iso(until),
+        state,
+        newer: LARAVEL
+            .last()
+            .filter(|(newest, until)| *newest > major && today <= *until)
+            .map(|(newest, _)| *newest),
+    })
+}
+
+/// Only to compare with: 30 February is fine here.
+fn two_months_before((year, month, day): Day) -> Day {
+    if month > 2 {
+        (year, month - 2, day)
+    } else {
+        (year - 1, month + 10, day)
+    }
+}
+
 /// Where a PHP version is in its life.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -308,6 +369,31 @@ pub fn choose_terminal(version: PhpVersion) -> RemoteCommand {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn laravel_gets_security_fixes_through_its_last_day() {
+        use LaravelState::{Ended, Ending, Supported};
+        for (major, day, state) in [
+            (12, (2026, 12, 23), Supported),
+            (12, (2026, 12, 24), Ending),
+            (12, (2027, 2, 24), Ending),
+            (12, (2027, 2, 25), Ended),
+            (13, (2028, 1, 16), Supported),
+            (13, (2028, 1, 17), Ending),
+            (13, (2028, 3, 18), Ended),
+            (11, (2026, 12, 23), Ended),
+        ] {
+            assert_eq!(laravel_support(major, day).unwrap().state, state, "{major} on {day:?}");
+        }
+        let twelve = laravel_support(12, (2027, 1, 1)).unwrap();
+        assert_eq!((twelve.until.as_str(), twelve.newer), ("2027-02-24", Some(13)));
+        assert_eq!(laravel_support(13, (2027, 1, 1)).unwrap().newer, None);
+        // Laravel 13 is over then too, so an old panel does not send anybody there.
+        assert_eq!(laravel_support(12, (2028, 3, 18)).unwrap().newer, None);
+        for unknown in [0, 9, 14] {
+            assert!(laravel_support(unknown, (2030, 1, 1)).is_none());
+        }
+    }
 
     #[test]
     fn only_the_known_versions_parse() {

@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**A site says when its version of Laravel stops getting security fixes.** The page shows the version, such as Laravel 12.
+From two months before the last day it says until when, and after that day it warns. It is read when a new
+release is deployed, so a site shows it from its next release on. Nothing is changed or blocked ([#787](https://github.com/sokmo-io/sokmo/issues/787)).
+
 **The daily clean-up of old history stays fast with old row counts.** When PostgreSQL last counted a nearly empty table
 and many rows came after that, it could choose a slow plan: 3 seconds instead of 20 milliseconds for 2,050 deploys. The
 same is repaired for GitHub deliveries, server changes, failed backups, remembered browsers, incidents and the days of

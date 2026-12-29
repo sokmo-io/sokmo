@@ -6,7 +6,7 @@ import type { GuideName } from '@/lib/guides';
 import { useRoomy } from '@/hooks/useWide';
 
 import { GuideLink } from './GuideLink';
-import { Icon } from './Icon';
+import { Icon, type IconSource } from './Icon';
 import { FoldedNotice } from './Phone';
 import { tile } from './Tile';
 import type { IconName } from '@/lib/status';
@@ -58,7 +58,7 @@ export function Banner({
     role = 'status',
 }: {
     tone: BannerTone;
-    icon?: IconName;
+    icon?: IconSource;
     title: ReactNode;
     children?: ReactNode;
     /** A block of its own under the sentences. */

@@ -235,6 +235,9 @@ impl RefusesSince {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LiveCode {
     pub release_id: u64,
+    /// The major version of Laravel in its `composer.lock`. `None` when nothing says it, and from before Sokmo kept it.
+    #[serde(default)]
+    pub laravel_major: Option<u32>,
     /// The kinds that the app has itself. `None` when Sokmo cannot tell for this app.
     pub pages: Option<Vec<Check>>,
     /// Its forms are made with Livewire.

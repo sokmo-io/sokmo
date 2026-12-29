@@ -30,6 +30,23 @@ is no such test. Before a new agent is published, the last released panel reads 
 Found a weakness? Report it in private: the [security policy](../SECURITY.md#reporting-a-vulnerability) says how, and what
 to send.
 
+## Laravel on PHP
+
+| Laravel | Last day with security fixes |
+|---|---|
+| 13 | 17 March 2028 |
+| 12 | 24 February 2027 |
+| 11 | 12 March 2026 |
+| 10 | 4 February 2025 |
+
+When a new release is deployed, Sokmo reads the version from `composer.lock` at the root of the repository. The page of
+the site shows it. If your own workflow packs an app from a folder, the version at the root can be another one.
+From two months before the last day it also says until when that version gets security fixes, and after that day it
+warns. Nothing is changed or blocked. Without a `composer.lock` there, or with a version that is not in this list, Sokmo
+says nothing about the date.
+
+The dates come from the [Laravel support policy](https://laravel.com/docs/13.x/releases#support-policy).
+
 ## PostgreSQL on your servers
 
 | PostgreSQL | Fixes until | In Sokmo |

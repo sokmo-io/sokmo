@@ -218,3 +218,64 @@ async fn an_old_reading_is_made_again_for_the_pages_and_its_news_stays(app: Appl
     assert_eq!(news(&app, &user, &site).await["queue"], queue);
     Ok(())
 }
+
+/// GitHub's answer for an app whose `composer.lock` has this version of Laravel.
+fn locked(http: &FakeHttpClient, version: &str) {
+    let lock = json!({"packages":[{"name":"laravel/framework","version":version}]});
+    let body = json!({"data":{"repository":{
+        "p0": {"__typename":"Blob","text":composer("^8.4"),"isTruncated":false},
+        "p1": {"__typename":"Blob","text":lock.to_string(),"isTruncated":false},
+    }}});
+    http.respond(201, TOKEN).respond(200, body.to_string());
+}
+
+#[laravel::test]
+async fn a_site_says_how_long_its_live_laravel_gets_security_fixes(app: Application) -> laravel::Result<()> {
+    let (user, mut site, releases, http) = php_site(&app).await?;
+    let path = format!("/sites/{}", site.public_id);
+    let page = async || {
+        let page = app.get(&path).acting_as(&user).await;
+        page.assert_ok().assert_inertia().page().props["site"].clone()
+    };
+    assert!(page().await.get("laravel_major").is_none());
+
+    locked(&http, "v11.9.2");
+    read(&app, &site, &releases[1]).await;
+    let said = page().await;
+    assert_eq!(said["laravel_major"], 11);
+    assert_eq!(
+        said["laravel_support"],
+        json!({"until": "2026-03-12", "state": "ended", "newer": 13})
+    );
+
+    // A release that did not go live changes nothing. Once it is live, the warning goes.
+    let mut next = Release::factory().for_(Release::site, &site).create().await?;
+    update!(next {
+        github_installation_id: Some(77u64)
+    })
+    .await?;
+    locked(&http, "v14.0.1");
+    read(&app, &site, &next).await;
+    assert_eq!(page().await["laravel_major"], 11);
+    update!(site { current_release: &next }).await?;
+    assert!(page().await.get("laravel_major").is_none());
+    read(&app, &site, &next).await;
+    let said = page().await;
+    assert_eq!(said["laravel_major"], 14);
+    assert!(said.get("laravel_support").is_none());
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_range_in_composer_json_does_not_say_which_laravel_runs(app: Application) -> laravel::Result<()> {
+    let (user, site, releases, http) = php_site(&app).await?;
+    answers(&http, &composer("^8.4"), false);
+    read(&app, &site, &releases[1]).await;
+    let page = app.get(format!("/sites/{}", site.public_id)).acting_as(&user).await;
+    assert!(
+        page.assert_inertia().page().props["site"]
+            .get("laravel_major")
+            .is_none()
+    );
+    Ok(())
+}

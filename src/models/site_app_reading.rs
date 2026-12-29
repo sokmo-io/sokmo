@@ -24,6 +24,9 @@ pub struct SiteAppReading {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppFacts {
+    /// The major version of Laravel in `composer.lock`. `None` when nothing says it.
+    #[serde(default)]
+    pub laravel_major: Option<u32>,
     /// Only for Laravel PHP.
     pub php: Option<AskedPhp>,
     /// The app has jobs for a queue.
