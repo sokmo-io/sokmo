@@ -47,6 +47,10 @@ Caddy tuning preserves other global options and warns about custom `servers` blo
 
 The server owns the reboot policy and PostgreSQL restart state. The panel caches both from version checks. Owners and admins can opt in to unattended reboots at 03:30 server time or confirm a pending PostgreSQL restart. Turning reboots off needs no confirm: the toast’s Undo turns them on again. The panel records each result in the diary. Configure validates and reloads the running cluster. It can restart PostgreSQL automatically when the registry is empty. With registered sites, startup settings wait for manual confirmation or the next server restart.
 
+When the morning updates need a restart, `unattended-upgrade` requests it then with `shutdown -r 03:30`. Turning the setting on later, including with Undo, does not schedule a restart for that night. The next update run can do that. From agent 0.21.0, turning the setting off first reads `/run/systemd/shutdown/scheduled` and cancels the restart of the next night with `shutdown -c`. Then it removes the setting, so a change that was cut off can be sent again. Other times, other modes, unreadable plans and a restart typed in a terminal (`TTY=`) stay. One that a script requested for exactly 03:30 cannot be told apart. While apt looks for updates or installs them (`daily_lock`), the agent refuses the change, because that run could still plan a restart with the old setting.
+
+The panel asks for `updates status` after a change. With an older agent it says that a planned restart stays. Its optional `reboot_plan` is `"none"` or `{"at": …}` in Unix seconds, including a restart planned by a person. An older agent or an unreadable schedule leaves it out. The page shows the time in the viewer’s time zone and stops showing it once it has passed.
+
 See [the commands of the agent](agent-commands.md) for each of its commands: what it changes, what it checks and whether it is safe to send twice.
 
 See [agent enrollment and recovery](../ops/README.md#agent-enrollment-and-recovery) for the bootstrap trust model and upgrade checks.

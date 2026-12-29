@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::RemoteCommand;
 use crate::agent::HELPER;
-use crate::known::Known;
+use crate::known::{self, Known};
 
 pub mod changes;
 
@@ -21,6 +21,9 @@ pub const UPDATES_AGENT: (u64, u64, u64) = (0, 13, 0);
 /// The first sokmo-agent whose `updates restart` also reloads PHP sites that started while apt installed.
 pub const RELOADS_STARTED_AGENT: (u64, u64, u64) = (0, 16, 0);
 
+/// The first agent that says when a restart is planned.
+pub const REBOOT_PLAN_AGENT: (u64, u64, u64) = (0, 21, 0);
+
 /// How old the last good look at a source may be. Afterwards nobody knows what waits.
 pub const LOOK_VALID: Duration = Duration::from_secs(48 * 60 * 60);
 
@@ -30,11 +33,24 @@ pub const KEY_WARNS: Duration = Duration::from_secs(60 * 24 * 60 * 60);
 /// A time this far ahead of the server's own clock is still a normal difference.
 const CLOCK_SLACK: u64 = 5 * 60;
 
+/// What the server knows about a scheduled restart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RebootPlan {
+    /// No reboot is scheduled.
+    None,
+    /// A reboot is scheduled at this Unix second, whoever requested it.
+    At(u64),
+}
+
 /// The agent's answer to `updates status`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdatesStatus {
     /// The server's clock, in seconds since 1970. All other times are by the same clock.
     pub now: u64,
+    /// Absent on older agents or when the schedule could not be read.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "known::one")]
+    pub reboot_plan: Option<RebootPlan>,
     /// Every package source, and the ones that should be there but are not.
     pub sources: Known<UpdateSource>,
     /// What waits. `None` when apt could not say.
@@ -381,12 +397,34 @@ mod tests {
     fn fine() -> UpdatesStatus {
         UpdatesStatus {
             now: NOW,
+            reboot_plan: None,
             sources: vec![source(SourceKind::Ubuntu, Some(1)), source(SourceKind::Php, Some(2))].into(),
             waiting: Some(Known::default()),
             agent_held: false,
             old_files: Known::default(),
             changes: None,
         }
+    }
+
+    #[test]
+    fn reboot_plan_round_trips_and_is_optional_on_older_agents() -> serde_json::Result<()> {
+        let mut report = serde_json::to_value(fine())?;
+        assert!(report.get("reboot_plan").is_none());
+        assert_eq!(UpdatesStatus::parse(&report.to_string()), Some(fine()));
+        for plan in [serde_json::json!("none"), serde_json::json!({"at": NOW + HOUR})] {
+            report["reboot_plan"] = plan.clone();
+            let read = UpdatesStatus::parse(&report.to_string());
+            assert_eq!(serde_json::to_value(read)?["reboot_plan"], plan);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_unknown_reboot_plan_does_not_hide_other_updates() -> serde_json::Result<()> {
+        let mut report = serde_json::to_value(fine())?;
+        report["reboot_plan"] = serde_json::json!({"at": "unknown"});
+        assert_eq!(UpdatesStatus::parse(&report.to_string()), Some(fine()));
+        Ok(())
     }
 
     #[test]

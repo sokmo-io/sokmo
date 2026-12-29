@@ -94,7 +94,7 @@ export function RestartRow({
                             )}
                             <span className={quiet}>
                                 {[
-                                    restarts.byItself && 'It restarts by itself at 03:30 server time.',
+                                    restarts.byItself && 'It restarts by itself at night.',
                                     !restarts.byItself &&
                                         sites.length > 0 &&
                                         `${plural(sites.length, 'site')} down for about 40\u00a0s.`,

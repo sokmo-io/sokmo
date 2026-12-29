@@ -677,3 +677,59 @@ async fn a_database_excluded_from_nightly_updates_is_named_beside_an_automatic_f
         .equals("updates.waiting.1.installer", "server");
     Ok(())
 }
+
+#[laravel::test]
+async fn reboot_plan_is_refreshed_when_the_setting_changes(app: Application) -> laravel::Result<()> {
+    let remote = support::FakeRemote::new();
+    let runner = remote.runner();
+    remote.install(&app);
+    let (owner, team) = support::owner().await?;
+    let server = server(&team, Some("0.21.0")).await?;
+    let url = format!("/servers/{}", server.public_id);
+    let page = async || app.get(url.clone()).acting_as(&owner).await;
+    store(&server, fine(), 0).await?;
+    page().await.assert_inertia().missing("updates.reboot_at");
+
+    let mut report = fine();
+    let now = report["now"].as_i64().unwrap();
+    report["reboot_plan"] = json!({ "at": now + HOUR });
+    store(&server, report.clone(), 2).await?;
+    page().await.assert_inertia().missing("updates.reboot_at");
+    store(&server, report, 0).await?;
+    let planned = prop(&page().await, "updates.reboot_at");
+    assert!(planned.as_str().unwrap().ends_with(":00Z"), "{planned}");
+
+    runner.on_key("agent.reboot_window", FakeResponse::ok());
+    for operation in ["enable_reboots", "disable_reboots"] {
+        runner.on_key(
+            "updates.status",
+            FakeResponse::ok().stdout(with(json!({"reboot_plan":"none"})).to_string()),
+        );
+        app.post(format!("{url}/maintenance"))
+            .acting_as(&owner)
+            .form([("operation", operation)])
+            .await
+            .assert_redirect();
+        page().await.assert_inertia().equals("updates.reboot_at", Value::Null);
+    }
+    assert_eq!(runner.keys().iter().filter(|key| *key == "updates.status").count(), 2);
+
+    // An older agent leaves the planned restart, and says nothing about it.
+    let mut server = server;
+    update!(server {
+        agent_version: Some("0.20.0")
+    })
+    .await?;
+    let back = app
+        .post(format!("{url}/maintenance"))
+        .acting_as(&owner)
+        .form([("operation", "disable_reboots")])
+        .await;
+    let page = app.get(url.clone()).acting_as(&owner).with_cookies_from(&back).await;
+    page.assert_inertia().flash(
+        "success",
+        "Automatic restarts are off. If the server has already planned one for tonight, it stays.",
+    );
+    assert_eq!(runner.keys().iter().filter(|key| *key == "updates.status").count(), 2);
+    Ok(())
+}

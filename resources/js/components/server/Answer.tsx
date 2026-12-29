@@ -191,7 +191,7 @@ export function Answer({
                     restart
                 </Link>{' '}
                 to use its last updates
-                {restart.byItself && ', and does it by itself at 03:30 server time'}.
+                {restart.byItself && ', and does it by itself at night'}.
             </>
         );
     let detail: ReactNode;

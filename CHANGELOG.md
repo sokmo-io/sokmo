@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**The Updates page says when the server restarts at night.** It shows the planned time. When a restart is
+needed but not planned yet, it says that Ubuntu plans it after the next daily update
+([#962](https://github.com/sokmo-io/sokmo/issues/962)).
+
 **A choice for visitors without a site is not lost with the connection.** When the connection to the server
 breaks during a change, Sokmo keeps the choice and sends it again by itself. Before, the panel said that nothing
 changed, although the server could have the new answer ([#596](https://github.com/sokmo-io/sokmo/issues/596)).
@@ -2537,6 +2541,10 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 
 ### 0.21.0 — not published
 
+- Turning off automatic restarts also cancels the restart that updates planned for the next night. One that a
+  person planned stays. While the server looks for updates or installs them, it asks to try again later. The
+  agent tells the panel when a restart is planned
+  ([#962](https://github.com/sokmo-io/sokmo/issues/962)).
 - `visitors apply` puts the old pages back and loads them when it cannot save its own note at the end. Before,
   the new pages stayed although the command failed ([#596](https://github.com/sokmo-io/sokmo/issues/596)).
 - After a change that was cut off, `visitors apply` visits the server before it says that the pages work. Before,

@@ -13,8 +13,8 @@ use serde::Serialize;
 use sokmo_engine::agent;
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::updates::{
-    self, Installer, OldFilesKind, RELOADS_STARTED_AGENT, SourceKind, SourceProblem, UPDATES_AGENT, UpdatesState,
-    UpdatesStatus, WaitingKind, WaitingUpdate,
+    self, Installer, OldFilesKind, REBOOT_PLAN_AGENT, RELOADS_STARTED_AGENT, RebootPlan, SourceKind, SourceProblem,
+    UPDATES_AGENT, UpdatesState, UpdatesStatus, WaitingKind, WaitingUpdate,
 };
 
 use crate::actions::server_changes;
@@ -28,6 +28,11 @@ const REPORT_LIMIT: usize = 256 * 1024;
 /// Whether the server's agent answers `updates status`.
 pub fn supported(server: &Server) -> bool {
     has_agent(server, UPDATES_AGENT)
+}
+
+/// Whether the server's agent says when a restart is planned, and cancels the one of its own setting.
+pub fn tells_reboot_plan(server: &Server) -> bool {
+    has_agent(server, REBOOT_PLAN_AGENT)
 }
 
 fn has_agent(server: &Server, first: (u64, u64, u64)) -> bool {
@@ -128,6 +133,9 @@ pub struct ServerUpdates {
     /// The oldest of the last good looks at its sources, by the panel's clock.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub looked_at: Option<Timestamp>,
+    /// Missing when unknown, null when the server has no restart planned.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reboot_at: Option<Option<Timestamp>>,
     /// Only the sources that have a problem, or a key that ends soon.
     pub sources: Vec<SourceRow>,
     pub waiting: Vec<WaitingRow>,
@@ -240,6 +248,25 @@ impl Answer {
         Some(laravel::now().minus(age.seconds()).timestamp())
     }
 
+    fn reboot_at(&self, passed: u64, reason: Option<UnknownReason>) -> Option<Option<Timestamp>> {
+        if matches!(reason, Some(UnknownReason::Silent | UnknownReason::Agent)) {
+            return None;
+        }
+        match self.status.reboot_plan? {
+            RebootPlan::None => Some(None),
+            RebootPlan::At(at) => {
+                let delay = at.checked_sub(self.status.now)?;
+                if delay <= passed {
+                    return None;
+                }
+                let at = self.at.as_second().checked_add(i64::try_from(delay).ok()?)?;
+                // The clocks differ by some seconds, and a restart is planned for a full minute.
+                let at = at.checked_add(30)? / 60 * 60;
+                Some(Some(Timestamp::from_second(at).ok()?))
+            }
+        }
+    }
+
     fn reason(&self) -> UnknownReason {
         let (status, passed) = (&self.status, self.passed());
         // Such an answer is from before the first look.
@@ -291,6 +318,7 @@ impl ServerUpdates {
             state,
             reason,
             looked_at: None,
+            reboot_at: None,
             sources: Vec::new(),
             waiting: Vec::new(),
             agent_held: false,
@@ -301,6 +329,7 @@ impl ServerUpdates {
         };
         let Some(answer) = answer else { return Ok(updates) };
         let (status, passed) = (&answer.status, answer.passed());
+        updates.reboot_at = answer.reboot_at(passed, reason);
         updates.skipped = status.skipped();
         updates.agent_held = status.agent_held;
         // The age of the oldest look, as a time.

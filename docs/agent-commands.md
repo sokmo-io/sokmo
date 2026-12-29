@@ -37,7 +37,7 @@ The agent does not know which of these called. "Called by" says who does it in o
 | `certificates why` | Panel | Nothing, it reads why a domain has no certificate | At most 50 names, each a valid domain. No lock | Safe |
 | `log <name> <lines> json` | Panel | Nothing, it reads the journal | One of six fixed names: `web-server`, `system`, `agent`, `postgresql`, `mysql`, `mariadb`. No lock | Safe |
 | `log <name> <lines> follow [<cursor>]` | Panel | Nothing, it reads until the panel goes, at most 30 minutes | The same, and the form of the cursor. No lock | Safe, a second reader |
-| `reboot-window on`, `reboot-window off` | Panel | The apt setting for restarts of the server at night | That no other apt rule wins. Otherwise the old file comes back | Safe, no change |
+| `reboot-window on`, `reboot-window off` | Panel | The apt setting for restarts at night. Turning it off first cancels the reboot that updates planned for the next 03:30 server time | That nobody holds apt’s `daily_lock`, and the planned reboot is not one that a person typed. That no other apt rule wins, otherwise the old file comes back | Safe. When already off, leaves all plans alone |
 | `configure` | The package after each installation, the setup script, panel | SSH policy, sudoers, apt source and pin, firewall guard, timers, tuning, and the files of every site | sudoers with `visudo`, SSH settings with `sshd`, and the files of each site. Holds only the configure lock | Safe. It writes what differs |
 | `update` | Panel | The package `sokmo-agent`, from apt.sokmo.io only. The package then runs `configure` | Only an upgrade, and apt's own signature check. No lock of the agent | Safe. Nothing when it is the newest |
 
@@ -138,7 +138,7 @@ The jobs [`set_redis` and `remove_redis`](#kinds-of-jobs) change it. [Redis of a
 
 | Command | Called by | Changes | Checks first | Send twice |
 |---|---|---|---|---|
-| `updates status` | Panel | Counts what waits again when packages changed, and saves the number. Installs nothing | No input. Keeps the old number while a look is at work | Safe |
+| `updates status` | Panel | Counts what waits again when packages changed, and saves the number. Reports the planned restart or that none is planned. Installs nothing | No input. Keeps the old number while a look is at work. Leaves out the restart plan if unreadable | Safe |
 | `updates look` | `sokmo-updates.timer`, every 3 hours, and `configure` | Reads every package source, renews keys of sources that Sokmo set up, saves the result, and reloads PHP sites that an earlier refresh left. Once a day it starts `redis raise` where it is due | Waits for apt's daily work. A lock of its own | Safe |
 | `updates refresh` | The hook of apt, after each run of dpkg | Reloads PHP sites, and restarts PHP workers and the Redis of sites, that use replaced files or started while packages were installed. Counts what waits | Waits until dpkg is done. A lock of its own | Safe. Only what can still use old files moves |
 | `updates check` | `sokmo-changes.timer`, every 15 minutes | Saves what changed on the server since the last calm state | Waits until dpkg is done. A lock of its own | Safe |

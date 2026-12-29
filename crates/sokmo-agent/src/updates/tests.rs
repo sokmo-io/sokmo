@@ -1385,3 +1385,22 @@ fn only_these_commands_exist_and_none_takes_input() {
     }
     assert_eq!(execute(&["status"], b"x").unwrap_err().to_string(), "Unexpected input");
 }
+
+#[test]
+fn reboot_plan_in_the_live_answer_is_distinct_from_unknown() -> Result<()> {
+    let fixture = Fixture::new();
+    let plan = || serde_json::to_value(fixture.status()).unwrap()["reboot_plan"].clone();
+    let path = "/run/systemd/shutdown/scheduled";
+    assert_eq!(plan(), "none");
+    fixture
+        .server
+        .install(path, Some("MODE=reboot\nUSEC=1798578000000000\n"))?;
+    assert_eq!(plan(), serde_json::json!({"at": 1798578000}));
+    fixture
+        .server
+        .install(path, Some("MODE=poweroff\nUSEC=1798578000000000\n"))?;
+    assert_eq!(plan(), "none");
+    fixture.server.install(path, Some("MODE=reboot\nUSEC=bad\n"))?;
+    assert!(plan().is_null());
+    Ok(())
+}

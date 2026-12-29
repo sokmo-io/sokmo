@@ -22,6 +22,7 @@ use sokmo_engine::{Arrival, SiteFile, SiteFiles, WebServer};
 mod guard;
 pub(crate) mod mysql_config;
 pub(crate) mod postgres_config;
+pub(crate) mod reboots;
 pub(crate) mod start_again;
 mod tuning;
 pub use guard::guard;
@@ -339,9 +340,7 @@ SystemMaxFileSize=50M
 ForwardToSyslog=no
 ";
 const REBOOT_PATH: &str = "/etc/apt/apt.conf.d/53sokmo-reboot";
-const REBOOT: &str = "Unattended-Upgrade::Automatic-Reboot \"true\";
-Unattended-Upgrade::Automatic-Reboot-Time \"03:30\";
-";
+const REBOOT_TIME: &str = "03:30";
 const POSTGRES_UNIT: &str = "/etc/systemd/system/postgresql@.service.d/50-sokmo.conf";
 const POSTGRES_NETWORK: &str = "# Managed by the sokmo-agent package.
 [Unit]
@@ -350,15 +349,33 @@ After=network-online.target
 ";
 const SLICE: &str = "/etc/systemd/system/sokmo-sites.slice";
 
+fn reboot_rule() -> String {
+    format!(
+        "Unattended-Upgrade::Automatic-Reboot \"true\";\n\
+         Unattended-Upgrade::Automatic-Reboot-Time \"{REBOOT_TIME}\";\n"
+    )
+}
+
 pub fn reboot_enabled(host: &impl Host) -> Result<bool> {
-    Ok(host.config(REBOOT_PATH)?.as_deref() == Some(REBOOT))
+    Ok(host.config(REBOOT_PATH)? == Some(reboot_rule()))
 }
 
 pub fn reboot_window(host: &impl Host, enabled: bool) -> Result<()> {
-    change(host, [(REBOOT_PATH, enabled.then_some(REBOOT))], || {
+    let rule = reboot_rule();
+    let _updates = if !enabled && reboot_enabled(host)? {
+        // An update run reads the setting when it starts and plans the restart when it ends.
+        let updates = crate::host::try_lock(host.daily_lock())?
+            .context("The server is looking for updates or installing them. Try again in a few minutes.")?;
+        // First: after an interruption here the setting is still on, and the next try goes on.
+        reboots::cancel_nightly(host)?;
+        Some(updates)
+    } else {
+        None
+    };
+    change(host, [(REBOOT_PATH, enabled.then_some(rule.as_str()))], || {
         let config = host.exec("/usr/bin/apt-config", &["dump"])?;
         let expected = if enabled {
-            REBOOT
+            rule.as_str()
         } else {
             "Unattended-Upgrade::Automatic-Reboot \"false\";"
         };

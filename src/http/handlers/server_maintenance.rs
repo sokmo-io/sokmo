@@ -15,7 +15,8 @@ use crate::http::handlers::{servers, site_setups};
 use crate::models::{
     AuditLog, ProgramState, Server, ServerDatabase, ServerPolicy, ServerStatus, Site, SitePolicy, User,
 };
-use crate::services::{commands, remote::Remote};
+use crate::services::commands;
+use crate::services::remote::{Connection, Remote};
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, Enum)]
 #[serde(rename_all = "snake_case")]
@@ -117,10 +118,8 @@ pub async fn store(
             return Box::pin(updates::restart_services(&connection, &server)).await;
         }
         commands::require(&connection, &command).await?;
-        if matches!(input.operation, Operation::RestartPostgres | Operation::RestartDatabase)
-            && let Err(error) = Box::pin(updates::refresh(&connection, &server)).await
-        {
-            tracing::warn!(server_id = server.id, %error, "could not read which updates wait");
+        if matches!(input.operation, Operation::RestartPostgres | Operation::RestartDatabase) {
+            read_updates(&connection, &server).await;
         }
         Ok(0)
     }
@@ -171,14 +170,28 @@ pub async fn store(
         Operation::RestartServices => "Restarted what Sokmo can restart. The page names what is left.",
         operation => {
             let reboot_window = matches!(operation, Operation::EnableReboots);
+            let tells_plan = updates::tells_reboot_plan(&server);
             update!(server { reboot_window }).await?;
-            if reboot_window {
-                "Automatic restarts are on, at 03:30 server time."
-            } else {
-                "Automatic restarts are off."
+            // After the result is saved, because this can take a while.
+            if tells_plan && let Ok(connection) = remote.connect(&server).await {
+                read_updates(&connection, &server).await;
+            }
+            match (reboot_window, tells_plan) {
+                (true, _) => "Automatic restarts are on, at 03:30 server time.",
+                (false, true) => "Automatic restarts are off.",
+                (false, false) => {
+                    "Automatic restarts are off. If the server has already planned one for tonight, it stays."
+                }
             }
         }
     };
     inertia::flash("success", message)?;
     Ok(redirect!(servers::show, server.public_id, "updates"))
+}
+
+/// What waits and what is planned can be different now. The next reading comes by itself, so this may fail.
+async fn read_updates(connection: &Connection, server: &Server) {
+    if let Err(error) = Box::pin(updates::refresh(connection, server)).await {
+        tracing::warn!(server_id = server.id, %error, "could not read which updates wait");
+    }
 }
