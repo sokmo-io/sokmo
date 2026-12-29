@@ -442,7 +442,8 @@ all() {
     apt-get -q -s -o Debug::NoLocking=true --with-new-pkgs --ignore-hold upgrade | keep upgrade-waiting.txt
     grep '^Inst' "$output/upgrade-waiting.txt" | sed 's/^/       /' || true
     apt-mark hold "php$php-redis" >/dev/null
-    check "a held package waits too" says "waits('php', '$php')[\"packages\"] >= 2"
+    check "a held package has a row of its own" says "[(x['packages'], x['by_hand']) for x in s['waiting'] if x.get('held') == 'php$php-redis'] == [(1, True)]"
+    check "the others wait as before" says "any(x['kind'] == 'php' and x.get('program') == '$php' and not x.get('held') for x in s['waiting'])"
     apt-mark unhold "php$php-redis" >/dev/null
     newest_again
     check "PHP does not wait after its update, without a new look" says "not waits('php')"
