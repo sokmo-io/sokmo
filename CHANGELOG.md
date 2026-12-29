@@ -21,6 +21,14 @@ until the file is repaired ([#701](https://github.com/sokmo-io/sokmo/issues/701)
 for the site even if the retry closes the old login and stops before asking for a new one
 ([#1202](https://github.com/sokmo-io/sokmo/issues/1202)).
 
+**The Database tab says what stops the old password going back.** When Sokmo cannot read the app key,
+the page and alert say what to fix and name the line when known. After the repair, press **Try again**.
+Sokmo also tries every 30 minutes. If you switch databases, Sokmo keeps both passwords until the new settings
+take effect and asks you to finish the change on the Environment tab. If a full disk or a read-only file system
+blocks the repair, Sokmo says so in place of the old instruction.
+Backups explains how to replace a linked `shared/.env`. If Sokmo cannot act as one site’s user, upkeep
+continues and tuning no longer waits on that site ([#956](https://github.com/sokmo-io/sokmo/issues/956)).
+
 **Setup could lose track of a database when its server’s reply was lost.** Sokmo now reserves the name
 for the next try and checks it when you remove the site ([#1199](https://github.com/sokmo-io/sokmo/issues/1199)).
 

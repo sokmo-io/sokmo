@@ -1,3 +1,5 @@
+mod repairs;
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::support::{self, SignsIn as _};

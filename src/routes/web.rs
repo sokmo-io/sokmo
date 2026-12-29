@@ -57,6 +57,20 @@ fn few_login_changes() -> Throttle {
     Throttle::per_minute(10).bucket("site-database-people")
 }
 
+// Each one restarts the app.
+fn database_password_routes(route: &mut Router) {
+    let limit = Throttle::per_minute(3)
+        .and(Limit::per_hour(20))
+        .bucket("database-password");
+    route.middleware(limit).group(|route| {
+        route.post("/sites/{site}/database/password", site_database_passwords::store);
+        route.post(
+            "/sites/{site}/database/password/{change}/retry",
+            site_database_passwords::retries::store,
+        );
+    });
+}
+
 fn database_login_routes(route: &mut Router) {
     route.middleware(few_login_changes()).group(|route| {
         route.post(
@@ -171,14 +185,7 @@ pub fn routes(route: &mut Router) {
             route
                 .post("/sites/{site}/database/logins", site_database_people::store)
                 .middleware(few_login_changes());
-            // Each one restarts the app.
-            route
-                .post("/sites/{site}/database/password", site_database_passwords::store)
-                .middleware(
-                    Throttle::per_minute(3)
-                        .and(Limit::per_hour(20))
-                        .bucket("database-password"),
-                );
+            database_password_routes(route);
             route.post("/sites/{site}/environment/settings", site_environments::settings::store);
             route.post("/agents/tokens", access_tokens::store);
             route

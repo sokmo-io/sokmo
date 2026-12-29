@@ -19,6 +19,7 @@ pub struct Captured {
     pub succeeded: bool,
     pub lines: Vec<String>,
     pub exit: String,
+    pub code: Option<i32>,
     /// ssh ended itself, not the command: it could not connect, or the connection broke.
     pub disconnected: bool,
     /// The time was over on the server. What it began there can go on.
@@ -57,6 +58,11 @@ pub async fn capture(runner: &dyn Runner, command: &RemoteCommand) -> laravel::R
     capture_output(runner, command, false).await
 }
 
+/// For numbered output keep only the line number, never the cut data.
+#[derive(Debug, thiserror::Error)]
+#[error("The answer of the server was too long.")]
+pub(crate) struct LineTooLong(pub Option<u32>);
+
 /// Successful data responses must not include diagnostics from SSH or OpenSSL, and must be whole.
 pub async fn capture_data(runner: &dyn Runner, command: &RemoteCommand) -> laravel::Result<Captured> {
     capture_output(runner, command, true).await
@@ -74,8 +80,12 @@ async fn capture_output(runner: &dyn Runner, command: &RemoteCommand, data: bool
     }
     let exit = running.wait().await?;
     let answer = |line: &OutputLine| line.stream == OutputStream::Stdout;
-    if data && exit.success() && lines.iter().any(|line| answer(line) && line.cut) {
-        return Err(laravel::Error::msg("The answer of the server was too long."));
+    if data
+        && exit.success()
+        && let Some(line) = lines.iter().find(|line| answer(line) && line.cut)
+    {
+        let number = line.text.split_once(':').and_then(|(number, _)| number.parse().ok());
+        return Err(LineTooLong(number).into());
     }
 
     Ok(Captured {
@@ -86,6 +96,7 @@ async fn capture_output(runner: &dyn Runner, command: &RemoteCommand, data: bool
             .map(|line| line.text)
             .collect(),
         exit: exit.describe(),
+        code: exit.code,
         // 255 is ssh's own error. Without a code, a signal ended ssh, and the server goes on.
         disconnected: matches!(exit.code, None | Some(255)),
         timed_out: exit.code == Some(124),

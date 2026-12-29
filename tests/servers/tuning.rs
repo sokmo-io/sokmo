@@ -1215,15 +1215,20 @@ fn key_line_from(runner: &FakeRunner, site: &Site, after: usize, answer: FakeRes
 #[laravel::test(app = support::single_health_attempt)]
 async fn a_key_that_nobody_can_read_leaves_the_site_as_it_was(app: Application) -> laravel::Result<()> {
     let _queue = queue::fake();
-    for (answer, words) in [
-        (FakeResponse::ok().stdout("4:APP_KEY=abc#note"), "APP_KEY line 4"),
-        (FakeResponse::exit(1), "Check who owns it"),
+    for (look, answer, words) in [
+        (
+            1,
+            FakeResponse::exit(1),
+            "Sokmo could not act as the user of this site.",
+        ),
+        (2, FakeResponse::ok().stdout("4:APP_KEY=abc#note"), "APP_KEY line 4"),
+        (2, FakeResponse::exit(4), "Check who owns it"),
     ] {
         let world = world().await?;
         let admin = world.site("Admin").await?;
         let shop = world.site("Shop").await?;
         let runner = support::FakeRemote::new().install(&app);
-        key_line_from(&runner, &admin, 2, answer);
+        key_line_from(&runner, &admin, look, answer);
         works(&runner);
         let run = world.tune(&app, "use").await?;
         let rows = outcome(&run).await?;
@@ -1241,18 +1246,23 @@ async fn a_key_that_nobody_can_read_leaves_the_site_as_it_was(app: Application) 
 #[laravel::test(app = support::single_health_attempt)]
 async fn a_key_that_nobody_can_read_ends_the_way_back(app: Application) -> laravel::Result<()> {
     let _queue = queue::fake();
-    let world = world().await?;
-    let shop = world.site("Shop").await?;
-    let runner = support::FakeRemote::new().install(&app);
-    let line = FakeResponse::ok().stdout("4:APP_KEY=abc#note");
-    key_line_from(&runner, &shop, 3, line);
-    at_time(&runner, USE, 1, FakeResponse::exit(1));
-    works(&runner);
-    let run = world.tune(&app, "use").await?;
-    let rows = outcome(&run).await?;
-    assert_eq!((run.state, rows[0].1), (TuningState::Stopped, TunedState::Left));
-    assert!(rows[0].2.contains("APP_KEY line 4"), "{}", rows[0].2);
-    assert_free(&shop).await
+    for (line, words) in [
+        (FakeResponse::ok().stdout("4:APP_KEY=abc#note"), "APP_KEY line 4"),
+        (FakeResponse::exit(1), "Sokmo could not act as the user of this site."),
+    ] {
+        let world = world().await?;
+        let shop = world.site("Shop").await?;
+        let runner = support::FakeRemote::new().install(&app);
+        key_line_from(&runner, &shop, 3, line);
+        at_time(&runner, USE, 1, FakeResponse::exit(1));
+        works(&runner);
+        let run = world.tune(&app, "use").await?;
+        let rows = outcome(&run).await?;
+        assert_eq!((run.state, rows[0].1), (TuningState::Stopped, TunedState::Left));
+        assert!(rows[0].2.contains(words), "{}", rows[0].2);
+        assert_free(&shop).await?;
+    }
+    Ok(())
 }
 
 #[laravel::test(app = support::single_health_attempt)]

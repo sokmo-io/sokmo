@@ -3407,21 +3407,28 @@ async fn a_failed_cleanup_never_hides_why_the_setup_failed(app: Application) -> 
     let _queue = laravel::queue::fake();
     let (owner, team) = support::owner().await?;
     let web = ready_server(&team, ServerRole::App).await?;
-    for (step, reason, open) in [
+    for (step, said, reason, open) in [
         (
             "database.probe",
+            "no room for it",
             "The app server cannot reach PostgreSQL on port 5432.",
             false,
         ),
-        ("site.pg-ca", "no room for it", false),
-        ("site.env", "no room for it", true),
+        ("site.pg-ca", "no room for it", "no room for it", false),
+        // The answer about this file can hold a secret, so only known reasons are told.
+        (
+            "site.env",
+            "sh: 1: cannot create .env: No space left on device",
+            "The disk of the server is full. Free some space, then try again.",
+            true,
+        ),
     ] {
         let runner = support::FakeRemote::new().install(&app);
         removal_agent(&runner);
         let host = ready_server(&team, ServerRole::Database).await?;
         let site = shop(&app, &owner, &web, Some(&host)).await?;
         runner.on_key("database.grant", FakeResponse::ok().stdout(CA));
-        runner.on_key(step, FakeResponse::exit(1).stderr("no room for it"));
+        runner.on_key(step, FakeResponse::exit(1).stderr(said));
         runner.on_key("database.revoke", FakeResponse::exit(255).stderr("connection lost"));
         Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
             .await
@@ -3430,6 +3437,7 @@ async fn a_failed_cleanup_never_hides_why_the_setup_failed(app: Application) -> 
         let error = failed.setup_error.clone().unwrap_or_default();
         assert!(error.contains(reason), "{step}: {error}");
         assert!(!error.contains("connection lost"), "{step}: {error}");
+        assert!(!error.contains("cannot create"), "{step}: {error}");
         assert!(error.ends_with(reason), "{step}: {error}");
         assert!(failed.database_login_unsure, "{step}");
         // Here the site has its database already, and the panel still counts the grant.

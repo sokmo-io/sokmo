@@ -19,6 +19,7 @@ const RULES: Rule[] = [
     ['post', /^\/sites\/[^/]+\/environment\/reveal$/, 'env', 'Show a hidden value'],
     ['post', /^\/sites\/[^/]+\/environment\/settings$/, 'env', 'Change sensitive settings of the app'],
     ['post', /^\/sites\/[^/]+\/database\/password$/, 'database', 'Give the app a new database password'],
+    ['post', /^\/sites\/[^/]+\/database\/password\/\d+\/retry$/, 'database', 'Put the old database password back'],
     ['post', /^\/sites\/[^/]+\/database\/logins$/, 'database', 'Add a login for the database'],
     ['delete', /^\/sites\/[^/]+$/, Trash, 'Remove a site'],
     ['delete', /^\/sites\/[^/]+\/redis$/, Trash, 'Remove Redis from a site'],

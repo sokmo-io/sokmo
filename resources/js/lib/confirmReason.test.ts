@@ -5,6 +5,7 @@ import { confirmReason } from './confirmReason';
 it.each([
     ['post', '/sites/1/database/login', { purpose: 'copy' }, 'Copy the database login'],
     ['post', '/sites/1/database/password', {}, 'Give the app a new database password'],
+    ['post', '/sites/1/database/password/2/retry', {}, 'Put the old database password back'],
     ['post', '/sites/1/database/logins', undefined, 'Add a login for the database'],
     ['post', '/sites/1/environment/reveal', undefined, 'Show a hidden value'],
     ['post', '/sites/1/environment', undefined, 'Change what the app’s .env holds'],

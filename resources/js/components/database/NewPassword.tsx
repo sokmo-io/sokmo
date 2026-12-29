@@ -12,7 +12,7 @@ import { SiteMark } from '@/components/SiteMark';
 import { Spinner } from '@/components/Spinner';
 import { StatusMark } from '@/components/StatusLed';
 import { Time } from '@/components/Time';
-import { notify } from '@/components/Toast';
+import { notify, visitToast } from '@/components/Toast';
 import { cn } from '@/lib/cn';
 import type { SiteDetail } from '@/types/models';
 import type { PasswordChange } from '@/types/pages';
@@ -22,6 +22,17 @@ type Site = Pick<SiteDetail, 'id' | 'name' | 'runtime' | 'favicon_url' | 'databa
 /** Whether Sokmo is still at it. While an old password waits for its server, too. */
 export function passwordMoves(change?: PasswordChange | null) {
     return change?.state === 'queued' || change?.state === 'running' || change?.state === 'undoing';
+}
+
+function retry(site: Site, change: PasswordChange) {
+    router.post(
+        `/sites/${site.id}/database/password/${change.id}/retry`,
+        {},
+        {
+            preserveScroll: true,
+            ...visitToast({ loading: 'Requesting another attempt…', failed: 'Couldn’t start. Try again.' }),
+        },
+    );
 }
 
 /** The foot of the app's login: how its last new password went, and the button for another one. */
@@ -55,6 +66,11 @@ export function NewPassword({
             >
                 <News change={change} />
             </div>
+            {canManage && change?.state === 'undoing' && change.waiting && change.repair && (
+                <Button variant="default" className="max-sm:ml-auto" icon="refresh" onClick={() => retry(site, change)}>
+                    Try again
+                </Button>
+            )}
             {canManage && !moving && (
                 <Button variant="default" className="max-sm:ml-auto" icon={Key} onClick={() => setOpen(true)}>
                     {kept ? 'Try again' : 'New password'}
@@ -75,6 +91,20 @@ function News({ change }: { change?: PasswordChange | null }) {
                 </Line>
             );
         case 'undoing':
+            if (change.retry_queued) {
+                return (
+                    <Line mark={<Spinner size={14} />} title="Waiting for the site to be free">
+                        The app may be without its database. Sokmo will try again when the site is free.
+                    </Line>
+                );
+            }
+            if (change.waiting && change.repair) {
+                return (
+                    <Line mark={<StatusMark tone="bad" />} title="The old password is not back yet">
+                        {change.error} Sokmo also tries again by itself every 30 minutes.
+                    </Line>
+                );
+            }
             return change.waiting ? (
                 <Line mark={<StatusMark tone="bad" />} title="The old password is not back yet">
                     {change.error} The app may be without its database. Sokmo tries again by itself.

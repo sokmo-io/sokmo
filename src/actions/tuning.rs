@@ -1156,7 +1156,7 @@ impl Run {
                     format!("{reason} Somebody changed its .env on the server meanwhile, so Sokmo left it alone.");
                 return self.end(held, End::Changed(reason)).await;
             }
-            // Only a person can repair that line, so to wait for it would hold up the run for ever.
+            // Waiting for someone to fix the site user or the file could hold up the run forever.
             if let Some(line) = error.downcast_ref::<NoAppKey>()
                 && !matches!(line, NoAppKey::Moves)
             {

@@ -1,8 +1,8 @@
 //! A new password for the login that an app uses for its own database.
 //!
 //! PostgreSQL knows one password per login, so the app must get the new one at the same moment. Until
-//! its health page answered with it, the site's environment in the panel keeps the old password. Whatever
-//! stops a change halfway, the way out is always the same: the old password goes back to every place.
+//! its health page answered with it, the panel keeps the old password. If the change stops halfway,
+//! the old password goes back everywhere unless the app has switched to another database.
 
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
@@ -22,6 +22,7 @@ use sokmo_engine::look::LoginLook;
 use sokmo_engine::{DeployOptions, HealthChecker, SiteTarget};
 use sokmo_mcp::AppCommand;
 
+use super::environments::NoAppKey;
 use super::php_versions::{agent_refusal, at_work, away};
 use super::{agent_updates, database_logins, databases, environments, sites, tuning};
 use crate::jobs::ChangeDatabasePassword;
@@ -38,11 +39,13 @@ const PASSWORD_LENGTH: usize = 32;
 /// How often a run says that it is alive, and how long a silent one keeps its claim.
 const SIGN_OF_LIFE: Duration = Duration::from_secs(10);
 const SILENT_SECONDS: i64 = 45;
+const SLOW_SECONDS: i64 = 30 * 60;
 
 const SIGN_IN_TRIES: usize = 3;
 
 const UNCHANGED: &str = "Nothing was changed.";
 const STOPPED: &str = "Sokmo stopped before the new password was in use.";
+const FINISH_ENVIRONMENT: &str = "The change on the Environment tab is not finished. Finish it there, then try again.";
 const OTHER_ENVIRONMENT: &str = "The .env on the server has other settings than Sokmo.";
 
 type AgentVersion = (u64, u64, u64);
@@ -98,7 +101,7 @@ async fn refusal(site: &Site, server: &Server, host: Option<&Server>) -> laravel
     if let Some(reason) = Box::pin(tuning::address_waits(site.id)).await? {
         return Ok(Some(reason.into()));
     }
-    if site.environment_error.is_some() || !site.environment_changes.0.is_empty() {
+    if !environment_in_use(site.environment_error.as_deref(), &site.environment_changes.0) {
         return Ok(Some(
             "Some settings on the Environment tab are not in use yet. Restart the app there first.".into(),
         ));
@@ -168,6 +171,30 @@ pub async fn start(user: &User, site: &Site) -> laravel::Result<SitePasswordChan
     Ok(change)
 }
 
+/// Make just this parked change due. The worker still has to claim it and lock the site.
+pub async fn retry(site: &Site, change_id: u64) -> laravel::Result<()> {
+    let ready = db::transaction(async |_| {
+        let mut change = SitePasswordChange::query()
+            .filter(SitePasswordChange::site_id.eq(site.id))
+            .lock_for_update()
+            .find_or_fail(change_id)
+            .await?;
+        if !change.waiting() || change.repair().is_none() {
+            return Ok(false);
+        }
+        update!(change {
+            seen_at: None::<Timestamp>
+        })
+        .await?;
+        Ok(true)
+    })
+    .await?;
+    if ready {
+        dispatch(change_id).await;
+    }
+    Ok(())
+}
+
 /// The minute's check sends it too, so a queue that is down only delays it.
 async fn dispatch(change_id: u64) {
     if let Err(error) = (ChangeDatabasePassword { change_id }).dispatch().await {
@@ -193,6 +220,18 @@ pub async fn move_along() -> laravel::Result<()> {
     Ok(())
 }
 
+/// What a person has to do before the old password can go back, for the page and the alert.
+pub fn repair(change: &SitePasswordChange) -> Option<String> {
+    let action = change.repair()?;
+    // Then the app works with the other database.
+    let risk = if action == FINISH_ENVIRONMENT {
+        ""
+    } else {
+        "The app may be without its database. "
+    };
+    Some(format!("{risk}{action}"))
+}
+
 /// The alert about a change that ended badly or is stuck. What the server did is saved by then, so
 /// trouble with the alert does not touch the app again.
 async fn tell(change_id: u64) {
@@ -205,6 +244,9 @@ async fn tell(change_id: u64) {
         let reason = change.error.clone().unwrap_or_default();
         let notice = if change.finished_at.is_some() {
             notifications::environment_failure(&site, &reason)
+        } else if let Some(repair) = repair(&change) {
+            let text = format!("{repair} Sokmo tries again every 30 minutes.");
+            notifications::database_password_stuck(&site, &text)
         } else {
             let text = format!(
                 "{reason} Sokmo could not put the old password back yet, so the app may be without its \
@@ -234,9 +276,12 @@ fn due(change: &SitePasswordChange) -> bool {
     if change.holds_site {
         return quiet >= SILENT_SECONDS;
     }
+    if change.repair().is_some() {
+        return quiet >= SLOW_SECONDS;
+    }
     // A server that is away for days is not asked every minute.
     let age = laravel::now().timestamp().as_second() - change.created_at.as_second();
-    quiet >= (age / 10).clamp(SILENT_SECONDS, 30 * 60)
+    quiet >= (age / 10).clamp(SILENT_SECONDS, SLOW_SECONDS)
 }
 
 /// One run of a change. It lost its claim when another run took over.
@@ -257,7 +302,7 @@ struct Run {
 
 enum End {
     Done,
-    /// The app has its old password.
+    /// The app has its old password or uses another database.
     Kept {
         reason: String,
         alarm: bool,
@@ -305,9 +350,12 @@ async fn claim(change_id: u64) -> laravel::Result<Option<Run>> {
             return Ok(None);
         }
         let Some(old) = managed_password(&site) else {
-            // Somebody gave the app another database meanwhile, and it does not need this login.
-            let reason = "The app uses another database now, so the new password was dropped.".to_owned();
-            Box::pin(settle(&mut change, &mut site, &End::Kept { reason, alarm: false })).await?;
+            let end = other_database(
+                change.error.as_deref().unwrap_or(STOPPED),
+                site.environment_error.as_deref(),
+                &site.environment_changes.0,
+            );
+            Box::pin(settle(&mut change, &mut site, &end)).await?;
             return Ok(None);
         };
         // A run that went silent may have done any of its steps. Only going back is right for each.
@@ -354,6 +402,22 @@ async fn claim(change_id: u64) -> laravel::Result<Option<Run>> {
     Ok(run)
 }
 
+fn environment_in_use(error: Option<&str>, changes: &[String]) -> bool {
+    error.is_none() && changes.is_empty()
+}
+
+/// Saving a different address changes the panel before the app starts using it.
+fn other_database(reason: &str, error: Option<&str>, changes: &[String]) -> End {
+    if !environment_in_use(error, changes) {
+        let (first, _) = SitePasswordChange::reasons(reason);
+        return End::Stuck(format!("{first}\n{FINISH_ENVIRONMENT}"));
+    }
+    End::Kept {
+        reason: "The app uses another database now, so the new password was dropped.".into(),
+        alarm: false,
+    }
+}
+
 /// Ends or parks a change, and gives the site back. The caller holds both rows.
 async fn settle(change: &mut SitePasswordChange, site: &mut Site, end: &End) -> laravel::Result<()> {
     update!(site {
@@ -365,7 +429,8 @@ async fn settle(change: &mut SitePasswordChange, site: &mut Site, end: &End) -> 
         End::Done => (PasswordChangeState::Done, None),
         End::Kept { reason, .. } => (PasswordChangeState::Kept, Some(reason.clone())),
         End::Stuck(reason) => {
-            let untold = change.told_at.is_none();
+            let repair = SitePasswordChange::reasons(reason).1;
+            let untold = change.to_tell || change.told_at.is_none() || repair.is_some() && repair != change.repair();
             update!(change {
                 state: PasswordChangeState::Undoing,
                 error: Some(reason.clone()),
@@ -528,7 +593,7 @@ impl Run {
         environments::take_app_key(&places.app, &mut site)
             .await
             .map_err(|error| {
-                let said = environments::told(&error);
+                let said = key_repair(&error).or_else(|| environments::told(&error));
                 Look::Unchanged(
                     said.unwrap_or_else(|| "Sokmo could not read the environment on the server.".to_owned()),
                 )
@@ -544,13 +609,7 @@ impl Run {
         let ours = environments::contents(&site);
         environments::replace(&places.app, &site, ours, &[ours], None)
             .await
-            .map_err(|error| {
-                Look::Unchanged(if error.is::<environments::EnvNotKnown>() {
-                    format!("{OTHER_ENVIRONMENT} Copy them to the Environment tab, then try again.")
-                } else {
-                    "Sokmo could not write the environment on the server.".into()
-                })
-            })?;
+            .map_err(|error| Look::Unchanged(key_repair(&error).unwrap_or_else(|| write_reason(&error))))?;
         let signs_in = Box::pin(self.signs_in(places)).await;
         let Some(database) = &places.database else {
             let same = commands::agent_database(self.site.id, self.site.database_program(), &self.old)
@@ -635,7 +694,7 @@ impl Run {
         let environment = with_password(&site, &self.old, new);
         environments::replace(&places.app, &site, &environment, &[environments::contents(&site)], None)
             .await
-            .map_err(|_| "Sokmo could not write the environment on the server.")?;
+            .map_err(write_failure)?;
         // Too late after another run took over: that one puts the old password back.
         if !self.is_mine().await {
             return Err(STOPPED.into());
@@ -735,21 +794,13 @@ impl Run {
         // Nobody knows which of the two is there.
         let known: Vec<&str> = std::iter::once(old).chain(new.as_deref()).collect();
         if let Err(error) = environments::replace(&places.app, &site, old, &known, None).await {
-            if error.is::<environments::EnvNotKnown>() {
-                return End::Kept {
-                    reason: format!(
-                        "{reason} {OTHER_ENVIRONMENT} So Sokmo left them and the password of the database as they \
-                         are. Copy them to the Environment tab."
-                    ),
-                    alarm: true,
-                };
-            }
-            return stuck();
+            return blocked(reason, &error);
         }
+        let (reason, _) = SitePasswordChange::reasons(reason);
         let restarted = match Box::pin(self.switch(&places, &self.old)).await {
             Switched::Restarted => true,
             Switched::NotRestarted => false,
-            Switched::Unknown => return stuck(),
+            Switched::Unknown => return End::Stuck(reason.to_owned()),
         };
         if restarted && comes_up(&*remote.health(), options, &places.target).await {
             return End::Kept {
@@ -788,6 +839,73 @@ impl Run {
         Box::pin(tell(self.change_id)).await;
         Ok(())
     }
+}
+
+/// Setup and Environment have their own retry buttons. The Database tab needs just one instruction.
+fn key_repair(error: &laravel::Error) -> Option<String> {
+    let action = match error.downcast_ref::<NoAppKey>()? {
+        NoAppKey::Unsure(line) => {
+            format!("Write APP_KEY line {line} of shared/.env as APP_KEY=value with nothing after it")
+        }
+        NoAppKey::Several(line) => {
+            format!("Keep only the correct APP_KEY=value in shared/.env (conflict on line {line})")
+        }
+        NoAppKey::TooLong(line) => {
+            let at = line
+                .map(|n| format!("line {n}"))
+                .unwrap_or_else(|| "the APP_KEY line".into());
+            format!("Rewrite {at} of shared/.env as APP_KEY=value (too long to read)")
+        }
+        NoAppKey::Unreadable => "Check who owns shared/.env and let the app read it".into(),
+        NoAppKey::Link => "Replace the link at shared/.env with the app’s own file".into(),
+        NoAppKey::SiteUser | NoAppKey::Moves => return None,
+    };
+    Some(format!("{action}, then try again."))
+}
+
+fn write_failure(error: laravel::Error) -> String {
+    if let Some(repair) = key_repair(&error) {
+        return format!("Sokmo could not write the new password to shared/.env.\n{repair}");
+    }
+    write_reason(&error)
+}
+
+fn write_reason(error: &laravel::Error) -> String {
+    if error.is::<environments::EnvNotKnown>() {
+        return format!("{OTHER_ENVIRONMENT} Copy them to the Environment tab, then try again.");
+    }
+    environments::told(error).unwrap_or_else(|| "Sokmo could not write the environment on the server.".into())
+}
+
+fn blocked(reason: &str, error: &laravel::Error) -> End {
+    let (first, repair) = SitePasswordChange::reasons(reason);
+    if let Some(action) = key_repair(error) {
+        return End::Stuck(format!("{first}\n{action}"));
+    }
+    if repair.is_some()
+        && let Some(failure) = error.downcast_ref::<environments::WriteFailure>()
+        // Another write is over soon, and the line still needs its repair.
+        && !matches!(failure, environments::WriteFailure::Busy)
+    {
+        return End::Stuck(format!("{first}\n{failure}"));
+    }
+    if error.is::<environments::EnvNotKnown>() {
+        // A repair can leave a different key. The database may still have the new password.
+        if repair.is_some() {
+            return End::Stuck(format!(
+                "{first}\nCopy the settings from the server to the Environment tab and save them, then try again."
+            ));
+        }
+        return End::Kept {
+            reason: format!(
+                "{first} {OTHER_ENVIRONMENT} So Sokmo left them and the password of the database as they \
+                 are. Copy them to the Environment tab."
+            ),
+            alarm: true,
+        };
+    }
+    // A transient failure does not resolve an earlier repair or make it a new cause for an alert.
+    End::Stuck(reason.to_owned())
 }
 
 enum Look {
@@ -851,5 +969,126 @@ async fn comes_up(health: &dyn HealthChecker, options: &DeployOptions, target: &
             return false;
         }
         tokio::time::sleep(options.health_interval).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_confirmed_database_switch_ends_even_a_repair() {
+        for reason in [STOPPED, "Stopped.\nRepair the key."] {
+            assert!(matches!(
+                other_database(reason, None, &[]),
+                End::Kept { alarm: false, .. }
+            ));
+        }
+    }
+
+    #[test]
+    fn an_unconfirmed_database_switch_keeps_the_password_with_or_without_a_repair() {
+        for reason in [STOPPED, "Stopped.\nRepair the key."] {
+            for end in [
+                other_database(reason, Some("Restarted but /up returned 500"), &[]),
+                other_database(reason, None, &["DATABASE_URL".into()]),
+            ] {
+                let End::Stuck(text) = end else {
+                    panic!("the server may still use the old login")
+                };
+                assert_eq!(
+                    SitePasswordChange::reasons(&text).1,
+                    Some("The change on the Environment tab is not finished. Finish it there, then try again.")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_repair_is_replaced_only_by_a_different_repair() {
+        let line = NoAppKey::Unsure("4".into()).into();
+        let End::Stuck(first) = blocked(STOPPED, &line) else {
+            panic!()
+        };
+        let End::Stuck(second) = blocked(&first, &line) else {
+            panic!()
+        };
+        assert_eq!(second, first);
+        let End::Stuck(changed) = blocked(&second, &NoAppKey::Several("7".into()).into()) else {
+            panic!()
+        };
+        assert!(changed.contains("line 7") && !changed.contains("line 4"));
+        let End::Stuck(later) = blocked(&changed, &laravel::Error::msg("private-output")) else {
+            panic!()
+        };
+        assert_eq!(later, changed);
+        let End::Stuck(moved) = blocked(&later, &NoAppKey::Moves.into()) else {
+            panic!()
+        };
+        assert_eq!(moved, changed);
+    }
+
+    #[test]
+    fn a_known_write_failure_replaces_the_instruction_for_the_repaired_line() {
+        use environments::WriteFailure;
+        for failure in [WriteFailure::FullDisk, WriteFailure::ReadOnly] {
+            let expected = failure.to_string();
+            let error = failure.into();
+            let End::Stuck(text) = blocked("Stopped.\nRepair APP_KEY line 4.", &error) else {
+                panic!("the password still needs to go back");
+            };
+            assert_eq!(text, format!("Stopped.\n{expected}"));
+        }
+    }
+
+    #[test]
+    fn another_write_leaves_the_instruction_for_the_repaired_line() {
+        let reason = "Stopped.\nRepair APP_KEY line 4.";
+        let End::Stuck(text) = blocked(reason, &environments::WriteFailure::Busy.into()) else {
+            panic!("the password still needs to go back");
+        };
+        assert_eq!(text, reason);
+    }
+
+    #[test]
+    fn different_settings_after_a_repair_need_copying_from_the_server() {
+        let End::Stuck(text) = blocked("Stopped.\nRepair the key.", &environments::EnvNotKnown.into()) else {
+            panic!("the password still needs to go back");
+        };
+        assert!(text.contains("Copy the settings from the server to the Environment tab and save"));
+        assert!(!text.contains("Repair the key"));
+    }
+
+    #[test]
+    fn a_bad_line_on_the_new_write_does_not_leave_repair_advice_after_rollback() {
+        let reason = write_failure(NoAppKey::Unsure("4".into()).into());
+        let (first, _) = SitePasswordChange::reasons(&reason);
+        assert!(!first.contains("APP_KEY=value") && !first.contains("retry"));
+    }
+
+    #[test]
+    fn the_way_back_names_only_what_a_person_can_repair() {
+        for (error, expected) in [
+            (NoAppKey::Unsure("4".into()).into(), "APP_KEY line 4"),
+            (NoAppKey::Several("7".into()).into(), "line 7"),
+            (NoAppKey::TooLong(Some(4)).into(), "line 4"),
+            (NoAppKey::TooLong(None).into(), "too long"),
+            (NoAppKey::Unreadable.into(), "Check who owns shared/.env"),
+            (NoAppKey::Link.into(), "link at shared/.env"),
+            (NoAppKey::SiteUser.into(), ""),
+            (NoAppKey::Moves.into(), ""),
+            (environments::NoAnswer.into(), ""),
+            (laravel::Error::msg("private-output"), ""),
+        ] {
+            let End::Stuck(text) = blocked(STOPPED, &error) else {
+                panic!("the password still needs to go back");
+            };
+            if expected.is_empty() {
+                assert_eq!(text, STOPPED);
+            } else {
+                assert!(text.contains(expected), "missing {expected}");
+                assert!(text.ends_with("then try again."));
+            }
+        }
     }
 }
