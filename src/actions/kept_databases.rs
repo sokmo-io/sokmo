@@ -154,18 +154,25 @@ pub async fn remember(server_id: u64, site: &Site) -> laravel::Result<()> {
 /// A previous attempt can already have recorded a name the server now says is free.
 pub(crate) async fn remember_except(server_id: u64, site: &Site, missing: &[String]) -> laravel::Result<()> {
     for name in names_of(site).await? {
-        let row = named(server_id, site, std::slice::from_ref(&name));
         if missing.contains(&name) {
-            row.delete().await?;
-        } else if !row.exists().await? {
-            create!(KeptDatabase {
-                server_id,
-                name,
-                kind: site.database_program().key(),
-                domain: &site.domain,
-            })
-            .await?;
+            forget_names(server_id, site, &[name]).await?;
+        } else {
+            remember_name(server_id, site, name).await?;
         }
+    }
+    Ok(())
+}
+
+/// A setup can make only the main database, never a missing restore copy.
+pub(super) async fn remember_name(server_id: u64, site: &Site, name: String) -> laravel::Result<()> {
+    if !named(server_id, site, std::slice::from_ref(&name)).exists().await? {
+        create!(KeptDatabase {
+            server_id,
+            name,
+            kind: site.database_program().key(),
+            domain: &site.domain,
+        })
+        .await?;
     }
     Ok(())
 }
