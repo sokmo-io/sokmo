@@ -41,6 +41,13 @@ grep -qF "<title>Agent $agent: " <<<"$changelog" ||
 if [[ -n $panel ]] && ! grep -qF "<title>Panel ${panel#v}: " <<<"$changelog"; then
     problem "sokmo.io/changelog has no entry for the panel $panel. Add it to app/changelog.json in sokmo-io/website."
 fi
+# A release candidate is a prerelease, so it is not in the list above.
+candidate=$(gh api --paginate "repos/$repo/releases?per_page=100" \
+    --jq '.[] | select(.prerelease and (.draft | not)) | .tag_name | select(test("^v[0-9.]+-rc[.][0-9]+$"))' |
+    sort -V | tail -n 1)
+if [[ -n $candidate ]] && ! grep -qF "<title>Panel ${candidate#v}: " <<<"$changelog"; then
+    problem "sokmo.io/changelog has no entry for the panel $candidate. Add it to app/changelog.json in sokmo-io/website."
+fi
 
 [[ $problems -eq 0 ]] || exit 1
 echo "apt.sokmo.io, GitHub and sokmo.io/changelog agree: sokmo-agent $agent is the newest, and $latest has the Latest mark."
