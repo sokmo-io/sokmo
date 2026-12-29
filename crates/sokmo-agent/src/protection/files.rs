@@ -9,6 +9,7 @@ use sokmo_engine::protection::{Files, MOST_FILES, Refusal, RefusedFile};
 use sokmo_engine::{SiteFile, SiteFiles, uploads};
 
 use super::*;
+use crate::registry::glance;
 use crate::{change, registry};
 
 /// How long the old processes of PHP may still ask for the file after a reload. They have 10 seconds.
@@ -35,25 +36,13 @@ pub fn is_named(host: &impl Host, slug: &str) -> Result<bool> {
 
 /// Whether the site has the check. The pool can have lost the name, and the record still says it.
 pub fn belongs(host: &impl Host, id: u64, slug: &str) -> Result<bool> {
-    let record = registry::one(host, id)?.filter(is_settled);
+    let record = glance(host, id)?.filter(is_settled);
     Ok(record.is_some_and(|record| record.installed.contains_key(&uploads::file_path(slug))) || is_named(host, slug)?)
 }
 
 /// Whether nothing is left to do, or only that PHP loads the pool.
 fn is_settled(record: &Record) -> bool {
     record.coming.keys().all(|path| *path == pool_path(&record.site.slug))
-}
-
-/// The record alone, for the commands of the units. They work without what stands beside it, so nothing may save
-/// this one: see [`registry::one`].
-fn glance(host: &impl Host, id: u64) -> Result<Option<Record>> {
-    let path = registry::path(id);
-    let Some(text) = host.config(&path)? else {
-        return Ok(None);
-    };
-    let record = Record::decode(&text, None)?;
-    ensure!(record.site.id == id, "Invalid registry entry {path}");
-    Ok(Some(record))
 }
 
 /// Whether PHP may have loaded another file or pool than the disk has. Then every change of the site reloads PHP,

@@ -430,16 +430,27 @@ impl Host for Server {
         Ok(())
     }
     fn records(&self) -> Result<Vec<Record>> {
+        self.entries()?.into_iter().map(|(_, record)| record).collect()
+    }
+    fn entries(&self) -> Result<Vec<(String, Result<Record>)>> {
         ensure!(
             !self.guarded.get() || host::try_lock(self.lock_dir().join("sokmo-agent.lock"))?.is_none(),
             "a site was removed meanwhile"
         );
-        let files = self.files.borrow();
-        files
-            .iter()
-            .filter(|(path, _)| path.starts_with(registry::DIR) && path.ends_with(".json"))
-            .map(|(_, text)| Record::decode(text, None))
-            .collect()
+        Ok(self
+            .files
+            .borrow()
+            .keys()
+            .filter_map(|path| {
+                let id = path
+                    .strip_prefix(registry::DIR)?
+                    .strip_prefix('/')?
+                    .strip_suffix(".json")?
+                    .parse()
+                    .ok()?;
+                registry::one(self, id).transpose().map(|record| (path.clone(), record))
+            })
+            .collect())
     }
     fn exists(&self, path: &str) -> Result<bool> {
         Ok(self.files.borrow().contains_key(path))
@@ -1549,4 +1560,51 @@ fn a_repair_reads_the_records_while_nobody_removes_a_site() {
     let server = with_sites(2);
     server.guarded.set(true);
     repair_all(&server).unwrap();
+}
+
+#[test]
+fn damaged_neighbour_does_not_block_a_php_change() {
+    let server = with_sites(3);
+    server.set(&registry::path(2), "{");
+    check(&server, &wanted()).unwrap();
+    assert_eq!(server.run().1, None);
+    assert_eq!(registry::one(&server, 1).unwrap().unwrap().site.php, Some(NEW));
+    assert_eq!(server.file(&registry::path(2)), "{");
+}
+
+#[test]
+fn damaged_neighbour_does_not_stop_the_other_pools_from_sharing_memory() {
+    let server = with_sites(3);
+    server.set(&registry::path(2), "{");
+    server
+        .memory
+        .replace("MemTotal: 1000000 kB\nMemAvailable: 500000 kB\n".into());
+    let error = share_memory(&server, None).unwrap_err();
+    assert!(error.to_string().contains(&registry::path(2)), "{error}");
+    assert_eq!(reloads(&server), 2);
+    assert!(server.exists(LEFT).unwrap());
+}
+
+#[test]
+fn damaged_neighbour_is_reported_after_other_php_repairs() {
+    let server = with_sites(3);
+    server.set(&registry::path(2), "{");
+    server.set("/run/app-1_trial.conf", "cut off before the trial started");
+    let error = repair_all(&server).unwrap_err();
+    assert!(error.to_string().contains(&registry::path(2)), "{error}");
+    assert!(!server.exists("/run/app-1_trial.conf").unwrap());
+}
+
+#[test]
+fn a_change_that_was_put_back_is_not_called_broken_because_of_another_record() {
+    let server = with_sites(3);
+    server.set(&registry::path(2), "{");
+    server.set("/run/app-1_trial.conf", "cut off before the trial started");
+    let unreadable = repair_readable(&server).unwrap();
+    assert!(unreadable.len() == 1 && unreadable[0].contains(&registry::path(2)));
+    assert!(!server.exists("/run/app-1_trial.conf").unwrap());
+    // A change was at work on this one, and nobody can say where it stopped.
+    server.set(&registry::changing(2), "{}");
+    let error = repair_readable(&server).unwrap_err();
+    assert!(error.to_string().contains(&registry::path(2)), "{error}");
 }

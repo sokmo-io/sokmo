@@ -346,13 +346,9 @@ fn goes_on(host: &impl Host, site: &SiteTarget, give_up: Instant) -> Result<Cach
     let (start, cache) = php.look()?;
     ensure!(start == given.start, "it started again during the deploy");
     ensure!(!runs_old_files(host, site)?, "an update brought new files for it");
-    let sites = host
-        .records()?
-        .iter()
-        .filter(|record| record.site.php.is_some())
-        .count();
+    let sites = registry::php_sites(host, None)?;
     let memory = Tuning::memory(host)? * 1024 * 1024;
-    match cache.why_not(&live, memory, u64::try_from(sites)?) {
+    match cache.why_not(&live, memory, sites) {
         Some(why) => bail!(why),
         None => Ok(cache),
     }

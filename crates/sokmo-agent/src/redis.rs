@@ -44,14 +44,12 @@ const OTHERS: Duration = Duration::from_secs(1);
 pub fn execute(host: &impl Host, args: &[&str], data: &[u8], owner: Option<&str>) -> Result<()> {
     match args {
         ["status", id] => {
-            let id = id.parse()?;
             let question = question(data)?;
-            host.check_directory("/var/lib/sokmo")?;
-            host.check_directory(registry::DIR)?;
-            registry::check_parents()?;
-            let records = host.records()?;
-            crate::same_owner(host, &records, id, owner)?;
-            crate::say(&status(host, &records, id, question.as_ref())?)
+            let id = id.parse()?;
+            let record = registry::inspect(host, id)?;
+            let records = record.as_slice();
+            crate::same_owner(host, records, id, owner)?;
+            crate::say(&status(host, records, id, question.as_ref())?)
         }
         ["raise"] if data.is_empty() => packages::raise(host, &Php::new(host, Duration::from_secs(10 * 60))),
         _ => bail!("Unknown operation"),
@@ -113,10 +111,8 @@ pub fn kept_free(host: &impl Host) -> Result<u64> {
 /// The site as it is now. The caller has its locks when it changes something.
 fn find(host: &impl Host, id: u64, owner: &str) -> Result<(Record, SiteTarget)> {
     ensure!(!host.exists(&registry::removing(id))?, JobProblem::SiteChanged);
-    let record = host
-        .records()?
-        .into_iter()
-        .find(|record| record.site.id == id && record.site.owner == owner)
+    let record = registry::one(host, id)?
+        .filter(|record| record.site.owner == owner)
         .context(JobProblem::SiteChanged)?;
     let site = record.site.target()?;
     site.validate()?;

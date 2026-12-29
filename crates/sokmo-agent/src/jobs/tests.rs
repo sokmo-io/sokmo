@@ -25,6 +25,7 @@ struct Server {
     received: RefCell<Option<Receiver<Vec<u8>>>>,
     /// Reading the sites fails, and with it putting one back.
     damaged: Cell<bool>,
+    neighbour: Cell<bool>,
     shuts_down: Cell<bool>,
     /// What the next apt or dpkg does, for a shell.
     apt: Cell<&'static str>,
@@ -40,11 +41,23 @@ impl Host for Server {
         Ok(Vec::new())
     }
 
+    fn entries(&self) -> Result<Vec<(String, Result<crate::registry::Record>)>> {
+        self.records()?;
+        let unreadable = || {
+            (
+                crate::registry::path(7),
+                Err(anyhow::anyhow!("Cannot read the record for site 7")),
+            )
+        };
+        Ok(self.neighbour.get().then(unreadable).into_iter().collect())
+    }
+
     fn config(&self, path: &str) -> Result<Option<String>> {
         Ok(match path {
             "/proc/self/cgroup" => Some(self.cgroup.borrow().clone()),
             "/usr/lib/os-release" => Some("VERSION_CODENAME=noble\n".into()),
             "/var/lib/sokmo/role.json" => None,
+            _ if path.starts_with(crate::registry::DIR) => None,
             "/var/lib/sokmo/database.json" => Some(r#"{"kind":"mysql","version":"9.7"}"#.into()),
             _ if path.starts_with("/sys/fs/cgroup/system.slice/sokmo-job-")
                 && path.ends_with(".service/memory.events") =>
@@ -134,6 +147,7 @@ impl Fixture {
             pipes,
             received: RefCell::default(),
             damaged: Cell::new(false),
+            neighbour: Cell::new(false),
             shuts_down: Cell::new(false),
             apt: Cell::default(),
         };
@@ -647,6 +661,28 @@ fn a_change_that_was_cut_off_puts_the_site_back_before_it_reports() {
         let repaired = calls.iter().any(|call| call.contains("--configure -a"));
         assert_eq!(repaired, step == JobStep::Installing);
     }
+}
+
+#[test]
+fn a_record_that_cannot_be_read_does_not_make_a_cut_off_change_of_another_site_look_broken() {
+    let fixture = Fixture::new();
+    let jobs = fixture.jobs();
+    let id = id(NEW, 1);
+    let mut status = job(fixture.start(&id).unwrap());
+    status.kind = JobKind::ChangePhp;
+    status.step = JobStep::Installing;
+    jobs.write(&mut status).unwrap();
+    fixture
+        .server
+        .cgroup
+        .replace(format!("0::/system.slice/{}\n", Lane::Jobs.unit(&id)));
+    fixture.server.neighbour.set(true);
+    jobs.finish(&id, "timeout").unwrap();
+    let status = job(jobs.status(&id).unwrap());
+    assert_eq!(status.problem, Some(JobProblem::TimeLimit));
+    // The repair of apt was left out too, as long as this counted as a site that stays broken.
+    let calls = fixture.server.calls.borrow();
+    assert!(calls.iter().any(|call| call.contains("--configure -a")));
 }
 
 #[test]

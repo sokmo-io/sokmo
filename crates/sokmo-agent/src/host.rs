@@ -152,13 +152,13 @@ pub trait Host {
         }
     }
 
-    /// The same with the entries that cannot be read, for work that changes no site.
+    /// Keep individual errors for work that can continue without the contents of an entry.
     fn entries(&self) -> Result<Vec<(String, Result<Record>)>> {
-        if self.exists(registry::DIR)? {
-            registry::entries(registry::DIR.as_ref(), read)
-        } else {
-            Ok(Vec::new())
-        }
+        Ok(self
+            .records()?
+            .into_iter()
+            .map(|r| (registry::path(r.site.id), Ok(r)))
+            .collect())
     }
 
     /// The HTTP status that a site's PHP-FPM gives. See [`fastcgi::status`].
@@ -426,6 +426,14 @@ pub struct Room {
 pub struct System;
 
 impl Host for System {
+    fn entries(&self) -> Result<Vec<(String, Result<Record>)>> {
+        if self.exists(registry::DIR)? {
+            registry::entries(registry::DIR.as_ref(), read)
+        } else {
+            Ok(Vec::new())
+        }
+    }
+
     fn run(&self, program: &str, args: &[&str], input: &[u8], allowed: &[i32]) -> Result<String> {
         let mut child = Command::new(program)
             .args(args)
@@ -519,6 +527,9 @@ fn is_ours(path: &str) -> Result<bool> {
         m.is_file() && m.uid() == 0 && m.mode() & 0o022 == 0 && m.nlink() == 1,
         "Unsafe file {path}"
     );
+    if path.ends_with(".json") && Path::new(path).parent() == Some(Path::new(registry::DIR)) {
+        ensure!(m.mode() & 0o7777 == 0o600, "Unsafe file {path}");
+    }
     Ok(true)
 }
 

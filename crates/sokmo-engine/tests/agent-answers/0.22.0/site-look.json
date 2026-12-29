@@ -1,0 +1,17 @@
+{
+"web_server":{
+"state":"running",
+"since":null},
+"app":{
+"state":"running",
+"since":1700000100},
+"answer":200,
+"postgres":{
+"version":18,
+"runs":true,
+"connections":[
+3,
+100]},
+"login":"ok",
+"log_read":true,
+"error":null}

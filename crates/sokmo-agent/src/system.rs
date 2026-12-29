@@ -152,24 +152,21 @@ pub fn configure() -> Result<()> {
     let _lock = crate::host::configure_lock(&System)?;
     crate::host::private_dir("/var/lib/sokmo")?;
     let role = role(&System)?;
-    let records = match security(role) {
-        Ok(records) => records,
-        Err(error) => {
-            remove(CONFIGURED_STAMP)?;
-            return Err(error);
-        }
-    };
+    if let Err(error) = security(role) {
+        remove(CONFIGURED_STAMP)?;
+        return Err(error);
+    }
     let sites = if role == ProvisionRole::Database {
-        Ok((records, None))
+        Ok((Vec::new(), None))
     } else {
-        registry::check_parents().and_then(|()| Ok((records, registry::panel_port()?)))
+        registry::check_parents().and_then(|()| Ok((registry::load()?, registry::panel_port()?)))
     };
     configure_server(&System, role, sites);
     println!("sokmo-agent {} is configured", env!("CARGO_PKG_VERSION"));
     Ok(())
 }
 
-fn security(role: ProvisionRole) -> Result<Vec<registry::Record>> {
+fn security(role: ProvisionRole) -> Result<()> {
     root_dir("/etc/ssh/sokmo")?;
     root_dir("/etc/ssh/sokmo/authorized_keys")?;
 
@@ -210,19 +207,25 @@ fn security(role: ProvisionRole) -> Result<Vec<registry::Record>> {
     }
 
     crate::host::private_dir(registry::DIR)?;
-    let records = registry::load()?;
+    restrict(&System, role)
+}
+
+/// The firewall and the sign-in to the databases, for all sites at once. They need to know who each site is, and
+/// nothing else of its record.
+fn restrict(host: &impl Host, role: ProvisionRole) -> Result<()> {
+    let records = registry::registrations(host, None)?;
     ensure!(
         records.is_empty() || role != ProvisionRole::Database,
         "Database servers cannot host sites"
     );
     if role.needs("postgresql") {
-        peer(&System, &records)?;
+        peer(host, &records)?;
     }
-    guard(&System, &records)?;
-    if !stamped(&System) {
-        System.save(CONFIGURED_STAMP, format!("{}\n", env!("CARGO_PKG_VERSION")).as_bytes())?;
+    guard(host, &records)?;
+    if !stamped(host) {
+        host.save(CONFIGURED_STAMP, format!("{}\n", env!("CARGO_PKG_VERSION")).as_bytes())?;
     }
-    Ok(records)
+    Ok(())
 }
 
 /// Upgrades sokmo-agent from apt.sokmo.io. apt installs only packages signed by Sokmo's key, and
@@ -853,7 +856,7 @@ fn limit_sites(host: &impl Host) -> Result<()> {
 /// PostgreSQL gives its part back at its next restart, which somebody chooses when there are sites. It is an
 /// error when it refuses the settings for that.
 pub fn share_with_databases(host: &impl Host) -> Result<()> {
-    let records = host.records()?;
+    let records = registry::registrations(host, None)?;
     let role = role(host)?;
     if role.has_sites() {
         guard(host, &records)?;

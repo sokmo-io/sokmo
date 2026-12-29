@@ -97,10 +97,16 @@ pub fn unread(host: &impl Host, id: u64, slug: &str) -> Result<Protection> {
 pub fn saved(host: &impl Host, web_server: WebServer, id: u64, slug: &str) -> Result<Result<Protection>> {
     let Some(text) = host.config_lossy(&path(id))? else {
         let file = host.config(&web_server.site_path(slug))?.unwrap_or_default();
-        return Ok(match file.contains(MARK) || files::belongs(host, id, slug)? {
-            true => Err(anyhow!("The {SETTINGS_LOST} {id} are missing")),
-            false => Ok(Protection::default()),
-        });
+        // Without a readable record we cannot rule out a check in the pool. Keep the shared rules.
+        let belongs = if file.contains(MARK) {
+            Ok(true)
+        } else {
+            files::belongs(host, id, slug)
+        };
+        return Ok(belongs.and_then(|present| {
+            anyhow::ensure!(!present, "The {SETTINGS_LOST} {id} are missing");
+            Ok(Protection::default())
+        }));
     };
     let read = match text.contains(char::REPLACEMENT_CHARACTER) {
         true => Err(anyhow!("it has bytes that are no text")),
@@ -831,6 +837,7 @@ fn sums_at(host: &impl Host, since: u64, now: u64) -> Result<Sums> {
 
 /// `protection seen`: with addresses, for somebody who looks at the page of this site.
 pub fn seen(host: &impl Host, id: u64) -> Result<Seen> {
+    crate::registry::one(host, id)?;
     let now = now()?;
     let records = count_at(host, now)?;
     anyhow::ensure!(records.iter().any(|record| record.site.id == id), "Unregistered site");
