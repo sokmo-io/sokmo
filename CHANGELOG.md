@@ -1,7 +1,7 @@
 # Changelog
 
 All notable changes to Sokmo. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
-The panel has no stable release yet: `v0.2.0-rc.12` is a candidate for tests, with everything under Unreleased up to
+The panel has no stable release yet: `v0.2.0-rc.13` is a candidate for tests, with everything under Unreleased up to
 its tag. The server agent (`sokmo-agent`, installed as root from apt.sokmo.io) is versioned on its own: every version
 has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refuses an agent version without one.
 
@@ -44,7 +44,7 @@ Without a record of a sent job, the installation stays under Sokmo
 
 **The Updates page says when a package is on hold.** Before, it promised that such a package installs by itself.
 Now it names the package and shows how to lift the hold, and the list of servers says that the fix waits for you.
-It needs sokmo-agent 0.20.0, which is not published yet ([#1138](https://github.com/sokmo-io/sokmo/issues/1138)).
+It needs sokmo-agent 0.20.0 ([#1138](https://github.com/sokmo-io/sokmo/issues/1138)).
 
 **Going back to a backup clears the old update report.** A restored panel can no longer mistake that
 report for proof that the newer version is running ([#634](https://github.com/sokmo-io/sokmo/issues/634)).
