@@ -47,6 +47,7 @@ if grep -qs nginx /var/lib/sokmo/web_server.json; then
     web_key=/usr/share/keyrings/nginx-archive-keyring.gpg
     web_source=nginx.org
 fi
+daily=(apt-daily.timer apt-daily-upgrade.timer)
 failures=0
 skipped=0
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l LC_ALL=C.UTF-8
@@ -281,6 +282,10 @@ load_ends() { # sets $lost and $requests
     requests=$(cat "$work"/load.* | wc -l)
 }
 
+daily_ended() {
+    ! systemctl show -p ActiveState --value apt-daily.service apt-daily-upgrade.service | grep -qE '^(de)?activating'
+}
+
 clean() {
     rm -f "$work/go"
     if [[ -e $work/lists ]]; then
@@ -300,6 +305,7 @@ clean() {
     newest_again
     drop_sites
     put_back
+    systemctl start "${daily[@]}" || true
     rm -rf "$work"
 }
 
@@ -312,7 +318,13 @@ ended_key() { # prints a key that ended in 2024
     rm -rf "$work/gnupg"
 }
 
+# With a new key the agent looks by itself. That look and an apt command of this script would meet.
+no_look() {
+    ! systemctl show -p ActiveState -p Job sokmo-updates.service | grep -qE '^(ActiveState=activating|Job=[1-9])'
+}
+
 update_again() { # apt's own end counts, so a lock or a lost network is no good answer
+    wait_for 300 no_look || return 1
     apt-get -q update 2>&1 | keep update-key-again.txt
 }
 
@@ -363,6 +375,9 @@ all() {
     exec </dev/null
     trap clean EXIT
     mkdir -p "$work" "$output"
+    # Ubuntu's own daily work can start at any minute, and holds the locks of apt.
+    systemctl stop "${daily[@]}"
+    wait_for 900 daily_ended || { echo "Ubuntu's daily updates do not end. Try again later." >&2; exit 1; }
     # Apt's helpers and the sites' users read in it.
     chmod 755 "$work"
     use_new_agent "$new"
