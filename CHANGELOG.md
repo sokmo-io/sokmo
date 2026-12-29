@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**The Updates page says when a package is on hold.** Before, it promised that such a package installs by itself.
+Now it names the package and shows how to lift the hold, and the list of servers says that the fix waits for you.
+It needs sokmo-agent 0.20.0, which is not published yet ([#1138](https://github.com/sokmo-io/sokmo/issues/1138)).
+
 **Going back to a backup clears the old update report.** A restored panel can no longer mistake that
 report for proof that the newer version is running ([#634](https://github.com/sokmo-io/sokmo/issues/634)).
 
@@ -14,11 +18,6 @@ report for proof that the newer version is running ([#634](https://github.com/so
 a path such as `/up` is no longer a link. The line about a recent change ends with who made it and when. An alert
 about many outages names all that fit and counts the others; Discord showed the first ten and Slack cut the end
 ([#1149](https://github.com/sokmo-io/sokmo/issues/1149)).
-
-**The Updates page names up to 50 packages on hold** and shows how to lift a hold. The install command leaves
-packages on hold alone. If nightly updates skip a database, you still need to install its update after lifting
-the hold. The list of servers now tells you when a fix waits for you because of a hold
-([#1138](https://github.com/sokmo-io/sokmo/issues/1138)).
 
 **A Servers page that stays open says when the health checks stopped.** So does the page of one server. Before,
 both went on showing every site as healthy. The bar of a server with many sites now counts the ones that nobody
