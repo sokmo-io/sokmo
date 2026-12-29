@@ -317,13 +317,10 @@ pub(super) fn ago(time: Span) -> Timestamp {
 }
 
 /// The site uses the restored database from now on, and its own one stays under another name.
-pub async fn switch(user: &User, restore: &BackupRestore, confirmation: &str) -> laravel::Result<()> {
+pub async fn switch(user: &User, restore: &BackupRestore) -> laravel::Result<()> {
     let id = restore.id;
     let ask = async |_: &mut db::Transaction<'_>| {
         let (server, site, mut restore) = Box::pin(locked(id)).await?.or_abort(404)?;
-        if confirmation != site.name {
-            invalid!(confirmation => "Enter the site name to confirm.");
-        }
         if restore.status != RestoreStatus::Ready {
             invalid!(restore => "This restore has moved on. Look at the page again.");
         }

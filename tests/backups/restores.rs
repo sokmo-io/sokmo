@@ -120,20 +120,19 @@ impl Restores {
 
     async fn live(&self) -> laravel::Result<BackupRestore> {
         let restore = Box::pin(self.ready()).await?;
-        self.switch(&restore, &self.world.site.name).await.assert_redirect();
+        self.switch(&restore).await.assert_redirect();
         let restore = self.switched().await?;
         assert_eq!(restore.status, RestoreStatus::Live);
         Ok(restore)
     }
 
-    pub async fn switch(&self, restore: &BackupRestore, name: &str) -> laravel::testing::TestResponse {
+    pub async fn switch(&self, restore: &BackupRestore) -> laravel::testing::TestResponse {
         let request = self
             .world
             .app
             .post(format!("/restores/{}/switch", restore.public_id))
             .acting_as(&self.world.owner)
-            .with_session(confirmed())
-            .json(json!({ "confirmation": name }));
+            .with_session(confirmed());
         Box::pin(request.into_future()).await
     }
 
@@ -268,13 +267,9 @@ async fn a_restore_makes_a_second_database_and_a_person_switches(app: Applicatio
     assert!(last.tone == LineTone::Good && last.text.contains(": 12 tables and 3,400 rows."));
     assert!(Backup::find_or_fail(it.backup.id).await?.restore_tested_at.is_some());
 
-    // Nothing was switched: that needs the site's name.
-    Box::pin(it.switch(&ready, "another"))
-        .await
-        .assert_status(422)
-        .assert_invalid(&["confirmation"]);
+    // Nothing was switched: a person asks for that.
     assert_eq!(it.latest().await?.status, RestoreStatus::Ready);
-    Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
+    Box::pin(it.switch(&ready)).await.assert_redirect();
     let kept = it.latest().await?.kept_name.unwrap();
     assert!(is_copy_name(&kept, &database));
     let request = Box::pin(it.sent()).await?;
@@ -318,7 +313,7 @@ async fn an_old_page_removes_only_what_it_showed(app: Application) -> laravel::R
     let ready = Box::pin(it.ready()).await?;
     let restored = ready.copy().to_owned();
     // Somebody else switches while the page still offers to remove the restored copy.
-    Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
+    Box::pin(it.switch(&ready)).await.assert_redirect();
     let live = Box::pin(it.switched()).await?;
     let own = live.copy().to_owned();
     let refused = async |name: &str, stays: RestoreStatus| -> laravel::Result<()> {
@@ -363,7 +358,7 @@ async fn a_site_takes_no_second_database_along_that_nobody_saw(app: Application)
     delete(None).await.assert_status(422).assert_invalid(&["drop_database"]);
     assert!(stays().await?);
 
-    Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
+    Box::pin(it.switch(&ready)).await.assert_redirect();
     let live = Box::pin(it.switched()).await?;
     let kept = live.kept_name.clone().unwrap();
     for seen in [None, Some(ready.restored_name.as_str())] {
@@ -479,14 +474,14 @@ async fn what_goes_wrong_on_the_server_is_told_in_a_sentence(app: Application) -
 
     // A switch that fails leaves the choice as it was, and so does a way back.
     let ready = Box::pin(it.ready()).await?;
-    Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
+    Box::pin(it.switch(&ready)).await.assert_redirect();
     Box::pin(it.sent()).await?;
     let failed = || answer("failed", "switching_database", r#","problem":"switch_failed""#);
     let (restore, _) = Box::pin(it.told(failed())).await?;
     assert_eq!((restore.status, &restore.kept_name), (RestoreStatus::Ready, &None));
     assert!(restore.error.is_some());
 
-    Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
+    Box::pin(it.switch(&ready)).await.assert_redirect();
     Box::pin(it.sent()).await?;
     Box::pin(it.told(answer("succeeded", "switching_database", r#","problem":null"#))).await?;
     Box::pin(it.delete(&ready, "/switch")).await.assert_redirect();
@@ -540,7 +535,7 @@ async fn a_restore_that_never_came_to_the_server_says_so(app: Application) -> la
     // What the server told about an earlier job says nothing about the one of now.
     let ready = Box::pin(it.ready()).await?;
     it.world.app.travel(1.minute());
-    Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
+    Box::pin(it.switch(&ready)).await.assert_redirect();
     Box::pin(it.sent()).await?;
     it.world.app.travel(4.minutes());
     let (restore, _) = Box::pin(it.told_names(&forgetful(), &[&ready.restored_name])).await?;
@@ -622,7 +617,7 @@ async fn a_deploy_waits_until_the_databases_have_changed_places(app: Application
         assert!(error.is::<SiteBusy>(), "{error}");
         assert!(error.to_string().contains("database"), "{error}");
     };
-    Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
+    Box::pin(it.switch(&ready)).await.assert_redirect();
     refused().await;
     let live = Box::pin(it.switched()).await?;
     Box::pin(it.delete(&live, "/switch")).await.assert_redirect();
@@ -659,7 +654,7 @@ async fn a_rollback_may_start_while_the_databases_change_places(app: Application
         .await
     };
 
-    Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
+    Box::pin(it.switch(&ready)).await.assert_redirect();
     let switching = BackupRestore::find_or_fail(ready.id).await?;
     assert_eq!(switching.status, RestoreStatus::Switching);
     rolls_back().await?;
@@ -730,7 +725,7 @@ async fn after_going_back_the_page_asks_for_the_deploy_that_the_old_data_misses(
     };
     let switch = async || -> laravel::Result<()> {
         let ready = it.latest().await?;
-        Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
+        Box::pin(it.switch(&ready)).await.assert_redirect();
         assert_eq!(Box::pin(it.switched()).await?.status, RestoreStatus::Live);
         Ok(())
     };
@@ -825,7 +820,7 @@ async fn a_failed_deploy_of_another_release_gives_the_old_data_nothing(app: Appl
     assert!(restores::deploy_again(&ready).await?);
 
     // Nor does the next switch and the way back.
-    Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
+    Box::pin(it.switch(&ready)).await.assert_redirect();
     Box::pin(it.switched()).await?;
     let ready = go_back().await?;
     assert!(restores::deploy_again(&ready).await?);
@@ -867,7 +862,7 @@ async fn the_page_asks_for_that_deploy_also_without_the_copy(app: Application) -
     // A new restore changes nothing about it, until the site uses that one.
     let ready = Box::pin(it.ready()).await?;
     assert_eq!(asks().await?, json!(true));
-    Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
+    Box::pin(it.switch(&ready)).await.assert_redirect();
     let live = Box::pin(it.switched()).await?;
     assert_eq!(asks().await?, json!(false));
     Box::pin(it.delete(&live, "/switch")).await.assert_redirect();
@@ -882,7 +877,7 @@ async fn the_page_asks_for_that_deploy_also_without_the_copy(app: Application) -
 async fn a_switch_counts_from_when_it_was_sent(app: Application) -> laravel::Result<()> {
     let it = Box::pin(Restores::new(app)).await?;
     let ready = Box::pin(it.ready()).await?;
-    Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
+    Box::pin(it.switch(&ready)).await.assert_redirect();
     Box::pin(it.sent()).await?;
     let sent = it.latest().await?.sent_at.unwrap();
     it.world.app.travel(5.hours());
@@ -943,16 +938,14 @@ async fn a_switch_waits_for_nothing(app: Application) -> laravel::Result<()> {
         actor: "Mei Tan",
     })
     .await?;
-    Box::pin(it.switch(&ready, &it.world.site.name))
-        .await
-        .assert_invalid(&["restore"]);
+    Box::pin(it.switch(&ready)).await.assert_invalid(&["restore"]);
     update!(Deployment::query().filter(Deployment::id.eq(deploy.id)) {
         status: DeploymentStatus::Succeeded,
         finished_at: Some(laravel::now().timestamp()),
     })
     .await?;
     assert_eq!(restores::deploys_since(&ready).await?.len(), 1);
-    Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
+    Box::pin(it.switch(&ready)).await.assert_redirect();
 
     // Nor while the environment changes, for example with a new password for the database.
     let mut site = Site::find_or_fail(it.world.site.id).await?;
@@ -980,14 +973,14 @@ async fn a_switch_waits_for_nothing(app: Application) -> laravel::Result<()> {
         state: TunedState::Undoing,
     })
     .await?;
-    Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
+    Box::pin(it.switch(&ready)).await.assert_redirect();
     let (restore, _) = Box::pin(it.advance(&server(AGENT))).await?;
     assert!(restore.status == RestoreStatus::Ready && restore.error.is_some());
     update!(row {
         finished_at: laravel::now()
     })
     .await?;
-    Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
+    Box::pin(it.switch(&ready)).await.assert_redirect();
 
     // A switch that finds something in the way does not come later as a surprise.
     let mut server_row = Server::find_or_fail(it.world.site.server_id).await?;
@@ -1001,7 +994,7 @@ async fn a_switch_waits_for_nothing(app: Application) -> laravel::Result<()> {
 async fn a_server_that_waits_for_its_postgresql_is_not_called_unreachable(app: Application) -> laravel::Result<()> {
     let it = Box::pin(Restores::new(app)).await?;
     let ready = Box::pin(it.ready()).await?;
-    Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
+    Box::pin(it.switch(&ready)).await.assert_redirect();
     Box::pin(it.sent()).await?;
     for (said, words) in [
         ("Connection timed out", "Sokmo cannot reach "),
@@ -1127,7 +1120,7 @@ async fn an_unreadable_record_does_not_hold_the_server(app: Application) -> lara
 async fn a_switch_that_nobody_can_explain_keeps_both_names(app: Application) -> laravel::Result<()> {
     let it = Box::pin(Restores::new(app)).await?;
     let ready = Box::pin(it.ready()).await?;
-    Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
+    Box::pin(it.switch(&ready)).await.assert_redirect();
     Box::pin(it.sent()).await?;
     let kept = it.latest().await?.kept_name.unwrap();
     for passed in [10.minutes(), 2.hours()] {
@@ -1182,7 +1175,7 @@ async fn a_site_that_goes_leaves_both_names_of_an_unexplained_switch(app: Applic
     let ready = Box::pin(it.ready()).await?;
     let mut site = Site::find_or_fail(it.world.site.id).await?;
     update!(site { database: "local" }).await?;
-    Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
+    Box::pin(it.switch(&ready)).await.assert_redirect();
     Box::pin(it.sent()).await?;
     let kept = it.latest().await?.kept_name.unwrap();
     it.world.app.travel(2.hours());
@@ -1287,9 +1280,7 @@ async fn a_stopped_restore_that_nobody_can_explain_is_cleaned_up(app: Applicatio
     it.world.app.travel(2.hours());
     let (left, _) = Box::pin(it.advance(&unreadable("failed"))).await?;
     assert_eq!(left.status, RestoreStatus::Ready);
-    Box::pin(it.switch(&left, &it.world.site.name))
-        .await
-        .assert_invalid(&["restore"]);
+    Box::pin(it.switch(&left)).await.assert_invalid(&["restore"]);
     let without_a_name = Box::pin(it.remove_site(true)).await;
     without_a_name.assert_status(422).assert_invalid(&["drop_database"]);
     Box::pin(it.remove(&left, &left.restored_name)).await.assert_redirect();
@@ -1304,7 +1295,7 @@ async fn a_stopped_restore_that_nobody_can_explain_is_cleaned_up(app: Applicatio
 async fn a_switch_that_can_still_arrive_is_not_called_refused(app: Application) -> laravel::Result<()> {
     let it = Box::pin(Restores::new(app)).await?;
     let ready = Box::pin(it.ready()).await?;
-    Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
+    Box::pin(it.switch(&ready)).await.assert_redirect();
     let runner = forgetful();
     runner.on_key("job.start", FakeResponse::exit(255));
     let (restore, more) = Box::pin(it.advance(&runner)).await?;
@@ -1340,7 +1331,7 @@ async fn without_a_record_the_names_say_which_database_the_site_uses(app: Applic
     let restored = ready.restored_name.as_str();
 
     // The panel was away for longer than the server keeps the end of a job.
-    Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
+    Box::pin(it.switch(&ready)).await.assert_redirect();
     Box::pin(it.sent()).await?;
     let kept = it.latest().await?.kept_name.unwrap();
     it.world.app.travel(8.days());
@@ -1412,7 +1403,7 @@ async fn an_unreadable_switch_is_not_called_undone_too_early(app: Application) -
     let it = Box::pin(Restores::new(app)).await?;
     let ready = Box::pin(it.ready()).await?;
     let restored = ready.restored_name.as_str();
-    Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
+    Box::pin(it.switch(&ready)).await.assert_redirect();
     Box::pin(it.sent()).await?;
     let (restore, _) = Box::pin(it.told_names(&unreadable("failed"), &[restored])).await?;
     assert_eq!(restore.status, RestoreStatus::Switching);
@@ -1438,7 +1429,7 @@ async fn a_switch_waits_for_a_login_that_is_being_made(app: Application) -> lara
         .json(json!({ "label": "Jo", "access": "read" }));
     let switching = async {
         pause.started.notified().await;
-        let answer = Box::pin(it.switch(&ready, &it.world.site.name)).await;
+        let answer = Box::pin(it.switch(&ready)).await;
         pause.resume.notify_one();
         answer
     };
@@ -1446,7 +1437,7 @@ async fn a_switch_waits_for_a_login_that_is_being_made(app: Application) -> lara
     refused.assert_invalid(&["restore"]);
     made.assert_ok();
     assert_eq!(it.latest().await?.status, RestoreStatus::Ready);
-    Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
+    Box::pin(it.switch(&ready)).await.assert_redirect();
     Ok(())
 }
 
@@ -1463,7 +1454,7 @@ async fn trouble_in_the_panel_does_not_end_what_the_server_does(app: Application
         it.latest().await
     };
 
-    Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
+    Box::pin(it.switch(&ready)).await.assert_redirect();
     let switching = sent().await?;
     assert_eq!((switching.status, switching.error), (RestoreStatus::Switching, None));
     let (live, _) = Box::pin(it.told(done())).await?;
@@ -1487,7 +1478,7 @@ async fn trouble_in_the_panel_does_not_end_what_the_server_does(app: Application
             "is still busy",
         ),
     ] {
-        Box::pin(it.switch(&back, &it.world.site.name)).await.assert_redirect();
+        Box::pin(it.switch(&back)).await.assert_redirect();
         let runner = server(AGENT);
         runner.on_key("job.start", said);
         let (restore, more) = Box::pin(it.advance(&runner)).await?;
@@ -1516,12 +1507,12 @@ async fn a_switch_that_nobody_sent_in_time_is_called_off(app: Application) -> la
         Ok(restore)
     };
     for by_the_worker in [true, false] {
-        Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
+        Box::pin(it.switch(&ready)).await.assert_redirect();
         let restore = called_off(10, by_the_worker).await?;
         assert_eq!((restore.status, restore.kept_name), (RestoreStatus::Ready, None));
     }
 
-    Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
+    Box::pin(it.switch(&ready)).await.assert_redirect();
     let live = Box::pin(it.switched()).await?;
     for by_the_worker in [true, false] {
         Box::pin(it.delete(&live, "/switch")).await.assert_redirect();
@@ -1673,7 +1664,7 @@ async fn a_site_stays_until_it_is_known_how_its_restore_ended(app: Application) 
     // Nor does it go while the two databases change their names.
     let done = answer("succeeded", "counting_rows", RESTORED);
     let (ready, _) = Box::pin(it.told(done)).await?;
-    Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
+    Box::pin(it.switch(&ready)).await.assert_redirect();
     Box::pin(it.sent()).await?;
     let removed = Box::pin(it.remove_site(false)).await;
     removed.assert_status(422).assert_invalid(&["confirmation"]);
@@ -1749,7 +1740,7 @@ async fn only_owners_and_admins_restore_and_the_page_says_where_it_stands(app: A
 async fn taking_a_switch_does_not_move_its_deadline(app: Application) -> laravel::Result<()> {
     let it = Box::pin(Restores::new(app)).await?;
     let ready = Box::pin(it.ready()).await?;
-    Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
+    Box::pin(it.switch(&ready)).await.assert_redirect();
     it.world.app.travel(4.minutes());
     let mut taken = it.latest().await?;
     update!(taken {
@@ -1770,7 +1761,7 @@ async fn taking_a_switch_does_not_move_its_deadline(app: Application) -> laravel
 async fn a_switch_that_is_prepared_for_too_long_is_not_sent(app: Application) -> laravel::Result<()> {
     let it = Box::pin(Restores::new(app)).await?;
     let ready = Box::pin(it.ready()).await?;
-    Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
+    Box::pin(it.switch(&ready)).await.assert_redirect();
     let restore = it.latest().await?;
 
     let runner = server(AGENT);
@@ -1826,7 +1817,7 @@ async fn a_restore_that_cannot_go_on_does_not_hold_up_the_next(app: Application)
 async fn an_old_worker_does_not_send_a_later_switch(app: Application) -> laravel::Result<()> {
     let it = Box::pin(Restores::new(app)).await?;
     let ready = Box::pin(it.ready()).await?;
-    Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
+    Box::pin(it.switch(&ready)).await.assert_redirect();
     let connection = laravel::db::default_connection()?;
     connection
         .query(

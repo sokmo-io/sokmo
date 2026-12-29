@@ -237,7 +237,7 @@ Restoring from the panel works for PostgreSQL. A backup of [MySQL or MariaDB](#m
 
 1. **Restore.** First you see what happens, and how much room there is on the server's disk now. The room it needs has a reserve in it. Then the server makes a new database beside the one the site uses, fills it and counts every row. The site works on as before. You see each step with the time it took, and may stop it.
 2. **Look.** Both databases stand side by side, with their sizes. A line says whether all tables are there; if their number is not the same, find out why first. Nothing has changed for the site yet.
-3. **Switch.** A line of time shows how much data will be missing, with the deploys since the backup. Type the site's name. The two databases change names, so the app needs no new setting. It has no database for a few seconds.
+3. **Switch.** A line of time shows how much data will be missing, with the deploys since the backup. It asks once. The two databases change names, so the app needs no new setting. It has no database for a few seconds.
 4. **Look at the site.** If something is wrong, choose **Go back to the old data**. It shows what will be missing then, and asks once. If all is well, **Remove the old one** to get its disk space back. It says how much that is.
 
 What a switch means:
