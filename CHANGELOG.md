@@ -2558,6 +2558,8 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
   a second try could skip that ([#596](https://github.com/sokmo-io/sokmo/issues/596)).
 - A change of the web server that worked no longer counts as failed when only the agent's own marker file cannot
   be removed ([#596](https://github.com/sokmo-io/sokmo/issues/596)).
+- When the agent cannot read the status of a job or the lock of dpkg, it no longer takes the server for idle
+  ([#1025](https://github.com/sokmo-io/sokmo/issues/1025)).
 
 ### 0.20.0 — 2026-12-29
 

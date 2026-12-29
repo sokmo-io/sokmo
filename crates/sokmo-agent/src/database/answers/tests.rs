@@ -181,6 +181,17 @@ fn it_says_that_sokmo_works_and_never_waits_for_it() {
 }
 
 #[test]
+fn a_package_lock_that_cannot_be_read_counts_as_work() {
+    let server = Server::new("app_database", false);
+    let folder = server.locks.path();
+    assert!(!at_work(&server, &folder.join("missing")));
+
+    let file = folder.join("file");
+    std::fs::write(&file, "").unwrap();
+    assert!(at_work(&server, &file.join("lock")));
+}
+
+#[test]
 fn with_two_versions_the_one_on_the_usual_port_counts() {
     let mut server = Server::new("database", false);
     server.versions = vec!["17", "18"];

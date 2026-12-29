@@ -756,7 +756,7 @@ pub fn while_dpkg_works(
     patience: Duration,
     mut look: impl FnMut() -> Result<()>,
 ) -> Result<bool> {
-    let Ok(file) = File::open(lock) else {
+    let Some(file) = dpkg_lock(lock)? else {
         return Ok(true);
     };
     let give_up = Instant::now() + patience;
@@ -772,7 +772,18 @@ pub fn while_dpkg_works(
 
 /// Whether apt or dpkg is at work.
 pub fn dpkg_is_busy(lock: impl AsRef<Path>) -> Result<bool> {
-    File::open(lock).map_or(Ok(false), |file| is_held(&file))
+    match dpkg_lock(lock)? {
+        Some(file) => is_held(&file),
+        None => Ok(false),
+    }
+}
+
+fn dpkg_lock(lock: impl AsRef<Path>) -> Result<Option<File>> {
+    match File::open(lock) {
+        Ok(file) => Ok(Some(file)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error).context("Could not open the dpkg lock. Check access to the lock file and try again."),
+    }
 }
 
 fn is_held(file: &File) -> Result<bool> {
@@ -780,7 +791,7 @@ fn is_held(file: &File) -> Result<bool> {
     holder.l_type = libc::F_WRLCK as libc::c_short;
     ensure!(
         unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLK, &mut holder) } == 0,
-        "Could not read the lock of dpkg"
+        "Could not read the dpkg lock. Try again later."
     );
     Ok(holder.l_type != libc::F_UNLCK as libc::c_short)
 }

@@ -43,6 +43,7 @@ mod download;
 mod mysql;
 mod restore;
 mod script;
+mod sweep;
 mod upload;
 
 pub use restore::temporary;
@@ -670,40 +671,6 @@ impl<H: Host> Jobs<'_, H> {
             self.cut_off(status, JobProblem::Interrupted)?;
         }
         Ok(status)
-    }
-
-    /// Removes old files and what killed writers left. Returns a job that still runs, if any.
-    fn sweep(&self, now: Duration) -> Result<Option<String>> {
-        let mut remove = Vec::new();
-        for entry in fs::read_dir(&self.dir)? {
-            let path = entry?.path();
-            let name = path.file_name().and_then(|name| name.to_str());
-            // The log of a build. The panel can still be reading it.
-            let log = name.and_then(|name| job_id_time(name.strip_suffix(".log")?));
-            if log.is_some_and(|made| now.saturating_sub(Duration::from_millis(made)) <= KEEP) {
-                continue;
-            }
-            let id = name
-                .and_then(|name| name.strip_suffix(".json"))
-                .and_then(|id| Some((id, Duration::from_millis(job_id_time(id)?))));
-            if let Some((id, made)) = id {
-                // One damaged file must not block every later job.
-                let status = if self.read(id).is_ok() { self.settled(id)? } else { None };
-                if status.as_ref().is_some_and(|s| s.state == JobState::Running) {
-                    return Ok(Some(id.into()));
-                }
-                // The end of a switch can come days later, and the panel has not heard of it then.
-                let ended = Duration::from_secs(status.and_then(|s| s.finished_at).unwrap_or(0));
-                if now.saturating_sub(made.max(ended)) <= KEEP {
-                    continue;
-                }
-            }
-            remove.push(path);
-        }
-        for path in remove {
-            fs::remove_file(path)?;
-        }
-        Ok(None)
     }
 
     fn check(&self, work: &JobWork) -> Result<()> {
