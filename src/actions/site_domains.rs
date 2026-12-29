@@ -140,6 +140,9 @@ pub(crate) async fn refuse_busy(server: &Server, site: &Site) -> laravel::Result
 
 /// What works on the site now, as a sentence for the person who has to wait.
 pub(super) async fn busy_with(server: &Server, site: &Site) -> laravel::Result<Option<&'static str>> {
+    if let Some(reason) = site.finish_removal() {
+        return Ok(Some(reason));
+    }
     if server.switching_agent {
         return Ok(Some("Wait for the server to finish switching to the agent."));
     }

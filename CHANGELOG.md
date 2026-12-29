@@ -7,6 +7,11 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**Finish deleting a partly removed site.** When the server says it has started removing the site, the page
+offers **Retry deletion** alone, and settings that would no longer reach the server are refused with the reason.
+If the server cannot say, **Run setup** stays available to bring back the database login
+([#900](https://github.com/sokmo-io/sokmo/issues/900)).
+
 **The Updates page says when the server restarts at night.** It shows the planned time. When a restart is
 needed but not planned yet, it says that Ubuntu plans it after the next daily update
 ([#962](https://github.com/sokmo-io/sokmo/issues/962)).
@@ -2541,6 +2546,8 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 
 ### 0.21.0 — not published
 
+- After a deletion stops, the agent can tell the panel whether it has begun removing the site, and whether it
+  still knows it ([#900](https://github.com/sokmo-io/sokmo/issues/900)).
 - Turning off automatic restarts also cancels the restart that updates planned for the next night. One that a
   person planned stays. While the server looks for updates or installs them, it asks to try again later. The
   agent tells the panel when a restart is planned

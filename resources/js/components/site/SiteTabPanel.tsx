@@ -107,8 +107,8 @@ function Backups({ page, state }: { page: SiteShowPageProps; state: Readiness })
 function Redis({ page, state, canManage, rollingBack }: Props & { rollingBack: boolean }) {
     const { site, redis } = page;
     if (!redis) return null;
-    const waits = site.removing
-        ? 'Sokmo is removing this site.'
+    const waits = state.removing
+        ? (site.finish_removal ?? 'Sokmo is removing this site.')
         : state.setupBusy
           ? 'The setup of the site has to end first.'
           : state.deploying || rollingBack

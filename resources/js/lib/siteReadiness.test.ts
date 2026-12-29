@@ -22,3 +22,8 @@ it('never asks for a setup and allows a first deploy at once, also with one old 
 it('lets a live site deploy while its database login needs a new setup', () => {
     expect(ready({ set_up: true, release_id: 1 }, true)).toMatchObject({ needsSetup: true, setUp: true });
 });
+
+it('cannot set up or deploy a partly removed site even with an older database answer', () => {
+    const partial = { finish_removal: 'Retry deletion.', set_up: false, release_id: 1 };
+    expect(ready(partial, true)).toMatchObject({ needsSetup: false, setUp: false });
+});

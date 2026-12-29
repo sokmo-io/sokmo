@@ -374,6 +374,9 @@ async fn save_checked(
     // Boxed: with the request around it, the future would be too large for the stack of a worker.
     let result = Box::pin(boxed_transaction(async || {
         let mut latest = databases::lock_placement(site).await?;
+        if let Some(reason) = latest.finish_removal() {
+            invalid!(key => reason);
+        }
         if latest.environment_claimed || latest.revoking_database() {
             invalid!(key => "Wait for the current environment update to finish.");
         }

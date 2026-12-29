@@ -430,6 +430,9 @@ pub(crate) async fn changes_wait(site: &mut Site) -> laravel::Result<()> {
 const FIRST_PORT: i32 = 8001;
 
 pub async fn retry_setup(user: &User, site: Site) -> laravel::Result<()> {
+    if let Some(reason) = site.finish_removal() {
+        invalid!(setup => reason);
+    }
     if site.environment_pending_at.is_some() {
         invalid!(setup => "Wait for the environment update to finish.");
     }

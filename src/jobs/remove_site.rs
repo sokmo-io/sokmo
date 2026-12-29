@@ -9,7 +9,7 @@ use sokmo_engine::copies::{
     refused_names,
 };
 use sokmo_engine::database::DatabaseKind;
-use sokmo_engine::{RemoteCommand, agent};
+use sokmo_engine::{RemoteCommand, Runner, agent};
 
 use crate::actions::server_visitors::Checked;
 use crate::actions::{
@@ -72,25 +72,49 @@ impl RemoveSite {
 }
 
 /// Why the removal stopped, in words that a person reads.
-struct Stopped(String);
+struct Stopped {
+    reason: String,
+    begun: Option<bool>,
+}
+
+impl From<String> for Stopped {
+    fn from(reason: String) -> Self {
+        Self { reason, begun: None }
+    }
+}
 
 impl From<&str> for Stopped {
     fn from(reason: &str) -> Self {
-        Self(reason.to_owned())
+        reason.to_owned().into()
     }
 }
 
 impl RemoveSite {
     async fn carry_out(&self, remote: &dyn Remote, resolver: &Resolver, site: &Site) -> Result<Removed, Stopped> {
         // Before anything else: the number can belong to another site, and each server has to compare the copies.
-        let Some((app, connection)) = Box::pin(reach(remote, site)).await? else {
+        let Some((app, connection, version)) = Box::pin(reach(remote, site)).await? else {
             return Ok(Removed {
                 number_taken: true,
                 ..Removed::default()
             });
         };
+        let mut result = Box::pin(self.remove_from(remote, resolver, site, &app, &connection)).await;
+        if let Err(stopped) = &mut result {
+            stopped.begun = Self::removal_begun(&*connection.runner, version, site).await;
+        }
+        result
+    }
+
+    async fn remove_from(
+        &self,
+        remote: &dyn Remote,
+        resolver: &Resolver,
+        site: &Site,
+        app: &Server,
+        connection: &Connection,
+    ) -> Result<Removed, Stopped> {
         let database = Box::pin(reach_database(remote, site)).await?;
-        let (host, ssh) = database.as_ref().map_or((&app, &connection), |(host, ssh)| (host, ssh));
+        let (host, ssh) = database.as_ref().map_or((app, connection), |(host, ssh)| (host, ssh));
         let drops = site.drop_database && site.uses_program();
         if drops {
             let found = Box::pin(look(ssh, host, site)).await?;
@@ -110,14 +134,43 @@ impl RemoveSite {
             None
         };
         Box::pin(remove(
-            &app,
-            &connection,
+            app,
+            connection,
             database.as_ref(),
             site,
             copies,
             self.instead.as_ref(),
         ))
         .await
+    }
+
+    /// Ask on the same connection that checked the owner and reported the version.
+    pub async fn removal_begun(runner: &dyn Runner, version: (u64, u64, u64), site: &Site) -> Option<bool> {
+        if version < agent::SITE_REMOVAL_AGENT {
+            return None;
+        }
+        let command = RemoteCommand {
+            key: "site.removal".into(),
+            display: "Check whether site removal began".into(),
+            script: format!("{} site removal {}", agent::HELPER, site.id),
+            stdin: None,
+            timeout: std::time::Duration::from_secs(30),
+        };
+        let answer = commands::capture_data(runner, &command).await.ok()?;
+        if !answer.succeeded {
+            return None;
+        }
+        let text = answer.lines.join("\n");
+        // A sequence such as [true] also decodes as a struct, without naming what is true.
+        if !text.trim_start().starts_with('{') {
+            return None;
+        }
+        let report: agent::SiteRemoval = sokmo_engine::known::read(&text).ok()?;
+        // The answer of a removal can be lost although it reached its end, and then nothing of the site is there.
+        let was_there = site.setup_status == crate::models::SetupStatus::Ok
+            || site.may_be_running()
+            || site.removal_begun == Some(true);
+        Some(report.begun || (was_there && !report.registered))
     }
 
     /// `copies`: the database on this server goes too, with these. `None` keeps it.
@@ -154,7 +207,7 @@ impl RemoveSite {
             };
             let removed = match result {
                 Ok(removed) => removed,
-                Err(Stopped(reason)) => return Self::record_failure(&mut site, &reason).await,
+                Err(stopped) => return Self::record_failure(&mut site, &stopped.reason, stopped.begun).await,
             };
             let number_taken = removed.number_taken;
             // One on a server of its own has the mark of its site, not the number. Nobody touched it.
@@ -216,12 +269,14 @@ impl RemoveSite {
     }
 
     /// The state and its line in the Diary, for a transaction. `site_alerts::tell` comes after it.
-    pub(crate) async fn record_failure(site: &mut Site, reason: &str) -> laravel::Result<()> {
+    pub(crate) async fn record_failure(site: &mut Site, reason: &str, begun: Option<bool>) -> laravel::Result<()> {
         update!(site {
             removing_at: None::<laravel::time::Timestamp>,
             removal_id: None::<Uuid>,
             removal_claimed: false,
             removal_error: Some(reason),
+            // An attempt that never got to the server does not undo what it said before.
+            removal_begun: begun.or(site.removal_begun),
         })
         .await?;
         create!(AuditLog {
@@ -290,7 +345,7 @@ fn gone(site: &Site, more: Vec<String>) -> Vec<String> {
 }
 
 /// The server and a connection for this site only, or `None` when its number belongs to another site there.
-async fn reach(remote: &dyn Remote, site: &Site) -> Result<Option<(Server, Connection)>, Stopped> {
+async fn reach(remote: &dyn Remote, site: &Site) -> Result<Option<(Server, Connection, (u64, u64, u64))>, Stopped> {
     let mut app = Server::query()
         .filter(Server::id.eq(site.server_id) & Server::team_id.eq(site.team_id))
         .first_or_fail()
@@ -310,7 +365,7 @@ async fn reach(remote: &dyn Remote, site: &Site) -> Result<Option<(Server, Conne
         .await
         .map_err(|_| failed)?;
     if said.succeeded {
-        Ok(Some((app, connection)))
+        Ok(Some((app, connection, version)))
     } else if said.lines.iter().any(|line| line.contains(agent::NUMBER_TAKEN)) {
         Ok(None)
     } else {
@@ -331,7 +386,7 @@ async fn reach_database(remote: &dyn Remote, site: &Site) -> Result<Option<(Serv
         return Ok(None);
     }
     if host.switching_agent || host.ssh_user != agent::USER {
-        return Err(Stopped(format!(
+        return Err(Stopped::from(format!(
             "Switch the database server {} to the Sokmo agent before removing this site.",
             host.name
         )));
@@ -355,7 +410,7 @@ async fn can_remove(connection: &Connection, server: &mut Server) -> Result<(u64
     .await
     .inspect_err(|error| tracing::warn!(server_id = server.id, %error, "could not read the version of the agent"));
     if let Some(newer) = server.newer_agent() {
-        return Err(Stopped(newer));
+        return Err(Stopped::from(newer));
     }
     let words = match version {
         Ok(Some(version)) if version >= agent::REMOVE_SITE_AGENT && server.agent_update_error.is_none() => {
@@ -364,7 +419,7 @@ async fn can_remove(connection: &Connection, server: &mut Server) -> Result<(u64
         Ok(Some(_)) => "Removal requires a configured sokmo-agent 0.17.0 or later",
         _ => "The server did not say which sokmo-agent it has, and removal requires 0.17.0 or later",
     };
-    Err(Stopped(format!(
+    Err(Stopped::from(format!(
         "{words}. Nothing of the site was changed. Check the server page of {} and retry.",
         server.name
     )))
@@ -447,7 +502,7 @@ async fn look(ssh: &Connection, host: &Server, site: &Site) -> Result<DatabaseCo
         Err(error) if error.to_string().contains(NO_SUCH_DATABASE) => Ok(DatabaseCopies::default()),
         Err(error) => {
             tracing::warn!(site_id = site.id, %error, "could not ask for copies before a removal");
-            Err(Stopped(format!(
+            Err(Stopped::from(format!(
                 "{} did not say which copies of the database it has, so nothing was deleted. Check it and retry.",
                 host.name
             )))
@@ -519,7 +574,7 @@ fn not_agreed(server: &Server, copies: bool, names: &[&str], kept: &str) -> Stop
     if names.len() > NAMED {
         list = format!("{list} and {} more", names.len() - NAMED);
     }
-    Stopped(if copies {
+    Stopped::from(if copies {
         format!("{on} has copies of the database that nobody agreed to delete: {list}. {kept}. Retry to look at them.")
     } else {
         format!(

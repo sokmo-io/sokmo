@@ -175,6 +175,7 @@ pub struct NoLongerWanted;
 pub fn check_set_up(site: impl Into<SiteSetup>) -> Result<(), NotSetUp> {
     let site = site.into();
     match site.setup_status {
+        _ if site.removal_begun == Some(true) => Err(NotSetUp(Site::FINISH_REMOVAL)),
         _ if site.current_release_id.is_some() => Ok(()),
         SetupStatus::Ok => login_reason(site).map_or(Ok(()), |reason| Err(NotSetUp(reason))),
         SetupStatus::Failed => Err(NotSetUp(

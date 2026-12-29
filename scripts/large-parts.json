@@ -233,7 +233,7 @@
         "resources/js/pages/Settings/About.tsx > Updates": 25,
         "resources/js/pages/Sites/Backups.tsx > LoadedPanel": 70,
         "resources/js/pages/Sites/Database.tsx > DatabasePanel": 40,
-        "resources/js/pages/Sites/Environment.tsx > EnvironmentPanel": 105,
+        "resources/js/pages/Sites/Environment.tsx > EnvironmentPanel": 100,
         "resources/js/pages/Sites/Index.tsx > SitesIndex": 25,
         "resources/js/pages/Sites/Logs.tsx > (without a name)": 25,
         "resources/js/pages/Sites/Logs.tsx > StreamView": 40,

@@ -2307,9 +2307,18 @@ fn friendly_sites_share_only_a_verified_account_and_keep_independent_grants() ->
     );
     host.install("/home/shop/app-1/shared/pg-ca.pem", Some("ca"))?;
     host.install("/home/shop/app-2/shared/.env", Some("keep"))?;
+    crate::owner_in(&["--owner", "owner-1", "site", "removal", "1"])?;
+    let removal = || registry::removal(&host, 1, Some("owner-1"));
+    let before = removal()?;
+    assert!(!before.begun && before.registered);
     host.reject.set("daemon-reload");
     assert!(unregister(&host, &both, 1, false).is_err());
     assert!(host.exists(&registry::removing(1))? && !host.exists(&files1.web.path)?);
+    let answer = removal()?;
+    assert!(answer.begun);
+    crate::kept_answers::keep("site-removal", &answer);
+    assert!(registry::removal(&host, 1, None).is_err());
+    assert!(registry::removal(&host, 1, Some("another")).is_err());
     assert!(registered(&host, &both, 1).is_err());
     assert!(unregister(&host, &both, 2, false).is_err());
     assert!(apply(&host, first, &both).is_err());
@@ -2326,6 +2335,8 @@ fn friendly_sites_share_only_a_verified_account_and_keep_independent_grants() ->
     );
     assert!(host.live_rules.borrow().contains("elements = { 1236 }"));
     assert!(!host.exists(&registry::removing(1))?);
+    let after = removal()?;
+    assert!(!after.begun && !after.registered);
     assert_eq!(
         host.config(IDENT)?.unwrap(),
         "sokmo postgres postgres\nsokmo shop shop_2\n"
@@ -2445,6 +2456,7 @@ fn removal_checks_first_and_can_finish_after_the_registry_entry_is_gone() -> Res
     assert!(crate::unregister(&host, &[first], 1, false).is_err());
     let path = registry::removing(1);
     assert!(!host.exists(&path)?);
+    assert!(!registry::removal(&host, 1, Some("owner-1"))?.begun);
     crate::unregister(&host, &[], 1, false)?;
     host.save(&path, b"cron")?;
     crate::unregister(&host, &[], 1, false)?;

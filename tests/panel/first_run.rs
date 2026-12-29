@@ -223,6 +223,16 @@ async fn a_removal_that_closed_the_database_login_leaves_setup_open(app: Applica
     let run = first_run(&app, &owner, "/").await;
     assert_eq!(step(&run, "site")["state"], "done");
     assert_eq!(run["next"], "deploy");
+
+    // Its server has begun to remove it, so it cannot become the first site any more.
+    update!(site {
+        removal_begun: Some(true)
+    })
+    .await?;
+    let run = first_run(&app, &owner, "/").await;
+    assert_eq!(step(&run, "site")["state"], "todo");
+    assert_eq!(step(&run, "site")["started"], false);
+    assert_eq!(step(&run, "deploy")["state"], "blocked");
     Ok(())
 }
 

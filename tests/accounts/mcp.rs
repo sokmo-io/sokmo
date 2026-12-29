@@ -192,6 +192,37 @@ async fn site_status_says_that_a_site_without_a_sure_login_needs_its_setup(app: 
 }
 
 #[laravel::test]
+async fn site_status_and_deploy_agree_that_deletion_must_finish(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let (mut site, _) = support::site_with_releases(&team, 1).await?;
+    let token = AccessToken::issue(&user, "status", TokenScope::Read).await?;
+    for status in [SetupStatus::Ok, SetupStatus::Failed] {
+        update!(site {
+            setup_status: status,
+            removal_error: "Could not remove the site.",
+            removal_begun: Some(true),
+        })
+        .await?;
+        let ask = call("site_status", json!({"site_id": site.id}));
+        let answer = mcp(&app, Some(&token.plain_text), ask).await;
+        let setup = answer.json()["result"]["structuredContent"]["setup"].clone();
+        let refused = app::actions::deployments::check_set_up(&site).unwrap_err().to_string();
+        assert!(refused.contains("Retry deletion"));
+        assert_eq!(setup, json!({"state":"failed", "error":refused}));
+    }
+    // While the next attempt runs, nobody has to press it again.
+    update!(site {
+        removing_at: Some(laravel::now())
+    })
+    .await?;
+    let ask = call("site_status", json!({"site_id": site.id}));
+    let answer = mcp(&app, Some(&token.plain_text), ask).await;
+    let setup = answer.json()["result"]["structuredContent"]["setup"].clone();
+    assert!(!setup.to_string().contains("Retry deletion"), "{setup}");
+    Ok(())
+}
+
+#[laravel::test]
 async fn deployments_and_releases_say_what_built_them_when_known(app: Application) -> laravel::Result<()> {
     let (user, team) = support::owner().await?;
     let (site, mut releases) = support::site_with_releases(&team, 2).await?;

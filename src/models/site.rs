@@ -72,6 +72,9 @@ pub struct Site {
     pub dropped_databases: Option<Json<Vec<String>>>,
     #[serde(skip)]
     pub removal_error: Option<String>,
+    /// The app server's marker after a failed deletion. No answer leaves both ways open.
+    #[serde(skip)]
+    pub removal_begun: Option<bool>,
     pub database_role: Option<String>,
     pub shared_with: Option<Uuid>,
     pub repository: String,
@@ -345,6 +348,7 @@ pub enum SetupStatus {
 pub struct SiteSetup {
     pub current_release_id: Option<u64>,
     pub setup_status: SetupStatus,
+    pub removal_begun: Option<bool>,
     database: String,
     database_server_id: Option<u64>,
     database_network: Option<String>,
@@ -357,6 +361,7 @@ impl From<&Site> for SiteSetup {
         Self {
             current_release_id: site.current_release_id,
             setup_status: site.setup_status,
+            removal_begun: site.removal_begun,
             database: site.database.clone(),
             database_server_id: site.database_server_id,
             database_network: site.database_network.clone(),
@@ -458,6 +463,13 @@ impl Site {
 
     pub fn favicon_path(&self, version: &str) -> String {
         format!("/sites/{}/favicon?v={version}", self.public_id)
+    }
+
+    pub const FINISH_REMOVAL: &str =
+        "The server has already begun to remove this site, so its setup cannot run again. Retry deletion to finish.";
+
+    pub fn finish_removal(&self) -> Option<&'static str> {
+        (self.removal_begun == Some(true)).then_some(Self::FINISH_REMOVAL)
     }
 
     pub fn removing(&self) -> bool {

@@ -42,7 +42,7 @@ export function RemovalFailed({
                 )
             }
         >
-            {site.removal_error}
+            {[...new Set([site.finish_removal, site.removal_error])].filter(Boolean).join(' ')}
             {needsSetup && (
                 <>
                     {' '}
