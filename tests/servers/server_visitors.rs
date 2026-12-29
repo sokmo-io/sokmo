@@ -24,7 +24,7 @@ use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use serde_json::Value;
 use sokmo_engine::visitors::{Answer, Visitors};
-use sokmo_engine::{FakeResponse, FakeRunner};
+use sokmo_engine::{FakeResponse, FakeRunner, RemoteCommand, Runner, RunnerError, RunningCommand};
 
 const HERE: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(203, 0, 113, 10));
 const ELSEWHERE: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(198, 51, 100, 7));
@@ -127,6 +127,19 @@ impl Shop {
 
     async fn answers(&self) -> laravel::Result<Vec<VisitorAnswer>> {
         VisitorAnswer::on(self.server.id).await
+    }
+
+    async fn upkeep(&self) {
+        self.runner.forget_answers().on_key(
+            "agent.version",
+            FakeResponse::ok().stdout("sokmo-agent 0.15.0 protocol 1 configured"),
+        );
+        self.app
+            .job(ServerUpkeep {
+                server_id: self.server.id,
+            })
+            .await
+            .assert_succeeded();
     }
 
     async fn card(&self) -> TestResponse {
@@ -335,6 +348,98 @@ async fn only_who_manages_servers_may_change_it(app: Application) -> laravel::Re
 }
 
 #[laravel::test]
+async fn a_choice_is_sent_again_after_a_lost_reply(app: Application) -> laravel::Result<()> {
+    let shop = Shop::new(app, "0.15.0").await?;
+    let before = json!({ "address": { "answer": "nothing" }, "domain": { "answer": "page" } });
+    shop.put(&shop.owner, before).await.assert_redirect();
+
+    shop.runner
+        .on_key("visitors.apply", FakeResponse::exit(255).stderr("Connection lost"));
+    let redirect = json!({ "domain": { "answer": "send", "to": "www.example.com" } });
+    // Saved, so the page takes it as its own and forgets the draft.
+    let back = shop.put(&shop.owner, redirect).await;
+    back.assert_redirect();
+    let page = shop
+        .app
+        .get(format!("/servers/{}/settings", shop.server.public_id))
+        .acting_as(&shop.owner)
+        .with_cookies_from(&back)
+        .await;
+    page.assert_inertia().flash(
+        "info",
+        "Saved, but the server did not answer. Sokmo sends it again by itself.",
+    );
+    let answers = shop.answers().await?;
+    assert_eq!(answers[1].answer, VisitorChoice::Send);
+    assert!(answers[1].applied_at.is_none());
+    let log = AuditLog::query()
+        .filter(AuditLog::action.eq("server.visitors"))
+        .order_by(AuditLog::id.desc())
+        .first()
+        .await?
+        .or_abort(404)?;
+    assert_eq!(log.result, "started");
+
+    shop.upkeep().await;
+    let sent = shop.sent();
+    assert_eq!(sent.len(), 3);
+    assert!(matches!(sent[2].domain, Some(Answer::Send { .. })));
+    assert_eq!(sent[2], sent[1]);
+    assert!(shop.answers().await?.iter().all(|answer| answer.applied_at.is_some()));
+    shop.upkeep().await;
+    assert_eq!(shop.sent().len(), 3);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_first_choice_with_a_lost_reply_leaves_the_other_question_alone(app: Application) -> laravel::Result<()> {
+    let shop = Shop::new(app, "0.15.0").await?;
+    shop.site("shop.example.com").await?;
+    shop.runner
+        .on_key("visitors.apply", FakeResponse::exit(255).stderr("Connection lost"));
+    let nothing = json!({ "domain": { "answer": "nothing" } });
+    shop.put(&shop.owner, nothing).await.assert_redirect();
+
+    shop.upkeep().await;
+    let wanted = Visitors {
+        address: None,
+        domain: Some(Answer::Nothing),
+    };
+    assert_eq!(shop.sent(), [wanted.clone(), wanted]);
+    assert_eq!(shop.answers().await?.len(), 1);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_refusal_brings_the_saved_answers_back_and_sends_them_once(app: Application) -> laravel::Result<()> {
+    let shop = Shop::new(app, "0.15.0").await?;
+    let before = json!({
+        "address": { "answer": "nothing" },
+        "domain": { "answer": "page", "title": "Nothing here", "text": "Ask us." },
+    });
+    shop.put(&shop.owner, before).await.assert_redirect();
+    let old = shop.sent().remove(0);
+
+    shop.runner.on_key(
+        "visitors.apply",
+        FakeResponse::exit(1).stderr("The disk of the server is full."),
+    );
+    let redirect = json!({ "domain": { "answer": "send", "to": "www.example.com" } });
+    let why = shop.refusal(redirect, "visitors").await;
+    assert!(why.starts_with("The server did not take this."), "{why}");
+    let answers = shop.answers().await?;
+    assert_eq!(answers[1].title.as_deref(), Some("Nothing here"));
+    assert_eq!(answers[1].address, None);
+    assert!(answers.iter().all(|answer| answer.applied_at.is_none()));
+
+    shop.upkeep().await;
+    assert_eq!(shop.sent().get(2), Some(&old));
+    shop.upkeep().await;
+    assert_eq!(shop.sent().len(), 3);
+    Ok(())
+}
+
+#[laravel::test]
 async fn nothing_is_remembered_when_the_server_refuses(app: Application) -> laravel::Result<()> {
     let shop = Shop::new(app, "0.15.0").await?;
     shop.runner.on_key(
@@ -344,12 +449,69 @@ async fn nothing_is_remembered_when_the_server_refuses(app: Application) -> lara
     let why = shop
         .refusal(json!({ "domain": { "answer": "nothing" } }), "visitors")
         .await;
+    assert!(why.starts_with("The server did not take this."), "{why}");
     assert!(why.contains("Everything is as it was."), "{why}");
     assert!(shop.answers().await?.is_empty());
+    shop.upkeep().await;
+    assert_eq!(shop.sent().len(), 1);
     let log = AuditLog::first_where(AuditLog::action.eq("server.visitors"))
         .await?
         .or_abort(404)?;
     assert_eq!(log.result, "failed");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_change_that_never_left_the_panel_leaves_the_answers_alone(app: Application) -> laravel::Result<()> {
+    let shop = Shop::new(app, "0.15.0").await?;
+    shop.put(&shop.owner, json!({ "domain": { "answer": "page" } }))
+        .await
+        .assert_redirect();
+    support::FakeRemote::new()
+        .refusing("The host key of the server is missing.")
+        .install(&shop.app);
+    let why = shop
+        .refusal(json!({ "domain": { "answer": "nothing" } }), "visitors")
+        .await;
+    assert_eq!(
+        why,
+        "Nothing changed for visitors. The host key of the server is missing."
+    );
+    let answers = shop.answers().await?;
+    assert_eq!(answers.len(), 1);
+    assert!(answers[0].applied_at.is_some());
+    Ok(())
+}
+
+/// A program that the panel itself could not start.
+struct NeverStarts;
+
+#[async_trait::async_trait]
+impl Runner for NeverStarts {
+    async fn run(&self, _: &RemoteCommand) -> Result<RunningCommand, RunnerError> {
+        Err(RunnerError::Refused("ssh is not installed.".into()))
+    }
+}
+
+#[laravel::test]
+async fn a_command_that_never_ran_puts_the_rows_back_as_they_were(app: Application) -> laravel::Result<()> {
+    let shop = Shop::new(app, "0.15.0").await?;
+    shop.put(&shop.owner, json!({ "domain": { "answer": "page" } }))
+        .await
+        .assert_redirect();
+    update!(VisitorAnswer::query() { applied_at: laravel::now().minus(3.hours()) }).await?;
+    let before = shop.answers().await?;
+    let mut remote = support::FakeRemote::new();
+    remote.custom_runner = Some(Arc::new(NeverStarts));
+    remote.install(&shop.app);
+
+    let both = json!({ "address": { "answer": "nothing" }, "domain": { "answer": "nothing" } });
+    let why = shop.refusal(both, "visitors").await;
+    assert!(why.starts_with("Nothing changed for visitors."), "{why}");
+    let answers = shop.answers().await?;
+    assert_eq!(answers.len(), 1);
+    assert_eq!(answers[0].answer, VisitorChoice::Page);
+    assert_eq!(answers[0].applied_at, before[0].applied_at);
     Ok(())
 }
 
@@ -460,8 +622,18 @@ async fn a_site_that_answers_leaves_another_answer_behind(app: Application) -> l
             .iter()
             .all(|answer| answer.site_id == Some(site.id) && answer.applied_at.is_some())
     );
+    // While somebody changes an answer, the removal waits before it saves its own.
+    let turn = laravel::cache::lock(&format!("server:visitors:{}", shop.server.id), 1.minutes())?;
+    assert!(turn.acquire().await?);
     let job = from_queue(&queue)?;
-    shop.app.job(job).await.assert_succeeded();
+    let (removed, held) = tokio::join!(shop.app.job(job), async {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let held = shop.answers().await;
+        turn.release().await.unwrap();
+        held
+    });
+    removed.assert_succeeded();
+    assert!(held?.iter().all(|answer| answer.site_id == Some(site.id)));
     let answers = shop.answers().await?;
     assert!(
         answers

@@ -9,7 +9,7 @@ use laravel::validation::invalid;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::actions::server_visitors::{self, Wish};
+use crate::actions::server_visitors::{self, Arrival, Wish};
 use crate::http::handlers::{servers, status};
 use crate::models::{Server, ServerPolicy, ServerStatus, Site, User, VisitorAnswer, VisitorChoice, VisitorQuestion};
 use crate::services::dns::Resolver;
@@ -132,8 +132,13 @@ pub async fn update(
     .into_iter()
     .filter_map(|(question, wish)| Some((question, wish?)))
     .collect();
-    Box::pin(server_visitors::change(&user, &server, wishes, &*remote, &*dns)).await?;
-    inertia::flash("success", "Visitors see it now.")?;
+    match Box::pin(server_visitors::change(&user, &server, wishes, &*remote, &*dns)).await? {
+        Arrival::Now => inertia::flash("success", "Visitors see it now.")?,
+        Arrival::Later => inertia::flash(
+            "info",
+            "Saved, but the server did not answer. Sokmo sends it again by itself.",
+        )?,
+    }
     Ok(redirect!(servers::show, server.public_id, "settings"))
 }
 

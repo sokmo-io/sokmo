@@ -27,16 +27,36 @@ const STRANGERS: [(Question, &str); 2] = [
 ];
 
 pub fn apply(host: &impl Host, visitors: &Visitors, records: &[Record], panel: Option<u16>) -> Result<()> {
-    write(host, visitors, records, panel, true)?;
-    save(host, visitors)
+    let mut loaded = false;
+    write(host, visitors, records, panel, || {
+        loaded = true;
+        visit(host, visitors)?;
+        save(host, visitors)
+    })?;
+    // Matching files skip the reload, but the note may still be missing.
+    if !loaded {
+        save(host, visitors)?;
+    }
+    Ok(())
 }
 
 fn save(host: &impl Host, visitors: &Visitors) -> Result<()> {
-    if *visitors == Visitors::default() {
-        host.install(STATE, None)
+    let note = if *visitors == Visitors::default() {
+        None
     } else {
-        host.save(STATE, &serde_json::to_vec(visitors)?)
-    }
+        Some(serde_json::to_vec(visitors)?)
+    };
+    let before = host.config(STATE)?.map(String::into_bytes);
+    let put = |note: Option<&[u8]>| match note {
+        Some(note) => host.save(STATE, note),
+        None => host.install(STATE, None),
+    };
+    put(note.as_deref()).inspect_err(|_| {
+        // The new note can be in place although its save failed, and `refresh` would follow it.
+        if let Err(error) = put(before.as_deref()) {
+            eprintln!("Could not put {STATE} back: {error:#}");
+        }
+    })
 }
 
 fn state(host: &impl Host) -> Result<Option<Visitors>> {
@@ -48,7 +68,7 @@ fn state(host: &impl Host) -> Result<Option<Visitors>> {
 /// After a change of this site's file, or of the agent with `None`.
 pub fn refresh(host: &impl Host, records: &[Record], panel: Option<u16>, site: Option<u64>) -> Result<()> {
     match state(host)? {
-        Some(visitors) if site.is_none_or(|id| visitors.shows(id)) => write(host, &visitors, records, panel, false),
+        Some(visitors) if site.is_none_or(|id| visitors.shows(id)) => write(host, &visitors, records, panel, || Ok(())),
         _ => Ok(()),
     }
 }
@@ -66,7 +86,7 @@ pub fn forget(host: &impl Host, records: &[Record], panel: Option<u16>, site: u6
     match state(host)? {
         Some(visitors) if visitors.shows(site) => {
             let left = visitors.without(site);
-            write(host, &left, records, panel, false)?;
+            write(host, &left, records, panel, || Ok(()))?;
             save(host, &left)
         }
         _ => Ok(()),
@@ -78,7 +98,7 @@ fn write(
     visitors: &Visitors,
     records: &[Record],
     panel: Option<u16>,
-    visit_after: bool,
+    after_load: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     let web_server = system::web_server(host)?;
     if panel.is_some() && web_server == WebServer::Caddy {
@@ -112,9 +132,7 @@ fn write(
     }
 
     let files = files.iter().map(|(path, content)| (path.as_str(), content.as_deref()));
-    system::change_web_server(host, web_server, files, || {
-        if visit_after { visit(host, visitors) } else { Ok(()) }
-    })
+    system::change_web_server(host, web_server, files, after_load)
 }
 
 /// Asks this server the way a stranger does, and compares.
@@ -197,7 +215,9 @@ mod tests {
             Ok(())
         }
         fn save(&self, path: &str, data: &[u8]) -> Result<()> {
-            self.install(path, Some(std::str::from_utf8(data)?))
+            self.install(path, Some(std::str::from_utf8(data)?))?;
+            ensure!(path != self.reject.get(), "could not sync the folder of {path}");
+            Ok(())
         }
         fn web_page(&self, port: u16, _: &str, _: &str, _: Duration) -> Result<u16> {
             assert_eq!(port, 80);
@@ -267,7 +287,12 @@ mod tests {
 
     #[test]
     fn a_failure_brings_the_answers_of_before_back() {
-        for (reject, gives, reloads) in [("validate", Some(404), 0), ("reload", Some(404), 1), ("", Some(308), 2)] {
+        for (reject, gives, reloads) in [
+            ("validate", Some(404), 0),
+            ("reload", Some(404), 1),
+            ("", Some(308), 2),
+            (STATE, Some(404), 2),
+        ] {
             let host = Fake::default();
             host.gives.set(Some(404));
             apply(&host, &page("Before"), &[], None).unwrap();
@@ -281,6 +306,20 @@ mod tests {
             let count = calls.iter().filter(|call| call.starts_with("systemctl reload")).count();
             assert_eq!(count, reloads, "{reject}: the web server has what the files say");
         }
+    }
+
+    #[test]
+    fn matching_files_still_get_their_missing_note_without_a_reload() {
+        let host = Fake::default();
+        host.gives.set(Some(404));
+        let visitors = page("Before");
+        apply(&host, &visitors, &[], None).unwrap();
+        host.install(STATE, None).unwrap();
+        host.calls.borrow_mut().clear();
+
+        apply(&host, &visitors, &[], None).unwrap();
+        assert_eq!(state(&host).unwrap(), Some(visitors));
+        assert!(!host.calls.borrow().iter().any(|call| call.starts_with("systemctl")));
     }
 
     #[test]

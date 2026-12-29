@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**A choice for visitors without a site is not lost with the connection.** When the connection to the server
+breaks during a change, Sokmo keeps the choice and sends it again by itself. Before, the panel said that nothing
+changed, although the server could have the new answer ([#596](https://github.com/sokmo-io/sokmo/issues/596)).
+
 **Open a commit from a build or deploy.** The short hash opens the commit in the site's repository in a new tab.
 Where the row opens a deploy, use the arrow beside the hash ([#1008](https://github.com/sokmo-io/sokmo/issues/1008)).
 
@@ -2530,6 +2534,13 @@ The root program on every managed server. Servers update it from apt.sokmo.io; t
 is older than the version it needs and records each update in the Diary.
 
 Each published version is also a [release on GitHub](https://github.com/sokmo-io/sokmo/releases).
+
+### 0.21.0 — not published
+
+- `visitors apply` puts the old pages back and loads them when it cannot save its own note at the end. Before,
+  the new pages stayed although the command failed ([#596](https://github.com/sokmo-io/sokmo/issues/596)).
+- A change of the web server that worked no longer counts as failed when only the agent's own marker file cannot
+  be removed ([#596](https://github.com/sokmo-io/sokmo/issues/596)).
 
 ### 0.20.0 — 2026-12-29
 
