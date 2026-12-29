@@ -197,3 +197,37 @@ it('shows the first line of a commit message and keeps the whole one as the tool
         expect(link.getAttribute('title')).toBe(message);
     }
 });
+
+it.each([390, 1440])('opens commits in the repository of each deployment at %i px', (width) => {
+    vi.stubGlobal('innerWidth', width);
+    const sha = 'a133255'.padEnd(40, 'f');
+    const rows = [shop, docs].map((site) =>
+        deploy(site.id, 'succeeded', {
+            sha: 'a133255',
+            full_sha: sha,
+            site: { ...site, repository: `acme/${site.name}`, branch: 'main', runtime: 'rust' },
+        }),
+    );
+    show({ deployments: rows });
+    for (const { id, site } of rows) {
+        const row = document.querySelector(`a[href="/deployments/${id}"]`)?.closest('[role="row"]');
+        expect(row?.querySelector('a[target="_blank"]')?.getAttribute('href')).toBe(
+            `https://github.com/acme/${site.name}/commit/${sha}`,
+        );
+    }
+    expect(document.querySelector('a a, button a')).toBeNull();
+});
+
+it('leaves the row alone when the repository or hash is not a commit address', () => {
+    for (const [repository, sha] of [
+        ['', 'a133255'],
+        ['acme/..', 'a133255'],
+        ['acme/shop', 'a133255?view=1'],
+    ]) {
+        show({
+            active: [deploy('run', 'running', { site: { ...shop, repository, branch: 'main', runtime: 'rust' }, sha })],
+        });
+        expect(document.querySelector('a[href="/deployments/run"]')).not.toBeNull();
+        expect(document.querySelector('a[href*="/commit/"]')).toBeNull();
+    }
+});

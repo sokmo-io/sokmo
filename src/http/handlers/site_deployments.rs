@@ -227,21 +227,14 @@ pub async fn show(
         }
         None => (None, None, None),
     };
-    let (sha, message, artifact_id) = match found {
-        Found::Release(release) => {
-            let message = github.commit_message(&site, &release).await;
-            let artifact_id = release.build_id.filter(|_| !on_server);
-            (release.sha, message, artifact_id)
-        }
-        Found::Build(build) => (build.sha, build.message, Some(build.artifact.id)),
-        Found::Commit(commit) => (commit.sha, commit.message, None),
-    };
+    let (sha, message, artifact_id) = preview_commit(found, &site, &github, on_server).await;
     let live = site.current_release.as_ref().map(|r| &r.sha);
     Ok(Json(json!({
         "name": site.name,
         "site": site.domain,
         "server": site.server.name,
         "branch": site.branch,
+        "repository": site.repository,
         "sha": &sha,
         "message": message,
         "release_id": release_id,
@@ -259,6 +252,18 @@ pub async fn show(
         "failed_at": failed_at,
         "failed_step": failed_step,
     })))
+}
+
+async fn preview_commit(found: Found, site: &Site, github: &GitHub, on_server: bool) -> (String, String, Option<u64>) {
+    match found {
+        Found::Release(release) => {
+            let message = github.commit_message(site, &release).await;
+            let artifact_id = release.build_id.filter(|_| !on_server);
+            (release.sha, message, artifact_id)
+        }
+        Found::Build(build) => (build.sha, build.message, Some(build.artifact.id)),
+        Found::Commit(commit) => (commit.sha, commit.message, None),
+    }
 }
 
 pub mod domain {

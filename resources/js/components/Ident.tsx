@@ -2,6 +2,7 @@ import { Link } from '@inertiajs/react';
 import { Check, Copy, ExternalLink, Terminal } from '@/components/icons';
 import { useCallback, useEffect, useState, type MouseEvent } from 'react';
 
+import { commitLink } from '@/lib/commit';
 import { cn } from '@/lib/cn';
 import { announce } from '@/lib/announce';
 import { shortSha } from '@/lib/format';
@@ -69,6 +70,7 @@ interface IdentProps {
     label?: string;
     /** Keep the copy icon visible, not only on hover and focus. */
     showCopy?: boolean;
+    copyable?: boolean;
     className?: string;
 }
 
@@ -100,6 +102,7 @@ export function Ident({
     sshPort,
     label,
     showCopy = false,
+    copyable = true,
     className,
 }: IdentProps) {
     const [copied, copy] = useCopy();
@@ -131,8 +134,8 @@ export function Ident({
     );
 
     const external =
-        kind === 'sha' && repo
-            ? { href: `https://github.com/${repo}/commit/${value}`, name: `Open ${shortSha(value)} on GitHub` }
+        kind === 'sha'
+            ? commitLink(repo, value)
             : kind === 'domain'
               ? { href: `https://${value}`, name: `Open ${value} in a new tab` }
               : null;
@@ -140,19 +143,26 @@ export function Ident({
     return (
         <span className={cn('group/ident inline-flex max-w-full min-w-0 items-center gap-0.5 font-mono', className)}>
             {text}
-            <button
-                type="button"
-                onClick={(event) => onCopy(event, value, 'value')}
-                aria-label={copied === 'value' ? 'Copied' : `Copy ${what} ${shown}`}
-                title={`Copy ${what}`}
-                className={cn(iconButton, 'ml-0.5', !href && 'pointer-coarse:-ml-2.5', copied !== 'value' && reveal)}
-            >
-                {copied === 'value' ? (
-                    <Check size={12} aria-hidden="true" className="text-success-fg" />
-                ) : (
-                    <Copy size={12} aria-hidden="true" />
-                )}
-            </button>
+            {copyable && (
+                <button
+                    type="button"
+                    onClick={(event) => onCopy(event, value, 'value')}
+                    aria-label={copied === 'value' ? 'Copied' : `Copy ${what} ${shown}`}
+                    title={`Copy ${what}`}
+                    className={cn(
+                        iconButton,
+                        'ml-0.5',
+                        !href && 'pointer-coarse:-ml-2.5',
+                        copied !== 'value' && reveal,
+                    )}
+                >
+                    {copied === 'value' ? (
+                        <Check size={12} aria-hidden="true" className="text-success-fg" />
+                    ) : (
+                        <Copy size={12} aria-hidden="true" />
+                    )}
+                </button>
+            )}
             {kind === 'ip' && ssh && (
                 <button
                     type="button"

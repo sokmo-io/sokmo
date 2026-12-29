@@ -13,7 +13,7 @@ import type { CellState } from '@/components/charts';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { GroupSection } from '@/components/GroupSection';
 import { SiteKind, SiteTile } from '@/components/SiteMark';
-import { Ident } from '@/components/Ident';
+import { Commit } from '@/components/Commit';
 import { StateDot } from '@/components/FilterTiles';
 import { ListToolbar, type ActiveFilter } from '@/components/ListToolbar';
 import { ExtensionMark } from '@/components/php/ExtensionMark';
@@ -618,7 +618,7 @@ const SiteLine = memo(function SiteLine({
         <Row
             {...keys}
             className={cn(
-                'kbd-row ui-flash min-h-14 items-center py-2.5 transition-colors duration-100 hover:bg-hover',
+                'group/ident kbd-row ui-flash min-h-14 items-center py-2.5 transition-colors duration-100 hover:bg-hover',
                 // Stacked, the lines under the name start where the name does: right of the icon.
                 'sm:@max-[50rem]:flex sm:@max-[50rem]:flex-wrap sm:@max-[50rem]:gap-x-2.5 sm:@max-[50rem]:gap-y-1.5 sm:@max-[50rem]:pb-3.5 sm:@max-[50rem]:pl-15',
                 "sm:@max-[50rem]:before:order-2 sm:@max-[50rem]:before:w-full sm:@max-[50rem]:before:content-['']",
@@ -737,12 +737,13 @@ const SiteLine = memo(function SiteLine({
                             <span aria-hidden="true" className="@max-[50rem]:hidden">
                                 ·
                             </span>
-                            <Ident
-                                kind="sha"
-                                value={site.release_sha}
+                            <Commit
+                                row
+                                copyable
+                                sha={site.release_sha}
                                 repo={site.repository}
-                                // No room for the icons on a tablet; the site's page has them.
-                                className="shrink-0 @max-[50rem]:hidden pointer-coarse:max-xl:[&>:is(a,button)]:hidden"
+                                // Leave the way to GitHub when only one icon fits.
+                                className="shrink-0 @max-[50rem]:hidden pointer-coarse:max-xl:[&>button]:hidden"
                             />
                         </span>
                     </>

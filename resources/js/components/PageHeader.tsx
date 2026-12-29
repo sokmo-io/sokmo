@@ -18,6 +18,7 @@ export const ReturnLink = createContext<{ href: string; label: string; scroll: n
 
 export interface Crumb {
     label: string;
+    content?: ReactNode;
     href?: string;
     /** A ▾ after the crumb that switches to a sibling (another site, another deploy). */
     switcher?: Switcher;
@@ -137,7 +138,7 @@ function Crumbs({ crumbs, plain }: { crumbs: Crumb[]; plain: boolean }) {
                                 aria-current={index === crumbs.length - 1 ? 'page' : undefined}
                                 className="trim-text truncate py-1 aria-[current=page]:font-medium aria-[current=page]:text-fg"
                             >
-                                {crumb.label}
+                                {crumb.content ?? crumb.label}
                             </span>
                         )}
                         {crumb.switcher && !plain && <CrumbSwitcher {...crumb.switcher} />}

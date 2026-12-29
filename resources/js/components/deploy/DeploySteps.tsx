@@ -1,4 +1,4 @@
-import { Fragment, useState } from 'react';
+import { Fragment, useState, type ReactNode } from 'react';
 
 import { PackagesUsed } from '@/components/build/PackagesUsed';
 import { Card, CardHeader } from '@/components/Card';
@@ -14,7 +14,7 @@ import { StepTimeline } from './StepTimeline';
 
 /** A release that a deploy touched, and what it is now. */
 export interface TouchedRelease {
-    sha: string;
+    sha: ReactNode;
     state: ReleaseState;
     note: string;
     tone: 'ok' | 'bad' | 'warn' | 'info' | 'muted';
@@ -47,7 +47,7 @@ function Releases({ releases }: { releases: TouchedRelease[] }) {
         <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px]">
             <span className="sr-only">Releases: </span>
             {releases.map((release, index) => (
-                <Fragment key={`${release.sha}-${index}`}>
+                <Fragment key={index}>
                     {index > 0 && (
                         <span aria-hidden="true" className="text-fg-subtle">
                             →

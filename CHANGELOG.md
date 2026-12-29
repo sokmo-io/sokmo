@@ -7,6 +7,9 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**Open a commit from a build or deploy.** The short hash opens the commit in the site's repository in a new tab.
+Where the row opens a deploy, use the arrow beside the hash ([#1008](https://github.com/sokmo-io/sokmo/issues/1008)).
+
 **An open page follows when you switch the team on another device.** The next time it looks for news, it opens the
 overview of the team you work in now. Before, it could show the servers and sites of one team under the name of another
 ([#1143](https://github.com/sokmo-io/sokmo/issues/1143)).

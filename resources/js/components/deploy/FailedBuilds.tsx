@@ -1,3 +1,4 @@
+import { Commit } from '@/components/Commit';
 import { Link } from '@inertiajs/react';
 import { useState } from 'react';
 
@@ -19,9 +20,22 @@ const reasons: Record<FailedBuild['reason'], string> = {
     not_started: 'Could not start',
 };
 
-function liveNow({ live_sha, live_unknown }: FailedBuild): string {
-    if (live_unknown) return 'The live release is unknown.';
-    return live_sha ? `${live_sha} is still live.` : 'Nothing is live yet.';
+function BuildResult({ build }: { build: FailedBuild }) {
+    const { site, live_sha, live_unknown } = build;
+    return (
+        <>
+            <Commit repo={site.repository} sha={build.full_sha ?? build.sha} /> was not deployed.{' '}
+            {live_unknown ? (
+                'The live release is unknown.'
+            ) : live_sha ? (
+                <>
+                    <Commit repo={site.repository} sha={build.live_full_sha ?? live_sha} /> is still live.
+                </>
+            ) : (
+                'Nothing is live yet.'
+            )}
+        </>
+    );
 }
 
 function PhoneBuild({ build }: { build: FailedBuild }) {
@@ -36,8 +50,7 @@ function PhoneBuild({ build }: { build: FailedBuild }) {
                 about={message}
             >
                 <p className="text-[13px] leading-relaxed text-fg-2">
-                    {reasons[build.reason]} <Time at={build.failed_at} />. {build.sha} was not deployed.{' '}
-                    {liveNow(build)}
+                    {reasons[build.reason]} <Time at={build.failed_at} />. <BuildResult build={build} />
                 </p>
                 <div className="flex justify-end gap-2">
                     <Button variant="default" href={`/sites/${build.site.id}`}>
@@ -96,7 +109,7 @@ export function FailedBuilds({ builds }: { builds: FailedBuild[] }) {
                                 </p>
                                 <p className="text-[12px] text-fg-muted">
                                     <span className="font-medium text-danger-fg">{reasons[build.reason]}</span>{' '}
-                                    <Time at={build.failed_at} />. {build.sha} was not deployed. {liveNow(build)}
+                                    <Time at={build.failed_at} />. <BuildResult build={build} />
                                 </p>
                             </div>
                             <a

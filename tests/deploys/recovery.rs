@@ -543,7 +543,7 @@ async fn an_unrecorded_switch_or_restore_uses_the_servers_release(app: Applicati
             .await
             .assert_inertia()
             .equals("deployment.status", "failed")
-            .equals("site.release_sha", releases[live].short_sha())
+            .equals("site.release_sha", &releases[live].sha)
             .equals("site.release_unknown", false);
         if manual {
             app.assert_database_has(
@@ -1608,7 +1608,7 @@ async fn a_site_says_when_the_restart_did_not_bring_the_new_release(app: Applica
             .props["site"]["running_sha"]
             .clone()
     };
-    assert_eq!(page().await, json!(old[..7]));
+    assert_eq!(page().await, json!(old));
 
     // It asks again, but restarts no second time.
     let restarts =
@@ -1965,7 +1965,7 @@ async fn after_a_restore_the_check_of_a_release_restarts_nothing(app: Applicatio
                 assert_eq!(saved.current_release_id, Some(releases[1].id));
                 assert_eq!(saved.running_release.as_deref(), Some(old.as_str()));
                 let site = page().await;
-                assert_eq!(site["running_sha"], json!(old[..7]));
+                assert_eq!(site["running_sha"], json!(old));
                 assert!(site["restored_at"].is_string(), "{site}");
             }
         }

@@ -389,3 +389,15 @@ it.each(['built', 'failed'] as const)(
         expect(window.location.hash).toBe('#L2');
     },
 );
+
+it('links the serving commit in the build story and the attempted commit outside the chart', () => {
+    const live = '4c1f9aa'.padEnd(40, 'a');
+    show({ state: 'stopped' }, { site: { ...site, repository: 'acme/shop', release_sha: live } });
+    expect(document.querySelector('[aria-labelledby="story-title"] a')?.getAttribute('href')).toBe(
+        `https://github.com/acme/shop/commit/${live}`,
+    );
+    expect(document.querySelector('a[aria-label="Open b7e21d0 on GitHub"]')?.getAttribute('href')).toBe(
+        `https://github.com/acme/shop/commit/${deployment.full_sha}`,
+    );
+    expect(document.querySelector('button a, a a, .track a[href*="/commit/"]')).toBeNull();
+});

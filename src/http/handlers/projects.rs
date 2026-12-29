@@ -65,6 +65,7 @@ const PROBLEMS_SHOWN: i64 = 8;
 struct ProjectDeploy {
     id: Uuid,
     site: String,
+    repository: String,
     sha: String,
     message: String,
     status: DeploymentStatus,
@@ -141,7 +142,8 @@ async fn project_deploys(project: &Project) -> laravel::Result<Vec<ProjectDeploy
         .map(|deployment| ProjectDeploy {
             id: deployment.public_id,
             site: deployment.site.name.clone(),
-            sha: deployment.release.short_sha().to_owned(),
+            repository: deployment.site.repository.clone(),
+            sha: deployment.release.sha.clone(),
             message: deployment.release.message.lines().next().unwrap_or_default().to_owned(),
             status: deployment.status,
             build_stopped: deployment.build_stopped,

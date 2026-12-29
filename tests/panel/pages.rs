@@ -132,7 +132,7 @@ async fn the_shop_card_says_it_was_rolled_back(app: Application) -> laravel::Res
         .component("Servers/Index")
         .has_count("servers", 2)
         .equals("sites.2.domain", "shop.example.com")
-        .equals("sites.2.release_sha", "b7e21d0")
+        .equals("sites.2.release_sha", "b7e21d0c7943055e5d14a5213c39f6d7ed7098c7")
         .equals(
             "sites.2.note",
             "e19c3f4 failed its health check; rolled back to b7e21d0",
@@ -352,14 +352,14 @@ async fn the_sites_pages_list_and_show_sites(app: Application) -> laravel::Resul
                 .equals("setup_failed", false)
                 .equals("removing", false)
                 .equals("status", "up")
-                .equals("release_sha", "2f8e6c1")
+                .equals("release_sha", "2f8e6c18573ea6544c07a61893ea9e26bde2e9db")
                 .has("last_deploy_at")
                 .has("response_ms")
                 .has_count("pulse.ms", 24)
                 .missing("pulse.gaps")
         })
         .equals("sites.2.domain", "shop.example.com")
-        .equals("sites.2.release_sha", "b7e21d0")
+        .equals("sites.2.release_sha", "b7e21d0c7943055e5d14a5213c39f6d7ed7098c7")
         .equals("sites.2.last_deploy_at", json!(live.created_at));
 
     app.get("/sites/create")
@@ -440,7 +440,7 @@ async fn the_sites_pages_list_and_show_sites(app: Application) -> laravel::Resul
                 .equals("release_unknown", false)
                 .equals("release_id", shop.current_release_id)
                 .equals("repeated_releases", json!([]))
-                .equals("release_sha", "b7e21d0")
+                .equals("release_sha", "b7e21d0c7943055e5d14a5213c39f6d7ed7098c7")
                 .has("response_ms")
                 .equals("aliases", json!([]))
                 .equals("redirects", json!([]))
@@ -456,7 +456,7 @@ async fn the_sites_pages_list_and_show_sites(app: Application) -> laravel::Resul
             deployment
                 .has("id")
                 .has("release_id")
-                .equals("sha", "e19c3f4")
+                .equals("sha", "e19c3f4ca9ece4cb3afa8627c1a8f8485117d67a")
                 .equals("message", "Cache the cart in Redis")
                 .equals("trigger", "push")
                 .equals("actor", "GitHub")
@@ -545,12 +545,12 @@ async fn a_rolled_back_deployment_explains_the_cause(app: Application) -> larave
                 .equals("trigger", "push")
                 .equals("actor", "GitHub")
                 .equals("sha", "e19c3f4")
-                .has("full_sha")
+                .equals("full_sha", "e19c3f4ca9ece4cb3afa8627c1a8f8485117d67a")
                 .equals("message", "Cache the cart in Redis")
                 .has("started_at")
                 .has("finished_at")
                 .equals("duration_ms", 7970)
-                .equals("previous_sha", "b7e21d0")
+                .equals("previous_sha", "b7e21d0c7943055e5d14a5213c39f6d7ed7098c7")
                 .has("created_at")
         })
         .scope("site", |site| {

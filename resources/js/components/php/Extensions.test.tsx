@@ -28,7 +28,14 @@ afterEach(() => {
     vi.unstubAllGlobals();
 });
 
-const site = { id: 'shop', name: 'shop', server_name: 'web-1', health_path: '/up', release_id: 7 } as SiteDetail;
+const site = {
+    id: 'shop',
+    repository: 'acme/shop',
+    name: 'shop',
+    server_name: 'web-1',
+    health_path: '/up',
+    release_id: 7,
+} as SiteDetail;
 const one = (id: string, more: Partial<PhpExtension> = {}): PhpExtension => ({
     id,
     called: id,
@@ -95,6 +102,7 @@ it('says in one sentence how the site stands, and never more than it knows', () 
     expect(text()).toContain('This app needs acme, which Sokmo does not offer');
     show({ app: { ...needs, live: false } });
     expect(text()).toContain('Release a1b2c3d needs imagick');
+    expect(document.querySelector('a[href="https://github.com/acme/shop/commit/a1b2c3d"]')).not.toBeNull();
     show({ list: list.map((row) => (row.id === 'soap' ? { ...row, failing: true } : row)) });
     expect(text()).toContain('PHP does not load soap');
 });

@@ -119,6 +119,7 @@ impl From<&Site> for SiteOption {
 struct ListedDeployment {
     id: Uuid,
     site: ListedSite,
+    full_sha: String,
     sha: String,
     message: String,
     trigger: Trigger,
@@ -142,6 +143,7 @@ struct ListedSite {
     name: String,
     domain: String,
     branch: String,
+    repository: String,
     runtime: Runtime,
     #[serde(skip_serializing_if = "Option::is_none")]
     favicon_url: Option<String>,
@@ -769,9 +771,11 @@ impl ListedDeployment {
                 name: site.name.clone(),
                 domain: site.domain.clone(),
                 branch: site.branch.clone(),
+                repository: site.repository.clone(),
                 runtime: site.runtime,
                 favicon_url: site.favicon_url(),
             },
+            full_sha: deployment.release.sha.clone(),
             sha: deployment.release.short_sha().to_owned(),
             message: deployment.release.message.clone(),
             trigger: deployment.trigger,
@@ -795,10 +799,7 @@ impl From<Deployment> for DeploymentDetail {
             previous_release_id: deployment.previous_release_id,
             id: deployment.public_id,
             duration_ms: deployment.duration_ms(),
-            previous_sha: deployment
-                .previous_release
-                .as_ref()
-                .map(|release| release.short_sha().to_owned()),
+            previous_sha: deployment.previous_release.as_ref().map(|release| release.sha.clone()),
             built_with: deployment.release.built_with.clone(),
             branch: deployment.release.branch.clone(),
             full_sha: deployment.release.sha.clone(),

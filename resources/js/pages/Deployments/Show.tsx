@@ -9,6 +9,7 @@ import { BuildStory } from '@/components/build/BuildStory';
 import { BuildTrack } from '@/components/build/BuildTrack';
 import { visitToast } from '@/components/Toast';
 import { Button } from '@/components/Button';
+import { Commit } from '@/components/Commit';
 import { Card, CardHeader } from '@/components/Card';
 import { Roll } from '@/components/charts';
 import { DeploySteps, type TouchedRelease } from '@/components/deploy/DeploySteps';
@@ -35,6 +36,27 @@ import { deploymentLook, stepStatusLabel } from '@/lib/status';
 import type { DeploymentDetail, DeploymentStep, LogLine, SiteDetail } from '@/types/models';
 
 import type { DeploymentShowPageProps } from '@/types/pages';
+
+function deployFacts(deployment: DeploymentDetail, repo?: string) {
+    const from =
+        deployment.trigger === 'push'
+            ? deployment.actor === 'GitHub'
+                ? 'from a push'
+                : `by ${deployment.actor}, from a push`
+            : deployment.trigger === 'mcp'
+              ? `by ${deployment.actor}, an AI agent`
+              : `by ${deployment.actor}`;
+    return [
+        <span key="commit">
+            <Commit sha={deployment.full_sha ?? deployment.sha} repo={repo} />
+            {deployment.branch && ` on ${deployment.branch}`}
+        </span>,
+        from,
+        <Time key="at" at={deployment.started_at ?? deployment.created_at} mode="near" />,
+        deployment.duration_ms ? `took ${formatDuration(deployment.duration_ms)}` : null,
+        deployment.built_with ? `built with ${deployment.built_with}` : null,
+    ].filter((part) => part !== null);
+}
 
 function parse(value: string | null | undefined): Date | null {
     if (!value) {
@@ -128,9 +150,13 @@ function sliceLog(steps: DeploymentStep[], log: LogLine[]): Map<number, { from: 
 
 /** The releases this deploy touched, in the order the story runs. */
 function releasesFor(deployment: DeploymentDetail, site: SiteDetail): TouchedRelease[] {
-    const label = (commit: string, id?: number | null) =>
-        shortSha(commit) + (id && site.repeated_releases?.includes(id) ? ` #${id}` : '');
-    const sha = label(deployment.sha, deployment.release_id);
+    const label = (commit: string, id?: number | null) => (
+        <>
+            <Commit sha={commit} repo={site.repository} />
+            {id && site.repeated_releases?.includes(id) ? ` #${id}` : ''}
+        </>
+    );
+    const sha = label(deployment.full_sha ?? deployment.sha, deployment.release_id);
     const previous = deployment.previous_sha ? label(deployment.previous_sha, deployment.previous_release_id) : null;
     const serving = site.release_id === deployment.release_id;
     const restored = site.release_id === deployment.previous_release_id;
@@ -445,30 +471,17 @@ export default function DeploymentsShow({
         </Banner>
     );
 
+    const commit = <Commit sha={deployment.full_sha ?? deployment.sha} repo={site.repository} />;
+    const title = firstLine(deployment.message) || <>Deploy {commit}</>;
     const crumbs = [
         { label: siteTabLabel('deployments'), href: siteTabHref(site.id, 'deployments') },
-        { label: shortSha(deployment.sha) },
+        { label: shortSha(deployment.sha), content: commit },
     ];
 
     if (deployment.status === 'succeeded' && changes) {
         const down = site.status === 'down' && !site.release_unknown;
         const wayBack = canDeploy && changes.live && rollback_sha ? `/sites/${site.id}?confirm=rollback` : null;
-        const title = firstLine(deployment.message) || `Deploy ${deployment.sha}`;
-        const from =
-            deployment.trigger === 'push'
-                ? deployment.actor === 'GitHub'
-                    ? 'from a push'
-                    : `by ${deployment.actor}, from a push`
-                : deployment.trigger === 'mcp'
-                  ? `by ${deployment.actor}, an AI agent`
-                  : `by ${deployment.actor}`;
-        const facts = [
-            deployment.branch ? `${deployment.sha} on ${deployment.branch}` : deployment.sha,
-            from,
-            <Time key="at" at={deployment.started_at ?? deployment.created_at} mode="near" />,
-            deployment.duration_ms ? `took ${formatDuration(deployment.duration_ms)}` : null,
-            deployment.built_with ? `built with ${deployment.built_with}` : null,
-        ].filter((part) => part !== null);
+        const facts = deployFacts(deployment, site.repository);
         const layout = changesLayout(changes);
         const menu = (
             <LiveDeployMenu
@@ -546,15 +559,20 @@ export default function DeploymentsShow({
                     }
                 />
                 {afterLive}
-                <LiveBanner changes={changes} down={down} unknown={Boolean(site.release_unknown)} />
-                <ReleasePath deployment={deployment} changes={changes} />
+                <LiveBanner
+                    repo={site.repository}
+                    changes={changes}
+                    down={down}
+                    unknown={Boolean(site.release_unknown)}
+                />
+                <ReleasePath repo={site.repository} deployment={deployment} changes={changes} />
                 <div
                     className={cn(
                         'grid grid-cols-1 gap-3.5',
                         layout === 'column' && 'xl:grid-cols-[minmax(0,1fr)_340px]',
                     )}
                 >
-                    <ChangesCard changes={changes} />
+                    <ChangesCard repo={site.repository} changes={changes} />
                     <div
                         className={cn(
                             'grid grid-cols-1 gap-3.5',
@@ -576,7 +594,7 @@ export default function DeploymentsShow({
                 within={!site.removing}
                 title={
                     <span className="line-clamp-3" title={deployment.message}>
-                        {firstLine(deployment.message) || `Deploy ${deployment.sha}`}
+                        {title}
                     </span>
                 }
                 badge={
@@ -601,6 +619,7 @@ export default function DeploymentsShow({
                 }
                 description={
                     <span className="flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[11.5px]">
+                        {onTrack && commit}
                         {meta.map((part, index) => (
                             // The dot rides at the end of its item, so a wrapped line never starts with one.
                             <span
@@ -664,7 +683,8 @@ export default function DeploymentsShow({
             {story && !onTrack && !deployment.build_stopped && (
                 <SiteStoryBanner
                     story={story}
-                    siteId={site.id}
+                    site={site}
+                    hashes={[deployment.full_sha, deployment.previous_sha]}
                     said={story.said}
                     guide="failed-deploy"
                     onRedeploy={redeploy}

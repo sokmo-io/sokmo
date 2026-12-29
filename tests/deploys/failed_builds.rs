@@ -307,6 +307,8 @@ async fn the_site_page_says_what_failed_and_what_is_live(app: Application) -> la
     note(&app, &site, 30, 1).await;
     let build = on_site_page(&app, &user, &site).await;
     assert_eq!(build["sha"], "3000000");
+    assert_eq!(build["site"]["repository"], "acme/shop");
+    assert_eq!(build["full_sha"], format!("{:0<40}", 30));
     assert_eq!(build["message"], "Add gift cards");
     assert_eq!(build["reason"], "failed");
     assert_eq!(build["url"], "https://github.com/acme/shop/actions/runs/30");
@@ -319,6 +321,7 @@ async fn the_site_page_says_what_failed_and_what_is_live(app: Application) -> la
     })
     .await?;
     let build = on_site_page(&app, &user, &site).await;
+    assert_eq!(build["live_full_sha"], live.sha);
     assert_eq!(
         build["live_sha"],
         live.short_sha(),

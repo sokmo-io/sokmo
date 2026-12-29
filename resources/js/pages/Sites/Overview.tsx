@@ -98,7 +98,9 @@ export function OverviewPanel({
                         <WhatChangedCard changed={what_changed} siteId={site.id} pulse={pulse} day={answers_day} />
                     )}
                     {!twoColumns && appSays}
-                    {latest_steps.length > 0 && latest && <LastDeploy deployment={latest} steps={latest_steps} />}
+                    {latest_steps.length > 0 && latest && (
+                        <LastDeploy repo={site.repository} deployment={latest} steps={latest_steps} />
+                    )}
                     <Releases {...page} state={state} canDeploy={canDeploy} shown={roomy ? 5 : 3} />
                 </div>
 

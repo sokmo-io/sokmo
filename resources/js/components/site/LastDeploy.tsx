@@ -1,3 +1,4 @@
+import { Commit } from '@/components/Commit';
 import { Link } from '@inertiajs/react';
 
 import { StatusPill } from '@/components/Badge';
@@ -7,7 +8,7 @@ import { StepIcon } from '@/components/Steps';
 import { Time } from '@/components/Time';
 import { useRoomy } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
-import { formatDuration, plural, shortSha } from '@/lib/format';
+import { formatDuration, plural } from '@/lib/format';
 import { byWhom, deploymentLook } from '@/lib/status';
 import type { DeploymentRow, DeploymentStep } from '@/types/models';
 
@@ -41,7 +42,15 @@ function ShortSteps({ steps, deploymentId }: { steps: DeploymentStep[]; deployme
     );
 }
 
-export function LastDeploy({ deployment, steps }: { deployment: DeploymentRow; steps: DeploymentStep[] }) {
+export function LastDeploy({
+    deployment,
+    steps,
+    repo,
+}: {
+    repo?: string;
+    deployment: DeploymentRow;
+    steps: DeploymentStep[];
+}) {
     const look = deploymentLook(deployment);
     const roomy = useRoomy();
     return (
@@ -54,7 +63,7 @@ export function LastDeploy({ deployment, steps }: { deployment: DeploymentRow; s
                     <>
                         <Time at={deployment.created_at} className="text-fg-2" />,{' '}
                         {byWhom(deployment.trigger, deployment.actor)},{' '}
-                        <code className="font-mono text-[11.5px]">{shortSha(deployment.sha)}</code>
+                        <Commit sha={deployment.sha} repo={repo} className="text-[11.5px]" />
                     </>
                 }
                 actions={<StatusPill tone={look.tone}>{look.label}</StatusPill>}

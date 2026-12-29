@@ -72,3 +72,23 @@ it('also asks while nothing happens, so it hears when the checks stop', () => {
     wait(60);
     expect(reload).toHaveBeenCalledTimes(15);
 });
+
+it.each([390, 1440].flatMap((width) => [1, 10, 400].map((count) => [width, count])))(
+    'uses the serving site’s repository at %i px among %i sites',
+    (width, count) => {
+        vi.stubGlobal('matchMedia', (query: string) => ({
+            matches: width >= Number(/min-width: (\d+)/.exec(query)?.[1]),
+            addEventListener() {},
+            removeEventListener() {},
+        }));
+        const release_sha = 'a133255'.padEnd(40, 'a');
+        show(Array.from({ length: count }, (_, n) => ({ ...site(`shop${n}`, 'up'), release_sha })));
+        const links = [...document.querySelectorAll('a[aria-label="Open a133255 on GitHub"]')];
+        expect(links.length).toBeGreaterThan(0);
+        for (const link of links) {
+            const name = link.closest('.group\\/ident.kbd-row')?.querySelector('a[href^="/sites/"]')?.textContent;
+            expect(link.getAttribute('href')).toBe(`https://github.com/acme/${name}/commit/${release_sha}`);
+            expect(link.parentElement?.closest('a, button')).toBeNull();
+        }
+    },
+);

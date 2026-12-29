@@ -1,3 +1,4 @@
+import { Commit } from '@/components/Commit';
 import { Button } from '@/components/Button';
 import { Banner } from '@/components/FormAlert';
 import { useRetry } from '@/components/php/useRetry';
@@ -35,8 +36,19 @@ export function RanOut({ siteId, limit: { of, count, last } }: { siteId: PublicI
 }
 
 /** What the app asks for since its last deploy and the site does not give it. Sokmo changes nothing itself. */
-export function AppNews({ siteId, news, canManage }: { siteId: PublicId; news: News; canManage: boolean }) {
+export function AppNews({
+    siteId,
+    news,
+    canManage,
+    repo,
+}: {
+    repo?: string;
+    siteId: PublicId;
+    news: News;
+    canManage: boolean;
+}) {
     const { php, extensions, failing, queue, sha } = news;
+    const commit = <Commit repo={repo} sha={sha} />;
     const add = extensions.flatMap(({ id }) => (id ? [id] : []));
     const names = formatList(extensions.map(({ name }) => name));
     const [first] = extensions;
@@ -69,9 +81,14 @@ export function AppNews({ siteId, news, canManage }: { siteId: PublicId; news: N
                         )
                     }
                 >
-                    {failing.length === 1 && broken.by && broken.by !== 'composer.json'
-                        ? `PHP does not load the extension ${lost}, which the package ${broken.by} needs. `
-                        : `PHP does not load the ${failing.length > 1 ? 'extensions' : 'extension'} ${lost}, which release ${sha} needs. `}
+                    {failing.length === 1 && broken.by && broken.by !== 'composer.json' ? (
+                        `PHP does not load the extension ${lost}, which the package ${broken.by} needs. `
+                    ) : (
+                        <>
+                            PHP does not load the {failing.length > 1 ? 'extensions' : 'extension'} {lost}, which
+                            release {commit} needs.{' '}
+                        </>
+                    )}
                     Parts of the app can fail.
                     {refused && (
                         <span role="alert" className="mt-0.5 block text-danger-fg">
@@ -91,9 +108,17 @@ export function AppNews({ siteId, news, canManage }: { siteId: PublicId; news: N
                         </Button>
                     }
                 >
-                    {php.blocked_by
-                        ? `In release ${sha} the package ${php.blocked_by} does not accept PHP ${php.runs}, which this site runs.`
-                        : `Release ${sha} asks for ${php.asked ? `PHP ${php.asked}` : 'another PHP version'}. This site runs ${php.runs}.`}
+                    {php.blocked_by ? (
+                        <>
+                            In release {commit} the package {php.blocked_by} does not accept PHP {php.runs}, which this
+                            site runs.
+                        </>
+                    ) : (
+                        <>
+                            Release {commit} asks for {php.asked ? `PHP ${php.asked}` : 'another PHP version'}. This
+                            site runs {php.runs}.
+                        </>
+                    )}
                 </Banner>
             )}
             {first && (
@@ -117,9 +142,16 @@ export function AppNews({ siteId, news, canManage }: { siteId: PublicId; news: N
                         )
                     }
                 >
-                    {extensions.length === 1 && first.by && first.by !== 'composer.json'
-                        ? `In release ${sha} the package ${first.by} needs the PHP extension ${names}. `
-                        : `Release ${sha} needs the PHP ${extensions.length > 1 ? 'extensions' : 'extension'} ${names}. `}
+                    {extensions.length === 1 && first.by && first.by !== 'composer.json' ? (
+                        <>
+                            In release {commit} the package {first.by} needs the PHP extension {names}.{' '}
+                        </>
+                    ) : (
+                        <>
+                            Release {commit} needs the PHP {extensions.length > 1 ? 'extensions' : 'extension'} {names}
+                            .{' '}
+                        </>
+                    )}
                     {add.length > 0
                         ? `This site does not have ${extensions.length > 1 ? 'them' : 'it'}.`
                         : `Sokmo does not offer ${extensions.length > 1 ? 'them' : 'it'}.`}
@@ -139,7 +171,7 @@ export function AppNews({ siteId, news, canManage }: { siteId: PublicId; news: N
                         </Button>
                     }
                 >
-                    {`Release ${sha} began to use a queue. `}
+                    Release {commit} began to use a queue.{' '}
                     {queue.waits_for_restart
                         ? 'QUEUE_CONNECTION has changed, and the app uses the new one after a restart or a deploy.'
                         : unseen

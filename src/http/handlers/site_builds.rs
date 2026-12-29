@@ -251,7 +251,7 @@ impl SiteBuildSettings {
                 free_mib: memory.free,
             },
             waiting_push: site.next_push.as_ref().map(|push| NextPush {
-                sha: short_sha(&push.sha).to_owned(),
+                sha: push.sha.clone(),
                 message: push.message.lines().next().unwrap_or_default().to_owned(),
                 unsure_since: push.unsure_since,
             }),

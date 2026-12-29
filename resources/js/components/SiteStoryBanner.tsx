@@ -1,9 +1,11 @@
+import { withCommits } from '@/components/Commit';
 import type { ReactNode } from 'react';
 
 import { Banner } from '@/components/Banner';
 import { Button, type ButtonSize, type ButtonVariant } from '@/components/Button';
 import { Icon } from '@/components/Icon';
 import { cn } from '@/lib/cn';
+import type { SiteDetail } from '@/types/models';
 import type { GuideName } from '@/lib/guides';
 import { siteTabHref } from '@/lib/siteParts';
 import type { IconName } from '@/lib/status';
@@ -119,7 +121,8 @@ export function StepButton({
  */
 export function SiteStoryBanner({
     story,
-    siteId,
+    site,
+    hashes,
     said,
     meta,
     children,
@@ -128,7 +131,8 @@ export function SiteStoryBanner({
     ...actions
 }: {
     story: SiteStory;
-    siteId: string;
+    site: SiteDetail;
+    hashes: (string | null | undefined)[];
     /** The app's own last words about it, as it printed them. */
     said?: string | null;
     meta?: ReactNode;
@@ -139,6 +143,8 @@ export function SiteStoryBanner({
     guide?: GuideName;
 } & StoryActions) {
     const { tone, title, facts, news, step, more } = story;
+    const siteId = site.id;
+    const linked = (text: string) => withCommits(text, site.repository, site.release_sha, site.running_sha, ...hashes);
     const told = thin ? news?.text : facts.join(' ');
     return (
         <Banner
@@ -146,7 +152,7 @@ export function SiteStoryBanner({
             icon={tone === 'ok' ? 'badge-up' : 'alert'}
             plain={tone === 'ok'}
             role={tone === 'bad' ? 'alert' : 'status'}
-            title={title}
+            title={linked(title)}
             wide={!thin}
             thin={thin}
             // On a phone it would push the page away, and the overview tells it.
@@ -165,7 +171,7 @@ export function SiteStoryBanner({
                                     news.tone === 'warn' ? 'text-attention-fg' : 'text-danger-fg',
                                 )}
                             />
-                            <span className="min-w-0 [overflow-wrap:anywhere]">{told}</span>
+                            <span className="min-w-0 [overflow-wrap:anywhere]">{linked(told ?? '')}</span>
                         </p>
                     )}
                     {!thin && said && (
@@ -199,7 +205,7 @@ export function SiteStoryBanner({
                 </>
             }
         >
-            {!news && !thin && facts.length > 0 && <span className="text-fg-2">{facts.join(' ')}</span>}
+            {!news && !thin && facts.length > 0 && <span className="text-fg-2">{linked(facts.join(' '))}</span>}
         </Banner>
     );
 }

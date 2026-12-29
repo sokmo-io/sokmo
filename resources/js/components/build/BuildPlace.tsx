@@ -1,3 +1,4 @@
+import { Commit } from '@/components/Commit';
 import { Card, CardBody, CardHeader } from '@/components/Card';
 import { GitHub, Info } from '@/components/icons';
 import { BuildOfBranch, type BranchBuild } from '@/components/SiteRuns';
@@ -5,7 +6,6 @@ import { StatusMark } from '@/components/StatusLed';
 import { placeAdvice } from '@/lib/buildSettings';
 import { cn } from '@/lib/cn';
 import { firstLine } from '@/lib/commit';
-import { shortSha } from '@/lib/format';
 import type { BuildsOn, SiteBuild, SiteDetail } from '@/types/models';
 
 import { BuildPlaces } from './BuildPlaces';
@@ -61,12 +61,12 @@ export function BuildPlace({
                     <BuildOfBranch site={site} branch={site.branch ?? ''} build={file} />
                 </div>
             )}
-            {build.waiting_push && <WaitingPush push={build.waiting_push} />}
+            {build.waiting_push && <WaitingPush repo={site.repository} push={build.waiting_push} />}
         </Card>
     );
 }
 
-function WaitingPush({ push }: { push: NonNullable<SiteBuild['waiting_push']> }) {
+function WaitingPush({ push, repo }: { repo?: string; push: NonNullable<SiteBuild['waiting_push']> }) {
     return (
         <div className={note}>
             <GitHub size={16} aria-hidden="true" className="mt-px shrink-0" />
@@ -75,7 +75,7 @@ function WaitingPush({ push }: { push: NonNullable<SiteBuild['waiting_push']> })
                     {firstLine(push.message)}
                 </span>
                 <span className="block text-pretty">
-                    <span className="font-mono">{shortSha(push.sha)}</span>{' '}
+                    <Commit sha={push.sha} repo={repo} />{' '}
                     {push.unsure_since
                         ? 'waits. Sokmo asks GitHub which commit is the newest before it builds.'
                         : 'is next. It builds when the build that runs now has ended.'}
