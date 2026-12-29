@@ -24,6 +24,8 @@ struct Server {
     broken: RefCell<HashMap<&'static str, (bool, &'static str)>>,
     lists: PathBuf,
     plan: Cell<&'static str>,
+    respecting_holds: Cell<Option<&'static str>>,
+    holds: Cell<&'static str>,
     installed: Cell<&'static str>,
     mains: Cell<&'static str>,
     /// The state of the units, and since when.
@@ -94,16 +96,25 @@ impl Host for Server {
                 .get(Self::source(args).as_str())
                 .cloned()
                 .unwrap_or_default(),
-            php::APT_GET => self.plan.get().into(),
+            php::APT_GET => {
+                assert!(args.contains(&"-s") && args.contains(&"upgrade"));
+                // apt 3 keeps held packages back unless the older solver plans.
+                let held = !self.holds.get().trim().is_empty();
+                assert_eq!(args.contains(&"APT::Solver=internal"), held);
+                match self.respecting_holds.get() {
+                    Some(plan) if held && !args.contains(&"--ignore-hold") => plan.into(),
+                    _ => self.plan.get().into(),
+                }
+            }
             "/usr/bin/dpkg-query" => self.installed.get().into(),
             "/usr/bin/gpg" => "pub:-:3072:1:B188E2B695BD4743:1552904095:1833274803::-:::scESC::::::23::0:
 fpr:::::::::15058500A0235D97F5D10063B188E2B695BD4743:\n"
                 .into(),
-            "/usr/bin/apt-config" => "Unattended-Upgrade::Origins-Pattern:: \"origin=deb.sury.org\";\n".into(),
+            "/usr/bin/apt-config" => "Unattended-Upgrade::Origins-Pattern:: \"origin=deb.sury.org\";\nUnattended-Upgrade::Allowed-Origins:: \"Ubuntu:noble-security\";\n".into(),
             "/usr/bin/timeout" if args.contains(&"APT::Periodic") => {
                 "APT::Periodic::Unattended-Upgrade \"1\";\n".into()
             }
-            "/usr/bin/timeout" if args.contains(&"showhold") => "nginx\n".into(),
+            "/usr/bin/timeout" if args.contains(&"showhold") => self.holds.get().into(),
             "/usr/bin/timeout" => "enabled\n".into(),
             SYSTEMCTL if args.contains(&"--timestamp=unix") => self.states.borrow().clone(),
             SYSTEMCTL if args[0] == "show" => self.mains.get().into(),
@@ -180,6 +191,8 @@ impl Fixture {
                 broken: RefCell::default(),
                 lists: dir.path().join("lists"),
                 plan: Cell::new(NOTHING),
+                respecting_holds: Cell::new(None),
+                holds: Cell::new(""),
                 installed: Cell::new("installed 8.4.29-1+debsuryorg24.04.1+1\nnot-installed \n"),
                 mains: Cell::new(""),
                 states: RefCell::default(),
@@ -519,6 +532,66 @@ fn what_waits_is_counted_again_only_after_a_change() {
 }
 
 #[test]
+fn a_hold_stops_the_matching_development_package_but_not_an_unrelated_fix() {
+    let fixture = Fixture::new();
+    fixture.server.holds.set("libc6\nsokmo-agent\n");
+    fixture.server.plan.set(
+        "3 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.
+Inst libc6 [1] (2 Ubuntu:24.04/noble-security [amd64])
+Inst libc6-dev [1] (2 Ubuntu:24.04/noble-security [amd64])
+Inst php8.4-cli [8.4.28] (8.4.29-1+debsuryorg24.04.1+1 noble [amd64])",
+    );
+    fixture.server.respecting_holds.set(Some(
+        "The following packages have been kept back:
+  libc6 libc6-dev
+1 upgraded, 0 newly installed, 0 to remove and 2 not upgraded.
+Inst php8.4-cli [8.4.28] (8.4.29-1+debsuryorg24.04.1+1 noble [amd64])",
+    ));
+    fixture.updates().look().unwrap();
+    let status = fixture.status();
+    let waiting = status.waiting.as_ref().unwrap();
+    assert_eq!(waiting.len(), 3);
+    assert_eq!(waiting[1].held.as_deref(), Some("libc6"));
+    assert!(waiting[1].by_hand);
+    assert!(waiting[2].by_hand);
+    assert_eq!(waiting[2].held, None);
+    assert_eq!(serde_json::to_value(&waiting[2]).unwrap()["blocked_by_hold"], true);
+    assert_eq!(waiting[0].kind, WaitingKind::Php);
+    assert!(!waiting[0].by_hand);
+    keep("updates-status.holds", &status);
+}
+
+#[test]
+fn a_hold_on_the_agent_is_reported_even_when_nothing_waits() {
+    let fixture = Fixture::new();
+    fixture.server.holds.set("sokmo-agent\n");
+    fixture.updates().look().unwrap();
+    let answer = serde_json::to_value(fixture.status()).unwrap();
+    assert_eq!(answer["waiting"], serde_json::json!([]));
+    assert_eq!(answer["agent_held"], true);
+    assert_eq!(
+        fixture
+            .server
+            .calls
+            .borrow()
+            .iter()
+            .filter(|call| call.contains("showhold"))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn an_unreadable_plan_with_holds_does_not_promise_automatic_updates() {
+    let fixture = Fixture::new();
+    fixture.server.holds.set("libc6\n");
+    fixture.server.plan.set(ONE);
+    fixture.server.respecting_holds.set(Some("incomplete"));
+    fixture.updates().look().unwrap();
+    assert_eq!(fixture.status().waiting, None);
+}
+
+#[test]
 fn an_answer_of_apt_that_nobody_understands_is_unknown() {
     let fixture = Fixture::new();
     fixture.server.plan.set("Upgrading:\n  php8.4-cli\n");
@@ -684,6 +757,7 @@ fn an_answer_names_the_web_servers_and_who_installs_them() {
     );
     let php = fixture.dir.path().join("etc/sources.list.d/sokmo-php.sources");
     fs::write(php, "Types: deb\nSigned-By: /usr/share/keyrings/sokmo-php.asc\n").unwrap();
+    fixture.server.holds.set("nginx\n");
     fixture.server.plan.set(
         "3 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.
 Inst nginx [1.30.8-1~noble] (1.30.9-1~noble nginx:stable [amd64])

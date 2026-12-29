@@ -193,6 +193,8 @@ export interface WaitingUpdate {
     packages: number;
     /** Package the server was told to leave on hold. */
     held?: string;
+    /** A hold stops this group, without naming a package to release. */
+    blocked_by_hold?: boolean;
     /** Database packages left out of nightly updates. */
     kept_database?: string[];
     /** A server without it is behind. */
@@ -219,6 +221,8 @@ export interface ServerUpdates {
     /** Only the ones with a problem, or with a key that ends soon. */
     sources: UpdateSource[];
     waiting: WaitingUpdate[];
+    /** The agent can be on hold even when it has no update. */
+    agent_held?: boolean;
     old_files: OldFiles[];
     skipped: number;
     /** The first agent that can say what waits. */

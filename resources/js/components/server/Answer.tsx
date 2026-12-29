@@ -7,7 +7,7 @@ import { Card } from '@/components/Card';
 import { GuideLink } from '@/components/GuideLink';
 import { partName, providerName } from '@/components/icons/Chips';
 import { Reaction, WentDown, Who } from '@/components/notifications/Outages';
-import { waitingName } from '@/components/ServerUpdates';
+import { onHold, waitingName } from '@/components/ServerUpdates';
 import { Time } from '@/components/Time';
 import { usePermissions } from '@/hooks/usePermissions';
 import { StatusMark } from '@/components/StatusLed';
@@ -106,10 +106,10 @@ function Waiting({ updates, serverId }: Pick<ServerShowPageProps, 'updates'> & {
         };
     };
     const byItself = fixes.filter((update) => update.installer === 'server');
-    const byHand = fixes.filter((update) => update.installer === 'person' && !update.held);
-    const onHold = fixes.filter((update) => update.held);
+    const byHand = fixes.filter((update) => update.installer === 'person' && !onHold(update));
+    const heldBack = fixes.filter(onHold);
     const unknown = fixes.filter((update) => update.installer === null);
-    const [server, person, held, other] = [named(byItself), named(byHand), named(onHold), named(unknown)];
+    const [server, person, held, other] = [named(byItself), named(byHand), named(heldBack), named(unknown)];
     return (
         <>
             {byItself.length > 0 && (
@@ -125,10 +125,10 @@ function Waiting({ updates, serverId }: Pick<ServerShowPageProps, 'updates'> & {
                     {person.names} {person.one ? 'waits' : 'wait'} for you to install {person.one ? 'it' : 'them'}.
                 </>
             )}
-            {onHold.length > 0 && (
+            {heldBack.length > 0 && (
                 <>
                     {' '}
-                    {held.names} {held.one ? 'is' : 'are'} on hold.
+                    {held.names} {held.one ? 'waits' : 'wait'} because of a package on hold.
                 </>
             )}
             {unknown.length > 0 && (
