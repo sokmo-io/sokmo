@@ -689,19 +689,63 @@ it('names the address where a database program does not listen, and leads to its
     expect(listedLook(listed)).toMatchObject({ label: 'Database not reachable', tone: 'bad' });
 });
 
+const waiting = (...waiting: ServerUpdates['waiting']): ServerUpdates => ({
+    state: 'behind',
+    sources: [],
+    waiting,
+    old_files: [],
+    skipped: 0,
+    agent_needed: '0.13.0',
+    reloads_started: true,
+});
+
+function commandDialog(updates: ServerUpdates, label: string) {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const root = createRoot(document.body.appendChild(document.createElement('div')));
+    act(() => root.render(<Show {...props('updates', 1, { updates })} />));
+    const button = [...document.querySelectorAll('button')].find((one) => one.textContent === label)!;
+    act(() => button.click());
+    const text = document.querySelector('dialog[open]')!.textContent;
+    act(() => root.unmount());
+    return text;
+}
+
+it('says the install command leaves packages on hold alone only when one is held', () => {
+    const php = { kind: 'php', packages: 1, fix: true, installer: 'server' } as const;
+    const held = { kind: 'nginx', packages: 1, fix: true, installer: 'person', held: 'nginx' } as const;
+    const label = 'Get the install command';
+    expect(commandDialog(waiting(php), label)).toContain('It installs every waiting package');
+    const text = commandDialog(waiting(php, held), label);
+    expect(text).toContain('leaves packages on hold alone');
+    expect(text).not.toContain('every waiting package');
+    expect(text).toContain('Services that use an updated library');
+});
+
+it('explains how to lift the agent hold before updating it for a source key', () => {
+    const held = { kind: 'sokmo', packages: 1, fix: false, installer: 'person', held: 'sokmo-agent' } as const;
+    const updates = waiting(held);
+    updates.sources = [
+        {
+            kind: 'php',
+            name: 'example.com',
+            problem: null,
+            current: true,
+            read_at: at,
+            key_ends_at: at,
+            agent_renews_key: true,
+        },
+    ];
+    const label = 'Get the command for PHP';
+    const text = commandDialog(updates, label);
+    expect(text).toMatch(/sokmo-agent is on hold.*sudo apt-mark unhold sokmo-agent.*--only-upgrade/s);
+    expect(text).not.toContain('by itself');
+    expect(commandDialog({ ...updates, waiting: [] }, label)).toContain('The server also installs it by itself');
+});
+
 it('promises only what the server installs, and hands over the command for the rest', () => {
     const php = { kind: 'php', release: '8.4.29', packages: 14, fix: true, installer: 'server' } as const;
     const caddy = { kind: 'caddy', release: '2.11.9', packages: 1, fix: true, installer: 'person' } as const;
     const agent = { kind: 'sokmo', packages: 1, fix: false, installer: 'server' } as const;
-    const waiting = (...waiting: ServerUpdates['waiting']): ServerUpdates => ({
-        state: 'behind',
-        sources: [],
-        waiting,
-        old_files: [],
-        skipped: 0,
-        agent_needed: '0.13.0',
-        reloads_started: true,
-    });
     const reading = { at, reboot_required: false };
     const said = (updates: ServerUpdates) =>
         page('overview', 0, { reading, updates }).querySelector('[aria-labelledby="answer-title"]')!.textContent;
@@ -712,6 +756,9 @@ it('promises only what the server installs, and hands over the command for the r
     );
     const kept = { ...caddy, kind: 'ubuntu_security' as const, kept_database: ['mariadb-server'] };
     expect(said(waiting(kept, php))).toContain('mariadb-server waits for you to install it.');
+    const held = { ...caddy, held: 'caddy' };
+    expect(said(waiting(held, php))).toContain('caddy is on hold.');
+    expect(said(waiting(held))).not.toContain('by itself');
     const older = { kind: 'ubuntu_security', packages: 1, fix: true, installer: null } as const;
     expect(said(waiting(older))).toContain('1 Ubuntu security package waits.');
     expect(said(waiting(older))).not.toContain('by itself');

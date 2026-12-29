@@ -39,6 +39,7 @@ const logos: Partial<Record<WaitingUpdate['kind'] | UpdateSource['kind'], string
 
 interface State {
     text: string;
+    command?: string;
     at?: string;
     mode?: 'day' | 'datetime';
 }
@@ -71,6 +72,29 @@ function sourceStates(source: UpdateSource): State[] {
     return states;
 }
 
+function updateState(update: WaitingUpdate, silent: boolean, canAct: boolean): State {
+    const name = update.held;
+    if (!name || silent) return { text: waitingState(update, silent) };
+    const command =
+        canAct && /^[a-z0-9][a-z0-9+.-]+(?::[a-z0-9-]+)?$/.test(name) ? `sudo apt-mark unhold ${name}` : undefined;
+    if (update.kept_database?.length) {
+        const text = 'This database is on hold and nightly updates skip it.';
+        return {
+            text: command
+                ? `${text} After you check why and lift the hold with this command, install the update yourself.`
+                : `${text} Ask whoever manages the server to install the update after lifting the hold.`,
+            command,
+        };
+    }
+    const text = 'Someone put this package on hold.';
+    return {
+        text: command
+            ? `${text} Check why first. To lift the hold, run this command on the server.`
+            : `${text} Ask whoever manages the server to check why.`,
+        command,
+    };
+}
+
 function waitingState(update: WaitingUpdate, silent: boolean): string {
     const many = update.packages > 1 && /^\d/.test(waitingName(update));
     if (silent || !update.installer) return many ? 'wait' : 'waits';
@@ -86,7 +110,7 @@ function sourceName(source: UpdateSource): string {
 }
 
 /** One row for each program: what waits for it, and what its source has. */
-function rowsOf(updates: ServerUpdates): Row[] {
+function rowsOf(updates: ServerUpdates, canAct: boolean): Row[] {
     const silent = updates.reason === 'silent';
     const left = updates.sources
         .map((source) => ({ source, states: sourceStates(source) }))
@@ -95,23 +119,22 @@ function rowsOf(updates: ServerUpdates): Row[] {
         const byHand = update?.fix === true && update.installer === 'person';
         const fix = about.some(({ source }) => source.problem === 'renamed')
             ? 'rename'
-            : update?.installer === 'person'
+            : update?.installer === 'person' && !update.held
               ? 'updates'
               : about.some(({ source }) => source.key_ends_at && source.agent_renews_key)
                 ? 'agent'
                 : undefined;
+        const states = about.flatMap(({ states }) => states);
+        if (update) states.unshift(updateState(update, silent, canAct));
         return {
             logo: logos[update?.kind ?? about[0].source.kind],
             name: update ? waitingName(update) : sourceName(about[0].source),
-            states: [
-                ...(update ? [{ text: waitingState(update, silent) }] : []),
-                ...about.flatMap(({ states }) => states),
-            ],
+            states,
             warn: byHand || about.length > 0,
             fix: silent ? undefined : fix,
         };
     };
-    const waiting = updates.waiting.filter((update) => update.kind !== 'sokmo');
+    const waiting = updates.waiting.filter((update) => update.kind !== 'sokmo' || update.held);
     const rows = waiting
         .filter((update) => update.fix)
         .map((update) => {
@@ -155,7 +178,9 @@ function summary(updates: ServerUpdates): string | null {
         return forYou === 0 ? all : forYou === fixes.length ? `${all} for you` : `${all}, ${forYou} for you`;
     }
     if (updates.state === 'unknown') return null;
-    return updates.waiting.some((update) => update.kind === 'other') ? 'No security update waits' : 'Up to date';
+    return updates.waiting.some((update) => update.kind === 'other' || update.held)
+        ? 'No security update waits'
+        : 'Up to date';
 }
 
 function Command({ row, onFix }: { row: Row; onFix: (kind: FixKind) => void }) {
@@ -183,6 +208,7 @@ function Line({ row, onFix }: { row: Row; onFix?: (kind: FixKind) => void }) {
                         <Fragment key={state.text}>
                             {at > 0 && ' · '}
                             {at === 0 ? state.text[0].toUpperCase() + state.text.slice(1) : state.text}
+                            {state.command && <code className="mt-1 block select-all">{state.command}</code>}
                             {state.at && (
                                 <>
                                     {' '}
@@ -207,13 +233,13 @@ export function UpdatesRow({
     /** Missing when the viewer can't act on the server. */
     onFix?: (kind: FixKind) => void;
 }) {
-    const rows = rowsOf(updates);
+    const rows = rowsOf(updates, Boolean(onFix));
     const said = summary(updates);
     const reason = reasonText(updates, rows.length > 0);
     // Who does not want to wait for the night. A row with the same command has it already.
     const early =
         updates.reason !== 'silent' &&
-        updates.waiting.some((update) => update.fix) &&
+        updates.waiting.some((update) => update.fix && !update.held) &&
         !rows.some((row) => row.fix === 'updates');
     let action: ReactNode = null;
     if (onFix && early) action = <FixButton onClick={() => onFix('updates')}>Get the install command</FixButton>;

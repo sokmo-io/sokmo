@@ -12,6 +12,7 @@ const NAMED = 3;
 
 /** What waits, in a person's words: "PHP 8.4.29", "4 Ubuntu security packages". */
 export function waitingName(update: WaitingUpdate): string {
+    if (update.held) return update.held;
     if (update.kept_database?.length) return formatList(update.kept_database);
     switch (update.kind) {
         case 'php':

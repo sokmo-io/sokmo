@@ -113,6 +113,50 @@ it('says which updates wait for a person', () => {
     expect(renderToStaticMarkup(<ServerUpdatesNote note="by_hand" />)).toContain('updates to install');
 });
 
+it('names the held package, explains how to release it and leaves its neighbour alone', () => {
+    const held = waits('nginx', { held: 'nginx', installer: 'person', release: '1.30.9' });
+    const { rows } = shown({ state: 'behind', waiting: [waits('nginx'), held] });
+    expect(rows[0]).toMatch(/^nginx.*on hold/);
+    expect(rows[0]).toContain('sudo apt-mark unhold nginx');
+    expect(rows[0]).not.toContain('Get the command');
+    expect(rows[1]).toBe('1 Nginx packageInstalls by itself, within about a day');
+    expect(shown({ state: 'behind', waiting: [held] }).summary).toBe('1 update waits for you');
+    const old = waits('nginx', { release: '1.30.9' });
+    expect(shown({ state: 'behind', waiting: [old] }).rows).toEqual([
+        'Nginx 1.30.9Installs by itself, within about a day',
+    ]);
+});
+
+it('says an excluded database still needs someone to install its update after the hold is lifted', () => {
+    const held = waits('ubuntu_security', {
+        held: 'mariadb-server',
+        kept_database: ['mariadb-server'],
+        installer: 'person',
+    });
+    const [row] = shown({ waiting: [held] }).rows;
+    expect(row).toContain('sudo apt-mark unhold mariadb-server');
+    expect(row).toMatch(/nightly updates/i);
+    expect(row).toMatch(/after .*hold.*install .*yourself/i);
+    const viewer = renderToStaticMarkup(<UpdatesRow updates={{ ...fine, waiting: [held] }} />);
+    expect(viewer).toContain('install the update after lifting the hold');
+    expect(viewer).not.toContain('sudo');
+});
+
+it('keeps an invalid package name out of the command to lift a hold', () => {
+    const held = waits('php', { held: 'php8.5-cli; echo hello', installer: 'person' });
+    const [row] = shown({ state: 'behind', waiting: [held] }).rows;
+    expect(row).toContain('on hold');
+    expect(row).not.toContain('unhold php8.5-cli');
+});
+
+it('shows a hold even on the agent and leaves the command to someone who can act', () => {
+    const held = waits('sokmo', { held: 'sokmo-agent', installer: 'person' });
+    expect(shown({ waiting: [held] }).rows[0]).toContain('sudo apt-mark unhold sokmo-agent');
+    const text = renderToStaticMarkup(<UpdatesRow updates={{ ...fine, waiting: [held] }} />);
+    expect(text).toContain('on hold');
+    expect(text).not.toContain('sudo');
+});
+
 it('says what to do about a key that ends and a source with a new name', () => {
     const soon = shown({ sources: [source({ key_ends_at: inDays(40) })] });
     expect(soon.summary).toBe('Up to date');

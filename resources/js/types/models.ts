@@ -191,6 +191,8 @@ export interface WaitingUpdate {
     program?: string | null;
     release?: string | null;
     packages: number;
+    /** Package the server was told to leave on hold. */
+    held?: string;
     /** Database packages left out of nightly updates. */
     kept_database?: string[];
     /** A server without it is behind. */

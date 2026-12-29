@@ -76,6 +76,7 @@ export default function ServersShow(page: ServerShowPageProps) {
                     server={server.name}
                     ssh={sshCommand(server.ip_address, server.ssh_port)}
                     sites={sites}
+                    waiting={page.updates?.waiting}
                 />
             )}
         </>

@@ -6,7 +6,7 @@ import { CommandText } from '@/components/CommandBox';
 import { Dialog } from '@/components/Dialog';
 import { copyText } from '@/components/Ident';
 import { formatNumber, plural } from '@/lib/format';
-import type { SiteUnit } from '@/types/models';
+import type { SiteUnit, WaitingUpdate } from '@/types/models';
 
 export type FixKind = 'restart' | 'updates' | 'rename' | 'agent' | 'services' | 'disk';
 
@@ -20,6 +20,10 @@ export function siteNames(sites: SiteUnit[]): string {
     return [names.slice(0, -1).join(', '), names.at(-1)].filter(Boolean).join(' and ');
 }
 
+const restarts =
+    'Services that use an updated library may restart for a second, and a new kernel needs a restart of the server after.';
+const keys = 'A newer sokmo-agent brings the current keys of the package sources that Sokmo set up.';
+
 const fixes: Record<FixKind, { remote: string; title: (server: string) => string; effect: string }> = {
     restart: {
         remote: 'sudo reboot',
@@ -29,7 +33,7 @@ const fixes: Record<FixKind, { remote: string; title: (server: string) => string
     updates: {
         remote: 'sudo apt-get update && sudo apt-get upgrade -y',
         title: (server) => `Install the updates on ${server}`,
-        effect: 'It installs every waiting package, also those the server leaves to you. Services that use an updated library may restart for a second, and a new kernel needs a restart of the server after.',
+        effect: `It installs every waiting package, also those the server leaves to you. ${restarts}`,
     },
     rename: {
         remote: 'sudo apt-get update --allow-releaseinfo-change',
@@ -39,7 +43,7 @@ const fixes: Record<FixKind, { remote: string; title: (server: string) => string
     agent: {
         remote: 'sudo apt-get update && sudo apt-get install --only-upgrade -y sokmo-agent',
         title: (server) => `Update sokmo-agent on ${server}`,
-        effect: 'A newer sokmo-agent brings the current keys of the package sources that Sokmo set up. The server also installs it by itself, within about a day.',
+        effect: `${keys} The server also installs it by itself, within about a day.`,
     },
     services: {
         remote: 'sudo needrestart -r a',
@@ -53,6 +57,29 @@ const fixes: Record<FixKind, { remote: string; title: (server: string) => string
     },
 };
 
+function instructions(kind: FixKind, waiting: WaitingUpdate[]) {
+    const description = 'Sokmo can’t do this for you yet. Run this command in a terminal that has your SSH key:';
+    if (kind === 'updates' && waiting.some((update) => update.held)) {
+        return { description, effect: `It leaves packages on hold alone. ${restarts}` };
+    }
+    if (kind === 'agent') {
+        const agent = waiting.find(({ held }) => held && /^sokmo-agent(?::[a-z0-9-]+)?$/.test(held));
+        if (agent) {
+            return {
+                description: (
+                    <>
+                        sokmo-agent is on hold. Check why first. To lift the hold, run{' '}
+                        <code>sudo apt-mark unhold {agent.held}</code> on the server. Then run this command in a
+                        terminal that has your SSH key.
+                    </>
+                ),
+                effect: keys,
+            };
+        }
+    }
+    return { description, effect: fixes[kind].effect };
+}
+
 /** Sokmo has no way to do these itself yet. It says so, and hands over the command and what the command does. */
 export function FixDialog({
     kind,
@@ -60,23 +87,21 @@ export function FixDialog({
     server,
     ssh,
     sites,
+    waiting = [],
 }: {
     kind: FixKind | null;
     onClose: () => void;
     server: string;
     ssh: string;
     sites: SiteUnit[];
+    waiting?: WaitingUpdate[];
 }) {
-    const { remote, title, effect } = fixes[kind ?? 'restart'];
+    const { remote, title } = fixes[kind ?? 'restart'];
+    const { description, effect } = instructions(kind ?? 'restart', waiting);
     const command = `${ssh} '${remote}'`;
 
     return (
-        <Dialog
-            open={kind !== null}
-            onClose={onClose}
-            title={title(server)}
-            description="Sokmo can’t do this for you yet. Run this command in a terminal that has your SSH key:"
-        >
+        <Dialog open={kind !== null} onClose={onClose} title={title(server)} description={description}>
             <code className="rounded-md bg-code px-3 py-2 font-mono text-mono-sm [overflow-wrap:anywhere] text-code-fg select-all">
                 <CommandText value={command} />
             </code>

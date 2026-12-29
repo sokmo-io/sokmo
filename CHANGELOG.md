@@ -11,6 +11,11 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 a path such as `/up` is no longer a link. In every channel, an alert names who made a recent change and when at its
 end, in brackets ([#1149](https://github.com/sokmo-io/sokmo/issues/1149)).
 
+**The Updates page names up to 50 packages on hold** and shows how to lift a hold. The install command leaves
+packages on hold alone. If nightly updates skip a database, you still need to install its update after lifting
+the hold. The list of servers now tells you when a fix waits for you because of a hold
+([#1138](https://github.com/sokmo-io/sokmo/issues/1138)).
+
 **A Servers page that stays open says when the health checks stopped.** So does the page of one server. Before,
 both went on showing every site as healthy. The bar of a server with many sites now counts the ones that nobody
 checks, and a server that does not answer no longer says that its site is not down when nobody knows
@@ -2476,6 +2481,12 @@ The root program on every managed server. Servers update it from apt.sokmo.io; t
 is older than the version it needs and records each update in the Diary.
 
 Each published version is also a [release on GitHub](https://github.com/sokmo-io/sokmo/releases).
+
+### 0.20.0 — not published
+
+- A package on hold now waits for a person, even when the server installs other packages from the same
+  source at night. Other architectures of the same package wait too. The agent names up to 50 packages and
+  groups the rest to keep the report small ([#1138](https://github.com/sokmo-io/sokmo/issues/1138)).
 
 ### 0.19.0 — 2026-12-28
 
