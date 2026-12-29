@@ -123,7 +123,9 @@ JOIN names n2 ON n2.family = p.project AND n2.k = p.k
 JOIN my_servers s ON s.name = p.name
 CROSS JOIN LATERAL (SELECT CASE WHEN p.name LIKE '%staging%' THEN n2.name || '-staging' ELSE n2.name END AS name,
    CASE WHEN p.name LIKE '%staging%' THEN 'staging.' || n2.domain ELSE n2.domain END AS domain) x
-LEFT JOIN LATERAL (SELECT s2.id FROM plan p2 JOIN my_servers s2 ON s2.name = p2.name WHERE p2.project = p.project AND p2.role = 'database' ORDER BY p2.pos OFFSET (CASE WHEN p.project = 'Storefront' THEN p.pos % 2 ELSE 0 END) LIMIT 1) db ON true, t0;
+LEFT JOIN LATERAL (SELECT s2.id FROM plan p2 JOIN my_servers s2 ON s2.name = p2.name WHERE p2.project = p.project AND p2.role = 'database' ORDER BY p2.pos OFFSET (CASE WHEN p.project = 'Storefront' THEN p.pos % 2 ELSE 0 END) LIMIT 1) db ON true, t0
+-- Without an order PostgreSQL may give the ids to other sites, depending on its row counts.
+ORDER BY p.pos, p.i;
 UPDATE sites SET setup_error = 'The unit did not start: port 8005 is already in use.' FROM t0 WHERE team_id = team AND name = 'spike-search';
 -- A site can be in another project than its server.
 UPDATE sites SET project_id = p.id FROM my_projects p, t0
