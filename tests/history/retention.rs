@@ -303,6 +303,16 @@ async fn cleanup_errors() -> laravel::Result<String> {
     Ok(errors.0.lock().unwrap().clone())
 }
 
+async fn deliveries(old: Timestamp) -> laravel::Result<()> {
+    db::query!(
+        "INSERT INTO github_deliveries (delivery_id, event, created_at, updated_at)
+         SELECT n::text, 'push', {old}, {old} FROM generate_series(1, 10001) AS n"
+    )
+    .insert()
+    .await?;
+    Ok(())
+}
+
 /// PostgreSQL counted no deployments in a table that still has the pages of removed ones, and then many came. Other
 /// tests leave such pages too. A plan for one row must not search all of them again for each row.
 #[laravel::test]
@@ -312,9 +322,13 @@ async fn a_large_first_run_deletes_everything_in_batches(app: Application) -> la
     let old = laravel::now().minus(3.years()).timestamp();
     deployments(&site, &releases[0], 2_050, old).await?;
     site.deployments().delete().await?;
-    db::query!("ANALYZE sites, releases, deployments, deployment_steps, deployment_changes, site_builds")
-        .statement()
-        .await?;
+    deliveries(old).await?;
+    GitHubDelivery::query().delete().await?;
+    db::query!(
+        "ANALYZE sites, releases, deployments, deployment_steps, deployment_changes, site_builds, github_deliveries"
+    )
+    .statement()
+    .await?;
     let ids = deployments(&site, &releases[0], 2_050, old).await?;
     let team_id = i64::try_from(team.id)?;
     db::query!(
@@ -324,12 +338,7 @@ async fn a_large_first_run_deletes_everything_in_batches(app: Application) -> la
     )
     .insert()
     .await?;
-    db::query!(
-        "INSERT INTO github_deliveries (delivery_id, event, created_at, updated_at)
-         SELECT n::text, 'push', {old}, {old} FROM generate_series(1, 2001) AS n"
-    )
-    .insert()
-    .await?;
+    deliveries(old).await?;
 
     db::query!("SET LOCAL statement_timeout = '1s'").statement().await?;
     assert_eq!(cleanup_errors().await?, "");
