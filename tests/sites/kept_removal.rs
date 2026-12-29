@@ -43,7 +43,7 @@ async fn store(app: &Application, separate: bool, kind: &str) -> laravel::Result
 }
 
 /// A restore is live, and the database from before it stands beside it.
-async fn restored(site: &Site, host: &Server, copy: &str) -> laravel::Result<()> {
+pub(super) async fn restored(site: &Site, host: &Server, copy: &str) -> laravel::Result<()> {
     let now = laravel::now().timestamp();
     create!(BackupRestore {
         team_id: site.team_id,

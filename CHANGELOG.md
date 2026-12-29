@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**A setup retry could lose the old database name or list a deleted restore copy again.** When a name
+clashes on the app server, Sokmo keeps the old name if the database may still be there. If a later step
+fails, Sokmo checks which databases remain before listing them ([#1205](https://github.com/sokmo-io/sokmo/issues/1205)).
+
 **A failed retry could lose track of a database after setup was cut off.** Sokmo now keeps the name
 for the site even if the retry closes the old login and stops before asking for a new one
 ([#1202](https://github.com/sokmo-io/sokmo/issues/1202)).

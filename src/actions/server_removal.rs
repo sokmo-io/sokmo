@@ -1,7 +1,6 @@
 //! Takes servers off the panel. Only other servers can be asked about their databases.
 
 use std::collections::HashMap;
-use std::time::Duration;
 
 use laravel::db;
 use laravel::prelude::*;
@@ -17,8 +16,6 @@ use crate::models::{AuditLog, Droplet, ProvisionStep, Server, ServerRole, Server
 use crate::services::remote::Remote;
 
 const NAMED: usize = 3;
-/// The person waits for these questions. What has no answer by then stays reserved.
-const QUESTIONS: Duration = Duration::from_secs(20);
 
 /// For a request that does not say what its dialog said. Its page shows only errors about the name.
 pub const OLD_PAGE: &str = "Sokmo was updated since this page was opened. Reload it and look at the dialog once more.";
@@ -158,7 +155,10 @@ async fn missing_elsewhere(server: &Server) -> laravel::Result<Missing> {
             }
         }
     };
-    if tokio::time::timeout(QUESTIONS, questions).await.is_err() {
+    if tokio::time::timeout(kept_databases::QUESTIONS, questions)
+        .await
+        .is_err()
+    {
         tracing::warn!(server = server.id, "not every database server answered in time");
     }
     Ok(missing)
