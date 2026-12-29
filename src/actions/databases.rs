@@ -16,7 +16,7 @@ use sokmo_engine::{
 
 use super::database_logins::OwnDatabase;
 use super::pair_network::Shared;
-use super::server_pairs;
+use super::{kept_databases, server_pairs};
 use crate::models::{
     PairNetwork, PairState, Runtime, Server, ServerDatabase, ServerPair, ServerRole, ServerStatus, SetupStatus, Site,
     SiteDatabase, SiteDatabaseLogin,
@@ -166,6 +166,11 @@ pub async fn host(site: &Site) -> laravel::Result<Server> {
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
 pub struct WaitsForRestart(String);
+
+/// Only the database host can say that the name belongs to somebody else.
+#[derive(Debug, thiserror::Error)]
+#[error("{0} already has a user {1} that is not of this site.")]
+pub(super) struct NameRefused(String, String);
 
 fn restart_message(server: &Server, kind: DatabaseKind) -> String {
     match kind {
@@ -779,6 +784,16 @@ pub(super) async fn lock_placement(site: &Site) -> laravel::Result<Site> {
         .await
 }
 
+pub(super) fn same_setup(site: &Site, latest: &Site) -> bool {
+    let started = |site: &Site| site.setup_started_at.map(|at| at.as_microsecond());
+    site.server_id == latest.server_id
+        && site.database_server_id == latest.database_server_id
+        && site.database_identity() == latest.database_identity()
+        && site.database_login_unsure == latest.database_login_unsure
+        && site.database_network == latest.database_network
+        && started(site) == started(latest)
+}
+
 pub(super) async fn begin_revoke(site: &mut Site) -> laravel::Result<Server> {
     if site.removing() || site.revoking_database() || site.database_network.is_none() {
         invalid!(key => "Finish database setup before changing DATABASE_URL.");
@@ -792,7 +807,8 @@ pub(super) async fn begin_revoke(site: &mut Site) -> laravel::Result<Server> {
     Ok(server)
 }
 
-pub(super) async fn finish_revoke(site: &Site, succeeded: bool) -> laravel::Result<Site> {
+/// A closed login comes with the names confirmed absent. None means the close failed.
+pub(super) async fn finish_revoke(site: &Site, missing: Option<&[String]>) -> laravel::Result<Site> {
     let server_id = super::kept_databases::lock_server(site).await?;
     let mut latest = Site::query()
         .filter(Site::id.eq(site.id) & Site::team_id.eq(site.team_id))
@@ -800,8 +816,16 @@ pub(super) async fn finish_revoke(site: &Site, succeeded: bool) -> laravel::Resu
         .lock_for_update()
         .first_or_fail()
         .await?;
-    if succeeded {
-        end_placement(server_id, &mut latest, &[]).await?;
+    if !same_setup(site, &latest) {
+        return Err(laravel::abort(409));
+    }
+    if let Some(missing) = missing {
+        let missing = if latest.updated_at == site.updated_at {
+            missing
+        } else {
+            &[]
+        };
+        end_placement(server_id, &mut latest, missing).await?;
     } else {
         cancel_revoke(&mut latest).await?;
     }
@@ -865,6 +889,9 @@ pub(super) async fn cancel_revoke(site: &mut Site) -> laravel::Result<()> {
 pub async fn undo_setup(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
     let (claimed, server) = db::transaction(async |_| {
         let mut latest = lock_placement(site).await?;
+        if !same_setup(site, &latest) || latest.may_be_running() {
+            return Err(laravel::abort(409));
+        }
         let server = Box::pin(begin_revoke(&mut latest)).await?;
         update!(latest {
             database_login_unsure: true
@@ -875,11 +902,16 @@ pub async fn undo_setup(remote: &dyn Remote, site: &mut Site) -> laravel::Result
     .await?;
     let result = async {
         let connection = remote.connect(&server).await?;
-        revoke(&connection, claimed.database_identity()).await
+        revoke(&connection, claimed.database_identity()).await?;
+        let questions = kept_databases::missing(&server, &*connection.runner, &claimed);
+        Ok(tokio::time::timeout(kept_databases::QUESTIONS, questions)
+            .await
+            .unwrap_or_default()
+            .names)
     }
     .await;
-    *site = db::transaction(async |_| Box::pin(finish_revoke(&claimed, result.is_ok())).await).await?;
-    result
+    *site = db::transaction(async |_| Box::pin(finish_revoke(&claimed, result.as_deref().ok())).await).await?;
+    result.map(|_| ())
 }
 
 /// Fetch all sizes in a single SSH round trip without reading table names.

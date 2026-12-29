@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**A setup retry could lose the old database name or list a deleted restore copy again.** When a name
+clashes on the app server, Sokmo keeps the old name if the database may still be there. If a later step
+fails, Sokmo checks which databases remain before listing them ([#1205](https://github.com/sokmo-io/sokmo/issues/1205)).
+
 **One damaged site record could stop work on every site on the server.** The agent now names the file
 to check. Other sites can still restart, and setup and removal can go ahead when the agent can check
 all the names and ports and keep the shared rules intact. When the main file of a site cannot be read at all,

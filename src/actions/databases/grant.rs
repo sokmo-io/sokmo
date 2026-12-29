@@ -32,10 +32,7 @@ impl Grant {
     pub(super) fn error(self, server: &Server, site: &Site) -> laravel::Error {
         let (name, kind) = (&server.name, site.database_program().name());
         laravel::Error::msg(match self {
-            Grant::Refused => format!(
-                "{name} already has a user {} that is not of this site.",
-                site.database_name()
-            ),
+            Grant::Refused => return super::NameRefused(name.clone(), site.database_name()).into(),
             Grant::Made => format!(
                 "{name} made the database, but could not open it for this site. Check the firewall of {name}, \
                  then retry setup."

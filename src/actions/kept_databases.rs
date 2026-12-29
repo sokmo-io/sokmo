@@ -18,6 +18,9 @@ use crate::services::remote::Remote;
 /// How many names a setup tries.
 pub const TRIES: usize = 5;
 
+/// What has no answer by then stays reserved.
+pub(super) const QUESTIONS: std::time::Duration = std::time::Duration::from_secs(20);
+
 /// A database server still has the grant of a site that is gone, or of this one with another address.
 pub(super) const STILL_GRANTED: &str = "Revoke the previous database grant first";
 
@@ -283,6 +286,7 @@ pub async fn take_next_name(
     if change_user {
         tried.users.push(user);
     }
+    let mut keep_old = false;
     if registered && change_database {
         let mut server = Server::find_or_fail(site.server_id).await?;
         let connection = remote.connect(&server).await?;
@@ -292,23 +296,13 @@ pub async fn take_next_name(
         }
         // A setup that was cut off can have opened the way to the database already, under the name it had.
         if site.database_server_id.is_some() {
-            let host = databases::host(site).await?;
-            databases::revoke(&remote.connect(&host).await?, site.database_identity()).await?;
+            keep_old = close_for_rename(remote, site, error).await?;
         }
     }
-    *site = db::transaction(async |_| {
-        let ids = [Some(site.server_id), site.database_server_id];
-        Server::query()
-            .filter(Server::id.is_in(ids.into_iter().flatten()))
-            .order_by(Server::id)
-            .lock_for_update()
-            .get()
-            .await?;
-        let mut latest = Site::query()
-            .filter(Site::id.eq(site.id))
-            .lock_for_update()
-            .first_or_fail()
-            .await?;
+    let changed = db::transaction(async |_| {
+        let Some(mut latest) = lock_for_rename(site).await? else {
+            return Ok(None);
+        };
         let here = Site::query().filter(Site::server_id.eq(latest.server_id)).get().await?;
         let mut taken = taken_on(latest.server_id, &here).await?;
         taken.extend(tried.databases.iter().chain(&tried.users).cloned());
@@ -318,6 +312,12 @@ pub async fn take_next_name(
         }
         if change_database {
             if let Some(id) = latest.database_server_id {
+                if keep_old {
+                    // This only blocks reuse. Removal sends the site's new identity, never this reservation.
+                    remember_name(id, &latest, latest.database_name()).await?;
+                } else if latest.database_login_unsure {
+                    forget_names(id, &latest, &[latest.database_name()]).await?;
+                }
                 taken.extend(taken_on_host(id).await?);
             }
             let database_role = next_name(
@@ -333,10 +333,53 @@ pub async fn take_next_name(
             })
             .await?;
         }
-        Ok(latest)
+        Ok(Some(latest))
     })
     .await?;
+    let Some(latest) = changed else {
+        tracing::warn!(
+            site = site.id,
+            "the site changed while its setup looked for another name"
+        );
+        return Ok(false);
+    };
+    *site = latest;
     Ok(true)
+}
+
+/// Closing the login does not say whether an interrupted setup made the database.
+async fn close_for_rename(remote: &dyn Remote, site: &Site, error: &laravel::Error) -> laravel::Result<bool> {
+    let host = databases::host(site).await?;
+    let db = remote.connect(&host).await?;
+    databases::revoke(&db, site.database_identity()).await?;
+    if !site.database_login_unsure || error.is::<databases::NameRefused>() {
+        return Ok(false);
+    }
+    Ok(!can_ask(&host) || exists(&*db.runner, site.database_program(), &site.database_name()).await != Some(false))
+}
+
+/// What a person edits meanwhile, such as the health path, is no reason to stop.
+async fn lock_for_rename(site: &Site) -> laravel::Result<Option<Site>> {
+    let ids = [Some(site.server_id), site.database_server_id];
+    let servers = Server::query()
+        .filter(Server::id.is_in(ids.into_iter().flatten()) & Server::team_id.eq(site.team_id))
+        .order_by(Server::id)
+        .lock_for_update()
+        .get()
+        .await?;
+    if servers.len() != ids.into_iter().flatten().count() {
+        return Ok(None);
+    }
+    let latest = databases::lock_placement(site).await?;
+    if !databases::same_setup(site, &latest)
+        || latest.unix_user() != site.unix_user()
+        || latest.shared_with != site.shared_with
+        || latest.may_be_running()
+        || latest.databases().exists().await?
+    {
+        return Ok(None);
+    }
+    Ok(Some(latest))
 }
 
 #[cfg(test)]
