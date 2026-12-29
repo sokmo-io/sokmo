@@ -2516,7 +2516,7 @@ is older than the version it needs and records each update in the Diary.
 
 Each published version is also a [release on GitHub](https://github.com/sokmo-io/sokmo/releases).
 
-### 0.20.0 — not published
+### 0.20.0 — 2026-12-29
 
 - A package on hold now waits for a person, even when the server installs other packages from the same
   source at night. Other architectures of the same package wait too. The agent names up to 50 packages and
