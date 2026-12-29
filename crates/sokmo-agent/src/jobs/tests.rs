@@ -11,6 +11,8 @@ use sokmo_engine::restore::Download;
 use crate::kept_answers::keep;
 use crate::listen::{self, Hear};
 
+mod sweep;
+
 /// Stands in for systemd and PostgreSQL. `systemd-run` reads the pipe as the unit would.
 struct Server {
     calls: RefCell<Vec<String>>,
@@ -61,6 +63,7 @@ impl Host for Server {
     fn run(&self, program: &str, args: &[&str], input: &[u8], _: &[i32]) -> Result<String> {
         self.calls.borrow_mut().push(format!("{program} {}", args.join(" ")));
         Ok(match (program, args[0]) {
+            (SYSTEMCTL, "show") if self.state.get() == "unavailable" => bail!("No answer from systemd"),
             (SYSTEMCTL, "show") => format!("{}\n", self.state.get()),
             (SYSTEMCTL, "is-system-running") => {
                 let state = if self.shuts_down.get() { "stopping" } else { "running" };
@@ -439,35 +442,6 @@ fn a_switch_that_happened_is_a_success_although_its_job_was_cut_off() {
         fixture.server.owned.set(happened);
         assert_eq!(job(fixture.jobs().status(&id).unwrap()).state, state);
     }
-}
-
-#[test]
-fn old_files_go_away_and_damaged_ones_do_not_block() {
-    let fixture = Fixture::new();
-    let folder = fixture.dir.path().join("jobs");
-    let (old, recent) = (id(DAY * 8, 1), id(DAY * 6, 2));
-    for name in [
-        &format!("{old}.json"),
-        &format!("{recent}.json"),
-        ".tmpAbC",
-        &format!("{old}.stop"),
-        &format!("{old}.log"),
-        &format!("{recent}.log"),
-    ] {
-        fs::write(folder.join(name), "damaged").unwrap();
-    }
-    let new = id(NEW, 3);
-    fixture.start(&new).unwrap();
-    let mut names: Vec<_> = fs::read_dir(&folder)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .collect();
-    names.sort();
-    assert_eq!(
-        names,
-        [format!("{recent}.json"), format!("{recent}.log"), format!("{new}.json")]
-    );
-    const { assert!(KEEP.as_secs() > JOB_ID_VALID.as_secs()) };
 }
 
 #[test]

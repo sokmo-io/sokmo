@@ -812,6 +812,30 @@ fn only_these_commands_exist_and_none_takes_input() {
 }
 
 #[test]
+fn an_unreadable_dpkg_lock_stops_a_refresh() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let lock = file.path().join("lock");
+    let error = while_dpkg_works(lock, Duration::ZERO, || Ok(())).unwrap_err();
+    assert!(error.to_string().contains("dpkg"), "{error}");
+}
+
+#[test]
+fn an_unreadable_dpkg_lock_is_not_free() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let error = dpkg_is_busy(file.path().join("lock")).unwrap_err();
+    assert!(error.to_string().contains("dpkg"), "{error}");
+}
+
+#[test]
+fn a_missing_or_free_dpkg_lock_is_not_busy() {
+    let dir = tempfile::tempdir().unwrap();
+    let lock = dir.path().join("lock");
+    assert!(!dpkg_is_busy(&lock).unwrap());
+    File::create(&lock).unwrap();
+    assert!(!dpkg_is_busy(&lock).unwrap());
+}
+
+#[test]
 fn a_refresh_goes_on_when_nothing_holds_the_lock_of_dpkg() {
     let works = |lock: &Path| while_dpkg_works(lock, Duration::ZERO, || Ok(())).unwrap();
     assert!(works("/nonexistent/lock".as_ref()));

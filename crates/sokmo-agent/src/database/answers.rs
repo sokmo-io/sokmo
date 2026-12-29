@@ -4,6 +4,7 @@
 //! The panel asks the first one every minute, also on a server of 1 GB. So it starts one small program
 //! for each database program, waits for no lock, and looks at systemd only when something is wrong.
 
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
@@ -140,6 +141,10 @@ fn major(host: &impl Host) -> Result<String> {
 
 /// What one program does not tell never hides the other.
 pub fn read(host: &impl Host) -> Result<DatabaseAnswers> {
+    read_beside(host, Path::new(DPKG_LOCK))
+}
+
+fn read_beside(host: &impl Host, dpkg: &Path) -> Result<DatabaseAnswers> {
     let uptime = host.config("/proc/uptime")?.context("Missing /proc/uptime")?;
     let uptime = uptime.split('.').next().context("Invalid /proc/uptime")?.parse()?;
     let mut asked = Vec::new();
@@ -161,7 +166,7 @@ pub fn read(host: &impl Host) -> Result<DatabaseAnswers> {
         });
     }
     // Looked at last: work that began while a program was asked can be why it was silent.
-    let busy = programs.iter().any(|program| !program.answers) && at_work(host);
+    let busy = programs.iter().any(|program| !program.answers) && at_work(host, dpkg);
     Ok(DatabaseAnswers {
         uptime,
         busy,
@@ -169,10 +174,11 @@ pub fn read(host: &impl Host) -> Result<DatabaseAnswers> {
     })
 }
 
-/// Whether Sokmo or apt works on this server now, so that a program can be away on purpose.
-fn at_work(host: &impl Host) -> bool {
+/// Whether Sokmo or apt works on this server now, so that a program can be away on purpose. A dpkg lock that
+/// cannot be read counts as work: the panel excuses a silent program for a few minutes only.
+fn at_work(host: &impl Host, dpkg: &Path) -> bool {
     let held = |name: &str| matches!(host::try_lock(host.lock_dir().join(name)), Ok(None));
-    held("sokmo-agent.lock") || held("sokmo-configure.lock") || dpkg_is_busy(DPKG_LOCK).unwrap_or(false)
+    held("sokmo-agent.lock") || held("sokmo-configure.lock") || dpkg_is_busy(dpkg).unwrap_or(true)
 }
 
 /// Whether the last start failed, and systemd waits before the next one.
