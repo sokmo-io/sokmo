@@ -119,7 +119,7 @@ async fn claim(server_id: u64, site_id: u64) -> laravel::Result<Claim> {
         if site.setup_status == SetupStatus::Running && !site.removing() {
             return Ok(Claim::Over);
         }
-        if site.removing() || (switching && site.setup_status != SetupStatus::Ok) {
+        if site.removing() || site.finish_removal().is_some() || (switching && site.setup_status != SetupStatus::Ok) {
             update!(site {
                 setup_waiting_at: None::<laravel::time::Timestamp>
             })
@@ -232,10 +232,12 @@ async fn end(remote: &dyn Remote, site_id: u64, result: laravel::Result<()>) -> 
         site = Site::find_or_fail(site.id).await?;
     }
 
+    let removal_begun = result.as_ref().is_err_and(|error| error.is::<RemovalBegun>());
     let reason = result
         .err()
         .map(|error| Redactor::for_site(&site).redact(&error.to_string()));
     let told = match &reason {
+        Some(reason) if removal_begun => Some(reason.clone()),
         Some(reason) => Some(databases::with_warning(&site, reason).await),
         None => None,
     };
@@ -251,6 +253,12 @@ async fn end(remote: &dyn Remote, site_id: u64, result: laravel::Result<()>) -> 
             horizon_there: site.horizon || (site.horizon_there && reason.is_some()),
             setup_started_at: None::<laravel::time::Timestamp>,
             setup_error: reason.clone(),
+            removal_begun: removal_begun.then_some(true).or(site.removal_begun),
+            // A panel that went back to an older database does not know of the removal.
+            removal_error: site
+                .removal_error
+                .clone()
+                .or(removal_begun.then(|| Site::FINISH_REMOVAL.to_owned())),
             // The setup made the login and tried it.
             database_login_unsure: site.database_login_unsure && reason.is_some(),
         })
@@ -306,7 +314,9 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
     } else {
         None
     };
-    let result = Box::pin(configure(remote, site, server, connection, target, &mut turn)).await;
+    let result = Box::pin(configure(remote, site, server, connection, target, &mut turn))
+        .await
+        .map_err(removal_refused);
     if let Some(turn) = turn {
         turn.give_back().await;
     }
@@ -449,6 +459,18 @@ async fn push_again(connection: &Connection, site: &mut Site, turn: &mut Option<
             Some(said) => laravel::Error::msg(format!("The first shared/.env is there already. {said}")),
             None => error,
         })
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{}", Site::FINISH_REMOVAL)]
+struct RemovalBegun;
+
+/// Every command that changes a site is refused in these words once its removal has begun.
+fn removal_refused(error: laravel::Error) -> laravel::Error {
+    match error.to_string().contains(": Site removal in progress") {
+        true => RemovalBegun.into(),
+        false => error,
+    }
 }
 
 /// Agents before 0.17 say it in other words.
@@ -619,4 +641,19 @@ async fn create_database(connection: &Connection, server: &mut Server, site: &mu
         Ok(())
     }))
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RemovalBegun, Site, removal_refused};
+
+    #[test]
+    fn a_setup_refused_by_the_removal_marker_explains_how_to_finish() {
+        let failure =
+            |message: &str| removal_refused(laravel::Error::msg(format!("Apply site failed (1): Error: {message}")));
+        let refused = failure("Site removal in progress");
+        assert!(refused.is::<RemovalBegun>());
+        assert_eq!(refused.to_string(), Site::FINISH_REMOVAL);
+        assert!(!failure("Finish removing site 2 first").is::<RemovalBegun>());
+    }
 }

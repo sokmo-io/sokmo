@@ -285,6 +285,7 @@ fn main() -> Result<()> {
             ["reboot-window", "on"] => return system::reboot_window(&System, true),
             ["reboot-window", "off"] => return system::reboot_window(&System, false),
             ["postgres", "restart"] => return system::restart(&System),
+            ["site", "removal", id] => return say(&registry::removal(&System, id.parse()?, owner)?),
             _ => {}
         }
     }

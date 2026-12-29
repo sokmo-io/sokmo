@@ -412,7 +412,7 @@ async fn lost_removals() -> laravel::Result<usize> {
         let missing = missing_messages(lost.iter().filter(|site| !site.removal_claimed).map(message).collect()).await?;
         lost.retain(|site| site.removal_claimed || missing.contains(&message(site)));
         for site in &mut lost {
-            Box::pin(crate::jobs::RemoveSite::record_failure(site, LOST)).await?;
+            Box::pin(crate::jobs::RemoveSite::record_failure(site, LOST, None)).await?;
         }
         Ok(lost.len())
     })

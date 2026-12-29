@@ -8,7 +8,9 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sokmo_engine::php::room::PhpRoom;
 use sokmo_engine::{
-    Arrival, SiteFile, SiteFiles, SiteTarget, SiteTemplates, WORKER_STOP_SECS, WebServer, agent::SiteSpec, uploads,
+    Arrival, SiteFile, SiteFiles, SiteTarget, SiteTemplates, WORKER_STOP_SECS, WebServer,
+    agent::{SiteRemoval, SiteSpec},
+    uploads,
 };
 
 use crate::host::{Host, read};
@@ -115,6 +117,19 @@ pub fn creating(id: u64) -> String {
 
 pub fn removing(id: u64) -> String {
     format!("{DIR}/{id}.removing")
+}
+
+/// The record can already be gone while the last step of removal still waits.
+pub fn removal(host: &impl Host, id: u64, owner: Option<&str>) -> Result<SiteRemoval> {
+    ensure!(owner.is_some(), "Name the owner");
+    host.check_directory("/var/lib/sokmo")?;
+    host.check_directory(DIR)?;
+    let record = one(host, id)?;
+    crate::same_owner(host, record.as_slice(), id, owner)?;
+    Ok(SiteRemoval {
+        begun: host.exists(&removing(id))?,
+        registered: record.is_some(),
+    })
 }
 
 /// A change of PHP version that has begun. See [`crate::change`].

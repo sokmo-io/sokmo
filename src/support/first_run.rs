@@ -161,7 +161,7 @@ impl Progress {
                     SELECT public_id, status FROM deployments WHERE site_id = sites.id AND NOT build_stopped
                     ORDER BY created_at DESC, id DESC LIMIT 1
                 ) AS latest ON true
-                WHERE sites.team_id = {team_id} AND sites.removing_at IS NULL
+                WHERE sites.team_id = {team_id} AND sites.removing_at IS NULL AND sites.removal_begun IS NOT TRUE
             ) AS site ON true
             LEFT JOIN LATERAL (
                 SELECT servers.*, droplets.state AS droplet_state, connect_tokens.report IS NOT NULL AS reported

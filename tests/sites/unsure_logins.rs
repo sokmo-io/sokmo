@@ -6,7 +6,7 @@ use crate::php_sites::versions;
 use crate::site_setup_job::{
     CA, KEPT, TAKEN, ask_and_remove, kept_on, ready_server, removal_agent, share_a_network, shop, stdin,
 };
-use crate::support::{self, FakeRemote};
+use crate::support::{self, FakeRemote, SignsIn};
 use app::actions::{deployments::check_set_up, recovery};
 use app::jobs::SetUpSite;
 use app::models::{
@@ -16,7 +16,7 @@ use app::models::{
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 use laravel::time::ToSpan;
-use serde_json::Value;
+use serde_json::{Value, json};
 use sokmo_engine::{FakeResponse, FakeRunner, RemoteCommand};
 
 /// What the database server does, whatever arrives of its answers.
@@ -988,4 +988,158 @@ async fn writes_the_parts(app: &Application, moved: bool, ours: bool, other: &st
         assert!(!config.iter().any(|key| key == "DB_PASSWORD") && config.iter().any(|key| key == "DB_HOST"));
     }
     site.delete().await
+}
+
+const FINISH: &str =
+    "The server has already begun to remove this site, so its setup cannot run again. Retry deletion to finish.";
+
+#[test]
+fn a_deploy_must_wait_for_an_unfinished_removal_even_with_a_live_release() {
+    for release in [None, Some(1)] {
+        let setup: app::models::SiteSetup = serde_json::from_value(serde_json::json!({
+            "current_release_id": release, "setup_status": "ok", "database": "server",
+            "database_server_id": 2, "database_network": null, "database_login_open": false,
+            "database_login_unsure": false, "removal_begun": true
+        }))
+        .unwrap();
+        assert_eq!(check_set_up(setup).unwrap_err().to_string(), FINISH);
+    }
+}
+
+#[laravel::test]
+async fn a_failed_deletion_keeps_the_way_that_still_works(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    for (answer, begun) in [
+        (
+            FakeResponse::ok().stdout(r#"{"begun":true,"registered":true}"#),
+            Some(true),
+        ),
+        (
+            FakeResponse::ok().stdout(r#"{"begun":false,"registered":true}"#),
+            Some(false),
+        ),
+        (
+            FakeResponse::exit(255).stdout(r#"{"begun":true,"registered":true}"#),
+            None,
+        ),
+        (FakeResponse::ok().stdout("{}"), None),
+    ] {
+        let runner = FakeRemote::new().install(&app);
+        runner.on_key(
+            "agent.version",
+            FakeResponse::ok().stdout("sokmo-agent 0.21.0 protocol 1 configured"),
+        );
+        runner.on_key("site.removal", answer);
+        let login = database_server(&runner);
+        let shop = Box::pin(ready_shop(&app, "private")).await?;
+        Box::pin(stop_a_removal(&app, &login, &shop, false)).await?;
+        let site = Site::find_or_fail(shop.site.id).await?;
+        assert_eq!(site.removal_begun, begun);
+        let question = format!("--owner {} site removal {}", site.public_id, site.id);
+        assert!(runner.history().iter().any(|cmd| cmd.script.ends_with(&question)));
+        let page = app
+            .get(format!("/sites/{}", site.public_id))
+            .acting_as(&shop.owner)
+            .await;
+        let props = page.assert_inertia();
+        let detail = props.prop("site").unwrap();
+        assert_eq!(
+            detail["finish_removal"].as_str(),
+            begun.filter(|yes| *yes).map(|_| FINISH)
+        );
+        if begun == Some(true) {
+            assert_eq!(check_set_up(&site).unwrap_err().to_string(), FINISH);
+            assert_eq!(props.prop("database_host").unwrap()["needs_setup"], false);
+            app.post(format!("/sites/{}/setup", site.public_id))
+                .acting_as(&shop.owner)
+                .await
+                .assert_invalid_messages(&[("setup", FINISH)]);
+            refuses_changes(&app, &shop.owner, &site).await?;
+            // What the server said stays known when the next attempt does not get there.
+            FakeRemote::new().refusing("no route").install(&app);
+            Box::pin(ask_and_remove(&app, &shop.owner, &site, false)).await?;
+            let unreached = Site::find_or_fail(site.id).await?;
+            assert_eq!(unreached.removal_begun, Some(true));
+            assert!(unreached.removal_error.unwrap().contains("Could not connect"));
+            FakeRemote {
+                runner: runner.clone(),
+                ..FakeRemote::new()
+            }
+            .install(&app);
+            Box::pin(ask_and_remove(&app, &shop.owner, &site, false)).await?;
+            assert!(Site::find(site.id).await?.is_none());
+        } else {
+            assert!(shop.waits_for_setup(&app).await);
+            assert_eq!(shop.set_up(&app).await?.setup_status, SetupStatus::Ok);
+            assert!(can_sign_in(&login));
+            site.delete().await?;
+        }
+    }
+    Ok(())
+}
+
+/// Nothing that is saved now would reach the server any more.
+async fn refuses_changes(app: &Application, owner: &User, site: &Site) -> laravel::Result<()> {
+    app.put(format!("/sites/{}", site.public_id))
+        .acting_as(owner)
+        .json(json!({ "workers": site.workers + 1 }))
+        .await
+        .assert_invalid_messages(&[("domain", FINISH)]);
+    app.post(format!("/sites/{}/environment", site.public_id))
+        .signed_in_as(owner)
+        .json(json!({ "key": "APP_COLOR", "value": "blue", "type": "config", "restart": false }))
+        .await
+        .assert_invalid_messages(&[("key", FINISH)]);
+    let mut server = Server::find_or_fail(site.server_id).await?;
+    update!(server {
+        agent_version: "0.21.0"
+    })
+    .await?;
+    let redis = Box::pin(app::actions::site_redis::held(site, &server)).await?;
+    assert_eq!(redis.as_deref(), Some(FINISH));
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_older_agent_can_still_refuse_setup_because_removal_began(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    let runner = FakeRemote::new().install(&app);
+    let login = database_server(&runner);
+    let shop = Box::pin(ready_shop(&app, "private")).await?;
+    Box::pin(stop_a_removal(&app, &login, &shop, false)).await?;
+    assert!(!runner.keys().iter().any(|key| key == "site.removal"));
+    assert!(shop.waits_for_setup(&app).await);
+    runner.on_key(
+        "site.apply",
+        FakeResponse::exit(1).stderr("Error: Site removal in progress"),
+    );
+    let stopped = Site::find_or_fail(shop.site.id).await?;
+    let site = shop.set_up(&app).await?;
+    assert_eq!(site.removal_begun, Some(true));
+    assert_eq!(site.setup_error.as_deref(), Some(FINISH));
+    assert_eq!(site.removal_error, stopped.removal_error);
+    assert_eq!(shop.last_reason().await?, FINISH);
+    assert_eq!(check_set_up(&site).unwrap_err().to_string(), FINISH);
+    Box::pin(ask_and_remove(&app, &shop.owner, &site, false)).await?;
+    assert!(Site::find(site.id).await?.is_none());
+    Ok(())
+}
+
+/// The panel can be older than the removal, after it went back to a copy of its database. Then the setup is the first
+/// that hears of it, also at the certificate, which goes before the rest.
+#[laravel::test]
+async fn a_setup_that_meets_an_unknown_removal_offers_to_finish_it(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    for (network, refused) in [("private", "site.apply"), ("public", "site.pg-ca")] {
+        let runner = FakeRemote::new().install(&app);
+        database_server(&runner);
+        let shop = Box::pin(ready_shop(&app, network)).await?;
+        runner.on_key(refused, FakeResponse::exit(1).stderr("Error: Site removal in progress"));
+        let site = shop.set_up(&app).await?;
+        assert_eq!(site.removal_begun, Some(true), "{network}: {:?}", site.setup_error);
+        assert_eq!(site.removal_error.as_deref(), Some(FINISH));
+        assert_eq!(site.setup_error.as_deref(), Some(FINISH));
+        site.delete().await?;
+    }
+    Ok(())
 }

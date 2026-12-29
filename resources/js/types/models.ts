@@ -992,6 +992,7 @@ export interface SiteDetail {
     app_key_kept?: boolean;
     removing?: boolean;
     removal_error?: string | null;
+    finish_removal?: string;
     id: PublicId;
     name: string;
     slug: string;

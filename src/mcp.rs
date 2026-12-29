@@ -196,17 +196,17 @@ async fn project_names(team_id: u64) -> Result<HashMap<u64, String>> {
 /// Nothing once the site is on its server and has its database.
 async fn site_setup(site: &Site) -> Result<Option<sokmo_mcp::SiteSetup>> {
     use crate::actions::database_programs::{Standing, standing};
+    let failed = |reason: &str| sokmo_mcp::SiteSetup {
+        state: "failed".into(),
+        error: Some(reason.into()),
+    };
+    if let Some(reason) = site.finish_removal().filter(|_| !site.removing()) {
+        return Ok(Some(failed(reason)));
+    }
     let state = match site.setup_status {
         // What was saved last is not on the server yet.
         SetupStatus::Ok | SetupStatus::Failed if site.setup_waiting_at.is_some() => "waiting",
-        SetupStatus::Ok => {
-            return Ok(
-                actions::deployments::login_reason(site).map(|reason| sokmo_mcp::SiteSetup {
-                    state: "failed".into(),
-                    error: Some(reason.into()),
-                }),
-            );
-        }
+        SetupStatus::Ok => return Ok(actions::deployments::login_reason(site).map(failed)),
         SetupStatus::Failed => "failed",
         SetupStatus::Running => "running",
         SetupStatus::Pending => match standing(site).await.map_err(internal)? {

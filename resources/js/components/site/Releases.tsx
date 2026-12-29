@@ -139,7 +139,7 @@ function NoReleases({ site, state, canDeploy }: { site: SiteDetail; state: Readi
             }
         >
             {!state.setUp
-                ? 'Finish site setup before the first deploy.'
+                ? (site.finish_removal ?? 'Finish site setup before the first deploy.')
                 : canDeploy
                   ? `Deploy the latest build from ${site.branch ?? 'your branch'}.`
                   : 'Ask a team member with deploy access to ship the first build.'}

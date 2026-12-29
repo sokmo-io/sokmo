@@ -267,6 +267,12 @@ function dropWishes() {
 /** The keys that say which database an app uses. Only Laravel PHP reads the parts. */
 const DATABASE_KEYS = ['DB_URL', 'DB_CONNECTION', 'DB_HOST', 'DB_PORT', 'DB_DATABASE'];
 
+/** The server would not get what somebody saves now. */
+const takesNoValue = (site: SiteEnvironmentPageProps['site']) =>
+    Boolean(site.environment_claimed || site.removing || site.finish_removal) ||
+    site.status === 'deploying' ||
+    site.setup_status === 'running';
+
 /** The Environment tab of a site: the keys, the editor sheet and a restart. */
 export function EnvironmentPanel({
     site,
@@ -317,8 +323,7 @@ export function EnvironmentPanel({
     const restarts = live && (managedUrl || restartOnSave);
     const metadataOnly = canKeep && !form.data.value.trim();
     const pending = site.environment_status === 'pending';
-    const locked =
-        site.environment_claimed || site.removing || site.status === 'deploying' || site.setup_status === 'running';
+    const locked = takesNoValue(site);
     const failed = site.environment_status === 'failed';
     const saved = site.environment_status === 'saved';
     const healthPath = site.health_path ?? '/up';

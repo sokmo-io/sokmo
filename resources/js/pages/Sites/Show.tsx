@@ -1,5 +1,5 @@
 import { router, usePage } from '@inertiajs/react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ComponentProps } from 'react';
 
 import { useAnswerRange } from '@/components/AnswerTimes';
 import { AppNews, RanOut } from '@/components/AppNews';
@@ -59,14 +59,33 @@ function Removing({ site }: { site: SiteDetail }) {
     );
 }
 
+/** What leads on the overview. A site that never had a deploy and is half removed has neither. */
+function Overview({ page, ...props }: ComponentProps<typeof OverviewPanel> & { page: SiteShowPageProps }) {
+    const { state, canManage, canDeploy, onOpenTab } = props;
+    const { site } = page;
+    if (!state.beforeFirst) return <OverviewPanel page={page} {...props} />;
+    if (state.removing) return null;
+    return (
+        <FirstDeploy
+            site={state.needsSetup ? { ...site, setup_status: 'failed' } : site}
+            keys={(page.env_keys ?? []).map(({ key }) => key)}
+            before={page.first_deploy}
+            canManage={canManage}
+            canDeploy={canDeploy}
+            onEnvironment={() => onOpenTab('environment')}
+            onDeploy={() => previewDeploy(site.id)}
+        />
+    );
+}
+
 /** The frame of a site: its header, what is wrong with it, its dialogs, and the tab that is open. */
 export default function SitesShow(page: SiteShowPageProps) {
     const { tab, site, deployments, rollback_target, outage, database_choice } = page;
     const canManage = page.can_manage === true;
-    const canDeploy = page.can_deploy === true && !site.removing;
     const pageErrors = usePage().props.errors as Record<string, string | undefined> | undefined;
     const state = siteReadiness(page);
-    const { deploying, environmentPending, setupBusy, setUp, beforeFirst } = state;
+    const canDeploy = page.can_deploy === true && !state.removing;
+    const { deploying, environmentPending, setupBusy, setUp } = state;
     /** A form on the page has changes that are not saved. */
     const [dirty, setDirty] = useState(false);
     const [logSource, setLogSource] = useUrlState('source', 'web');
@@ -182,7 +201,7 @@ export default function SitesShow(page: SiteShowPageProps) {
             {overview && page.app_news && (
                 <AppNews siteId={site.id} repo={site.repository} news={page.app_news} canManage={canManage} />
             )}
-            {!canDeploy && (
+            {page.can_deploy !== true && (
                 <Banner tone="info">
                     You can look around, but your role can’t deploy, roll back or restart this site. Ask an owner or
                     admin for deploy rights.
@@ -192,14 +211,14 @@ export default function SitesShow(page: SiteShowPageProps) {
                 title="Couldn’t do that"
                 messages={actionErrorKeys.map((key) => rollback.errors[key] ?? pageErrors?.[key])}
             />
-            {state.setup !== 'ok' && (
+            {state.setupNews && (
                 <SetupBanner
                     stage={page.setup_stage}
                     php={site.php_version}
                     output={page.setup_php ?? []}
                     installation={page.setup_database}
                     hasDatabase={database_choice === 'local' || database_choice === 'server'}
-                    status={state.setup}
+                    status={state.setupNews}
                     error={site.setup_error}
                     serverName={site.server_name}
                     serverId={site.server_id}
@@ -225,18 +244,8 @@ export default function SitesShow(page: SiteShowPageProps) {
                         logSource={logSource}
                         onLogSource={setLogSource}
                     />
-                ) : beforeFirst ? (
-                    <FirstDeploy
-                        site={state.needsSetup ? { ...site, setup_status: 'failed' } : site}
-                        keys={(page.env_keys ?? []).map(({ key }) => key)}
-                        before={page.first_deploy}
-                        canManage={canManage}
-                        canDeploy={canDeploy}
-                        onEnvironment={() => openTab('environment')}
-                        onDeploy={() => previewDeploy(site.id)}
-                    />
                 ) : (
-                    <OverviewPanel
+                    <Overview
                         page={page}
                         state={state}
                         setup={setup}

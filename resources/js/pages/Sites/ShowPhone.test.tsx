@@ -283,6 +283,41 @@ it('opens a failed job with its error and what can be done', () => {
     expect(mock.post.mock.calls[0]!.slice(0, 2)).toEqual(['/sites/shop/queue', { action: 'retry', job_id: '83' }]);
 });
 
+it('keeps both ways after a failed deletion until the server confirms it began', () => {
+    const stopped = { ...site, removal_error: 'Could not remove the site.', set_up: false };
+    const page = {
+        tab: 'overview' as const,
+        database_choice: 'server' as const,
+        ssh_access: { agent: true } as SiteShowPageProps['ssh_access'],
+        database_host: { needs_setup: true } as SiteShowPageProps['database_host'],
+    };
+    show({ ...page, site: stopped });
+    expect(button('Run setup')).toBeDefined();
+    expect(button('Retry deletion')).toBeDefined();
+
+    const finish_removal = 'The server has already begun to remove this site. Retry deletion to finish.';
+    for (const setup_status of ['ok', 'failed'] as const) {
+        const partial = { ...stopped, finish_removal, setup_status };
+        show({ ...page, site: partial });
+        expect(document.body.textContent).toContain(`${finish_removal} Could not remove the site.`);
+        expect(document.body.textContent).not.toContain('your role');
+        expect(document.body.textContent).not.toContain('no database until');
+        expect(button('Run setup')).toBeUndefined();
+        expect(button('Retry setup')).toBeUndefined();
+        expect(button('Deploy now')?.disabled ?? true).toBe(true);
+        expect(button('Retry deletion')).toBeDefined();
+    }
+    const never = { ...stopped, finish_removal, release_id: null, release_sha: null };
+    show({ ...page, site: never });
+    expect(document.body.textContent).not.toContain('online');
+    show({ ...page, tab: 'deployments', site: never });
+    expect(document.body.textContent).not.toContain('Finish site setup');
+    show({ ...page, site: { ...stopped, finish_removal } });
+    press('Retry deletion');
+    expect(sheet()!.textContent).toContain('Delete store?');
+    expect(button('Continue', sheet()!)).toBeDefined();
+});
+
 it('offers the first deploy only when the server would take it', () => {
     const first = (more: Partial<SiteShowPageProps>) => {
         show({ tab: 'deployments', site: { ...site, release_id: null, release_sha: null } as SiteDetail, ...more });

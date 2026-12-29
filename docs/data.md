@@ -81,6 +81,11 @@ What stays:
 When its server does not answer, the panel only forgets the site, and its files stay. If the server answers again before
 you confirm, nothing happens, and the dialog shows what would go now.
 
+If deletion stops after another server has closed the database login, **Run setup** can bring the login back
+as long as the site's own server has not begun removing the site. Once that server confirms it has begun,
+choose **Retry deletion** to finish. If the server cannot say, both choices stay. If setup then finds that
+removal has begun, the page tells you to finish deleting the site.
+
 ## After a server is removed
 
 The panel forgets the server, its readings and its setup. Nothing on the server itself changes: it goes on running with

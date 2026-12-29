@@ -242,7 +242,7 @@ export function Processes({
     onOpenLog: () => void;
 }) {
     const roomy = useRoomy();
-    const ready = state.setup === 'ok';
+    const ready = state.setupDone;
     const waits = !ready && daemons.length > 0 && canDeploy;
     const running = daemons.filter((daemon) => daemonLook(daemon).tone === 'ok').length;
     const Process = roomy ? ProcessLine : ProcessRow;

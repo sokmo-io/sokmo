@@ -700,6 +700,9 @@ async fn possible(
     if let Some(reason) = refusal.or_else(|| away(server)) {
         return Ok(Err(reason));
     }
+    if let Some(reason) = site.finish_removal() {
+        return Ok(Err(reason.into()));
+    }
     if site.setup_status != SetupStatus::Ok {
         return Ok(Err("Finish the setup of this site first.".into()));
     }

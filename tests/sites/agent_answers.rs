@@ -10,7 +10,7 @@ use app::actions::{
     database_answers, database_programs, php_extensions, php_usage, protection_seen, protection_sums, security,
     site_look::WhereItStops, site_redis, updates,
 };
-use app::models::{DatabaseMonitor, ProtectionMode, Runtime, Server, Site, SiteStatus, WebServer};
+use app::models::{DatabaseMonitor, ProtectionMode, Runtime, Server, SetupStatus, Site, SiteStatus, WebServer};
 use app::notifications::SiteMonitor;
 use app::services::jobs;
 use app::services::remote::Remote;
@@ -41,6 +41,15 @@ async fn understands(app: &Application, shop: &Shop, command: &str, text: &str) 
         "build-log" => jobs::build_log(&connection, id, 0).await.map(drop)?,
         "build-start" | "build-status" | "build-stop" => jobs::build_status(&connection, id).await.map(drop)?,
         "job-start" | "job-status" | "job-stop" => jobs::status(&connection, id).await.map(drop)?,
+        "site-removal" => {
+            let version = (0, 21, 0);
+            let connection = connection.of_site(Some(version), &site);
+            return Ok(
+                app::jobs::RemoveSite::removal_begun(&*connection.runner, version, &site)
+                    .await
+                    .is_some(),
+            );
+        }
         "site-look" => {
             let stops = serde_json::to_value(WhereItStops::load(&site).await?)?;
             return Ok(stops["parts"].is_array() && stops["silence"].is_null());
@@ -138,5 +147,69 @@ async fn the_panel_reads_every_kept_answer_in_the_lines_of_the_server(app: Appli
         }
     }
     assert!(lost.is_empty(), "{lost:#?}");
+    Ok(())
+}
+
+#[laravel::test]
+async fn only_a_successful_whole_answer_says_whether_removal_began(_app: Application) -> laravel::Result<()> {
+    use app::jobs::RemoveSite;
+    use sokmo_engine::{FakeResponse, FakeRunner};
+
+    let runner = FakeRunner::new();
+    let mut site = Site::factory().create().await?;
+    update!(site {
+        setup_status: SetupStatus::Failed
+    })
+    .await?;
+    assert_eq!(RemoveSite::removal_begun(&runner, (0, 20, 0), &site).await, None);
+    assert!(runner.keys().is_empty());
+    for (response, expected) in [
+        (FakeResponse::exit(1).stdout(r#"{"begun":false}"#), None),
+        (FakeResponse::exit(255).stdout(r#"{"begun":true}"#), None),
+        (FakeResponse::ok(), None),
+        (FakeResponse::ok().stdout("{}"), None),
+        (FakeResponse::ok().stdout("[true]"), None),
+        (FakeResponse::ok().stdout(r#"{"begun":"false"}"#), None),
+        (FakeResponse::ok().stdout(r#"{"begun":true"#), None),
+        (FakeResponse::ok().stderr(r#"{"begun":true}"#), None),
+        (FakeResponse::ok().stdout(r#"{"begun":false}"#), None),
+        (
+            FakeResponse::ok().stdout(r#"{"begun":false,"registered":true}"#),
+            Some(false),
+        ),
+        // Its setup never got to the server, so nothing can be gone from there.
+        (
+            FakeResponse::ok().stdout(r#"{"begun":false,"registered":false}"#),
+            Some(false),
+        ),
+        (
+            FakeResponse::ok()
+                .stdout("{")
+                .stdout(r#""begun":true,"registered":true}"#),
+            Some(true),
+        ),
+    ] {
+        runner.forget_answers().on_key("site.removal", response);
+        assert_eq!(RemoveSite::removal_begun(&runner, (0, 21, 0), &site).await, expected);
+    }
+
+    // An older agent refused the setup because of the removal, and that was known before.
+    let gone = r#"{"begun":false,"registered":false}"#;
+    runner
+        .forget_answers()
+        .on_key("site.removal", FakeResponse::ok().stdout(gone));
+    update!(site {
+        removal_begun: Some(true)
+    })
+    .await?;
+    assert_eq!(RemoveSite::removal_begun(&runner, (0, 21, 0), &site).await, Some(true));
+
+    // The server removed all of it, and only the answer of that was lost.
+    update!(site {
+        setup_status: SetupStatus::Ok,
+        removal_begun: None::<bool>
+    })
+    .await?;
+    assert_eq!(RemoveSite::removal_begun(&runner, (0, 21, 0), &site).await, Some(true));
     Ok(())
 }

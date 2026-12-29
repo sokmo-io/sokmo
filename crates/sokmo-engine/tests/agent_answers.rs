@@ -62,6 +62,7 @@ fn unknown_in(command: &str, text: &str) -> Unknown {
         "db-failures" => of::<failures::Answer>(text)?,
         "php-status" => of::<PhpStatus>(text)?,
         "php-usage" => of::<Vec<SiteUsage>>(text)?,
+        "site-removal" => of::<sokmo_engine::agent::SiteRemoval>(text)?,
         "site-look" => of::<SiteLook>(text)?,
         "site-try" => of::<Trial>(text)?,
         "protection-sums" => of::<Sums>(text)?,

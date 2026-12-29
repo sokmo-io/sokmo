@@ -1144,7 +1144,7 @@ async fn database_host(site: &Site) -> laravel::Result<Option<serde_json::Value>
             "database": site.database_name(),
             "restart_required": crate::actions::databases::needs_restart(site, &host),
             "may_be_open": site.database_login_unsure,
-            "needs_setup": site.login_missing(),
+            "needs_setup": site.finish_removal().is_none() && site.login_missing(),
             "unreachable": host.unreachable_since().is_some(),
         }))
     } else {

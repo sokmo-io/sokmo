@@ -903,6 +903,18 @@ pub fn restart_environment(site: &SiteTarget) -> RemoteCommand {
     command
 }
 
+/// The first agent that can answer `site removal`.
+pub const SITE_REMOVAL_AGENT: (u64, u64, u64) = (0, 21, 0);
+
+/// A removal that began and has not finished prevents setup.
+#[derive(Deserialize, Serialize)]
+pub struct SiteRemoval {
+    /// Whether the server still has the marker.
+    pub begun: bool,
+    /// Whether the server knows the site. After a whole removal it does not.
+    pub registered: bool,
+}
+
 /// Full site cleanup and optional removal of the local database, of no other site, see [`owned`], and with only the
 /// copies that a person agreed to, see [`crate::copies::DropDatabase`].
 pub const REMOVE_SITE_AGENT: (u64, u64, u64) = OWNER_AGENT;
@@ -915,10 +927,11 @@ pub const OWNER_AGENT: (u64, u64, u64) = (0, 17, 0);
 pub const NUMBER_TAKEN: &str = "The server has another site under this number";
 
 /// The commands that change a site and know it only by its number, which comes next, and those that only ask:
-/// [`owner`] and [`site_database_failures`].
-pub const BY_NUMBER: [&str; 14] = [
+/// [`owner`], `site removal` and [`site_database_failures`].
+pub const BY_NUMBER: [&str; 15] = [
     "unit",
     "site owner",
+    "site removal",
     "site remove",
     "site keys",
     "site release",

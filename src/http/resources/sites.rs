@@ -137,6 +137,8 @@ pub struct SiteDetail {
     pub removing: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub removal_error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finish_removal: Option<&'static str>,
     pub release_id: Option<u64>,
     pub repeated_releases: Vec<u64>,
     pub release_unknown: bool,
@@ -289,6 +291,7 @@ impl From<&Site> for SiteDetail {
             app_key_kept: site.app_key_kept_at.is_some(),
             removing: site.removing(),
             removal_error: site.removal_error.clone(),
+            finish_removal: site.finish_removal(),
             release_id: site.current_release_id,
             repeated_releases: Vec::new(),
             release_unknown: site.release_unknown(),

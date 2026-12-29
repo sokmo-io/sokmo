@@ -232,6 +232,9 @@ pub async fn held(site: &Site, server: &Server) -> laravel::Result<Option<String
     if let Some(reason) = old_agent(server).or_else(|| away(server)) {
         return Ok(Some(reason));
     }
+    if let Some(reason) = site.finish_removal() {
+        return Ok(Some(reason.into()));
+    }
     if site.setup_status != SetupStatus::Ok {
         return Ok(Some("Finish the setup of this site first.".into()));
     }
