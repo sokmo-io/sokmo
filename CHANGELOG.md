@@ -44,7 +44,7 @@ Without a record of a sent job, the installation stays under Sokmo
 
 **The Updates page says when a package is on hold.** Before, it promised that such a package installs by itself.
 Now it names the package and shows how to lift the hold, and the list of servers says that the fix waits for you.
-It needs sokmo-agent 0.20.0, which is not published yet ([#1138](https://github.com/sokmo-io/sokmo/issues/1138)).
+It needs sokmo-agent 0.20.0 ([#1138](https://github.com/sokmo-io/sokmo/issues/1138)).
 
 **Going back to a backup clears the old update report.** A restored panel can no longer mistake that
 report for proof that the newer version is running ([#634](https://github.com/sokmo-io/sokmo/issues/634)).
