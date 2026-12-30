@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**After an update rolls back, a backup that is still being restored stays.** With a restore that only the newer version
+understands, the clean-up of old backups could delete the file before the restore was done
+([#1280](https://github.com/sokmo-io/sokmo/issues/1280)).
+
 **After an update rolls back, a build that failed for a reason only the newer version knows no longer breaks its deploy
 page or stops the next push** ([#1280](https://github.com/sokmo-io/sokmo/issues/1280)).
 

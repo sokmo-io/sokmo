@@ -1,5 +1,5 @@
 use laravel::auth::{Access, policy};
-use laravel::db::Json;
+use laravel::db::{Builder, Json};
 use laravel::model::{BelongsTo, model};
 use laravel::prelude::*;
 use laravel::str::Uuid;
@@ -193,9 +193,38 @@ impl RestoreStatus {
     ];
     /// For some seconds the site's database can be away.
     pub const SWITCHES: [Self; 2] = [Self::Switching, Self::Returning];
+    /// Only these states are known to have no further use for the backup file.
+    const DONE_READING: [Self; 11] = [
+        Self::Ready,
+        Self::Switching,
+        Self::Live,
+        Self::Returning,
+        Self::Removing,
+        Self::Removed,
+        Self::Failed,
+        Self::Stopped,
+        Self::Passed,
+        Self::Skipped,
+        Self::NotRun,
+    ];
 }
 
 impl BackupRestore {
+    /// Until it ends, a restore with a name from a newer panel may still need the file.
+    pub(crate) fn reading() -> Builder<Self> {
+        const READING: [RestoreStatus; 2] = [RestoreStatus::Queued, RestoreStatus::Restoring];
+        let purposes = [
+            RestorePurpose::Keep,
+            RestorePurpose::WeeklyTest,
+            RestorePurpose::TestNow,
+        ];
+        let unknown_stop = Self::stopping.is_not_null() & !Self::stopping.is_in([StopCause::Deploy, StopCause::Person]);
+        let is_unknown = !Self::status.is_in(READING.into_iter().chain(RestoreStatus::DONE_READING))
+            | !Self::purpose.is_in(purposes)
+            | unknown_stop;
+        Self::query().filter(Self::status.is_in(READING) | (Self::finished_at.is_null() & is_unknown))
+    }
+
     /// What it was before the current job, and is again when that job fails.
     pub fn resting(&self) -> RestoreStatus {
         if self.kept_name.is_some() && self.switched_at.is_some() {
