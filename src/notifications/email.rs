@@ -145,11 +145,11 @@ impl AlertEmail {
             }
             None => {
                 data["color"] = json!(color(message.severity));
-                let label = match delivery.event {
-                    EventType::Test => "Test",
-                    EventType::DeploySucceeded | EventType::ProvisionSucceeded => "Done",
+                let label = match delivery.event.known() {
+                    Some(EventType::Test) => "Test",
+                    Some(EventType::DeploySucceeded | EventType::ProvisionSucceeded) => "Done",
                     // Several things that went well, and not all of them were wrong before.
-                    EventType::QuietHours if message.severity == Severity::Success => "Update",
+                    Some(EventType::QuietHours) if message.severity == Severity::Success => "Update",
                     _ => label(message.severity),
                 };
                 let at = when(delivery.created_at, laravel::now().timestamp(), &zone);

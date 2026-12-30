@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::support::writes::once;
 
-pub use channel::{Channel, ChannelEvents, ChannelKind, ChannelPolicy, ChannelSecrets, ChannelSettings};
+pub use channel::{Channel, ChannelEvents, ChannelKind, ChannelPolicy, ChannelSecrets, ChannelSettings, EventName};
 pub use config::NotificationSettings;
 pub(crate) use delivery::retry_unqueued;
 pub use delivery::{DeliverNotification, Delivery, DeliveryStatus, MAX_ATTEMPTS, backoff};

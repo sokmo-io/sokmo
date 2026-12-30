@@ -66,6 +66,102 @@ async fn pending(channel: &Channel) -> laravel::Result<Delivery> {
     .await
 }
 
+#[test]
+fn delivery_event_names_survive_a_rollback() {
+    fn read<T: serde::de::DeserializeOwned>(_: laravel::model::Column<Delivery, T>, name: &str) -> T {
+        serde_json::from_value(json!(name)).unwrap()
+    }
+
+    for name in ["site_down", "Redis.Nearly_FULL-v2", "  大きい  "] {
+        let event = read(Delivery::event, name);
+        assert_eq!(json!(event), name);
+        let stored: laravel::db::Value = event.into();
+        assert_eq!(stored, laravel::db::Value::Text(Some(name.into())));
+    }
+}
+
+#[laravel::test]
+async fn a_newer_event_shows_its_title_and_retries_on_its_saved_channel(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    app.travel_to("2026-12-22T23:00:00Z".parse::<Timestamp>()?);
+    let secrets = ChannelSecrets::Webhook {
+        url: WEBHOOK_URL.to_owned(),
+        signing_secret: SIGNING_SECRET.to_owned(),
+    };
+    let channel = create!(Channel {
+        team_id: team.id,
+        kind: ChannelKind::Webhook,
+        name: "On call",
+        target: "example.com",
+        secrets,
+        events: vec![EventType::SiteDown],
+        min_severity: app::notifications::MinSeverity::Danger,
+        quiet_from: Some(Time::strptime("%H:%M", "22:00")?),
+        quiet_until: Some(Time::strptime("%H:%M", "07:00")?),
+        quiet_holds_down: true,
+    })
+    .await?;
+    let message = Message {
+        title: "Redis is nearly full".to_owned(),
+        text: "Check the memory limit.".to_owned(),
+        severity: Severity::Warning,
+        facts: Vec::new(),
+        url: None,
+        picture: None,
+    };
+    let id = create!(Delivery {
+        team_id: team.id,
+        channel: &channel,
+        event: EventType::SiteDown,
+        title: message.title.clone(),
+        message: message.clone(),
+    })
+    .await?
+    .id;
+    let name = "Redis.Nearly_FULL-v2";
+    laravel::db::query!("UPDATE notification_deliveries SET event = {name} WHERE id = {id}")
+        .statement()
+        .await?;
+
+    app.get("/notifications")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .component("Notifications/Index")
+        .equals("channels.0.last_delivery.event", name)
+        .equals("deliveries.0.event", name)
+        .equals("deliveries.0.title", &message.title);
+
+    {
+        let http = client::fake().with(WEBHOOK_URL, 503);
+        let delivery = Delivery::find_or_fail(id).await?;
+        app.job(DeliverNotification { delivery })
+            .await
+            .assert_released_after(30.seconds());
+        http.assert_sent_count(1);
+    }
+    let http = client::fake().with(WEBHOOK_URL, 204);
+    let delivery = Delivery::find_or_fail(id).await?;
+    app.job(DeliverNotification { delivery })
+        .attempt(2)
+        .await
+        .assert_succeeded();
+    http.assert_sent_count(1);
+    let request = &http.sent()[0];
+    assert_eq!(request.header("x-sokmo-event"), Some(name));
+    let body = request.data();
+    assert_eq!(body["event"], name);
+    assert_eq!(body["title"], message.title);
+    assert_eq!(body["text"], message.text);
+    assert_eq!(body["severity"], "warning");
+    app.assert_database_has(
+        "notification_deliveries",
+        json!({"id": id, "event": name, "status": "sent"}),
+    )
+    .await;
+    Ok(())
+}
+
 #[laravel::test]
 async fn a_webhook_gets_signed_json(app: Application) -> laravel::Result<()> {
     let channel = webhook_channel(WEBHOOK_URL).await?;
@@ -355,6 +451,25 @@ async fn email_without_a_mail_server_fails_at_once_and_is_never_held_or_sent(app
     assert_eq!(delivery.status, DeliveryStatus::Failed);
     assert_eq!(delivery.error.as_deref(), Some(NO_MAIL_SERVER));
     assert_eq!(delivery.sent_at, None);
+    Ok(())
+}
+
+#[laravel::test(app = with_mailer)]
+async fn a_newer_event_that_missed_the_queue_uses_its_own_severity_in_email(app: Application) -> laravel::Result<()> {
+    let mail = mail::fake();
+    let channel = email_channel().await?;
+    let delivery = pending(&channel).await?;
+    let id = delivery.id;
+    laravel::db::query!("UPDATE notification_deliveries SET event = 'from_a_newer_panel' WHERE id = {id}")
+        .statement()
+        .await?;
+    app.travel(11.minutes());
+    app::actions::recovery::recover_lost_runs().await?;
+
+    mail.assert_sent_where::<AlertEmail>(|sent| {
+        sent.subject() == delivery.title && sent.html().is_some_and(|html| html.contains("Problem,"))
+    });
+    assert_eq!(Delivery::find_or_fail(id).await?.status, DeliveryStatus::Sent);
     Ok(())
 }
 

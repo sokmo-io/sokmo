@@ -3,6 +3,10 @@
 Sokmo tells your team when a site or server is down, a deploy fails or a disk fills up. Set it up on the
 **Notifications** page. Owners and admins manage channels; everyone in the team can see the page.
 
+If an update rolls back, **Recent deliveries** still shows the titles of messages the newer panel saved.
+When the older panel does not know the event, it keeps the event name and sends any waiting message to
+the channel already chosen for it, even during quiet hours.
+
 ## Opening a link in another team
 
 If a link opens a site, server, deploy, backup tab or incident page in another team you belong to, Sokmo

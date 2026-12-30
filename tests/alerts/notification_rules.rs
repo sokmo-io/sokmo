@@ -79,7 +79,7 @@ async fn states(channel: &Channel) -> laravel::Result<Vec<(EventType, DeliverySt
     Ok(all(channel)
         .await?
         .iter()
-        .map(|sent| (sent.event, sent.status))
+        .map(|sent| (sent.event.known().unwrap(), sent.status))
         .collect())
 }
 
@@ -230,7 +230,7 @@ async fn quiet_hours_hold_messages_back_and_send_them_together(app: Application)
     assert_eq!(sent[0].status, DeliveryStatus::Grouped);
     assert_eq!(sent[1].status, DeliveryStatus::Grouped);
     assert_eq!(
-        (sent[4].event, sent[4].status),
+        (sent[4].event.known().unwrap(), sent[4].status),
         (EventType::QuietHours, DeliveryStatus::Sent)
     );
     assert_eq!(sent[4].title, "2 messages from your quiet hours");
@@ -322,6 +322,35 @@ async fn pruning_keeps_messages_that_wait(app: Application) -> laravel::Result<(
     let sent = all(&pager).await?;
     assert_eq!(sent[0].status, DeliveryStatus::Held);
     assert!(sent.len() <= 102);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_held_event_from_a_newer_panel_is_released_and_pruned(_app: Application) -> laravel::Result<()> {
+    let (_, team) = support::owner().await?;
+    let http = slack();
+    let pager = channel(&team, vec![EventType::SiteDown]).await?;
+    let id = create!(Delivery {
+        team_id: team.id,
+        channel: &pager,
+        event: EventType::SiteDown,
+        title: "Redis is nearly full",
+        message: notice(&team, EventType::SiteDown, Severity::Warning, "Redis is nearly full").message,
+        status: DeliveryStatus::Held,
+    })
+    .await?
+    .id;
+    laravel::db::query!("UPDATE notification_deliveries SET event = 'from_a_newer_panel' WHERE id = {id}")
+        .statement()
+        .await?;
+
+    release_held().await?;
+    http.assert_sent_count(1);
+    assert_eq!(Delivery::find_or_fail(id).await?.status, DeliveryStatus::Sent);
+    for _ in 0..100 {
+        notify(notice(&team, EventType::SiteDown, Severity::Danger, "shop is down")).await?;
+    }
+    assert!(Delivery::find(id).await?.is_none());
     Ok(())
 }
 

@@ -2,6 +2,7 @@ use std::ops::Deref;
 
 use laravel::auth::{Access, policy};
 use laravel::crypt::Encrypted;
+use laravel::db;
 use laravel::model::{BelongsTo, FillValue, HasMany, HasOne, model};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
@@ -62,11 +63,55 @@ pub struct ChannelEvents {
     unknown: Vec<String>,
 }
 
-#[derive(Serialize, Deserialize)]
+/// The name saved on a channel or delivery, even after going back to an older panel.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
-enum EventName {
+pub enum EventName {
     Known(EventType),
     Unknown(String),
+}
+
+impl EventName {
+    pub fn known(&self) -> Option<EventType> {
+        match self {
+            Self::Known(event) => Some(*event),
+            Self::Unknown(_) => None,
+        }
+    }
+}
+
+impl PartialEq<EventType> for EventName {
+    fn eq(&self, other: &EventType) -> bool {
+        self.known() == Some(*other)
+    }
+}
+
+impl FillValue<EventName> for EventType {
+    async fn fill(self) -> laravel::Result<EventName> {
+        Ok(EventName::Known(self))
+    }
+}
+
+impl db::Decode for EventName {
+    fn decode(row: &db::Row, index: usize) -> laravel::Result<Self> {
+        let name: String = row.try_get(index)?;
+        Ok(serde_json::from_value(name.into())?)
+    }
+}
+
+impl From<EventName> for db::Value<'_> {
+    fn from(name: EventName) -> Self {
+        match name {
+            EventName::Known(event) => event.into(),
+            EventName::Unknown(name) => name.into(),
+        }
+    }
+}
+
+impl From<&EventName> for db::Value<'_> {
+    fn from(name: &EventName) -> Self {
+        name.clone().into()
+    }
 }
 
 impl ChannelEvents {

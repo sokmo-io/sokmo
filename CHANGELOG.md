@@ -7,6 +7,9 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**Notifications stays open after an update rolls back.** The older panel shows messages about events it
+does not know and sends those still waiting ([#1276](https://github.com/sokmo-io/sokmo/issues/1276)).
+
 **A value such as `'#a="'` could stop a PHP app from reading its `.env`.** Save or paste the key again to repair it.
 This also works when switching databases. Pasted text such as `it's ${NAME}` stays literal when you save it
 unchanged as Config. A new Secret means what you type
