@@ -123,13 +123,17 @@ const DROP_PACKAGES: &str = r#"find . \( -path ./vendor -o -path ./public -o -pa
     -o \( -name node_modules -o -name .yarn \) -prune -exec rm -rf {} +
 "#;
 
-/// Whether the site of a build is on this server.
+/// Whether the site of a build is on this server, and stays.
 pub fn known(host: &impl Host, work: &BuildWork) -> Result<()> {
     ensure!(registered(host, work)?.is_some(), "This server has no such PHP site");
     Ok(())
 }
 
 fn registered(host: &impl Host, work: &BuildWork) -> Result<Option<sokmo_engine::SiteTarget>> {
+    // Its removal lets go of the locks for a while. Nobody would take the release.
+    if host.exists(&registry::removing(work.site))? {
+        return Ok(None);
+    }
     let records = registry::for_command(host, &["build"], work.site)?;
     records
         .iter()

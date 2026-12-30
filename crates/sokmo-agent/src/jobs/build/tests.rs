@@ -59,6 +59,8 @@ struct Machine {
     named: Cell<(&'static str, Option<&'static str>)>,
     /// Another command removes the packages of this site while a build cleans up.
     leaves: Cell<Option<u64>>,
+    /// The site that is being removed.
+    removing: Cell<Option<u64>>,
     /// systemd does not stop the slice.
     stuck: Cell<bool>,
     /// How saving the versions of Composer goes wrong, and the file of the job at that moment.
@@ -142,6 +144,7 @@ impl Machine {
             damage: Cell::default(),
             named: Cell::new(("shop", None)),
             leaves: Cell::default(),
+            removing: Cell::default(),
             stuck: Cell::default(),
             save: Cell::new(Save::Works),
             nodejs: node::Site::default(),
@@ -249,7 +252,8 @@ impl Host for Machine {
     }
 
     fn exists(&self, path: &str) -> Result<bool> {
-        Ok(path == "/usr/bin/xz" && self.nodejs.xz.get())
+        let removing = self.removing.get().map(crate::registry::removing);
+        Ok((path == "/usr/bin/xz" && self.nodejs.xz.get()) || removing.as_deref() == Some(path))
     }
 
     fn save(&self, path: &str, data: &[u8]) -> Result<()> {
@@ -751,6 +755,25 @@ fn a_site_that_goes_while_its_build_starts_leaves_no_packages() {
     fs::create_dir(root.join("packages/8")).unwrap();
     tidy(&machine, root).unwrap();
     assert_eq!(machine.left("packages"), ["7"]);
+}
+
+/// The removal lets go of the locks while the site stops, and its record is still there.
+#[test]
+fn a_site_that_is_being_removed_gets_no_build() {
+    let machine = Machine::new();
+    let root = machine.dir.path();
+    let (request, work) = machine.request(|_| {});
+    machine.removing.set(Some(8));
+    known(&machine, &work).unwrap();
+    machine.removing.set(Some(7));
+    assert!(known(&machine, &work).is_err());
+    // As the removal began after the first look.
+    assert!(keep(&machine, root, &work).is_err());
+    assert!(machine.left("packages").is_empty());
+    let mut status = super::super::restore::tests::status(ID);
+    let problem = machine.jobs().build(&request).run(&mut status, &work).unwrap();
+    assert_eq!(problem, Some(JobProblem::SiteChanged));
+    assert!(machine.left("ready").is_empty() && machine.units().is_empty());
 }
 
 #[test]

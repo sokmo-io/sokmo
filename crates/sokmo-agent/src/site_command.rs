@@ -67,7 +67,8 @@ pub(super) enum Preparation {
     Php,
 }
 
-type Locks = (Option<Lock>, (Lock, Lock));
+/// The lock of the site, and those for all sites.
+pub(super) type Locks = (Option<Lock>, (Lock, Lock));
 
 use SiteCommand::*;
 
@@ -148,7 +149,7 @@ impl SiteCommand<'_> {
             Apply => {
                 let spec: SiteSpec = serde_json::from_slice(&data)?;
                 let records = registry::for_apply(&System, &spec)?;
-                return apply(&System, spec, &records);
+                return apply_site(&System, spec, &records, (own, locks));
             }
             Owner(id)
             | Keys(id)
@@ -174,7 +175,7 @@ impl SiteCommand<'_> {
         }
         if let Remove(_, with_database) = self {
             let drop = goes_too(with_database, &data)?;
-            let databases = remove_site(&System, &records, id, drop.as_deref())?;
+            let databases = remove_site(&System, &records, id, drop.as_deref(), Some((own, locks)))?;
             if !databases.is_empty() {
                 say(&RemovedDatabases { databases })?;
             }

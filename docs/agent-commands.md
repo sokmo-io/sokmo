@@ -107,7 +107,8 @@ The [command tests](../crates/sokmo-agent/src/command_tests.rs) list the locks i
 limit and when the agent checks the file PHP uses to screen uploads.
 
 A release task or a custom command gives up all three locks before it runs. A trial and a change
-to a unit keep the site's lock and let the other sites go ahead. Checking whether a unit is active
+to a unit keep the site's lock and let the other sites go ahead. `site apply` and `site remove` do so
+while the workers stop, and a removal then takes the two main locks again. Checking whether a unit is active
 takes only the two main locks and releases them before asking for its state.
 
 | Command | Called by | Changes | Checks first | Send twice |
@@ -144,7 +145,7 @@ takes only the two main locks and releases them before asking for its state.
 |---|---|---|---|---|
 | `visitors apply` | Panel | What visitors without a site get, in the web server's file, the pages and `visitors.json` | Checks that a chosen site is here and stays. The web server checks its files, then the agent visits like a stranger and saves `visitors.json`. If a check or the save fails, the old files come back and the web server reloads them if it loaded the new ones | Safe. No reload when nothing differs, unless an earlier change was cut off |
 | `cloudflare apply` | Panel | The list of Cloudflare's networks for the web server, and the limits that use it | That the new list fits the one that is here. The web server's own check | Safe. No reload when nothing differs |
-| `protection apply <id>` | Panel | The [protection](protection.md) of one site: its settings, its files and the shared file | The settings, the site and its files. That no other command of the site runs. The web server's own check. After a failure the old settings come back | Safe |
+| `protection apply <id>` | Panel | The [protection](protection.md) of one site: its settings, its files and the shared file | The settings, the site and its files. That the site is not being removed, and that no other command of it runs. The web server's own check. After a failure the old settings come back | Safe |
 | `protection sums <since>` | Panel | Counts first: moves new lines of the log of refused requests into the rows of each site. Then it answers | A time. A lock of its own | Safe. A line counts once |
 | `protection seen <id>` | Panel | The same count, then it answers for one site | A site in the registry. A lock of its own | Safe |
 
@@ -280,5 +281,5 @@ The kind is in the JSON of `job start` or `build start`. A kind of the other one
 | `install_database` | `job start` | Installs MySQL or MariaDB | The program and the version of Ubuntu. In the job: the processor, another program or version, data of somebody else, memory and disk. Holds the configure lock while writing and loading the systemd drop-in and releases it before apt runs | Safe. No installation when it is complete |
 | `set_redis` | `job start` | Gives a site a Redis of its own, or another limit. Installs Valkey from Ubuntu when it is missing, with its own service masked before | The site and its owner. That no deploy runs. In the job: a Redis of somebody else, memory and disk, and that apt takes everything from Ubuntu. A smaller limit only when what must stay fits | Safe. Nothing with the same limit |
 | `remove_redis` | `job start` | Stops the Redis of a site and deletes its data and its files. The packages stay | The same. In the job: that it holds no jobs, or it says how many (`redis_in_use`). Redis takes no write between that and the stop. With `only_begun`: that a removal was cut off there, and otherwise it does nothing | Safe. Nothing when it is gone |
-| `build` | `build start` | Makes a release of a PHP site in `/var/lib/sokmo/builds` | The site and its owner. In the job: disk, files and memory | It builds a second release. With `fresh` it uses nothing that an earlier build left |
+| `build` | `build start` | Makes a release of a PHP site in `/var/lib/sokmo/builds` | The site and its owner, and that it is not being removed. In the job: disk, files and memory | It builds a second release. With `fresh` it uses nothing that an earlier build left |
 | `set_composer` | `build start` | The Composer that builds use | The request. In the job: the checksum of the program | Safe with the same version |

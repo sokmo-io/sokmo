@@ -38,7 +38,7 @@ pub struct RemoveSite {
 }
 
 impl RemoveSite {
-    pub const TIMEOUT_MINUTES: i64 = 20;
+    pub const TIMEOUT_MINUTES: i64 = 23;
 }
 
 #[job(name = "sites.remove", queue = "high", tries = 1, timeout = RemoveSite::TIMEOUT_MINUTES.minutes())]
@@ -187,7 +187,8 @@ impl RemoveSite {
             display: "Remove site".into(),
             script: format!("{} site remove {site_id}{flag}", agent::HELPER),
             stdin: copies.and_then(|copies| serde_json::to_vec(&DropDatabase { copies }).ok()),
-            timeout: std::time::Duration::from_secs(180),
+            // The workers stop, and after that the agent can wait for the workers of another site.
+            timeout: sokmo_engine::UNIT_RESTART_TIMEOUT * 2,
         }
     }
 

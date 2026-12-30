@@ -18,7 +18,7 @@ use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 use sokmo_engine::protection::{
     Check, Hour, MOST_ROWS, Mode, Protection, RefusedFile, Row, SEEN_DAYS, SETTINGS_LOST, SIGN_IN_STEPS, SITE_STEPS,
@@ -27,7 +27,7 @@ use sokmo_engine::protection::{
 use sokmo_engine::{SiteTarget, WebServer};
 
 use crate::host::{self, Host};
-use crate::registry::{DIR, Record};
+use crate::registry::{self, DIR, Record};
 use crate::{SYSTEMCTL, system};
 
 const MINUTE: u64 = 60;
@@ -179,6 +179,8 @@ pub fn apply(host: &impl Host, id: u64, next: &Protection, records: &[Record], p
         .iter()
         .find(|record| record.site.id == id)
         .context("Unregistered site")?;
+    // Nothing would load the settings any more.
+    ensure!(!host.exists(&registry::removing(id))?, "Site removal in progress");
     let web_server = system::web_server(host)?;
     let mut sites = all(host, records)?;
     if next.for_web_server() {

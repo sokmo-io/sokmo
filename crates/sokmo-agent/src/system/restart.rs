@@ -5,6 +5,7 @@ use sokmo_engine::SiteTarget;
 
 use crate::host::{Host, try_own_lock};
 use crate::registry::{self, Record};
+use crate::site_command::Locks;
 use crate::{SYSTEMCTL, excess, systemctl};
 
 /// Goes on with a change that was cut off, or whose app did not restart.
@@ -32,6 +33,24 @@ pub(crate) fn end(host: &impl Host, site: &SiteTarget, start: impl FnOnce() -> R
         host.install(&note, None)?;
     }
     Ok(())
+}
+
+/// The end of `site apply`. Its files and its record are saved, and only units of this site are left, so nothing that was
+/// read before is needed again. A worker first finishes its job, for up to 150 seconds, and other sites must not wait for
+/// that. So only the lock of this site stays.
+///
+/// `moved`: the app may still listen on a port that the record no longer has. It leaves that one first, or a new site
+/// could get the port and show the visitors this app.
+pub(crate) fn after_change(host: &impl Host, site: &SiteTarget, moved: bool, (_own, locks): Locks) -> Result<()> {
+    let restart = |units: &[String]| systemctl(host, &["try-restart"], units);
+    let web = if moved { restart(&[site.web_unit()]) } else { Ok(()) };
+    // When it did not leave the port, the others wait for the whole command.
+    let _locks = web.is_err().then_some(locks);
+    end(host, site, || {
+        let left = if moved { site.worker_units() } else { site.app_units() };
+        web.and(restart(&left))?;
+        start_if_deployed(host, site)
+    })
 }
 
 /// For `configure`, after the files of the site.
