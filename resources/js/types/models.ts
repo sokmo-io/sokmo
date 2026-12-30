@@ -1051,6 +1051,7 @@ export interface SiteDetail {
     set_up: boolean;
     /** Why the last setup run failed. */
     setup_error?: string | null;
+    setup_error_code?: string;
     /** Saved changes wait for a deploy or other work on the site to end. */
     setup_waiting: boolean;
     /** Other domains that serve the same app. */

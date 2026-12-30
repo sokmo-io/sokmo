@@ -346,6 +346,9 @@ async fn sites(world: &World) -> laravel::Result<()> {
     }
     let mut site = another_site(world).await?;
     update!(site {
+        setup_status: SetupStatus::Failed,
+        setup_error: "The address changed.",
+        setup_error_code: "postgres_restart",
         setup_waiting_at: Some(now)
     })
     .await?;
@@ -499,6 +502,12 @@ async fn nothing_that_was_unfinished_goes_on(app: Application) -> laravel::Resul
     ] {
         told.assert_output_contains(line);
     }
+    assert!(
+        !Site::query()
+            .filter(Site::setup_error_code.is_not_null())
+            .exists()
+            .await?
+    );
     // Each one says why at its place.
     let said = [
         BackupRestore::query().pluck(BackupRestore::error).await?,

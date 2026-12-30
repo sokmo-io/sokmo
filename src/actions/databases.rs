@@ -166,20 +166,17 @@ pub struct WaitsForRestart(String);
 #[error("{0} already has a user {1} that is not of this site.")]
 pub(super) struct NameRefused(String, String);
 
+pub(crate) const POSTGRES_RESTART: &str = "postgres_restart";
 const SETUP_AGAIN: &str = "retry setup";
 
 /// `then` is what the person does after the restart.
-fn restart_message(server: &Server, kind: DatabaseKind, then: &str) -> String {
+fn restart_message(server: &str, kind: DatabaseKind, then: &str) -> String {
     match kind {
-        DatabaseKind::Postgresql => format!(
-            "Restart PostgreSQL on {} to bind its public address, then {then}.",
-            server.name
-        ),
+        DatabaseKind::Postgresql => format!("Restart PostgreSQL on {server} to bind its public address, then {then}."),
         // It reads every address only at its start, a private one too.
         _ => format!(
-            "Restart {} on {} so that it listens for this site, then {then}. Its page has the button.",
-            kind.name(),
-            server.name
+            "Restart {} on {server} so that it listens for this site, then {then}. Its page has the button.",
+            kind.name()
         ),
     }
 }
@@ -207,7 +204,7 @@ pub(super) async fn restart_first(
             .restart_pending(true)
             .await?;
     }
-    Ok(Some(WaitsForRestart(restart_message(server, kind, then))))
+    Ok(Some(WaitsForRestart(restart_message(&server.name, kind, then))))
 }
 
 /// The restart of PostgreSQL that this site waits for.
@@ -216,7 +213,18 @@ pub fn needs_restart(site: &Site, server: &Server) -> bool {
         && server.role == ServerRole::Database
         && site.database_server_id == Some(server.id)
         && site.setup_status == SetupStatus::Failed
-        && site.setup_error.as_deref() == Some(restart_message(server, DatabaseKind::Postgresql, SETUP_AGAIN).as_str())
+        && waits_for_postgres(
+            site.setup_error_code.as_deref(),
+            site.setup_error.as_deref(),
+            &server.name,
+        )
+}
+
+fn waits_for_postgres(code: Option<&str>, reason: Option<&str>, server: &str) -> bool {
+    match code {
+        Some(code) => code == POSTGRES_RESTART,
+        None => reason == Some(restart_message(server, DatabaseKind::Postgresql, SETUP_AGAIN).as_str()),
+    }
 }
 
 async fn tls_agent(connection: &Connection, server: &mut Server) -> laravel::Result<()> {
@@ -530,11 +538,15 @@ pub async fn with_warning(site: &Site, reason: &str) -> String {
     )
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("Could not connect to {0}. {1}")]
+pub(crate) struct DatabaseHostKey(String, laravel::Error);
+
 /// An error about the host key has only the address, and the setup has two servers.
 fn name_host(error: laravel::Error, server: &Server) -> laravel::Error {
     match error.downcast_ref() {
         Some(RunnerError::HostKeyMismatch { host }) if *host == server.ip_address.to_string() => {
-            laravel::Error::msg(format!("Could not connect to {}. {error}", server.name))
+            DatabaseHostKey(server.name.clone(), error).into()
         }
         _ => error,
     }
@@ -683,7 +695,7 @@ async fn create_on(
                 let output = failure.as_ref().ok();
                 if let Some(waits) = Box::pin(restart_first(server, kind, output, SETUP_AGAIN)).await? {
                     // It takes no second grant for another address, so the private one of this try is closed. One
-                    // from before can be active at this address. The page looks for exactly this message.
+                    // from before can be active at this address.
                     attempt.open &= !elsewhere;
                     return Err(waits.into());
                 }
@@ -974,6 +986,21 @@ pub async fn sizes(server: &Server) -> laravel::Result<std::collections::HashMap
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_setup_waits_for_postgres_by_code_even_after_a_rename() {
+        let message = "Restart PostgreSQL on db-old to bind its public address, then retry setup.";
+        assert!(waits_for_postgres(Some("postgres_restart"), Some(message), "db-new"));
+    }
+
+    #[test]
+    fn only_a_setup_without_a_code_uses_the_old_restart_sentence() {
+        let message = "Restart PostgreSQL on db-east to bind its public address, then retry setup.";
+        assert!(waits_for_postgres(None, Some(message), "db-east"));
+        assert!(!waits_for_postgres(None, Some(message), "db-west"));
+        assert!(!waits_for_postgres(None, None, "db-east"));
+        assert!(!waits_for_postgres(Some("newer"), Some(message), "db-east"));
+    }
 
     #[test]
     fn a_public_address_checks_the_certificate_and_keeps_its_options() {

@@ -449,10 +449,10 @@ pub(super) async fn begin(
         }
     };
     // The sites that failed without it go on when it is there, whichever page asked for the new try.
-    let failed = Site::setup_status.eq(SetupStatus::Failed) & Site::setup_held.eq(false);
-    update!(sites_in(server.id, kind).filter(failed) {
+    update!(sites_in(server.id, kind).filter(Site::setup_status.eq(SetupStatus::Failed) & Site::setup_held.eq(false)) {
         setup_status: SetupStatus::Pending,
         setup_error: None::<String>,
+        setup_error_code: None::<String>,
     })
     .await?;
     name_pairs(server, kind, version).await?;
@@ -469,6 +469,12 @@ pub fn sites_in(server_id: u64, kind: DatabaseKind) -> db::Builder<Site> {
         .filter(Site::database_server_id.eq(server_id) | here)
 }
 
+pub(crate) const DATABASE_INSTALL: &str = "database_install";
+
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(crate) struct InstallationFailed(String);
+
 /// How the program of a site's database stands on the server that is to have it.
 pub enum Standing {
     /// It is there, or the site needs none.
@@ -476,7 +482,7 @@ pub enum Standing {
     /// The setup of the site begins when it is there.
     Installing,
     /// Why there is none.
-    Missing(String),
+    Missing(laravel::Error),
 }
 
 pub async fn standing(site: &Site) -> laravel::Result<Standing> {
@@ -495,8 +501,10 @@ pub async fn standing(site: &Site) -> laravel::Result<Standing> {
             let server = Server::find_or_fail(server_id).await?;
             Standing::Missing(
                 match added.as_ref().and_then(|added| Some((added, added.error.as_ref()?))) {
-                    Some((added, reason)) => failed_on(&server, added, reason),
-                    None => format!("{} has no {}. Retry to install it.", server.name, kind.name()),
+                    Some((added, reason)) => InstallationFailed(failed_on(&server, added, reason)).into(),
+                    None => {
+                        laravel::Error::msg(format!("{} has no {}. Retry to install it.", server.name, kind.name()))
+                    }
                 },
             )
         }

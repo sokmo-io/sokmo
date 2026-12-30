@@ -338,6 +338,7 @@ async fn lost_setups() -> laravel::Result<usize> {
                 setup_started_at: None::<laravel::time::Timestamp>,
                 setup_waiting_at: None::<laravel::time::Timestamp>,
                 setup_error: Some(LOST),
+                setup_error_code: None::<String>,
             })
             .await?;
             update!(SiteDomainChange::query()

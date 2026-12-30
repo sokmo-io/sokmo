@@ -246,6 +246,7 @@ async fn a_failed_installation_fails_the_site_and_retry_does_both(app: Applicati
     install(&added, job("failed", json!({ "problem": "package_source" }))).await?;
     let site = the_site().await?;
     assert_eq!(site.setup_status, SetupStatus::Failed);
+    assert_eq!(site.setup_error_code.as_deref(), Some("database_install"));
     let reason = site.setup_error.clone().unwrap_or_default();
     assert!(
         reason.starts_with("MySQL 9.7 could not be installed on db-1. The server could not read"),
@@ -276,6 +277,7 @@ async fn a_failed_installation_fails_the_site_and_retry_does_both(app: Applicati
         .assert_redirect_to(&tab);
     let (site, again) = (the_site().await?, the_program().await?);
     assert_eq!((site.setup_status, site.setup_error), (SetupStatus::Pending, None));
+    assert_eq!(site.setup_error_code, None);
     assert_eq!((again.id, again.state), (added.id, ProgramState::Installing));
     queue.assert_pushed_times::<InstallDatabase>(2);
     queue.assert_not_pushed::<SetUpSite>();
@@ -1769,8 +1771,37 @@ async fn a_failed_site_hears_the_reason_that_comes_later(app: Application) -> la
     Box::pin(database_programs::advance(&silent, id)).await?;
     app.travel(3.hours());
     Box::pin(database_programs::advance(&silent, id)).await?;
-    let site = the_site().await?;
-    assert!(site.setup_error.unwrap_or_default().contains("for two hours"));
+    let mut site = the_site().await?;
+    let original = site.setup_error.clone().unwrap_or_default();
+    assert!(original.contains("for two hours"));
+    update!(site {
+        setup_error: "Waiting for the server."
+    })
+    .await?;
+    let copy = async |port: i32, code: Option<&str>| -> laravel::Result<u64> {
+        let mut copy = Site::factory().recycle(&team).create().await?;
+        update!(copy {
+            server_id: server.id,
+            port,
+            database: "local",
+            database_kind: "mariadb",
+            setup_status: SetupStatus::Failed,
+            setup_error: &original,
+            setup_error_code: code,
+        })
+        .await?;
+        Ok(copy.id)
+    };
+    let legacy = copy(3997, None).await?;
+    let newer = copy(3998, Some("newer")).await?;
+    // It failed in an earlier try, and a restore of the panel holds it since.
+    let held = copy(3996, Some("database_install")).await?;
+    let mut held = Site::find_or_fail(held).await?;
+    update!(held {
+        setup_held: true,
+        setup_error: Some("MariaDB 11.8 could not be installed on app-1. No package source answered."),
+    })
+    .await?;
     // Another site failed for a reason of its own.
     let mut other = Site::factory().recycle(&team).create().await?;
     update!(other {
@@ -1790,7 +1821,14 @@ async fn a_failed_site_hears_the_reason_that_comes_later(app: Application) -> la
     care(&app, &server, failed, json!([there("postgresql", "18.1")])).await;
     let site = Site::find_or_fail(site.id).await?;
     let wanted = "MariaDB 11.8 could not be installed on app-1. /var/lib/mysql/shop.sql is not from MariaDB.";
-    assert!(site.setup_error.unwrap_or_default().starts_with(wanted));
+    assert!(site.setup_error.as_deref().unwrap_or_default().starts_with(wanted));
+    let legacy = Site::find_or_fail(legacy).await?;
+    assert_eq!(legacy.setup_error, site.setup_error);
+    let kept = Site::find_or_fail(held.id).await?;
+    assert_eq!(kept.setup_error, held.setup_error);
+    assert_eq!(legacy.setup_error_code.as_deref(), Some("database_install"));
+    let newer = Site::find_or_fail(newer).await?;
+    assert_eq!(newer.setup_error, Some(original));
     let other = Site::find_or_fail(other.id).await?;
     assert_eq!(other.setup_error.as_deref(), Some("The domain is taken."));
     let log = ServerDatabase::find_or_fail(id).await?.log;

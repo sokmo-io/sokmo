@@ -276,6 +276,7 @@ async fn sites(closed: &mut Closed) -> laravel::Result<()> {
         setup_started_at: None::<Timestamp>,
         setup_waiting_at: None::<Timestamp>,
         setup_error: Some(WENT_BACK),
+        setup_error_code: None::<String>,
     })
     .await?;
     closed.push(("site setups", ended));

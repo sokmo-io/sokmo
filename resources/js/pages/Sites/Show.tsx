@@ -220,6 +220,7 @@ export default function SitesShow(page: SiteShowPageProps) {
                     hasDatabase={database_choice === 'local' || database_choice === 'server'}
                     status={state.setupNews}
                     error={site.setup_error}
+                    errorCode={site.setup_error_code}
                     serverName={site.server_name}
                     serverId={site.server_id}
                     serverStatus={site.server_status}

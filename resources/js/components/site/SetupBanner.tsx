@@ -6,7 +6,7 @@ import { FormAlert } from '@/components/FormAlert';
 import { partName } from '@/components/icons/Chips';
 import { OutputLines } from '@/components/OutputLines';
 import { StepChecklist, type ChecklistItem } from '@/components/Steps';
-import { hostKeyServer, isHostKeyMismatch } from '@/lib/hostKey';
+import { hostKeyServer } from '@/lib/hostKey';
 import type { OutputLine, SiteDetail } from '@/types/models';
 import type { SiteShowPageProps } from '@/types/pages';
 
@@ -20,6 +20,7 @@ interface SetupBannerProps {
     stage?: string | null;
     status: 'pending' | 'running' | 'failed';
     error?: string | null;
+    errorCode?: string;
     serverName?: string;
     serverId?: string;
     serverStatus?: SiteDetail['server_status'];
@@ -41,6 +42,7 @@ export function SetupBanner({
     stage,
     status,
     error,
+    errorCode,
     serverName,
     serverId,
     serverStatus,
@@ -82,8 +84,7 @@ export function SetupBanner({
                               ? 'skipped'
                               : 'pending',
               }));
-    const hostKey = failed && isHostKeyMismatch(error);
-    const keyOf = hostKeyServer(error, { id: serverId, name: serverName }, databaseHost);
+    const keyOf = failed && hostKeyServer(errorCode, error, { id: serverId, name: serverName }, databaseHost);
     const on = serverName ? ` on ${serverName}` : '';
     const server = serverName ?? 'the server';
     const waiting = installing
@@ -160,7 +161,7 @@ export function SetupBanner({
                         the site to close it.
                     </p>
                 )}
-                {hostKey && (
+                {keyOf && (
                     <p className="text-sm font-medium">
                         Sokmo didn’t connect because {keyOf.name ?? 'the server'} showed a different SSH host key than
                         the one Sokmo trusted. Check the key on the server page before you retry.
@@ -180,7 +181,7 @@ export function SetupBanner({
                             ) : canManage ? (
                                 <Button
                                     icon="restart"
-                                    variant={hostKey ? 'default' : 'primary'}
+                                    variant={keyOf ? 'default' : 'primary'}
                                     onClick={() => onRetry()}
                                     loading={busy}
                                     loadingText="Retrying"
@@ -190,7 +191,7 @@ export function SetupBanner({
                             ) : (
                                 <p className="text-xs text-fg-muted">An owner or admin can retry the setup.</p>
                             )}
-                            {hostKey && keyOf.id && (
+                            {keyOf && keyOf.id && (
                                 <Button href={`/servers/${keyOf.id}#host-key`} icon="firewall">
                                     Check the host key
                                 </Button>
