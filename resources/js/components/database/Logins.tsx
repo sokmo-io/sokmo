@@ -180,8 +180,8 @@ const problems = {
     },
     unfinished: {
         state: 'Not finished',
-        known: 'This login was never finished.',
-        next: 'The server did not confirm it. Remove it and add it again.',
+        known: 'The server did not confirm this login.',
+        next: 'The server did not confirm this login. Remove it and add it again.',
     },
 };
 
@@ -192,7 +192,7 @@ function problem(login: DatabaseLogin) {
 function guidance(login: DatabaseLogin, canManage: boolean) {
     if (canManage) return problem(login).next;
     if (login.problem === 'unconfirmed') return `${problem(login).next} Ask an owner or admin to check it.`;
-    const reason = login.problem === 'gone' ? 'This login is gone.' : 'This login was never finished.';
+    const reason = login.problem === 'gone' ? 'This login is gone.' : problems.unfinished.known;
     return `${reason} Ask an owner or admin to remove it and add it again.`;
 }
 

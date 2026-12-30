@@ -210,7 +210,7 @@
         "resources/js/lib/theme.ts > parseTheme": 45,
         "resources/js/pages/Audit/Index.tsx > AuditIndex": 40,
         "resources/js/pages/Audit/Index.tsx > EntryFacts": 30,
-        "resources/js/pages/Audit/Index.tsx > sentence": 185,
+        "resources/js/pages/Audit/Index.tsx > sentence": 175,
         "resources/js/pages/Auth/TwoFactorChallenge.tsx > TwoFactorChallenge": 35,
         "resources/js/pages/Backups/Index.tsx > BackupsIndex": 30,
         "resources/js/pages/Deployments/Index.tsx > DeploymentsIndex": 50,

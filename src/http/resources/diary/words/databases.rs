@@ -57,8 +57,14 @@ pub(super) fn words(told: &Told) -> Option<String> {
                 ("site.database_login.add", "succeeded") => {
                     format!("made a login for {who} to {may} the database of {target}.")
                 }
+                ("site.database_login.add", "started") => {
+                    format!("asked to make a database login for {who} on {target}. The server did not confirm it.")
+                }
                 ("site.database_login.add", _) => format!("couldn’t make a database login for {who} on {target}."),
                 (_, "succeeded") => format!("removed the database login of {who} from {target}."),
+                (_, "started") => {
+                    format!("asked to remove the database login of {who} from {target}. The server did not confirm it.")
+                }
                 _ => format!("couldn’t remove the database login of {who} from {target}."),
             }
         }
@@ -92,4 +98,38 @@ pub(super) fn words(told: &Told) -> Option<String> {
         }
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::http::resources::AuditDetail;
+    use crate::models::{ActorType, AuditLog};
+    use laravel::time::Timestamp;
+    use serde_json::json;
+
+    #[test]
+    fn an_unanswered_login_request_reads_the_same_in_the_overview_and_the_diary() {
+        for (action, request) in [
+            ("site.database_login.add", "make a database login for Jo on"),
+            ("site.database_login.remove", "remove the database login of Jo from"),
+        ] {
+            let entry = AuditLog {
+                id: 1,
+                team_id: 1,
+                actor_type: ActorType::User,
+                actor_name: "Alex".into(),
+                action: action.into(),
+                target: "shop.example.com".into(),
+                result: "started".into(),
+                meta: Some(json!({"login": "Jo", "access": "read"})),
+                created_at: Timestamp::UNIX_EPOCH,
+                updated_at: Timestamp::UNIX_EPOCH,
+                team: Default::default(),
+                __connection: Default::default(),
+            };
+            let expected = format!("asked to {request} shop.example.com. The server did not confirm it.");
+            assert_eq!(super::super::describe(&entry, true), expected);
+            assert_eq!(AuditDetail::of(&entry, true).unwrap().words, Some(expected));
+        }
+    }
 }

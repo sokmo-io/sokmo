@@ -177,10 +177,22 @@ it('removes a login after a question that shows what stays', async () => {
     await press('Remove login', open()!);
     const [url, options] = mock.remove.mock.calls[0];
     expect(url).toBe('/sites/shop/database/logins/a');
-    act(() => void options.onError({ login: 'The login is still there.' }));
-    expect(open()!.textContent).toContain('The login is still there.');
-    act(() => void options.onSuccess());
+    const message = 'The server did not say whether it removed the login. Try again.';
+    act(() => void options.onError({ login: message }));
+    expect(open()!.textContent).toContain(message);
+    await press('Remove login', open()!);
+    const [retry, again] = mock.remove.mock.calls[1];
+    expect(retry).toBe(url);
+    act(() => void again.onSuccess());
     expect(open()).toBeNull();
+});
+
+it.each([true, false])('does not assume an unconfirmed add failed (roomy %s)', async (roomy) => {
+    mock.roomy = roomy;
+    show([{ ...report, ready: false }], { canManage: false });
+    if (!roomy) await press(report.label);
+    expect(text()).toContain('The server did not confirm this login.');
+    expect(text()).toContain('Ask an owner or admin to remove it and add it again.');
 });
 
 it('opens a sheet from a row on a phone', async () => {

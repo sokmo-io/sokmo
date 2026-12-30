@@ -323,6 +323,11 @@ The slug, folder, units, Unix user, database, port, releases and backups keep th
 
 ### Personal PostgreSQL logins after a lost answer
 
+For one login, `database_people` records a request without an answer as `started` in the Diary. A command
+that never ran or returned an error counts as `failed`. A lost answer to an add counts as `failed` once
+cleanup confirms removal. Otherwise the reserved row stays. Retrying removal is safe because the agent
+selects only matching roles in `pg_roles` for each step. A missing role leaves no command to run.
+
 When the database server confirms that it closed a site’s login, `end_placement` deletes the personal login rows.
 If that answer is lost, setup marks previously ready logins in `site_database_logins.problem` as `unconfirmed`
 before it clears `sites.database_login_unsure`. Every successful setup retries pending checks. Owners and admins
