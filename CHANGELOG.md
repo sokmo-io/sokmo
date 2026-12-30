@@ -2593,6 +2593,8 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 
 ### 0.22.0 — not published
 
+- If setup stops after writing the memory limit for all sites, the size limit for logs or an agent timer,
+  the next run applies the limit or timer schedule without restarting any site ([#666](https://github.com/sokmo-io/sokmo/issues/666)).
 - The panel keeps the name of a database on a separate server when setup stops after creating it or the
   server cannot say whether it was made ([#1205](https://github.com/sokmo-io/sokmo/issues/1205)).
 - A damaged record or visitor setting no longer stops the services of other sites from being changed.

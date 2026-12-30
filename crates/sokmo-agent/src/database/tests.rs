@@ -542,6 +542,10 @@ impl Host for Server {
     fn install(&self, path: &str, content: Option<&str>) -> Result<()> {
         let verb = if content.is_some() { "write" } else { "remove" };
         self.call(&format!("{verb} {path}"))?;
+        if path == self.program.get().drop_in_path() && self.file(UNFINISHED).is_some() {
+            let lock = host::try_lock(self.locks.path().join("sokmo-configure.lock"))?;
+            ensure!(lock.is_none(), "{verb} {path} without the configure lock");
+        }
         // The count of every five minutes must not come between these two.
         if path.ends_with("/php-memory-left") || (path == STARTED && content.is_none()) {
             let lock = crate::host::try_lock(self.locks.path().join("sokmo-agent.lock"))?;
@@ -748,6 +752,9 @@ impl Host for Server {
 
     fn packages(&self, program: &str, args: &[&str], _: Hear) -> Result<(bool, String)> {
         let call = format!("{program} {}", args.join(" "));
+        let lock = host::try_lock(self.locks.path().join("sokmo-configure.lock"))?;
+        ensure!(lock.is_some(), "configure cannot run during {call}");
+        drop(lock);
         if self.call(&call).is_err() {
             return Ok((false, "E: planted".into()));
         }

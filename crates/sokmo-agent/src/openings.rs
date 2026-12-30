@@ -16,6 +16,7 @@ use crate::SYSTEMCTL;
 use crate::database::{listen, other};
 use crate::host::Host;
 use crate::remote_db::{self, firewall};
+use crate::system::loading;
 
 const STATE: &str = "/var/lib/sokmo/openings.json";
 /// How long one stays open, in seconds.
@@ -170,12 +171,13 @@ fn start(host: &impl Host, opening: Opening) -> Result<()> {
 
 /// Turns on the timer that ends what nobody closes.
 fn watch(host: &impl Host) -> Result<()> {
-    crate::system::change(host, [(SERVICE_PATH, Some(SERVICE)), (TIMER_PATH, Some(TIMER))], || {
-        host.exec(SYSTEMCTL, &["daemon-reload"])?;
-        Ok(())
-    })?;
+    let files = [(SERVICE_PATH, Some(SERVICE)), (TIMER_PATH, Some(TIMER))];
+    let mark = loading::timer_mark(TIMER_NAME);
+    let Some(pending) = loading::reload(host, &mark, files)? else {
+        return crate::system::turn_on(host, TIMER_NAME);
+    };
     host.exec(SYSTEMCTL, &["enable", "--now", TIMER_NAME])?;
-    Ok(())
+    pending.finish(host)
 }
 
 /// A purge of the package takes the timer away, and the list and the rule in the firewall stay.
