@@ -645,7 +645,7 @@ async fn hours_without_checks_are_grey_and_the_failures_before_them_stay(app: Ap
                 checked_at: laravel::now(),
             })
             .await?;
-            incidents::observe(shop.id, 500).await;
+            incidents::observe(shop.id, 500, laravel::now().timestamp()).await;
             observe(&shop, 500).await;
         }
     }

@@ -36,22 +36,24 @@ pub fn silent_since(now: Timestamp) -> Timestamp {
 
 /// Takes one check of a site into its automatic incident. An error is logged: the check itself is
 /// stored, and the next one comes in a minute.
-pub async fn observe(site_id: u64, status_code: i32) {
-    if let Err(error) = record(site_id, status_code).await {
+pub async fn observe(site_id: u64, status_code: i32, asked: Timestamp) {
+    if let Err(error) = record(site_id, status_code, asked).await {
         tracing::error!(%error, site.id = site_id, "could not record the site's incident");
     }
 }
 
-async fn record(site_id: u64, status_code: i32) -> laravel::Result<()> {
+async fn record(site_id: u64, status_code: i32, asked: Timestamp) -> laravel::Result<()> {
     let now = laravel::now().timestamp();
-    let silent = silent_since(now);
+    let silent = silent_since(asked);
     let id = i64::try_from(site_id)?;
 
     if status_code == 200 {
+        // A later failure can come in after the look at the checks. One after `now` is from before the clock was set back.
         db::query!(
             "UPDATE site_incidents
-             SET ended_at = CASE WHEN last_failed_at < {silent} THEN last_failed_at ELSE {now} END, updated_at = {now}
-             WHERE site_id = {id} AND automatic AND ended_at IS NULL"
+             SET ended_at = CASE WHEN last_failed_at < {silent} THEN last_failed_at ELSE {asked} END, updated_at = {now}
+             WHERE site_id = {id} AND automatic AND ended_at IS NULL
+               AND (last_failed_at <= {asked} OR last_failed_at > {now})"
         )
         .statement()
         .await?;
@@ -59,7 +61,7 @@ async fn record(site_id: u64, status_code: i32) -> laravel::Result<()> {
     }
 
     let continued = db::query!(
-        "UPDATE site_incidents SET last_failed_at = {now}, updated_at = {now}
+        "UPDATE site_incidents SET last_failed_at = {asked}, updated_at = {now}
          WHERE site_id = {id} AND automatic AND ended_at IS NULL AND last_failed_at >= {silent}"
     )
     .update()
@@ -77,6 +79,7 @@ async fn record(site_id: u64, status_code: i32) -> laravel::Result<()> {
 
     let checks: Vec<(i32, Timestamp)> = HealthCheck::query()
         .filter(HealthCheck::site_id.eq(site_id))
+        .order_by(HealthCheck::checked_at.desc())
         .order_by(HealthCheck::id.desc())
         .limit(PULSE_LENGTH)
         .get()
@@ -84,13 +87,13 @@ async fn record(site_id: u64, status_code: i32) -> laravel::Result<()> {
         .into_iter()
         .map(|check| (check.status_code, check.checked_at))
         .collect();
-    let (failures, since) = failing_run(&checks, now);
+    let (failures, since) = failing_run(&checks, asked, now);
     if failures < NotificationSettings::current().down_after_checks.max(1) {
         return Ok(());
     }
     db::query!(
         "INSERT INTO site_incidents (site_id, automatic, started_at, last_failed_at, created_at, updated_at)
-         VALUES ({id}, true, {since}, {now}, {now}, {now})
+         VALUES ({id}, true, {since}, {asked}, {now}, {now})
          ON CONFLICT DO NOTHING"
     )
     .statement()
@@ -99,10 +102,16 @@ async fn record(site_id: u64, status_code: i32) -> laravel::Result<()> {
 }
 
 /// How many of the newest checks failed in a row without a silence between them, and when the first
-/// of them ran.
-fn failing_run(newest_first: &[(i32, Timestamp)], now: Timestamp) -> (u32, Timestamp) {
-    let mut run = (0, now);
+/// of them ran. None when a later check than `asked` came in. One after `now` is from before the clock was set back.
+fn failing_run(newest_first: &[(i32, Timestamp)], asked: Timestamp, now: Timestamp) -> (u32, Timestamp) {
+    let mut run = (0, asked);
     for &(status_code, checked_at) in newest_first {
+        if checked_at > now {
+            continue;
+        }
+        if checked_at > asked {
+            return (0, asked);
+        }
         if status_code == 200 || checked_at < silent_since(run.1) {
             break;
         }
@@ -249,13 +258,30 @@ mod tests {
     }
 
     #[test]
+    fn checks_from_before_the_clock_was_set_back_do_not_decide_the_run() {
+        let checks = [(200, at(30)), (500, at(20)), (500, at(19))];
+        assert_eq!(failing_run(&checks, at(20), at(21)), (2, at(19)));
+    }
+
+    #[test]
+    fn a_later_check_decides_instead_of_an_older_one() {
+        for later in [200, 500] {
+            let checks = [(later, at(21)), (500, at(20)), (500, at(19))];
+            assert_eq!(failing_run(&checks, at(20), at(21)), (0, at(20)));
+        }
+    }
+
+    #[test]
     fn a_failing_run_ends_at_a_success_or_a_silence() {
         let now = at(20);
         assert_eq!(
-            failing_run(&[(0, at(20)), (502, at(19)), (200, at(18)), (0, at(17))], now),
+            failing_run(&[(0, at(20)), (502, at(19)), (200, at(18)), (0, at(17))], now, now),
             (2, at(19))
         );
-        assert_eq!(failing_run(&[(0, at(20)), (0, at(19)), (0, at(9))], now), (2, at(19)));
-        assert_eq!(failing_run(&[(200, at(20))], now), (0, now));
+        assert_eq!(
+            failing_run(&[(0, at(20)), (0, at(19)), (0, at(9))], now, now),
+            (2, at(19))
+        );
+        assert_eq!(failing_run(&[(200, at(20))], now, now), (0, now));
     }
 }

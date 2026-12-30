@@ -885,3 +885,43 @@ async fn a_person_restarts_mysql_only_when_something_waits_for_it(app: Applicati
     restart().await.assert_invalid(&["operation"]);
     Ok(())
 }
+
+#[laravel::test]
+async fn a_failed_pair_shows_the_version_found_by_care_before_a_retry(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let mut world = super::server_pairs::World::new("mariadb", "12.3", [None; 2]).await?;
+    update!(world.data { agent_version: "0.17.0" }).await?;
+    let failed = create!(ServerDatabase {
+        server_id: world.data.id,
+        kind: "mariadb",
+        version: "12.3",
+        state: ProgramState::Failed,
+        actor: "Alex",
+        error: Some("Could not connect to db-1. Check the server and try again."),
+        finished_at: Some(laravel::now().timestamp()),
+    })
+    .await?;
+    let pair = world.step().await?;
+    assert_eq!(pair.state, app::models::PairState::Failed);
+
+    let remote = support::FakeRemote::new();
+    let half = json!([{ "kind": "mariadb", "version": "11.8", "unfinished": true }]);
+    remote
+        .runner
+        .on_key("database.status", FakeResponse::ok().stdout(half.to_string()));
+    let connection = remote.connect(&world.data).await?;
+    database_programs::refresh(&connection, &world.data).await?;
+
+    let project = app::models::Project::find_or_fail(world.data.project_id).await?;
+    let page = app
+        .get(format!("/projects/{}", project.public_id))
+        .acting_as(&world.user)
+        .await;
+    let page = page.assert_inertia();
+    let steps = page.prop("making.0.database.steps").and_then(Value::as_array).unwrap();
+    assert_eq!(steps.last().unwrap()["label"], "Install MariaDB 11.8");
+    page.equals("making.0.version", "11.8");
+    let saved = ServerDatabase::find_or_fail(failed.id).await?;
+    assert_eq!((saved.state, saved.error), (failed.state, failed.error));
+    Ok(())
+}

@@ -314,16 +314,17 @@ pub async fn states(site_ids: &[u64]) -> laravel::Result<HashMap<u64, State>> {
     if site_ids.is_empty() {
         return Ok(HashMap::new());
     }
-    let silent = silent_since(laravel::now().timestamp());
+    let now = laravel::now().timestamp();
+    let silent = silent_since(now);
     let ids = array(site_ids);
     let checks = db::query!(
         "SELECT s.id AS site_id, c.status_code, c.response_ms, c.checked_at
          FROM unnest({ids}::bigint[]) AS s(id)
          CROSS JOIN LATERAL (
             SELECT id, status_code, response_ms, checked_at FROM health_checks
-            WHERE site_id = s.id ORDER BY id DESC LIMIT {RECENT_CHECKS}
+            WHERE site_id = s.id AND checked_at <= {now} ORDER BY checked_at DESC, id DESC LIMIT {RECENT_CHECKS}
          ) AS c
-         ORDER BY s.id, c.id DESC"
+         ORDER BY s.id, c.checked_at DESC, c.id DESC"
     )
     .select_as::<Check>()
     .await?;

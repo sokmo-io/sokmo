@@ -5,6 +5,8 @@
 //! A new site can ask for a program that its server does not have yet. Nothing but the rows says that it
 //! waits: its setup is pending, and the program is being installed. So a panel that stops forgets nothing.
 
+mod outcome;
+
 use std::collections::{BTreeMap, HashMap};
 
 use laravel::db::{self, Json};
@@ -15,7 +17,7 @@ use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use laravel::validation::invalid;
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::json;
 use sokmo_engine::database::{DatabaseKind, DatabaseProgram};
 use sokmo_engine::database_programs::{self, DATABASE_PROGRAMS_AGENT, UnfinishedProgram};
 use sokmo_engine::job::{JobAnswer, JobProblem, JobState, JobStatus, JobStep};
@@ -23,13 +25,14 @@ use sokmo_engine::mysql::agent_for;
 use sokmo_engine::php::iso;
 use sokmo_engine::php::room::database_fits;
 
+use self::outcome::{Outcome, save};
 use super::php_versions::{self, agent_refusal, today};
 use super::recovery::missing_messages;
 use super::{agent_updates, backups, php_leftovers, restore_tests, restores};
 use crate::jobs::{InstallDatabase, SetUpSite};
 use crate::models::{
-    ActorType, AuditLog, ConnectToken, LineTone, PairState, PhpLine, ProgramState, Server, ServerDatabase,
-    ServerDatabaseReport, ServerMetric, ServerPair, ServerProgram, ServerStatus, SetupStatus, Site, User, second,
+    AuditLog, ConnectToken, LineTone, PairState, PhpLine, ProgramState, Server, ServerDatabase, ServerDatabaseReport,
+    ServerMetric, ServerPair, ServerProgram, ServerStatus, SetupStatus, Site, User, second,
 };
 use crate::services::commands;
 use crate::services::jobs::{self, Next, Start};
@@ -621,23 +624,6 @@ pub async fn advance(remote: &dyn Remote, id: u64) -> laravel::Result<Next> {
     }
 }
 
-/// How an installation stands on the server.
-enum Outcome {
-    /// It works, or is on its way there.
-    Runs,
-    /// The server has this program and version, whatever was asked for.
-    There(DatabaseKind, String),
-    /// It is over without the program. What is `left` binds the server.
-    Ended {
-        reason: String,
-        left: Option<UnfinishedProgram>,
-    },
-    /// Nobody knows what the server has. The job can have said why it failed.
-    Unclear(Option<String>),
-    /// The agent is newer, and only an updated panel knows its answer.
-    Newer,
-}
-
 /// Asks the server about the job, and about what it has. This only looks: [`save`] writes.
 async fn ask(connection: &Connection, server: &Server, added: &ServerDatabase) -> (Option<JobStatus>, Outcome) {
     let warn = |error: laravel::Error| {
@@ -722,180 +708,6 @@ fn missing(server: &Server, kind: DatabaseKind, left: Option<&UnfinishedProgram>
     }
 }
 
-/// Saves how the try of `added` stands, once, with everything that follows from it: the version of the pair,
-/// the sites that wait, and the Diary. The only place that writes an outcome.
-async fn save(
-    added: &ServerDatabase,
-    server: &Server,
-    job: Option<&JobStatus>,
-    outcome: Outcome,
-) -> laravel::Result<Next> {
-    let same = || (added.program(), added.version.clone());
-    // The server said the program and version itself.
-    let mut heard = false;
-    let (state, (kind, version), mut reason) = match outcome {
-        Outcome::Runs => return progress(added, job).await,
-        Outcome::There(kind, version) => {
-            heard = true;
-            (ProgramState::Ready, (kind, version), None)
-        }
-        Outcome::Ended { reason, left } => {
-            heard = left.is_some();
-            let left = left.map_or_else(same, |left| (left.kind, left.version));
-            (ProgramState::Failed, left, Some(reason))
-        }
-        Outcome::Unclear(Some(reason)) => (ProgramState::Unclear, same(), Some(reason)),
-        // However long it takes: the server answers, so it is not given up. A new try waits with the old job.
-        Outcome::Newer => {
-            let note = jobs::newer_note(&server.name);
-            if added.error.as_ref() != Some(&note) {
-                update!(running(added) { error: Some(note) }).await?;
-            }
-            return Ok(Next::Silent);
-        }
-        // A person pressed "Try again" and waits.
-        Outcome::Unclear(None) if added.sent_at.is_none() => {
-            let reason = format!(
-                "{} did not say how the last try ended. Check the server and try again.",
-                server.name
-            );
-            (ProgramState::Unclear, same(), Some(reason))
-        }
-        Outcome::Unclear(None) => {
-            let give_up = laravel::now()
-                .minus(php_versions::GIVE_UP_MINUTES.minutes())
-                .timestamp();
-            let silent = php_versions::silent_since(server, added.error.as_deref(), added.updated_at);
-            if silent.is_none_or(|since| since > give_up) {
-                let note = php_versions::silent_note(&server.name);
-                if added.error.as_ref() != Some(&note) {
-                    update!(running(added) { error: Some(note) }).await?;
-                }
-                return Ok(Next::Silent);
-            }
-            let reason = format!(
-                "Sokmo could not reach {} for two hours, so it does not know how this ended. Try again: what is \
-                 there already stays.",
-                server.name
-            );
-            (ProgramState::Unclear, same(), Some(reason))
-        }
-    };
-    let (ready, wanted) = (state == ProgramState::Ready, added.program());
-    if kind != wanted {
-        reason = Some(if ready {
-            other_program(kind)
-        } else {
-            let (version, by) = (version.clone(), BoundBy::Unfinished);
-            Bound { kind, version, by }.reason(server)
-        });
-    }
-    // The last job is over, and this try has not sent its own yet.
-    let first = added.installing();
-    let goes_on =
-        first && added.job_id.is_some() && added.sent_at.is_none() && state == ProgramState::Failed && kind == wanted;
-    db::transaction(async |_| {
-        let Some(mut row) = ServerDatabase::query().lock_for_update().find(added.id).await? else {
-            return Ok(Next::Over);
-        };
-        // Another worker may have saved it, or somebody tries again. The log of a try begins with who asked, and when.
-        let same = row.state == added.state && row.job_id == added.job_id && row.log.first() == added.log.first();
-        let known = row.state == ProgramState::Failed && !ready;
-        if !same || known || (row.state == state && row.error == reason) {
-            return Ok(Next::Over);
-        }
-        if goes_on {
-            update!(row {
-                version: &version,
-                job_id: None::<Uuid>,
-            })
-            .await?;
-            name_pairs(server, kind, &version).await?;
-            return Ok(Next::Ask);
-        }
-        let told = row.error.as_deref().map(|reason| failed_on(server, &row, reason));
-        let failed = reason.as_deref().map(|reason| failed_on(server, &row, reason));
-        let (mut log, seen) = heard_of(&row, job);
-        let trouble = reason.as_deref().filter(|_| !ready);
-        log.push(last_line(server, kind, &version, trouble, first));
-        // The job of another program or version did not install this one, now or later.
-        let its_job = row.job_id.filter(|_| kind == wanted && version == added.version);
-        update!(row {
-            kind: kind.key(),
-            version: &version,
-            state,
-            job_id: its_job,
-            retry_actor: None::<String>,
-            error: reason.clone().filter(|_| !ready),
-            log: Json(log),
-            output_seen: seen,
-            finished_at: (state != ProgramState::Unclear).then(|| laravel::now().timestamp()),
-        })
-        .await?;
-        tell_installation(server, added, &row, reason.as_deref()).await?;
-        if let Some(failed) = &failed {
-            // Later, only those that failed with this installation.
-            let waiting = if first {
-                Site::setup_status.eq(SetupStatus::Pending)
-            } else {
-                Site::setup_status.eq(SetupStatus::Failed) & Site::setup_error.eq(told.unwrap_or_default())
-            };
-            for mut site in locked(sites_in(server.id, wanted).filter(waiting)).await? {
-                update!(site {
-                    setup_status: SetupStatus::Failed,
-                    setup_error: Some(failed),
-                })
-                .await?;
-                if first {
-                    let meta = json!({ "reason": failed });
-                    tell(site.team_id, "site.setup", &site.domain, false, meta, None).await?;
-                }
-            }
-        }
-        if ready {
-            let waiting = Site::setup_status.is_in([SetupStatus::Pending, SetupStatus::Failed]);
-            let waiting = sites_in(server.id, kind).filter(waiting & Site::setup_held.eq(false));
-            for mut site in locked(waiting).await? {
-                update!(site {
-                    setup_status: SetupStatus::Pending,
-                    setup_error: None::<String>,
-                })
-                .await?;
-                // It is sent once this is committed.
-                (SetUpSite { site }).dispatch().await?;
-            }
-        }
-        if heard {
-            name_pairs(server, kind, &version).await?;
-        }
-        Ok(Next::Over)
-    })
-    .await
-}
-
-/// How the log of a try ends. A later answer says that the server was away.
-fn last_line(server: &Server, kind: DatabaseKind, version: &str, trouble: Option<&str>, first: bool) -> PhpLine {
-    let (server, kind) = (&server.name, kind.name());
-    match trouble {
-        Some(reason) => PhpLine::new(LineTone::Bad, reason),
-        None if first => PhpLine::new(LineTone::Good, format!("{kind} {version} is ready on {server}")),
-        None => PhpLine::new(
-            LineTone::Good,
-            format!("{server} answers again: {kind} {version} is ready there"),
-        ),
-    }
-}
-
-async fn locked(sites: db::Builder<Site>) -> laravel::Result<Vec<Site>> {
-    Ok(sites
-        .order_by(Site::id)
-        .lock_for_update()
-        .get()
-        .await?
-        .into_iter()
-        .collect())
-}
-
 /// A pair tries again with the version that its page names.
 async fn name_pairs(server: &Server, kind: DatabaseKind, version: &str) -> laravel::Result<()> {
     let pairs = ServerPair::query()
@@ -903,56 +715,6 @@ async fn name_pairs(server: &Server, kind: DatabaseKind, version: &str) -> larav
         .filter(ServerPair::database_version.ne(version));
     update!(pairs {
         database_version: version
-    })
-    .await?;
-    Ok(())
-}
-
-async fn tell_installation(
-    server: &Server,
-    added: &ServerDatabase,
-    row: &ServerDatabase,
-    reason: Option<&str>,
-) -> laravel::Result<()> {
-    let wanted = added.program();
-    let done = row.state == ProgramState::Ready && row.program() == wanted;
-    if !added.installing() && !done {
-        return Ok(());
-    }
-    let version = if done { &row.version } else { &added.version };
-    let mut meta = json!({ "server_id": server.id, "program": wanted.name(), "version": version });
-    if let Some(reason) = reason {
-        meta["reason"] = reason.into();
-    }
-    // A retry or a restore can leave a request open that never sent this job.
-    let late = done && (!added.installing() || added.retry_actor.is_some());
-    if late {
-        meta["confirmed_late"] = true.into();
-    }
-    let requester = (late && row.job_id.is_some()).then_some(row.actor.as_str());
-    tell(server.team_id, ACTION, &server.name, done, meta, requester).await
-}
-
-async fn tell(
-    team_id: u64,
-    action: &str,
-    target: &str,
-    succeeded: bool,
-    meta: Value,
-    requester: Option<&str>,
-) -> laravel::Result<()> {
-    let (actor_type, actor_name) = match requester {
-        Some(name) => (ActorType::User, name),
-        None => (ActorType::Sokmo, "Sokmo"),
-    };
-    create!(AuditLog {
-        team_id,
-        actor_type,
-        actor_name,
-        action,
-        target,
-        result: if succeeded { "succeeded" } else { "failed" },
-        meta: Some(meta),
     })
     .await?;
     Ok(())

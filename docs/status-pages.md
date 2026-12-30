@@ -154,6 +154,8 @@ Sokmo does not check a site while a deploy runs. A deploy that failed and rolled
 
 Sokmo opens an incident when a site is down, and closes it when the site answers again. If the checks stop during an incident, it ends at the last failed check, because nobody knows what came after.
 
+The times of an incident are those when Sokmo asked the site, not when the answer came. An answer can come late, after that of a newer check. It still counts for the uptime, but it changes neither the state of the site nor an incident.
+
 On a site that is down and on a published page, **Tell visitors** in its **Uptime** card brings you to the incident, ready for a note. You need the right to deploy.
 
 For trouble the checks do not see, such as late emails, open an incident by hand. It belongs to one site, and every page with that site shows it. The site is degraded until you resolve the incident.
