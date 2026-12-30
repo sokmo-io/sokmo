@@ -2639,6 +2639,12 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 
 ### 0.22.0 — not published
 
+- A long list of warnings could stall a restore or a restore test. The agent now reads them as they
+  arrive and checks free disk space every five seconds even while the database is busy
+  ([#554](https://github.com/sokmo-io/sokmo/issues/554)).
+- After a switch to restored data, the agent could keep closing the site's new connections for up
+  to seven seconds. It now stops as soon as the databases change names
+  ([#553](https://github.com/sokmo-io/sokmo/issues/553)).
 - The agent puts back missing PostgreSQL addresses before the next restart, even when all sites
   connect over a private network ([#667](https://github.com/sokmo-io/sokmo/issues/667)).
 - If a connection check fails, the agent still reports a database as down when systemd says it failed

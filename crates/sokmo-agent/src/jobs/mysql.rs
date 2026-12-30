@@ -24,7 +24,7 @@ use sokmo_engine::restore::{Download, Restored, Space};
 
 use super::Cleanup;
 use super::download::{Got, Object, open};
-use super::restore::{RESERVE, Tell, check, feed, free, temporary, terminate, wait};
+use super::restore::{RESERVE, Tell, check, feed, free, send, temporary};
 use super::script::{Script, release, version};
 use crate::database::program::Program;
 use crate::database::{DATA, ask, ask_as, sites};
@@ -292,25 +292,20 @@ GRANT SHOW_ROUTINE ON *.* TO '{account}'@'localhost';
         status.step = JobStep::RestoringData;
         tell(status)?;
         self.make_copy()?;
-        let mut child = self
+        let child = self
             .client()?
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()?;
-        let mut script = Script::try_out(child.stdin.take().context("no input")?);
-        let fed = feed(self.host, &mut script, &head, &mut unpacked, status, got, DATA, tell);
-        let (whole, tables) = (script.whole(), script.tables());
-        // Its end is what ends the client.
-        let _ = script.finish();
-        drop(script);
-        let problem = match fed {
-            Ok(None) => wait(self.host, child, status, DATA, tell)?,
-            other => {
-                terminate(&mut child)?;
-                other?
-            }
-        };
+        let (mut whole, mut tables) = (false, 0);
+        let problem = feed(self.host, child, status, got, DATA, tell, |stdin| {
+            let mut script = Script::try_out(stdin);
+            send(&mut script, &head, &mut unpacked, got)?;
+            (whole, tables) = (script.whole(), script.tables());
+            script.finish()?;
+            Ok(())
+        })?;
         if problem.is_some() {
             return Ok(problem);
         }
