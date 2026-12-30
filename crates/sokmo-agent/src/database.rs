@@ -624,6 +624,8 @@ pub fn configure(host: &impl Host) -> Result<()> {
     let on_disk = || -> Result<Vec<_>> { own.iter().map(|path| host.config(path)).collect() };
     let before = on_disk()?;
     drop_in(host, program, &addresses)?;
+    // One that cannot be made stops nothing else.
+    let certificate = listen::renew(host, program, &addresses);
     let settings = settings(host, program)?;
     mysql_config::write(host, program, &settings, &addresses)?;
     let first = host.exists(STARTED)?;
@@ -660,7 +662,10 @@ pub fn configure(host: &impl Host) -> Result<()> {
             println!("{} restart pending", program.kind.name());
         }
     }
-    listen::configure(host, program, &addresses)
+    match certificate? {
+        Some(certificate) => listen::show(host, program, certificate),
+        None => Ok(()),
+    }
 }
 
 /// Whether settings wait for a restart. `None` without a program beside PostgreSQL.

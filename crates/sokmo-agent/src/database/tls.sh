@@ -1,6 +1,7 @@
 #!/bin/sh
 # Copies the certificate from root's private directory $1 to $2, where only root writes and mysql reads.
 set -eu
+exec 2>&1
 umask 027
 mkdir -p "$2"
 chown root:mysql "$2"
@@ -19,4 +20,4 @@ copy() {
 copy "$1/pg-ca.pem" "$2/ca.pem"
 copy "$1/mysql-server.key" "$2/server.key"
 copy "$1/mysql-server.pem" "$2/server.pem"
-echo "$new"
+echo "done $new"

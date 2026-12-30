@@ -19,6 +19,7 @@ use sokmo_engine::job::JobProblem;
 use sokmo_engine::provision::ProvisionRole;
 use sokmo_engine::{Arrival, SiteFile, SiteFiles, WebServer};
 
+mod database_certificates;
 mod guard;
 pub(crate) mod loading;
 pub(crate) mod mysql_config;
@@ -682,7 +683,7 @@ struct TuningReport {
 impl TuningReport {
     fn step(&mut self, name: &str, result: Result<()>) {
         if let Err(error) = result {
-            let line = format!("{name}: {error:#}").replace(['\r', '\n'], " ");
+            let line = format!("{name}: {}", reason(&error));
             eprintln!("{line}");
             self.failures.push(line);
         }
@@ -695,6 +696,15 @@ impl TuningReport {
         }
         Ok(())
     }
+}
+
+/// The reasons of an error in one line. A failed command names all it was given, also a whole script: that is
+/// left out when something else says what failed.
+fn reason(error: &anyhow::Error) -> String {
+    let reasons: Vec<_> = error.chain().map(ToString::to_string).collect();
+    let short: Vec<_> = reasons.iter().filter(|text| !text.contains('\n')).cloned().collect();
+    let kept = if short.is_empty() { reasons } else { short };
+    kept.join(": ").replace(['\r', '\n'], " ")
 }
 
 /// Whether Ubuntu did not finish the installation of the agent, such as after a setup that failed. An error means
@@ -714,11 +724,13 @@ pub fn tuning_errors(host: &impl Host) -> Vec<String> {
         let text = host.config(TUNING_STATUS)?.context("Missing tuning report")?;
         Ok(serde_json::from_str(&text)?)
     };
-    match read_report() {
+    let mut errors = match read_report() {
         Ok(report) if report.version != env!("CARGO_PKG_VERSION") => vec![UNFINISHED.into()],
         Ok(report) => report.failures,
         Err(error) => vec![format!("tuning status: {error}")],
-    }
+    };
+    errors.extend(database_certificates::problems(host));
+    errors
 }
 
 fn postgres_network(host: &impl Host) -> Result<()> {

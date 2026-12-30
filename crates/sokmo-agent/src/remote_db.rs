@@ -228,13 +228,39 @@ fn registry(host: &impl Host) -> Result<Vec<Grant>> {
     Ok(grants)
 }
 
-pub fn configure(host: &impl Host) -> Result<()> {
+/// Where sites come in over the internet.
+fn public(grants: &[Grant], kind: DatabaseKind) -> impl Iterator<Item = IpAddr> {
+    let is_used = move |g: &&Grant| g.site.kind == kind && g.public && g.access == Access::Active;
+    grants.iter().filter(is_used).map(|grant| grant.address)
+}
+
+pub fn public_programs(host: &impl Host) -> Result<Vec<DatabaseKind>> {
     let grants = registry(host)?;
-    if let Some(grant) = grants
-        .iter()
-        .find(|g| g.site.kind == DatabaseKind::Postgresql && g.public && g.access == Access::Active)
-    {
-        public_listener(host, grant.address)?;
+    let is_public = |kind: &DatabaseKind| public(&grants, *kind).next().is_some();
+    Ok(DatabaseKind::ALL.into_iter().filter(is_public).collect())
+}
+
+pub fn public_addresses(host: &impl Host, kind: DatabaseKind) -> Result<Vec<IpAddr>> {
+    Ok(public(&registry(host)?, kind).collect())
+}
+
+/// Its certificate in Sokmo's own directory, without the ending. `.old` is there from a new `.pem` until the
+/// program shows it, and has the end of the one before.
+pub fn certificate_file(kind: DatabaseKind) -> &'static str {
+    match kind {
+        DatabaseKind::Postgresql => "/var/lib/sokmo/pg-server",
+        DatabaseKind::Mysql | DatabaseKind::Mariadb => "/var/lib/sokmo/mysql-server",
+    }
+}
+
+/// The program showed its certificate.
+pub fn certificate_is_used(host: &impl Host, kind: DatabaseKind) -> Result<()> {
+    host.install(&format!("{}.old", certificate_file(kind)), None)
+}
+
+pub fn configure(host: &impl Host) -> Result<()> {
+    if let Some(address) = public(&registry(host)?, DatabaseKind::Postgresql).next() {
+        public_listener(host, address)?;
     }
     Ok(())
 }
@@ -751,6 +777,7 @@ pub(crate) fn public_listener(host: &impl Host, address: IpAddr) -> Result<Strin
     exit 1"#;
     host.exec("/usr/bin/dash", &["-c", check, "pg-check", &address.to_string(), &v])
         .context("PostgreSQL TLS verification failed")?;
+    certificate_is_used(host, DatabaseKind::Postgresql)?;
     Ok(ca)
 }
 
@@ -758,8 +785,23 @@ pub(crate) fn public_listener(host: &impl Host, address: IpAddr) -> Result<Strin
 pub(crate) fn issue(host: &impl Host, server: &str, names: &[String]) -> Result<()> {
     let mut args = vec!["-c", ISSUE, "pg-tls", "/var/lib/sokmo", server];
     args.extend(names.iter().map(String::as_str));
-    host.exec("/usr/bin/dash", &args)?;
+    certificate_script(host, &args).context("Could not issue the database certificate")?;
     Ok(())
+}
+
+/// Such a script ends with `done` and what it has to say. Without that, its first line is the reason, in the
+/// words of openssl. Its warnings are none.
+pub(crate) fn certificate_script(host: &impl Host, args: &[&str]) -> Result<String> {
+    let said = host.run("/usr/bin/dash", args, &[], &[0, 1, 2, 126, 127])?;
+    if let Some(end) = said.lines().last().and_then(|line| line.strip_prefix("done")) {
+        return Ok(end.trim().into());
+    }
+    let why = said
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with("Warning"));
+    let why: String = why.unwrap_or("no reason given").chars().take(200).collect();
+    bail!(why)
 }
 
 fn install_tls(host: &impl Host, v: &str, names: &[String]) -> Result<(String, bool)> {

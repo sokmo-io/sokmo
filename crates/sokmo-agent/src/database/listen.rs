@@ -169,17 +169,30 @@ pub fn close(host: &impl Host, kind: DatabaseKind, address: IpAddr, public: bool
     Ok(())
 }
 
-/// Renews the certificate of a server that has one.
-pub(super) fn configure(host: &impl Host, program: &Program, addresses: &[IpAddr]) -> Result<()> {
-    if host.exists(&format!("{TLS}/server.pem"))? && addresses.len() > 1 {
-        let new = install_tls(host, addresses)?;
-        if program.kind == DatabaseKind::Mariadb && !knows_certificate(host)? {
-            // Its restart is pending already.
-            return Ok(());
-        }
-        serve_tls(host, program, addresses[1], new)?;
+/// Renews the certificate of a server that has one, or that needs one for its sites. This comes before the
+/// settings, which name the files only when they are there. Gives back an address to check with
+/// [`serve_tls`], and whether something is new.
+pub(super) fn renew(host: &impl Host, program: &Program, addresses: &[IpAddr]) -> Result<Option<(IpAddr, bool)>> {
+    let mut sites = remote_db::public_addresses(host, program.kind)?;
+    if sites.is_empty() && !host.exists(&format!("{TLS}/server.pem"))? {
+        return Ok(None);
     }
-    Ok(())
+    // Also for an address that the server lost: it can come back after the certificate would have ended.
+    sites.retain(|address| !addresses.contains(address));
+    let names = [addresses, &sites].concat();
+    let Some(address) = names.get(1) else {
+        return Ok(None);
+    };
+    Ok(Some((*address, install_tls(host, &names)?)))
+}
+
+/// Has the program show the certificate from [`renew`].
+pub(super) fn show(host: &impl Host, program: &Program, (address, new): (IpAddr, bool)) -> Result<()> {
+    if program.kind == DatabaseKind::Mariadb && !knows_certificate(host)? {
+        // Its restart is pending already.
+        return Ok(());
+    }
+    serve_tls(host, program, address, new)
 }
 
 /// A certificate for these addresses from the server's own authority, which PostgreSQL uses too. The
@@ -187,11 +200,9 @@ pub(super) fn configure(host: &impl Host, program: &Program, addresses: &[IpAddr
 fn install_tls(host: &impl Host, addresses: &[IpAddr]) -> Result<bool> {
     let names: Vec<String> = addresses[1..].iter().map(ToString::to_string).collect();
     remote_db::issue(host, "mysql-server", &names)?;
-    let said = host.exec(
-        "/usr/bin/dash",
-        &["-c", include_str!("tls.sh"), "mysql-tls", "/var/lib/sokmo", TLS],
-    )?;
-    Ok(said.trim() == "new")
+    let args = ["-c", include_str!("tls.sh"), "mysql-tls", "/var/lib/sokmo", TLS];
+    let said = remote_db::certificate_script(host, &args).context("Could not copy the database certificate")?;
+    Ok(said == "new")
 }
 
 /// Whether the program uses the files with the certificate.
@@ -231,7 +242,7 @@ fn serve_tls(host: &impl Host, program: &Program, address: IpAddr, new: bool) ->
         reload().with_context(refused)?;
         check_tls(host, address).with_context(|| format!("{name} TLS verification failed"))?;
     }
-    Ok(())
+    remote_db::certificate_is_used(host, program.kind)
 }
 
 /// Over the socket: MySQL shows a certificate only to an address that some account has.

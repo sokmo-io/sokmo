@@ -325,6 +325,10 @@ impl Machine {
 }
 
 impl Host for Machine {
+    fn now(&self) -> Result<u64> {
+        Ok(1_798_531_200) // 29 Dec 2026, 08:00 UTC
+    }
+
     fn send_certificate(&self, pem: &str) -> Result<()> {
         assert_eq!(pem, "pg-ca.pem");
         ensure!(self.reject.get() != "send certificate", "Broken pipe");
@@ -428,6 +432,13 @@ impl Host for Machine {
     fn config_lossy(&self, path: &str) -> Result<Option<String>> {
         ensure!(!(path == CHECK && self.open.get()), "Unsafe file {path}");
         Ok(self.files.borrow().get(path).cloned())
+    }
+    fn config_start(&self, path: &str, most: u64) -> Result<Option<String>> {
+        let mut text = self.config(path)?;
+        if let Some(text) = &mut text {
+            text.truncate(text.floor_char_boundary(most as usize));
+        }
+        Ok(text)
     }
     fn config(&self, path: &str) -> Result<Option<String>> {
         let text = self.config_lossy(path)?;
@@ -685,11 +696,27 @@ impl Host for Machine {
             }
             ("/usr/bin/df", _) => "Size\n60000000000",
             ("/usr/sbin/swapon", "--show=NAME") => self.swap.get().unwrap_or("/dev/sda2"),
+            ("/usr/bin/openssl", "x509") => {
+                assert_eq!(args, ["x509", "-noout", "-enddate"]);
+                let date = match std::str::from_utf8(input)? {
+                    "pg-server.pem" => "Dec 29 08:00:00 2028 GMT",
+                    "broken" => bail!("invalid certificate"),
+                    date => date,
+                };
+                return Ok(format!("notAfter={date}\n"));
+            }
             ("/usr/bin/dash", "-c") if args.get(2) == Some(&"pg-tls") => {
+                if self.reject.get() == "no authority key" {
+                    return Ok("Could not open file from pg-ca.key\n40E7:error\n".into());
+                }
+                let new = "/var/lib/sokmo/pg-server.pem";
+                if let Some(old) = self.config_lossy(new)?.filter(|old| old != "pg-server.pem") {
+                    self.save("/var/lib/sokmo/pg-server.old", format!("notAfter={old}\n").as_bytes())?;
+                }
                 for file in ["pg-server.key", "pg-server.pem", "pg-ca.pem"] {
                     self.save(&format!("/var/lib/sokmo/{file}"), file.as_bytes())?;
                 }
-                ""
+                "done"
             }
             ("/usr/bin/dash", "-c") if args.get(2) == Some(&"pg-check") => "",
             ("/usr/bin/dash", "-c") => {
@@ -2705,6 +2732,207 @@ fn app_only_registration_upgrade_and_removal_skip_postgres() -> Result<()> {
             .any(|s| s.contains("psql") || s.contains("pg_lsclusters"))
     );
     Ok(())
+}
+
+mod database_certificates {
+    use super::*;
+    use serde_json::json;
+
+    const GRANTS: &str = "/var/lib/sokmo/databases.json";
+    const PG: &str = "/var/lib/sokmo/pg-server.pem";
+    const MYSQL: &str = "/var/lib/sokmo/mysql-server.pem";
+    const SOON: &str = "Jan 28 08:00:00 2027 GMT";
+    const END: &str = "28 Jan 2027, 08:00 UTC";
+
+    fn access(kind: DatabaseKind, name: &str) -> serde_json::Value {
+        json!({"site":{"kind":kind,"name":name,"owner":format!("owner-{name}")},
+            "address":"203.0.113.9","source":"203.0.113.4","public":true,"access":"Active"})
+    }
+
+    fn server(kind: DatabaseKind) -> Result<Machine> {
+        let host = Machine::default();
+        host.install("/var/lib/sokmo/role.json", Some("\"database\""))?;
+        host.listen.set("localhost,203.0.113.9");
+        host.unused.set(Some(false));
+        configure_server(&host, ProvisionRole::Database, Ok((vec![], None)));
+        assert!(tuning_errors(&host).is_empty());
+        let sites = [access(kind, "shop"), access(kind, "blog")];
+        host.save(GRANTS, &serde_json::to_vec(&sites)?)?;
+        host.calls.take();
+        Ok(host)
+    }
+
+    #[test]
+    fn thirty_days_left_brings_one_reload_and_clears_the_warning() -> Result<()> {
+        let host = server(DatabaseKind::Postgresql)?;
+        host.install(PG, Some(SOON))?;
+        let errors = tuning_errors(&host);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains(END) && errors[0].contains("renew"));
+        assert_eq!(
+            host.calls
+                .borrow()
+                .iter()
+                .filter(|s| s.contains("openssl x509"))
+                .count(),
+            1
+        );
+        configure_server(&host, ProvisionRole::Database, Ok((vec![], None)));
+        assert!(tuning_errors(&host).is_empty());
+        let calls = host.calls.borrow();
+        assert!(calls.iter().any(|s| s.ends_with("main reload")));
+        assert!(!calls.iter().any(|s| s.ends_with("main restart")));
+        Ok(())
+    }
+
+    #[test]
+    fn only_under_sixty_days_including_an_ended_certificate() -> Result<()> {
+        for kind in DatabaseKind::ALL {
+            let host = server(kind)?;
+            let path = if kind.is_default() { PG } else { MYSQL };
+            for date in ["Feb 28 08:00:00 2027 GMT", "Feb 27 08:00:00 2027 GMT"] {
+                host.install(path, Some(date))?;
+                assert!(tuning_errors(&host).is_empty());
+            }
+            for (date, words) in [
+                ("Feb 27 07:59:59 2027 GMT", "27 Feb 2027, 07:59 UTC"),
+                ("Dec 28 08:00:00 2026 GMT", "expired"),
+            ] {
+                host.install(path, Some(date))?;
+                let errors = tuning_errors(&host);
+                assert_eq!(errors.len(), 1, "{kind:?} {date} {errors:?}");
+                assert!(
+                    errors[0].contains(kind.name()) && errors[0].contains(words),
+                    "{errors:?}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn missing_or_unreadable_with_another_tuning_error() -> Result<()> {
+        for kind in DatabaseKind::ALL {
+            let host = server(kind)?;
+            let report = json!({"version":env!("CARGO_PKG_VERSION"),"failures":["swap: no room"]});
+            host.save(TUNING_STATUS, &serde_json::to_vec(&report)?)?;
+            for (file, why) in [
+                (None, "missing"),
+                (Some(""), "empty"),
+                (Some("broken"), "invalid certificate"),
+                (Some("bad date"), "date"),
+            ] {
+                host.install(if kind.is_default() { PG } else { MYSQL }, file)?;
+                let errors = tuning_errors(&host);
+                assert_eq!(errors.len(), 2, "{errors:?}");
+                assert_eq!(errors[0], "swap: no room");
+                assert!(errors[1].contains(kind.name()) && errors[1].contains(why), "{errors:?}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_large_or_unreadable_file_leaves_the_other_program_visible() -> Result<()> {
+        let host = server(DatabaseKind::Postgresql)?;
+        let sites = [
+            access(DatabaseKind::Postgresql, "shop"),
+            access(DatabaseKind::Mysql, "blog"),
+        ];
+        host.save(GRANTS, &serde_json::to_vec(&sites)?)?;
+        host.install(MYSQL, Some(SOON))?;
+        let large = "x".repeat(100_000);
+        for (file, why) in [(large.as_str(), "too large"), ("\u{fffd}", "UTF-8")] {
+            host.install(PG, Some(file))?;
+            let errors = tuning_errors(&host);
+            assert_eq!(errors.len(), 2, "{errors:?}");
+            assert!(
+                errors[0].contains("PostgreSQL") && errors[0].contains(why),
+                "{errors:?}"
+            );
+            assert!(errors[1].contains("MySQL") && errors[1].contains(END));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_new_certificate_counts_until_the_program_shows_it() -> Result<()> {
+        // Not only `configure` renews: a new site does too, and its reload can fail.
+        let host = server(DatabaseKind::Postgresql)?;
+        host.install(PG, Some("pg-server.pem"))?;
+        for (old, words) in [
+            (format!("notAfter={SOON}\n"), END),
+            (String::new(), "may not use its new certificate yet"),
+        ] {
+            host.install("/var/lib/sokmo/pg-server.old", Some(&old))?;
+            let errors = tuning_errors(&host);
+            assert_eq!(errors.len(), 1, "{errors:?}");
+            assert!(errors[0].contains(words), "{errors:?}");
+        }
+        configure_server(&host, ProvisionRole::Database, Ok((vec![], None)));
+        assert!(tuning_errors(&host).is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_script_is_not_shown() {
+        let error = anyhow::anyhow!("dash -ec cd \"$1\"\nfile=$3 failed").context("Could not write pg-server.pem");
+        assert_eq!(reason(&error), "Could not write pg-server.pem");
+        assert_eq!(reason(&anyhow::anyhow!("Could not save\nthis")), "Could not save this");
+    }
+
+    #[test]
+    fn only_an_active_public_grant_needs_a_certificate() -> Result<()> {
+        for kind in DatabaseKind::ALL {
+            let host = server(kind)?;
+            let public = access(kind, "shop");
+            let mut private = public.clone();
+            private["public"] = false.into();
+            private["address"] = "10.8.2.8".into();
+            private["source"] = "10.8.1.4".into();
+            let mut closed = public.clone();
+            for state in ["Pending", "Revoking", "Revoked"] {
+                closed["access"] = state.into();
+                host.save(GRANTS, &serde_json::to_vec(&[&private, &closed])?)?;
+                assert!(tuning_errors(&host).is_empty());
+            }
+            host.install(GRANTS, None)?;
+            assert!(tuning_errors(&host).is_empty());
+            host.save(GRANTS, &serde_json::to_vec(&[public])?)?;
+            host.install("/var/lib/sokmo/role.json", Some("\"app\""))?;
+            assert!(tuning_errors(&host).is_empty());
+            host.install("/var/lib/sokmo/role.json", Some("\"database\""))?;
+            assert_eq!(tuning_errors(&host).len(), 1);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn two_failed_reloads_keep_the_original_date_and_the_other_failure() -> Result<()> {
+        let host = server(DatabaseKind::Postgresql)?;
+        host.install(PG, Some(SOON))?;
+        host.reject.set("no authority key");
+        configure_server(&host, ProvisionRole::Database, Ok((vec![], None)));
+        assert_eq!(
+            tuning_errors(&host),
+            [
+                "PostgreSQL TLS: Could not issue the database certificate: Could not open file from pg-ca.key",
+                "The certificate of PostgreSQL expires on 28 Jan 2027, 08:00 UTC. Sokmo tries to renew it every hour.",
+            ]
+        );
+        host.reject.set("pg-check");
+        for _ in 0..2 {
+            configure_server(&host, ProvisionRole::Database, Err(anyhow::anyhow!("another failure")));
+            let errors = tuning_errors(&host).join("\n");
+            assert!(errors.contains("another failure") && errors.contains("verification failed"));
+            assert!(errors.contains(&format!("may still use its old certificate, which ends on {END}")));
+            assert!(!errors.contains("openssl s_client"));
+        }
+        host.reject.set("");
+        configure_server(&host, ProvisionRole::Database, Ok((vec![], None)));
+        assert!(tuning_errors(&host).is_empty());
+        Ok(())
+    }
 }
 
 fn grant(name: &str) -> serde_json::Value {
