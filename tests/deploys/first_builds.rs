@@ -331,6 +331,26 @@ async fn deploy_now_finds_the_build_that_the_step_calls_done(app: Application) -
 }
 
 #[laravel::test]
+async fn the_first_deploy_preview_names_the_saved_page(app: Application) -> laravel::Result<()> {
+    let (user, mut site, _http) = new_site(&app, TeamRole::Deployer).await?;
+    let release = Release::factory().for_(Release::site, &site).create().await?;
+    let preview = format!("/sites/{}/deploy?release_id={}", site.public_id, release.id);
+    for path in ["/", "/ready", "/up"] {
+        update!(site {
+            setup_status: SetupStatus::Ok,
+            health_path: path
+        })
+        .await?;
+        app.get(&preview)
+            .acting_as(&user)
+            .await
+            .assert_ok()
+            .assert_json_path("health_path", path);
+    }
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_site_built_on_its_server_asks_nothing(app: Application) -> laravel::Result<()> {
     let (user, mut site, http) = new_site(&app, TeamRole::Deployer).await?;
     update!(site {

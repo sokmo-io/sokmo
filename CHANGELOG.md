@@ -7,6 +7,9 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**Sokmo now shows which page it checks when it isn’t `/up`.** You can change the page while creating
+the site and see it again before the first deploy ([#913](https://github.com/sokmo-io/sokmo/issues/913)).
+
 **A slow deploy could run out of time with a broken release live.** Sokmo now checks that it has time
 to restart the site, check it and go back if needed. If time is short, a deploy or rollback stops before
 the switch and the log says which steps took longest ([#778](https://github.com/sokmo-io/sokmo/issues/778)).

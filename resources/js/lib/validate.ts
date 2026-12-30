@@ -54,7 +54,13 @@ export function checkPath(value: string): string | undefined {
     if (!value) {
         return 'Enter the health check path, like /up.';
     }
-    return value.startsWith('/') ? undefined : 'Start the path with a slash, like /up.';
+    if (!value.startsWith('/')) {
+        return 'Start the path with a slash, like /up.';
+    }
+    // What `validate_health_path` of the engine takes.
+    return value.length <= 256 && /^[\w/.~-]+$/.test(value) && !value.split('/').includes('..')
+        ? undefined
+        : 'Use only letters, numbers and - _ . ~ between the slashes, like /health/ready.';
 }
 
 export function checkIp(value: string): string | undefined {
