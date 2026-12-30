@@ -28,6 +28,7 @@ mod redis;
 mod registry;
 mod release;
 mod remote_db;
+mod removal;
 mod security;
 mod site_command;
 mod system;
@@ -584,8 +585,8 @@ fn postgres(host: &impl Host, sql: &str) -> Result<()> {
     Ok(())
 }
 
-fn apply(host: &impl Host, mut spec: SiteSpec, records: &[Record]) -> Result<()> {
-    same_owner(host, records, spec.id, Some(&spec.owner))?;
+/// What the request does not say, or may not change.
+fn keep_settings(spec: &mut SiteSpec, records: &[Record]) -> Result<()> {
     if let Some(old) = records.iter().find(|r| r.site.id == spec.id) {
         // Only a job changes them, which tries the new ones first.
         spec.php_settings = old.site.php_settings;
@@ -595,7 +596,7 @@ fn apply(host: &impl Host, mut spec: SiteSpec, records: &[Record]) -> Result<()>
         // `db create` writes it.
         spec.database_kind = old.site.database_kind;
         // An older panel says nothing about it.
-        spec.arrival = spec.arrival.or_else(|| old.site.arrival.clone());
+        spec.arrival = spec.arrival.take().or_else(|| old.site.arrival.clone());
     } else {
         ensure!(
             spec.database_kind == DatabaseKind::default(),
@@ -608,8 +609,52 @@ fn apply(host: &impl Host, mut spec: SiteSpec, records: &[Record]) -> Result<()>
             "PHP extensions come with a job, after the site is there"
         );
     }
-    spec.arrival = spec.arrival.filter(|arrival| !arrival.is_direct());
-    let _php = match spec.php {
+    spec.arrival = spec.arrival.take().filter(|arrival| !arrival.is_direct());
+    Ok(())
+}
+
+/// No site of this account may be half removed.
+fn check_removals(host: &impl Host, records: &[Record], site: &SiteTarget) -> Result<()> {
+    ensure!(!host.exists(&registry::removing(site.id))?, "Site removal in progress");
+    for other in records.iter().filter(|r| r.user == site.user) {
+        ensure!(
+            !host.exists(&registry::removing(other.site.id))?,
+            "Finish removing site {} first",
+            other.site.id
+        );
+    }
+    Ok(())
+}
+
+/// The files that are there now have to be ours. Returns the old cron file, when there is one.
+fn check_old_files(
+    host: &impl Host,
+    site: &SiteTarget,
+    files: &SiteFiles,
+    old: Option<&Record>,
+    import: bool,
+) -> Result<Option<String>> {
+    let previous = old.map(|r| r.site.target()).transpose()?;
+    let before = previous.as_ref().unwrap_or(site);
+    let access = if import {
+        registry::Access::Import
+    } else if let Some(record) = old {
+        registry::Access::Update(record, files)
+    } else {
+        registry::Access::Create
+    };
+    check_files(host, before, &render(host, before)?, access)
+}
+
+#[cfg(test)]
+fn apply(host: &impl Host, spec: SiteSpec, records: &[Record]) -> Result<()> {
+    apply_site(host, spec, records, (None, host::site_locks(host)?))
+}
+
+fn apply_site(host: &impl Host, mut spec: SiteSpec, records: &[Record], locks: site_command::Locks) -> Result<()> {
+    same_owner(host, records, spec.id, Some(&spec.owner))?;
+    keep_settings(&mut spec, records)?;
+    let php = match spec.php {
         Some(version) => Some(Php::new(host, Duration::ZERO).reserve(version)?),
         None => None,
     };
@@ -619,14 +664,7 @@ fn apply(host: &impl Host, mut spec: SiteSpec, records: &[Record]) -> Result<()>
     let site = validate(&spec, records, registry::panel_port()?)?;
     let web_server = system::web_server(host)?;
     ensure!(spec.web_server == web_server, "This server runs {}", web_server.name());
-    ensure!(!host.exists(&registry::removing(spec.id))?, "Site removal in progress");
-    for other in records.iter().filter(|r| r.user == site.user) {
-        ensure!(
-            !host.exists(&registry::removing(other.site.id))?,
-            "Finish removing site {} first",
-            other.site.id
-        );
-    }
+    check_removals(host, records, &site)?;
     let old = records.iter().find(|r| r.site.id == spec.id);
     if let Some(record) = old {
         change::settle(host, record)?;
@@ -634,16 +672,7 @@ fn apply(host: &impl Host, mut spec: SiteSpec, records: &[Record]) -> Result<()>
     let import = old.is_none() && registry::import_allowed(&spec)?;
     protection::check(host, &site)?;
     let files = registry::render_to_write(host, &site, old)?;
-    let previous = old.map(|r| r.site.target()).transpose()?;
-    let before = previous.as_ref().unwrap_or(&site);
-    let access = if import {
-        registry::Access::Import
-    } else if let Some(record) = old {
-        registry::Access::Update(record, &files)
-    } else {
-        registry::Access::Create
-    };
-    let legacy = check_files(host, before, &render(host, before)?, access)?;
+    let legacy = check_old_files(host, &site, &files, old, import)?;
     if site.arrival == Arrival::Cloudflare {
         cloudflare::ready(host, web_server)?;
     }
@@ -713,10 +742,10 @@ fn apply(host: &impl Host, mut spec: SiteSpec, records: &[Record]) -> Result<()>
     if old.is_none() && site.php.is_some() {
         share_memory(host, Some(site.id));
     }
-    system::restart::end(host, &site, || {
-        systemctl(host, &["try-restart"], &site.app_units())?;
-        system::restart::start_if_deployed(host, &site)
-    })
+    // The record names the version now, so nobody removes it.
+    drop(php);
+    let moved = owed || !before.coming.is_empty() || before.site.port != site.port;
+    system::restart::after_change(host, &site, moved, locks)
 }
 
 /// The records with the new name, when a site that has no database here yet asks for another one: a
@@ -1247,12 +1276,18 @@ fn goes_too(drop_database: bool, data: &[u8]) -> Result<Option<Vec<AgreedCopy>>>
 /// A removal in a test, where the database has no copy.
 #[cfg(test)]
 fn unregister(host: &impl Host, records: &[Record], id: u64, drop_database: bool) -> Result<()> {
-    remove_site(host, records, id, drop_database.then_some(&[])).map(drop)
+    remove_site(host, records, id, drop_database.then_some(&[]), None).map(drop)
 }
 
 /// `drop`: the database goes too, with these copies that a person agreed to. `None` keeps it. Returns the names of
-/// what it deleted in PostgreSQL.
-fn remove_site(host: &impl Host, records: &[Record], id: u64, drop: Option<&[AgreedCopy]>) -> Result<Vec<String>> {
+/// what it deleted in PostgreSQL. With `locks` it lets go of those for all sites while the site stops.
+fn remove_site(
+    host: &impl Host,
+    records: &[Record],
+    id: u64,
+    drop: Option<&[AgreedCopy]>,
+    locks: Option<site_command::Locks>,
+) -> Result<Vec<String>> {
     let marker = registry::removing(id);
     let pending = host.config(&marker)?;
     let recovered;
@@ -1269,7 +1304,7 @@ fn remove_site(host: &impl Host, records: &[Record], id: u64, drop: Option<&[Agr
         }
         return Ok(Vec::new());
     };
-    let _hold = change::hold(host, record)?;
+    let hold = change::hold(host, record)?;
     let site = validate(&record.site, records, registry::panel_port()?)?;
     let database = record.site.database_identity();
     let in_postgresql = database.kind == DatabaseKind::Postgresql;
@@ -1319,7 +1354,13 @@ fn remove_site(host: &impl Host, records: &[Record], id: u64, drop: Option<&[Agr
             host.save(&marker, if legacy.is_some() { b"cron" } else { b"timer" })?;
         }
         close_database(None)?;
-        remove_services(host, records, record, &site, &files, legacy, replacement)?;
+        close_access(host, records, record, &site, legacy)?;
+        if removal::others_can_go_on(host, record, shared, replacement.is_some())?
+            && let Some(locks) = locks
+        {
+            return removal::stop_first(host, id, drop, (&site, &files), (hold, locks));
+        }
+        remove_services(host, record, &site, &files, replacement)?;
         if shared {
             host.exec(
                 "/usr/sbin/runuser",
@@ -1358,29 +1399,7 @@ fn remove_site(host: &impl Host, records: &[Record], id: u64, drop: Option<&[Agr
         }
     }
     system::guard(host, records.iter().filter(|r| r.site.id != id))?;
-    let imports = "/var/lib/sokmo/imports";
-    if let Some(list) = host.config(imports)? {
-        let grant = format!("{id}:{}", record.site.owner);
-        let remaining: String = list
-            .split_inclusive('\n')
-            .filter(|line| line.trim_end() != grant)
-            .collect();
-        if remaining != list {
-            host.save(imports, remaining.as_bytes())?;
-        }
-    }
-    change::forget(host, &site)?;
-    host.install(&registry::keys_version_path(id), None)?;
-    host.install(&registry::began_path(id), None)?;
-    for beside in [
-        registry::arrival_path(id),
-        registry::horizon_path(id),
-        registry::restart_path(id),
-    ] {
-        if host.config(&beside)?.is_some() {
-            host.install(&beside, None)?;
-        }
-    }
+    removal::forget_notes(host, record, &site)?;
     // Last, because it cannot come back: when something before it fails, the next try can keep it.
     let mut databases = Vec::new();
     if drop.is_some() {
@@ -1443,14 +1462,13 @@ fn interrupted_registration(host: &impl Host, records: &[Record], id: u64) -> Re
     Ok(None)
 }
 
-fn remove_services(
+/// The logins of the site, and what cron starts as its user.
+fn close_access(
     host: &impl Host,
     records: &[Record],
     record: &Record,
     site: &SiteTarget,
-    files: &SiteFiles,
     legacy: Option<String>,
-    replacement: Option<visitors::Replacement>,
 ) -> Result<()> {
     system::peer(host, records)?;
     let remaining = union(host, records, site, None)?;
@@ -1458,48 +1476,17 @@ fn remove_services(
     if let Some(path) = legacy {
         host.install(&path, None)?;
     }
-    if host.exists(&files.timer.path)? {
-        host.exec(SYSTEMCTL, &["disable", "--now", &site.scheduler_timer()])?;
-    }
-    if host.exists(&files.scheduler.path)? {
-        let unit = site.scheduler_unit();
-        host.exec(SYSTEMCTL, &["stop", &unit])?;
-        if files.php.is_some() {
-            // Its background tasks outlive a stop. Exit 1: there are none.
-            host.run(
-                SYSTEMCTL,
-                &["kill", "--kill-whom=all", "--signal=KILL", &unit],
-                &[],
-                &[0, 1],
-            )?;
-        }
-    }
-    if files.php.is_some() {
-        // Exit 5: none is running.
-        host.run(SYSTEMCTL, &["stop", &release::unit(site)], &[], &[0, 5])?;
-        change::end_trials(host, site)?;
-    }
-    // Before the web unit, or a visitor starts that again.
-    if let Some(php) = &files.php
-        && let Some(socket) = site.socket_unit()
-        && host.exists(&php.socket.path)?
-    {
-        host.exec(SYSTEMCTL, &["disable", "--now", &socket])?;
-    }
-    // Its service stops with the web unit.
-    if let Some(hold) = &files.hold
-        && host.exists(&hold.socket.path)?
-    {
-        host.exec(SYSTEMCTL, &["disable", "--now", &site.hold_socket()])?;
-    }
-    if host.exists(&files.web.path)? {
-        host.exec(SYSTEMCTL, &["disable", "--now", &site.web_unit()])?;
-    }
-    if host.exists(&files.worker.path)? {
-        excess::stop(host, site)?;
-        let workers = site.worker_units();
-        systemctl(host, &["disable", "--now"], &workers)?;
-    }
+    Ok(())
+}
+
+fn remove_services(
+    host: &impl Host,
+    record: &Record,
+    site: &SiteTarget,
+    files: &SiteFiles,
+    replacement: Option<visitors::Replacement>,
+) -> Result<()> {
+    removal::stop(host, site, files)?;
     redis::take_away(host, site.id, site)?;
     // Before the site's file, or the web server would refuse what is left.
     if let Some(replacement) = replacement {

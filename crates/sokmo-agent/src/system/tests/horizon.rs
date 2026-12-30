@@ -108,7 +108,7 @@ fn an_older_agent_can_read_the_record_of_a_site_with_horizon() -> Result<()> {
     crate::apply(&host, wanted(false), &host.records()?)?;
     assert!(!host.exists(&registry::horizon_path(1))? && !unit(&host).contains("horizon"));
     crate::apply(&host, wanted(true), &host.records()?)?;
-    crate::remove_site(&host, &host.records()?, 1, None)?;
+    crate::remove_site(&host, &host.records()?, 1, None, None)?;
     assert!(!host.exists(&registry::horizon_path(1))?);
     Ok(())
 }

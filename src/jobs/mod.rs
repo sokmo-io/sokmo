@@ -179,6 +179,17 @@ mod tests {
     }
 
     #[test]
+    fn a_removal_has_time_for_its_workers_and_those_of_another_site() {
+        let command = RemoveSite::command(1, None).timeout;
+        assert!(command >= 2 * sokmo_engine::UNIT_RESTART_TIMEOUT);
+        // What comes before it, such as a backup that stops, keeps the 17 minutes that it had.
+        let job = RemoveSite::options().timeout.unwrap();
+        assert!(job >= command + std::time::Duration::from_secs(17 * 60));
+        let lost = crate::actions::recovery::REMOVAL_LOST_AFTER_MINUTES.cast_unsigned() * 60;
+        assert!(lost > job.as_secs());
+    }
+
+    #[test]
     fn jobs_that_look_again_have_a_try_for_each_look_and_none_after_an_error() {
         for (job, looks) in [
             (FollowBackup::options(), follow_backup::LOOKS),

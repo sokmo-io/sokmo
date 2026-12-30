@@ -152,6 +152,9 @@ const FOLDERS: &[&str] = &[
     "/var/lib/sokmo/sites",
 ];
 
+/// A part of a call, and what happens during it.
+type Meanwhile = (&'static str, fn(&Machine) -> Result<()>);
+
 #[derive(Default)]
 struct Machine {
     files: RefCell<HashMap<String, String>>,
@@ -171,6 +174,8 @@ struct Machine {
     steps: Cell<Option<usize>>,
     cut_before_restart: Cell<bool>,
     four_workers: Cell<bool>,
+    /// What happens while systemd is at work on the first call with this.
+    meanwhile: Cell<Option<Meanwhile>>,
     /// Whether other sites waited for the locks during a restart.
     others_waited: Cell<bool>,
     /// Whether a command finds the records of the sites by itself.
@@ -556,6 +561,10 @@ impl Host for Machine {
         ensure!(self.power.get() != Some(0), "no power");
         self.step()?;
         self.calls.borrow_mut().push(call.clone());
+        if let Some((_, happens)) = self.meanwhile.get().filter(|(at, _)| call.contains(at)) {
+            self.meanwhile.set(None);
+            happens(self)?;
+        }
         if !self.reject.get().is_empty() && call.contains(self.reject.get()) {
             bail!("rejected {call}")
         }
@@ -678,11 +687,11 @@ impl Host for Machine {
                 self.private_group.set(false);
                 ""
             }
-            ("/usr/bin/getent", "passwd") if self.deleted.get() && args.len() == 2 => "",
+            ("/usr/bin/getent", "passwd") if self.deleted.get() && args.len() == 2 && args[1] != "site_2" => "",
             ("/usr/bin/getent", "group") if self.deleted.get() && args[1] == "shop" && self.private_group.get() => {
                 "shop:x:1236:"
             }
-            ("/usr/bin/getent", "group") if self.deleted.get() => "",
+            ("/usr/bin/getent", "group") if self.deleted.get() && args[1] != "1235" => "",
             ("/usr/bin/rm", _) | ("/usr/sbin/runuser", _)
                 if args.contains(&"/usr/bin/rm") || program == "/usr/bin/rm" =>
             {
@@ -3863,7 +3872,7 @@ fn a_site_goes_on_until_every_copy_is_confirmed() -> Result<()> {
     host.copies.set(COPY_SAID);
     let files = host.files.borrow().clone();
     host.calls.borrow_mut().clear();
-    let refused = crate::remove_site(&host, &records, 1, Some(&[])).unwrap_err();
+    let refused = crate::remove_site(&host, &records, 1, Some(&[]), None).unwrap_err();
     assert!(refused.to_string().ends_with(&format!(": {COPY}")), "{refused}");
     // It was only read: nothing is closed, stopped or marked as going.
     assert_eq!(*host.files.borrow(), files);
@@ -3873,7 +3882,7 @@ fn a_site_goes_on_until_every_copy_is_confirmed() -> Result<()> {
     }
     let agreed: Vec<_> = serde_json::from_value(serde_json::json!([copy(COPY)]))?;
     // It says only what is gone after that: one of the two is still there.
-    assert_eq!(crate::remove_site(&host, &records, 1, Some(&agreed))?, ["shop"]);
+    assert_eq!(crate::remove_site(&host, &records, 1, Some(&agreed), None)?, ["shop"]);
     assert!(!host.exists(&registry::path(1))?);
     let history = host.calls.borrow().join("\n");
     assert!(history.contains(&format!("unnest(ARRAY['{COPY}']::text[], ARRAY['sokmo:")));
@@ -6423,3 +6432,4 @@ mod loading;
 mod reboots;
 mod records;
 mod restart;
+mod waiting;
