@@ -439,8 +439,8 @@ function AnswerCard({
                             stays. <WentDown outage={outage} /> <Who outage={outage} />
                         </span>
                     )}
-                    <MissedChecks page={page} named={Boolean(trouble)} />
                     {detail}
+                    <MissedChecks page={page} named={Boolean(trouble)} />
                     {restart && <span className="mt-1 block">{restart}</span>}
                 </p>
                 {guide && <GuideLink to={guide} className="mt-1.5 ml-6" />}
@@ -461,7 +461,7 @@ function MissedChecks({ page, named }: { page: ServerShowPageProps; named: boole
     const missed = page.unchecked_databases ?? [];
     if (!missed.length) return null;
     return (
-        <span className="block text-fg-2">
+        <span className={cn('block text-fg-2', named && 'mt-1')}>
             {missed.map(({ kind, reason, advice }) => (
                 <span className="block" key={kind}>
                     {named && `${checkTitle([kind], page.server.name)}. `}
