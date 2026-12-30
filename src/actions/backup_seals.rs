@@ -14,7 +14,7 @@ use serde_json::json;
 
 use super::storage;
 use crate::jobs::SealBackups;
-use crate::models::{ActorType, AuditLog, Backup, BackupKey, BackupSeal, BackupStatus, StorageConnection};
+use crate::models::{ActorType, AuditLog, Backup, BackupKey, BackupSeal, BackupStatus, StorageConnection, newest_of};
 use crate::services::backup_files;
 use crate::services::object_storage::{Bucket, StorageError};
 use crate::services::public_http::Resolver;
@@ -235,10 +235,9 @@ async fn tell(connection: &StorageConnection, bad: &[Backup]) -> laravel::Result
         return Ok(());
     }
     let ids: Vec<u64> = bad.iter().map(|backup| backup.id).collect();
-    let last = AuditLog::query()
-        .filter(AuditLog::team_id.eq(connection.team_id) & AuditLog::action.eq("backup.check"))
+    let last = newest_of(AuditLog::query(), AuditLog::team_id, connection.team_id)
+        .filter(AuditLog::action.eq("backup.check"))
         .filter(db::col("meta->storage_connection_id").eq(connection.id))
-        .order_by(AuditLog::id.desc())
         .first()
         .await?;
     let told = last.and_then(|row| row.meta).map(|meta| meta["backup_ids"].clone());

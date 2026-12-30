@@ -51,7 +51,9 @@ pub(super) async fn news(site: &Site, builds: bool) -> laravel::Result<DeployNew
     let build = if builds {
         db::query!(
             "SELECT d.public_id, b.state
-             FROM (SELECT deployment_id, state FROM site_builds WHERE site_id = {site_id} ORDER BY id DESC LIMIT 1) b
+             -- See `newest_of`.
+             FROM (SELECT deployment_id, state FROM site_builds WHERE site_id BETWEEN {site_id} AND {site_id}
+                   ORDER BY site_id DESC, id DESC LIMIT 1) b
              JOIN deployments d ON d.id = b.deployment_id"
         )
         .select_one_as::<(Uuid, BuildState)>()

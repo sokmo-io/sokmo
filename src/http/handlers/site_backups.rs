@@ -14,7 +14,7 @@ use crate::actions::{backup_plans, backup_retention, backups, environments, rest
 use crate::http::resources::{BackupRow, METRICS_FRESH_SECONDS, RestoreState};
 use crate::models::{
     Backup, BackupEvery, BackupPlan, BackupRestore, BackupStatus, LeftoverReason, RestoreLeftover, Server, Site,
-    SitePolicy, StorageOption, TeamRole, User,
+    SitePolicy, StorageOption, TeamRole, User, newest_of,
 };
 
 const SHOWN: u64 = 100;
@@ -130,11 +130,7 @@ impl SiteBackups {
         if !site.uses_program() {
             return Ok(None);
         }
-        let of_site = || {
-            Backup::query()
-                .filter(Backup::site_id.eq(site.id))
-                .order_by(Backup::id.desc())
-        };
+        let of_site = || newest_of(Backup::query(), Backup::site_id, site.id);
         let recent = of_site().limit(SHOWN).get().await?;
         let good = match recent.iter().find(|backup| backup.status == BackupStatus::Succeeded) {
             Some(backup) => Some(backup.clone()),

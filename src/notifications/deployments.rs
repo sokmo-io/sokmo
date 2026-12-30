@@ -6,7 +6,7 @@ use sokmo_engine::deploy::RESTORED_FAILED;
 use crate::actions::build_frontends::FRONTEND_STEPS;
 use crate::actions::deployments::{AFTER_LIVE, BEFORE_LIVE, DEPLOY_STEPS, ROLLBACK_STEPS, TRY_NEW};
 use crate::actions::server_builds::BUILD_STEPS;
-use crate::models::{Deployment, DeploymentStatus, PROVISION_STEPS, Release, Site, SiteStatus, Trigger};
+use crate::models::{Deployment, DeploymentStatus, PROVISION_STEPS, Release, Site, SiteStatus, Trigger, oldest_of};
 use crate::notifications::{EventType, Fact, Message, Notice, Severity, notify, notify_quietly, panel_url, truncate};
 use crate::support::redact::Redactor;
 
@@ -38,10 +38,8 @@ pub async fn deploy_finished(
     reason: Option<&str>,
     failed_after_live_step: Option<i16>,
 ) -> laravel::Result<()> {
-    let overtaken = Deployment::query()
-        .filter(Deployment::site_id.eq(site.id) & Deployment::id.gt(deployment.id))
-        .filter(Deployment::started_at.is_not_null())
-        .order_by(Deployment::id)
+    let overtaken = oldest_of(Deployment::query(), Deployment::site_id, site.id)
+        .filter(Deployment::id.gt(deployment.id) & Deployment::started_at.is_not_null())
         .value(Deployment::id)
         .await?
         .is_some();

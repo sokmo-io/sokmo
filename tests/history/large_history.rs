@@ -48,19 +48,19 @@ const BOUNDED_ROWS: [(&str, i64); 2] = [("health_checks", 100_000), ("server_met
 const QUESTIONS: usize = 64;
 /// PostgreSQL plans a question for its values five times. After that it may use one plan for any values,
 /// and that plan can be much worse.
-const VISITS: usize = 8;
+pub(super) const VISITS: usize = 8;
 
 type RowsRead = BTreeMap<String, i64>;
 
-struct Watch {
+pub(super) struct Watch {
     asked: Arc<Mutex<Vec<String>>>,
     last: Vec<String>,
-    quiet: bool,
-    problems: Vec<String>,
+    pub(super) quiet: bool,
+    pub(super) problems: Vec<String>,
 }
 
 impl Watch {
-    fn start() -> Self {
+    pub(super) fn start() -> Self {
         let asked = Arc::new(Mutex::new(Vec::new()));
         let heard = Arc::clone(&asked);
         db::listen(move |query| heard.lock().unwrap().push(query.sql.to_owned()));
@@ -73,7 +73,7 @@ impl Watch {
     }
 
     /// `whole` names a table that this page adds up, so it may read each row once.
-    async fn check<T>(
+    pub(super) async fn check<T>(
         &mut self,
         name: &str,
         whole: Option<&str>,
@@ -130,7 +130,7 @@ async fn size_of(table: &str) -> laravel::Result<i64> {
     Ok(db::table(table.to_owned()).count().await?.cast_signed())
 }
 
-async fn add_history(each: usize) -> laravel::Result<()> {
+pub(super) async fn add_history(each: usize) -> laravel::Result<()> {
     seeders::fleet::add_history(each).await?;
     // A plan with several workers would count its rows elsewhere.
     db::query!("SET LOCAL max_parallel_workers_per_gather = 0")
@@ -140,8 +140,8 @@ async fn add_history(each: usize) -> laravel::Result<()> {
 }
 
 /// What an open page asks for again every few seconds, with its last look.
-struct Poll {
-    path: String,
+pub(super) struct Poll {
+    pub(super) path: String,
     props: &'static str,
     component: String,
     version: String,
@@ -151,7 +151,7 @@ struct Poll {
 }
 
 impl Poll {
-    async fn open(app: &Application, user: &User, path: String, props: &'static str) -> Self {
+    pub(super) async fn open(app: &Application, user: &User, path: String, props: &'static str) -> Self {
         let answer = app.get(&path).acting_as(user).await;
         let page = answer.assert_inertia().page().clone();
         Self {
@@ -164,7 +164,7 @@ impl Poll {
         }
     }
 
-    async fn ask(&self, app: &Application, user: &User) -> TestResponse {
+    pub(super) async fn ask(&self, app: &Application, user: &User) -> TestResponse {
         app.get(&self.path)
             .acting_as(user)
             .header("x-inertia", "true")
@@ -240,7 +240,7 @@ async fn protected_for_long(server: &mut Server) -> laravel::Result<()> {
 }
 
 /// Every PHP site builds on its server, and each of its deploys was built there.
-async fn built_for_long(server: &Server) -> laravel::Result<()> {
+pub(super) async fn built_for_long(server: &Server) -> laravel::Result<()> {
     db::query!("UPDATE sites SET builds_on = 'server' WHERE runtime = 'php'")
         .update()
         .await?;

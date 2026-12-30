@@ -17,6 +17,7 @@ mod github_app;
 mod health_check;
 mod kept_database;
 mod newest;
+pub use newest::{newest_of, oldest_of};
 mod oauth;
 mod owner_setup;
 pub use owner_setup::OwnerSetup;

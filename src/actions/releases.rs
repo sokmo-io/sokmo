@@ -6,7 +6,7 @@ use laravel::model::update;
 use laravel::time::ToSpan;
 use laravel::{cache, db};
 
-use crate::models::{DaemonKind, Deployment, DeploymentStatus, Release, Server, Site};
+use crate::models::{DaemonKind, Deployment, DeploymentStatus, Release, Server, Site, newest_of};
 use crate::services::{
     commands,
     remote::{Connection, Remote},
@@ -166,8 +166,7 @@ pub async fn refresh(connection: &Connection, site: &Site) -> laravel::Result<()
 }
 
 async fn latest(site: &Site) -> laravel::Result<Option<u64>> {
-    site.deployments()
-        .order_by(Deployment::id.desc())
+    newest_of(Deployment::query(), Deployment::site_id, site.id)
         .value(Deployment::id)
         .await
 }

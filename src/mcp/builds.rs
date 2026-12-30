@@ -13,7 +13,7 @@ use crate::actions::failed_builds;
 use crate::actions::frontend_choice::FrontendChanges;
 use crate::actions::server_builds;
 use crate::models::{
-    BuildFailure, BuildState, BuildsOn, Deployment, FoundFrontend, FrontendChoice, Site, SiteBuild, User,
+    BuildFailure, BuildState, BuildsOn, Deployment, FoundFrontend, FrontendChoice, Site, SiteBuild, User, newest_of,
 };
 use crate::support::outside::one_line;
 use crate::support::redact::Redactor;
@@ -98,9 +98,7 @@ async fn failed_build(site: &Site) -> laravel::Result<Option<FailedBuild>> {
 }
 
 async fn last(site: &Site) -> laravel::Result<Option<LastBuild>> {
-    let newest = SiteBuild::query()
-        .filter(SiteBuild::site_id.eq(site.id))
-        .order_by(SiteBuild::id.desc())
+    let newest = newest_of(SiteBuild::query(), SiteBuild::site_id, site.id)
         .with(SiteBuild::deployment.with(Deployment::release))
         .first()
         .await?;

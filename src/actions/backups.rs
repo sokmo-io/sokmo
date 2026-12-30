@@ -306,7 +306,8 @@ pub async fn go_on(server_id: u64) -> laravel::Result<()> {
     }
     let now = laravel::now().timestamp();
     let next = Backup::query()
-        .filter(Backup::server_id.eq(server_id) & Backup::status.eq(BackupStatus::Queued) & Backup::first.eq(true))
+        // The state stands in the SQL, or PostgreSQL cannot use the index `backups_unfinished` for any state.
+        .filter(Backup::server_id.eq(server_id) & Backup::first.eq(true) & db::raw!("backups.status = 'queued'"))
         .filter(Backup::start_after.is_null() | Backup::start_after.le(now))
         .order_by(Backup::id)
         .first()

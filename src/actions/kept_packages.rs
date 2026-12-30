@@ -8,7 +8,9 @@ use sokmo_engine::build::{BuildReport, PACKAGES_AGENT, Packages};
 
 use super::log_sources::has_agent;
 use super::server_builds::builds_here;
-use crate::models::{BuildPackages, BuildState, Deployment, DeploymentStatus, Release, Server, Site, SiteBuild};
+use crate::models::{
+    BuildPackages, BuildState, Deployment, DeploymentStatus, Release, Server, Site, SiteBuild, oldest_of,
+};
 
 /// Saves what the agent says about them, as soon as it says it.
 pub(super) async fn note(build: &mut SiteBuild, report: &BuildReport) -> laravel::Result<()> {
@@ -75,10 +77,11 @@ pub async fn can_do_without(
     if !stays {
         return Ok(false);
     }
-    let later = Deployment::query()
-        .filter(Deployment::site_id.eq(site.id) & Deployment::id.gt(deployment.id))
-        .exists()
-        .await?;
+    let later = oldest_of(Deployment::query(), Deployment::site_id, site.id)
+        .filter(Deployment::id.gt(deployment.id))
+        .value(Deployment::id)
+        .await?
+        .is_some();
     Ok(!later && [build.server_id, site.server_id] == [server.id; 2] && has_agent(server, PACKAGES_AGENT))
 }
 
