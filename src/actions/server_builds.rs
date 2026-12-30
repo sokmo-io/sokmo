@@ -33,7 +33,7 @@ use crate::models::{
     NextPush, Release, Runtime, Server, ServerComposer, Site, SiteBuild, StepStatus, Trigger, TroubleCode, User,
 };
 use crate::services::github::{CodeToBuild, GitHub};
-use crate::services::jobs::{self, Next};
+use crate::services::jobs::{self, Next, Start};
 use crate::services::remote::{Connection, Remote};
 use crate::services::step_log::failure_message;
 use crate::support::redact::Redactor;
@@ -903,20 +903,15 @@ async fn send(
             format!("{} did not take the build. {error}", server.name),
         )
     };
-    match jobs::start(&connection, &request).await {
-        Ok(JobAnswer::Job(_)) => Ok(Ok(Next::Ask)),
-        Ok(JobAnswer::Busy { .. }) => wait_again(&build, job).await,
-        Ok(JobAnswer::Unknown) => refused(laravel::Error::msg("Try again.")),
-        // The connection can break after the server took the job. Asking it tells.
-        Err(error) => match jobs::build_status(&connection, &job.to_string()).await {
-            Ok(JobAnswer::Unknown) if matches!(error.downcast_ref(), Some(JobProblem::SiteBusy)) => {
-                wait_again(&build, job).await
-            }
-            Ok(JobAnswer::Unknown) if jobs::said_no(&error) => refused(error),
-            // Also when it does not know the job yet: it writes that down only after its preparations.
-            Ok(_) => Ok(Ok(Next::Ask)),
-            Err(_) => Ok(Ok(Next::Silent)),
-        },
+    match jobs::start_and_check(&connection, &request).await {
+        Start::Known | Start::Arriving => Ok(Ok(Next::Ask)),
+        Start::Busy => wait_again(&build, job).await,
+        Start::Unknown => refused(laravel::Error::msg("Try again.")),
+        Start::Silent => Ok(Ok(Next::Silent)),
+        Start::Refused(error) if matches!(error.downcast_ref(), Some(JobProblem::SiteBusy)) => {
+            wait_again(&build, job).await
+        }
+        Start::Refused(error) => refused(error),
     }
 }
 

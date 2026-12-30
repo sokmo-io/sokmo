@@ -4,7 +4,7 @@ use laravel::model::update;
 use laravel::prelude::*;
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
-use sokmo_engine::job::{JobAnswer, JobProblem, JobState, JobStatus};
+use sokmo_engine::job::{JobProblem, JobState, JobStatus};
 use sokmo_engine::redis::REDIS_AGENT;
 
 use super::super::php_versions::{GIVE_UP_MINUTES, News, ask, silent_since};
@@ -12,7 +12,7 @@ use super::super::{agent_updates, restore_tests};
 use super::old_agent;
 use super::steps::{TRY_AGAIN, done, fail, wait};
 use crate::models::{RedisChangeKind, RedisChangeState, RedisStep, Server, Site, SiteRedisChange};
-use crate::services::jobs::{self, Next};
+use crate::services::jobs::{self, Next, Start};
 use crate::services::remote::{Connection, Remote};
 use crate::support::counted;
 use crate::support::writes::won;
@@ -39,8 +39,8 @@ pub(super) async fn send(
     if !keep_id(&change, job).await? {
         return Ok(Next::Ask);
     }
-    let answer = jobs::start(&connection, &request).await;
-    answered(&connection, &change, &server, &id, answer).await
+    let answer = jobs::start_and_check(&connection, &request).await;
+    answered(&change, &server, answer).await
 }
 
 /// The connection to a server whose agent knows Redis, or why there is none.
@@ -89,36 +89,23 @@ async fn keep_id(change: &SiteRedisChange, job: Uuid) -> laravel::Result<bool> {
 }
 
 /// What comes after the server's answer to a new job.
-async fn answered(
-    connection: &Connection,
-    change: &SiteRedisChange,
-    server: &Server,
-    id: &str,
-    answer: laravel::Result<JobAnswer>,
-) -> laravel::Result<Next> {
+async fn answered(change: &SiteRedisChange, server: &Server, answer: Start) -> laravel::Result<Next> {
     let busy = format!(
         "{} works on something else now. Sokmo goes on when that is done.",
         server.name
     );
-    let error = match answer {
-        Ok(JobAnswer::Job(_)) => return Ok(Next::Ask),
-        Ok(JobAnswer::Busy { .. }) => return later(change, &busy).await,
-        Ok(JobAnswer::Unknown) => {
+    match answer {
+        Start::Known | Start::Arriving => Ok(Next::Ask),
+        Start::Silent => Ok(Next::Silent),
+        Start::Busy => later(change, &busy).await,
+        Start::Unknown => {
             let reason = format!("{} did not accept the job. {TRY_AGAIN}", server.name);
-            return fail(change, reason).await;
+            fail(change, reason).await
         }
-        Err(error) => error,
-    };
-    // The connection can break after the server took the job. Following it tells.
-    tracing::warn!(change_id = change.id, %error, "the server did not confirm the change of a Redis");
-    match jobs::status(connection, id).await {
-        Ok(JobAnswer::Unknown) if matches!(error.downcast_ref(), Some(JobProblem::SiteBusy)) => {
+        Start::Refused(error) if matches!(error.downcast_ref(), Some(JobProblem::SiteBusy)) => {
             later(change, &busy).await
         }
-        Ok(JobAnswer::Unknown) if jobs::said_no(&error) => fail(change, error.to_string()).await,
-        // Also when it does not know the job yet: it writes that down only after its preparations.
-        Ok(_) => Ok(Next::Ask),
-        Err(_) => Ok(Next::Silent),
+        Start::Refused(error) => fail(change, error.to_string()).await,
     }
 }
 

@@ -37,7 +37,7 @@ use crate::models::{
 };
 use crate::services::backup_files::{self, Unopened};
 use crate::services::commands;
-use crate::services::jobs;
+use crate::services::jobs::{self, Start};
 use crate::services::public_http::Resolver;
 use crate::services::remote::{Connection, Remote};
 use crate::support::counted;
@@ -995,6 +995,43 @@ async fn send(remote: &dyn Remote, resolver: &Resolver, restore: &mut BackupRest
     }
     // Saved before it is sent: after a lost connection, the ID is how the panel finds the job.
     let job: Uuid = request.id.parse().map_err(|_| "Could not name the job.".to_owned())?;
+    if !keep_job(restore, job).await.map_err(unexpected)? {
+        return Ok(false);
+    }
+    match jobs::start_and_check(&ssh, &request).await {
+        Start::Known => {}
+        Start::Arriving | Start::Silent => return Ok(true),
+        Start::Busy if restore.purpose.is_test() => {
+            restore_tests::wait_again(id, job, restore.attempt)
+                .await
+                .map_err(unexpected)?;
+            return Ok(false);
+        }
+        Start::Busy => {
+            return Err(format!("{} is still busy with another job. Try again later.", server.name).into());
+        }
+        Start::Unknown | Start::Refused(_) => {
+            return Err(format!(
+                "{} did not accept the job. Check the server and try again.",
+                server.name
+            )
+            .into());
+        }
+    }
+    // The server works from here on. Trouble in the panel does not end that, and the minute's check
+    // finds the job by its ID.
+    Ok(match Box::pin(still_wanted(remote, &ssh, restore, server.id)).await {
+        Ok(wanted) => wanted,
+        Err(error) => {
+            tracing::error!(restore_id = id, %error, "could not look at a restore after its job began");
+            true
+        }
+    })
+}
+
+/// A second worker or a later request for the switch may have taken its place.
+async fn keep_job(restore: &mut BackupRestore, job: Uuid) -> laravel::Result<bool> {
+    let id = restore.id;
     let mut expected = BackupRestore::query()
         .filter(BackupRestore::id.eq(id) & BackupRestore::status.eq(restore.status) & BackupRestore::job_id.is_null());
     if RestoreStatus::SWITCHES.contains(&restore.status) {
@@ -1014,59 +1051,18 @@ async fn send(remote: &dyn Remote, resolver: &Resolver, restore: &mut BackupRest
         sent_at: Some(laravel::now().timestamp()),
         error: None::<String>,
     })
-    .await
-    .map_err(unexpected)?;
+    .await?;
     if !won(
         saved,
         BackupRestore::query().filter(BackupRestore::id.eq(id) & BackupRestore::job_id.eq(job)),
     )
-    .await
-    .map_err(unexpected)?
+    .await?
     {
         return Ok(false);
     }
     restore.status = running;
     restore.job_id = Some(job);
-    let answer = match jobs::start(&ssh, &request).await {
-        Ok(answer) => answer,
-        Err(error) => {
-            tracing::warn!(restore_id = id, %error, "the server did not confirm the job");
-            // The connection can break after the server took the job, or while the job is on its way there.
-            match jobs::status(&ssh, &request.id).await {
-                Ok(JobAnswer::Unknown) if !jobs::said_no(&error) => return Ok(true),
-                Ok(answer) => answer,
-                Err(_) => return Ok(true),
-            }
-        }
-    };
-    match answer {
-        JobAnswer::Job(_) => {}
-        JobAnswer::Busy { .. } if restore.purpose.is_test() => {
-            restore_tests::wait_again(id, job, restore.attempt)
-                .await
-                .map_err(unexpected)?;
-            return Ok(false);
-        }
-        JobAnswer::Busy { .. } => {
-            return Err(format!("{} is still busy with another job. Try again later.", server.name).into());
-        }
-        JobAnswer::Unknown => {
-            return Err(format!(
-                "{} did not accept the job. Check the server and try again.",
-                server.name
-            )
-            .into());
-        }
-    }
-    // The server works from here on. Trouble in the panel does not end that, and the minute's check
-    // finds the job by its ID.
-    Ok(match Box::pin(still_wanted(remote, &ssh, restore, server.id)).await {
-        Ok(wanted) => wanted,
-        Err(error) => {
-            tracing::error!(restore_id = id, %error, "could not look at a restore after its job began");
-            true
-        }
-    })
+    Ok(true)
 }
 
 /// Whether the server can remove the copy of a restore whose end nobody heard. Only an agent that compares the job
