@@ -48,6 +48,10 @@ fn foreign_role(line: &str) -> String {
 pub trait Host {
     fn run(&self, program: &str, args: &[&str], input: &[u8], allowed: &[i32]) -> Result<String>;
 
+    fn now(&self) -> Result<u64> {
+        crate::updates::now()
+    }
+
     fn send_certificate(&self, pem: &str) -> Result<()> {
         let mut out = std::io::stdout().lock();
         out.write_all(pem.as_bytes())?;

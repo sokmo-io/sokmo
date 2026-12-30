@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**A quiet database server could let its certificate expire.** Sokmo now checks it while sites use
+the public address. If renewal fails, the server's **Updates** shows the end date and the reason
+([#591](https://github.com/sokmo-io/sokmo/issues/591)).
+
 **A failed change of `DATABASE_URL` now says why Sokmo could not write `shared/.env`.** It names a full disk, a
 read-only file system or another change that still runs, also when it cannot put the old address back
 ([#1221](https://github.com/sokmo-io/sokmo/issues/1221)).
@@ -2617,6 +2621,10 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 
 ### 0.22.0 — not published
 
+- With fewer than 60 days left on a public database certificate, the agent asks for renewal.
+  It also reports missing or unreadable certificates for PostgreSQL, MySQL and MariaDB, and a new one
+  that the program does not use yet. MySQL and MariaDB get back a copy that was lost
+  ([#591](https://github.com/sokmo-io/sokmo/issues/591)).
 - A new database login cannot take the account or database name of another site.
 - Builds, database creation and login changes can go ahead when another site has a broken setting
   and the agent can still check who owns each name and port. Reports name the files to check.

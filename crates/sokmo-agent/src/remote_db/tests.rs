@@ -160,7 +160,7 @@ impl Host for Cluster {
                 .iter()
                 .map(|arg| arg.replace("/var/lib/sokmo", &self.at("sokmo")))
                 .collect();
-            ensure!(Command::new("/bin/sh").args(args).status()?.success());
+            return Ok(String::from_utf8(Command::new("/bin/sh").args(args).output()?.stdout)?);
         } else if args.contains(&"pg-pair") {
             let args = args[4..].iter().map(|arg| {
                 arg.replace(CONFIG, &self.at("etc"))
@@ -408,12 +408,19 @@ fn certificates_cover_both_ips_and_only_the_leaf_renews() -> Result<()> {
             .output()?;
         assert_eq!(output.status.success(), expected);
     }
-    fs::remove_file(path.join("pg-server.pem"))?;
+    for name in ["pg-server.pem", "pg-server.old"] {
+        fs::remove_file(path.join(name))?;
+    }
     issue(&ISSUE.replace("-days 730", "-days 89"))?;
+    assert_eq!(read("pg-server.old")?, "\n");
+    fs::remove_file(path.join("pg-server.old"))?;
     let expiring = read("pg-server.pem")?;
     issue(ISSUE)?;
     let renewed = read("pg-server.pem")?;
     assert_ne!(expiring, renewed);
+    // The end of the one that the program may still show, until somebody saw the new one.
+    let old = read("pg-server.old")?;
+    assert!(old.starts_with("notAfter=") && old.ends_with(" GMT\n"), "{old}");
     issue(ISSUE)?;
     assert_eq!(renewed, read("pg-server.pem")?);
     assert_eq!(ca, read("pg-ca.pem")?);
@@ -433,6 +440,36 @@ fn certificates_cover_both_ips_and_only_the_leaf_renews() -> Result<()> {
             assert_eq!(output.status.success(), ok);
         }
     }
+    Ok(())
+}
+
+#[test]
+fn a_certificate_that_cannot_be_made_says_why() -> Result<()> {
+    if !openssl_3() {
+        return Ok(());
+    }
+    let dir = tempfile::tempdir()?;
+    let path = dir.path();
+    let issue = || -> Result<String> {
+        let output = Command::new("/bin/sh")
+            .args(["-c", ISSUE, "pg-tls"])
+            .arg(path)
+            .args(["pg-server", "203.0.113.9"])
+            .output()?;
+        assert!(output.stderr.is_empty());
+        Ok(String::from_utf8(output.stdout)?)
+    };
+    assert!(issue()?.ends_with("done\n"));
+    assert_eq!(issue()?, "done\n");
+    fs::write(path.join("pg-server.pem"), "damaged")?;
+    fs::write(path.join("pg-ca.key"), "damaged")?;
+    let said = issue()?;
+    assert!(
+        !said.contains("done") && said.lines().next().unwrap().contains("pg-ca.key"),
+        "{said}"
+    );
+    fs::remove_file(path.join("pg-ca.key"))?;
+    assert!(issue()?.starts_with("The private key of the server's own authority is missing ("));
     Ok(())
 }
 

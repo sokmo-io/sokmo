@@ -624,6 +624,8 @@ pub fn configure(host: &impl Host) -> Result<()> {
     let on_disk = || -> Result<Vec<_>> { own.iter().map(|path| host.config(path)).collect() };
     let before = on_disk()?;
     drop_in(host, program, &addresses)?;
+    // One that cannot be made stops nothing else.
+    let certificate = listen::renew(host, program, &addresses);
     let settings = settings(host, program)?;
     mysql_config::write(host, program, &settings, &addresses)?;
     let first = host.exists(STARTED)?;
@@ -652,7 +654,9 @@ pub fn configure(host: &impl Host) -> Result<()> {
     }
     settings.apply(host)?;
     if mysql_config::pending(host, program)? {
-        if mysql_config::unused(host).unwrap_or(false) {
+        // Without the files its settings name no certificate, and a restart would take it from the sites.
+        let keeps_certificate = certificate.is_ok() || mysql_config::has_certificate(host)?;
+        if keeps_certificate && mysql_config::unused(host).unwrap_or(false) {
             clear_tries(host, program.unit)?;
             host.exec(SYSTEMCTL, &["restart", program.unit])?;
             println!("{} restarted with the new settings", program.kind.name());
@@ -660,7 +664,10 @@ pub fn configure(host: &impl Host) -> Result<()> {
             println!("{} restart pending", program.kind.name());
         }
     }
-    listen::configure(host, program, &addresses)
+    match certificate? {
+        Some(certificate) => listen::show(host, program, certificate),
+        None => Ok(()),
+    }
 }
 
 /// Whether settings wait for a restart. `None` without a program beside PostgreSQL.

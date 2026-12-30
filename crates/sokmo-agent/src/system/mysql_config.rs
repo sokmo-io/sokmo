@@ -131,6 +131,16 @@ pub fn tls_files() -> [(&'static str, String); 3] {
     .map(|(name, file)| (name, format!("{TLS}/{file}")))
 }
 
+/// Whether the program has its own copy of all of them.
+pub fn has_certificate(host: &impl Host) -> Result<bool> {
+    for (_, path) in tls_files() {
+        if !host.exists(&path)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// The server itself first, and then where sites on other servers come in. The X protocol of MySQL, on a
 /// port of its own, is off. Accounts have addresses and no names, so the program never asks a name server
 /// who comes: a slow one would hold up every new connection.
@@ -144,7 +154,7 @@ fn listen(host: &impl Host, program: &Program, addresses: &[IpAddr]) -> Result<S
     let mut text = format!(
         "# Managed by Sokmo. Edits are overwritten by the next agent.\n[mysqld]\nbind_address = {addresses}\n{x_protocol}skip_name_resolve = ON\n"
     );
-    if host.exists(&format!("{TLS}/server.pem"))? {
+    if has_certificate(host)? {
         for (name, path) in tls_files() {
             text += &format!("{name} = {path}\n");
         }

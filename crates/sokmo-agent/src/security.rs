@@ -789,7 +789,7 @@ fn organisation(name: &str) -> Option<String> {
 }
 
 /// `Nov  4 08:38:19 2026 GMT` in Unix seconds.
-fn unix(text: &str) -> Option<i64> {
+pub(crate) fn unix(text: &str) -> Option<i64> {
     const MONTHS: &str = "JanFebMarAprMayJunJulAugSepOctNovDec";
     let words: Vec<_> = text.split_whitespace().collect();
     let [month, day, time, year, "GMT"] = words[..] else {

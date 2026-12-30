@@ -131,6 +131,7 @@ esac"#;
         input.as_bytes(),
         &[0],
     )
+    .with_context(|| format!("Could not {operation} {name} in the settings of PostgreSQL"))
 }
 
 pub fn configure(host: &impl Host, t: &Tuning) -> Result<()> {
