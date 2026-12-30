@@ -23,65 +23,36 @@ pub(super) async fn deploy(
     ready: impl Future<Output = bool>,
 ) -> DeployOutcome {
     let mut timings = Timings::default();
-    let (steps, rollback_step) = plan.steps.split_at(plan.steps.len() - 1);
-    let rollback_step = &rollback_step[0];
-    let commands = &plan.commands;
-    let switch = steps
-        .iter()
-        .position(|step| step.key == keys::SWITCH)
-        .unwrap_or(steps.len());
-
-    // Before the switch, a failure leaves `current` alone.
     let mut migrated = false;
-    for index in 0..switch {
-        let mut timed = |event: StepEvent| {
+    let mut remaining = plan.preparations.iter();
+    while let Some(preparation) = remaining.next() {
+        let planned = &preparation.planned;
+        let mut watched = |event: StepEvent| {
+            migrated |= ran_migrations(&event);
             timings.record(&event);
             observer.on_event(event);
         };
-        if steps[index].key == keys::TRY_RELEASE {
-            let (planned, command) = (&steps[index], &commands[index]);
-            let folder = release_folder(&plan.release.sha, plan.release.build_id);
-            let tried = Tried {
-                folder: &folder,
-                migrated,
-                kept: false,
-            };
-            let Err(refused) = plan
-                .scripts
-                .try_release(runner, &mut timed, planned, command, tried)
-                .await
-            else {
-                continue;
-            };
-            step::finish(observer, planned, refused.started, &Err(refused.reason.clone()));
-            skip_from(observer, steps, index + 1, "An earlier step failed.");
-            step::skip(
-                observer,
-                rollback_step,
-                "Nothing was switched, so there is nothing to take back.",
-            );
-            return refused.outcome(planned.key);
-        }
-        let mut watched = |event: StepEvent| {
-            migrated |= ran_migrations(&event);
-            timed(event);
-        };
-        let run = plan
-            .scripts
-            .before_switch(runner, &mut watched, &steps[index], &commands[index])
-            .await;
-        if steps[index].key == keys::DOWNLOAD
+        let run = plan.scripts.before_switch(runner, &mut watched, preparation).await;
+        if planned.key == keys::DOWNLOAD
             && let Some(built_with) = built_with(&run.control)
         {
             observer.on_event(StepEvent::BuiltWith(built_with));
         }
         if let Err(mut reason) = run.result {
-            if steps[index].key == keys::BEFORE_LIVE && migrated {
+            if planned.key == keys::BEFORE_LIVE && migrated {
                 reason = format!("{reason}. {NOT_REVERSED}");
             }
-            skip_from(observer, &plan.steps, index + 1, "An earlier step failed.");
+            skip(
+                observer,
+                remaining
+                    .map(|step| &step.planned)
+                    .chain(plan.live.planned())
+                    .chain(plan.after.iter().map(|step| &step.planned))
+                    .chain([&plan.rollback.planned]),
+                "An earlier step failed.",
+            );
             return DeployOutcome::Failed {
-                step: steps[index].key,
+                step: planned.key,
                 reason,
                 live: LiveRelease::Unchanged,
                 cause: Cause::Unknown,
@@ -89,9 +60,48 @@ pub(super) async fn deploy(
         }
     }
 
+    if let Some(trial) = &plan.live.trial {
+        let planned = &trial.planned;
+        let mut timed = |event: StepEvent| {
+            timings.record(&event);
+            observer.on_event(event);
+        };
+        let folder = release_folder(&plan.release.sha, plan.release.build_id);
+        let tried = Tried {
+            folder: &folder,
+            migrated,
+            kept: false,
+        };
+        if let Err(refused) = plan.scripts.try_release(runner, &mut timed, trial, tried).await {
+            step::finish(observer, planned, refused.started, &Err(refused.reason.clone()));
+            skip(
+                observer,
+                plan.live
+                    .actions()
+                    .map(|action| action.planned())
+                    .chain(plan.after.iter().map(|step| &step.planned)),
+                "An earlier step failed.",
+            );
+            step::skip(
+                observer,
+                &plan.rollback.planned,
+                "Nothing was switched, so there is nothing to take back.",
+            );
+            return refused.outcome(planned.key);
+        }
+    }
+
     if !ready.await {
         let reason = timings.reason(migrated, false, plan.options.health_timeout);
-        refuse_switch(observer, &plan.steps, switch, &reason);
+        refuse_switch(observer, &plan.live, &reason);
+        skip(
+            observer,
+            plan.after
+                .iter()
+                .map(|step| &step.planned)
+                .chain([&plan.rollback.planned]),
+            "Nothing was switched.",
+        );
         return DeployOutcome::Failed {
             step: keys::SWITCH,
             reason,
@@ -99,7 +109,7 @@ pub(super) async fn deploy(
             cause: Cause::Unknown,
         };
     }
-    switch_release(plan, runner, health, observer, switch, migrated).await
+    switch_release(plan, runner, health, observer, migrated).await
 }
 
 async fn switch_release(
@@ -107,44 +117,43 @@ async fn switch_release(
     runner: &(impl Runner + ?Sized),
     health: &(impl HealthChecker + ?Sized),
     observer: &mut (impl Observer + ?Sized),
-    switch: usize,
     migrated: bool,
 ) -> DeployOutcome {
-    let (steps, rollback_step) = plan.steps.split_at(plan.steps.len() - 1);
-    let rollback_step = &rollback_step[0];
-    let commands = &plan.commands;
-    let mut since = switch_time();
-    let mut previous = None;
-    let mut new_or_unknown = LiveRelease::New;
-    let mut failure = None;
+    let rollback_step = &plan.rollback.planned;
+    let mut switched = Switched {
+        since: switch_time(),
+        previous: None,
+        live: LiveRelease::New,
+    };
     let mut out_of_reach = None;
-    for index in switch..steps.len() {
-        let planned = &steps[index];
+    let mut remaining = plan.live.actions();
+    while let Some(action) = remaining.next() {
+        let planned = action.planned();
         let started = step::start(observer, planned);
-        if planned.key == keys::AFTER_LIVE {
-            after_live(plan, runner, observer, planned, started).await;
-            continue;
-        }
         let mut answered = None;
-        let result = if planned.key == keys::HEALTH_CHECK {
-            let mut check = health_check(plan.site(), &plan.options, runner, health, observer, planned).await;
-            answered = check.answered(plan.site(), health).await;
-            if check.result.is_ok() {
-                check.result = plan.keep(runner, observer, planned, previous.as_deref()).await;
+        let result = match action {
+            Action::HealthCheck(_) => {
+                let mut check = health_check(plan.site(), &plan.options, runner, health, observer, planned).await;
+                answered = check.answered(plan.site(), health).await;
+                if check.result.is_ok() {
+                    check.result = plan.keep(runner, observer, planned, switched.previous.as_deref()).await;
+                }
+                check.result
             }
-            check.result
-        } else {
-            let run = step::run_command(runner, observer, planned, &commands[index]).await;
-            if planned.key == keys::SWITCH {
-                since = switched_at(&run.control).unwrap_or(since);
-                previous = previous_release(&run.control, &release_folder(&plan.release.sha, plan.release.build_id));
-                new_or_unknown = live_after_switch(&run);
+            Action::Change(change) => {
+                let run = step::run_command(runner, observer, planned, &change.step().command).await;
+                match change {
+                    Change::Switch(_) => {
+                        switched.since = switched_at(&run.control).unwrap_or(switched.since);
+                        switched.previous =
+                            previous_release(&run.control, &release_folder(&plan.release.sha, plan.release.build_id));
+                        switched.live = live_after_switch(&run);
+                    }
+                    Change::Restart(_) if run.result.is_err() => switched.live = LiveRelease::Unknown,
+                    Change::Restart(_) | Change::Interrupt(_) => {}
+                }
+                run.result
             }
-            if planned.key == keys::RESTART && run.result.is_err() {
-                // The release from before can still run and answer.
-                new_or_unknown = LiveRelease::Unknown;
-            }
-            run.result
         };
         let result = result.map_err(|reason| match migrated {
             true => format!("{reason}. {NOT_REVERSED}"),
@@ -154,64 +163,84 @@ async fn switch_release(
             step::finish(observer, planned, started, &result);
             continue;
         };
-        let mut cause = if new_or_unknown == LiveRelease::Unchanged {
-            Cause::Unknown
-        } else {
-            plan.scripts
-                .diagnose(runner, observer, planned, since, answered, false)
-                .await
-        };
-        if let Cause::Domain(problem) = &cause
-            && reach::stays_live(new_or_unknown, problem)
-        {
-            match plan.keep(runner, observer, planned, previous.as_deref()).await {
-                Ok(()) => {
-                    step::finish(observer, planned, started, &result);
-                    out_of_reach = Some((planned.key, reason.clone(), problem.clone()));
-                    // It is live, so the command for after that runs too.
-                    continue;
-                }
-                Err(error) => {
-                    step::say(observer, planned, error);
-                    cause = Cause::Unknown;
-                }
-            }
-        }
+        let diagnosis = switched.diagnose(plan, runner, observer, planned, answered).await;
         step::finish(observer, planned, started, &result);
-        failure = Some(Failure {
+        let cause = match diagnosis {
+            Diagnosis::Keep(problem) => {
+                out_of_reach = Some((planned.key, reason.clone(), problem));
+                continue;
+            }
+            Diagnosis::Failed(cause) => cause,
+        };
+        let failed = Failure {
             step: planned.key,
             reason: reason.clone(),
             cause,
-            live: new_or_unknown,
-        });
-        skip_from(observer, steps, index + 1, "An earlier step failed.");
-        break;
+            live: switched.live,
+        };
+        skip(
+            observer,
+            remaining
+                .map(|action| action.planned())
+                .chain(plan.after.iter().map(|step| &step.planned)),
+            "An earlier step failed.",
+        );
+        return go_back(plan, runner, health, observer, switched.previous, failed).await;
     }
 
+    if let Some(step) = &plan.after {
+        // A failed command after going live never takes the release back.
+        run_command_step(runner, observer, &step.planned, &step.command).await;
+    }
     if let Some((step, reason, problem)) = out_of_reach {
         return kept_for_visitors(observer, rollback_step, step, &reason, problem);
     }
-    let Some(failed) = failure else {
-        step::skip(observer, rollback_step, "The new release is healthy.");
-        return DeployOutcome::Succeeded {
-            sha: plan.release.sha.clone(),
-            previous,
-        };
-    };
-    go_back(plan, runner, health, observer, rollback_step, previous, failed).await
+    step::skip(observer, rollback_step, "The new release is healthy.");
+    DeployOutcome::Succeeded {
+        sha: plan.release.sha.clone(),
+        previous: switched.previous,
+    }
 }
 
-async fn after_live(
-    plan: &DeployPlan,
-    runner: &(impl Runner + ?Sized),
-    observer: &mut (impl Observer + ?Sized),
-    planned: &PlannedStep,
-    started: Instant,
-) {
-    // The release is live and healthy. What fails now is no reason to take it back.
-    if let Some(command) = plan.command(planned.key) {
-        let run = step::run_command(runner, observer, planned, command).await;
-        step::finish(observer, planned, started, &run.result);
+struct Switched {
+    since: u64,
+    previous: Option<String>,
+    live: LiveRelease,
+}
+
+enum Diagnosis {
+    Keep(DomainProblem),
+    Failed(Cause),
+}
+
+impl Switched {
+    async fn diagnose(
+        &self,
+        plan: &DeployPlan,
+        runner: &(impl Runner + ?Sized),
+        observer: &mut (impl Observer + ?Sized),
+        planned: &PlannedStep,
+        answered: Option<Answered<'_>>,
+    ) -> Diagnosis {
+        if self.live == LiveRelease::Unchanged {
+            return Diagnosis::Failed(Cause::Unknown);
+        }
+        let cause = plan
+            .scripts
+            .diagnose(runner, observer, planned, self.since, answered, false)
+            .await;
+        if let Cause::Domain(problem) = &cause
+            && reach::stays_live(self.live, problem)
+        {
+            return match plan.keep(runner, observer, planned, self.previous.as_deref()).await {
+                Ok(()) => Diagnosis::Keep(problem.clone()),
+                Err(error) => {
+                    step::say(observer, planned, error);
+                    Diagnosis::Failed(Cause::Unknown)
+                }
+            };
+        }
+        Diagnosis::Failed(cause)
     }
 }
 
@@ -258,10 +287,10 @@ async fn go_back(
     runner: &(impl Runner + ?Sized),
     health: &(impl HealthChecker + ?Sized),
     observer: &mut (impl Observer + ?Sized),
-    rollback_step: &PlannedStep,
     previous: Option<String>,
     failed: Failure,
 ) -> DeployOutcome {
+    let rollback_step = &plan.rollback.planned;
     let Failure {
         step,
         reason,
@@ -425,35 +454,31 @@ pub(super) async fn rollback(
     ready: impl Future<Output = bool>,
 ) -> RollbackOutcome {
     let mut timings = Timings::default();
-    let (steps, health_step) = plan.steps.split_at(plan.steps.len() - 1);
-    let health_step = &health_step[0];
-    tokio::pin!(ready);
+    let health_step = &plan.live.health;
     let mut chosen = Chosen {
         switched: false,
         previous: None,
         since: switch_time(),
         failure: None,
     };
-    for (index, (planned, command)) in steps.iter().zip(&plan.commands).enumerate() {
-        if planned.key == keys::TRY_RELEASE {
-            let mut timed = |event: StepEvent| {
-                timings.record(&event);
-                observer.on_event(event);
-            };
-            let tried = Tried {
-                folder: &plan.folder,
-                migrated: false,
-                kept: true,
-            };
-            let Err(refused) = plan
-                .scripts
-                .try_release(runner, &mut timed, planned, command, tried)
-                .await
-            else {
-                continue;
-            };
+    if let Some(trial) = &plan.live.trial {
+        let planned = &trial.planned;
+        let mut timed = |event: StepEvent| {
+            timings.record(&event);
+            observer.on_event(event);
+        };
+        let tried = Tried {
+            folder: &plan.folder,
+            migrated: false,
+            kept: true,
+        };
+        if let Err(refused) = plan.scripts.try_release(runner, &mut timed, trial, tried).await {
             step::finish(observer, planned, refused.started, &Err(refused.reason.clone()));
-            skip_from(observer, &plan.steps, index + 1, "An earlier step failed.");
+            skip(
+                observer,
+                plan.live.actions().map(|action| action.planned()),
+                "An earlier step failed.",
+            );
             return RollbackOutcome::Failed {
                 step: planned.key,
                 reason: refused.reason,
@@ -463,28 +488,36 @@ pub(super) async fn rollback(
                 restored_healthy: None,
             };
         }
-        if planned.key == keys::SWITCH && !ready.as_mut().await {
-            let reason = timings.reason(false, true, plan.options.health_timeout);
-            refuse_switch(observer, &plan.steps, index, &reason);
-            return RollbackOutcome::Failed {
-                step: keys::SWITCH,
-                reason,
-                switched: false,
-                interrupted: false,
-                cause: Cause::Unknown,
-                restored_healthy: None,
-            };
-        }
+    }
+    if !ready.await {
+        let reason = timings.reason(false, true, plan.options.health_timeout);
+        refuse_switch(observer, &plan.live, &reason);
+        return RollbackOutcome::Failed {
+            step: keys::SWITCH,
+            reason,
+            switched: false,
+            interrupted: false,
+            cause: Cause::Unknown,
+            restored_healthy: None,
+        };
+    }
+    let mut remaining = plan.live.changes.iter();
+    while let Some(change) = remaining.next() {
+        let CommandStep { planned, command } = change.step();
         let run = run_command_step(runner, observer, planned, command).await;
-        if planned.key == keys::SWITCH {
+        if matches!(change, Change::Switch(_)) {
             chosen.since = switched_at(&run.control).unwrap_or(chosen.since);
             chosen.switched = has_control(&run.control, "switched") || run.result.is_ok();
             chosen.previous = previous_release(&run.control, &plan.folder);
         }
         if let Err(reason) = run.result {
             // Without a restart, an answer of the app does not say which release it is.
-            if planned.key == keys::SWITCH || (planned.key == keys::RESTART && run.lost) {
-                skip_from(observer, &plan.steps, index + 1, "An earlier step failed.");
+            if matches!(change, Change::Switch(_)) || (matches!(change, Change::Restart(_)) && run.lost) {
+                skip(
+                    observer,
+                    remaining.map(|change| &change.step().planned).chain([health_step]),
+                    "An earlier step failed.",
+                );
                 return RollbackOutcome::Failed {
                     step: planned.key,
                     reason,
@@ -494,7 +527,11 @@ pub(super) async fn rollback(
                     restored_healthy: None,
                 };
             }
-            skip_from(observer, steps, index + 1, "An earlier step failed.");
+            skip(
+                observer,
+                remaining.map(|change| &change.step().planned),
+                "An earlier step failed.",
+            );
             chosen.failure = Some((planned.key, reason));
             break;
         }
@@ -584,15 +621,22 @@ async fn check_chosen(
     }
 }
 
-fn refuse_switch(observer: &mut (impl Observer + ?Sized), steps: &[PlannedStep], switch: usize, reason: &str) {
-    let planned = &steps[switch];
-    let started = step::start(observer, planned);
-    step::finish(observer, planned, started, &Err(reason.to_owned()));
-    skip_from(observer, steps, switch + 1, "Nothing was switched.");
+fn refuse_switch(observer: &mut (impl Observer + ?Sized), live: &ReleaseSteps, reason: &str) {
+    for change in &live.changes {
+        let planned = &change.step().planned;
+        match change {
+            Change::Switch(_) => {
+                let started = step::start(observer, planned);
+                step::finish(observer, planned, started, &Err(reason.to_owned()));
+            }
+            Change::Restart(_) | Change::Interrupt(_) => step::skip(observer, planned, "Nothing was switched."),
+        }
+    }
+    step::skip(observer, &live.health, "Nothing was switched.");
 }
 
-fn skip_from<O: Observer + ?Sized>(observer: &mut O, steps: &[PlannedStep], from: usize, why: &str) {
-    for planned in steps.iter().skip(from) {
+fn skip<'a>(observer: &mut (impl Observer + ?Sized), steps: impl Iterator<Item = &'a PlannedStep>, why: &str) {
+    for planned in steps {
         step::skip(observer, planned, why);
     }
 }
@@ -692,10 +736,10 @@ impl Scripts {
         &self,
         runner: &(impl Runner + ?Sized),
         observer: &mut (impl Observer + ?Sized),
-        planned: &PlannedStep,
-        command: &RemoteCommand,
+        trial: &CommandStep,
         tried: Tried<'_>,
     ) -> Result<(), Refused> {
+        let CommandStep { planned, command } = trial;
         let started = step::start(observer, planned);
         let refused = |reason, cause| Refused { started, reason, cause };
         let (run, answer) = step::run_command_answer(runner, observer, planned, command).await;

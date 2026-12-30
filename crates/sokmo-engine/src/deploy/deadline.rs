@@ -14,7 +14,7 @@ impl DeployPlan {
     /// a failed PHP reload can still send us back.
     pub fn switch_reserve(&self) -> Duration {
         let scripts = &self.scripts;
-        let forward = scripts.switch_commands(&self.steps, &self.commands, scripts.site.php.is_some());
+        let forward = scripts.switch_commands(&self.live, scripts.site.php.is_some());
         let reload = self
             .reload_command()
             .map_or(Duration::ZERO, |command| command.ssh_time());
@@ -37,7 +37,7 @@ impl RollbackPlan {
     /// A person's choice stays live. There is no second switch, even after a failed check.
     pub fn switch_reserve(&self) -> Duration {
         let scripts = &self.scripts;
-        scripts.switch_commands(&self.steps, &self.commands, scripts.tries)
+        scripts.switch_commands(&self.live, scripts.tries)
             + self.options.poll_time(self.options.health_timeout)
             + scripts
                 .prune_time()
@@ -46,7 +46,7 @@ impl RollbackPlan {
 }
 
 impl Scripts {
-    fn switch_commands(&self, steps: &[PlannedStep], commands: &[RemoteCommand], owner_checked: bool) -> Duration {
+    fn switch_commands(&self, live: &ReleaseSteps, owner_checked: bool) -> Duration {
         // The panel's first command by site number checks the agent version once.
         let owner = if self.agent && !owner_checked {
             crate::agent::version().ssh_time()
@@ -54,12 +54,10 @@ impl Scripts {
             Duration::ZERO
         };
         owner
-            + steps
+            + live
+                .changes
                 .iter()
-                .zip(commands)
-                .skip_while(|(step, _)| step.key != keys::SWITCH)
-                .take_while(|(step, _)| step.key != keys::HEALTH_CHECK)
-                .map(|(_, command)| command.ssh_time())
+                .map(|change| change.step().command.ssh_time())
                 .sum::<Duration>()
     }
 

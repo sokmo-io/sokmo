@@ -64,6 +64,9 @@ mod migrate;
 mod reach;
 mod run;
 mod scripts;
+mod steps;
+
+use steps::{Action, Change, CommandStep, ReleaseSteps, Rollback};
 
 pub use run::{run_deploy, run_rollback};
 
@@ -253,8 +256,11 @@ impl DeployOutcome {
 pub struct DeployPlan {
     scripts: Scripts,
     release: Release,
-    steps: Vec<PlannedStep>,
-    commands: Vec<RemoteCommand>,
+    preparations: Vec<CommandStep>,
+    live: ReleaseSteps,
+    after: Option<CommandStep>,
+    rollback: Rollback,
+    pending: Vec<PlannedStep>,
     options: DeployOptions,
 }
 
@@ -297,100 +303,64 @@ impl DeployPlan {
 
         let folder = release_folder(&release.sha, release.build_id);
         parse_release_folder(&folder)?;
-        let download = scripts.download_command(&release, &folder, &options);
-        let mut commands = vec![
-            download,
-            scripts.command(
-                keys::LINK_SHARED,
-                scripts.link_shared(&folder),
-                format!("ln -s shared/.env shared/storage into releases/{folder}"),
-                options.command_timeout + scripts.time_of(ReleaseTask::Check),
-            ),
-            scripts.command(
-                keys::MIGRATE,
-                scripts.migrate(&folder),
-                scripts.migrate_display(),
-                options.migrate_timeout + scripts.after_migrate_time(),
-            ),
-        ];
-        let migrate = if scripts.site.php.is_some() {
-            "Run migrations and optimize"
+        let mut position = 0;
+        let preparations = scripts.preparations(&release, &folder, &options, &mut position)?;
+        let live = scripts.release_steps(&folder, false, &mut position)?;
+        let after = if let Some(own) = &options.after_live {
+            Some(scripts.own_step(
+                &mut position,
+                keys::AFTER_LIVE,
+                "Run your command after going live",
+                &folder,
+                own,
+            )?)
         } else {
-            "Run migrations"
+            None
         };
-        let mut labels = vec![
-            (keys::DOWNLOAD, "Download the release"),
-            (keys::LINK_SHARED, "Link .env and storage"),
-            (keys::MIGRATE, migrate),
-        ];
-        if let Some(own) = &options.before_live {
-            commands.push(scripts.own_command(keys::BEFORE_LIVE, &folder, own)?);
-            labels.push((keys::BEFORE_LIVE, "Run your command before going live"));
-        }
-        if scripts.tries {
-            commands.push(scripts.try_command(&folder)?);
-            labels.push((keys::TRY_RELEASE, "Try the new release"));
-        }
-        commands.extend([
-            scripts.switch_command(&folder),
-            scripts.restart_command(false),
-            scripts.interrupt_command(),
-        ]);
-        labels.extend([
-            (keys::SWITCH, "Switch to the new release"),
-            (keys::RESTART, "Restart the app and workers"),
-            (keys::SCHEDULE_INTERRUPT, "Interrupt the scheduler"),
-        ]);
-        let mut steps = planned(&labels, &commands);
-        steps.push(scripts.health_step(&steps));
-        if let Some(own) = &options.after_live {
-            let command = scripts.own_command(keys::AFTER_LIVE, &folder, own)?;
-            steps.push(PlannedStep {
-                position: next(&steps),
-                key: keys::AFTER_LIVE,
-                label: "Run your command after going live",
-                command: command.display.clone(),
-            });
-            commands.push(command);
-        }
-        steps.push(PlannedStep {
-            position: next(&steps),
-            key: keys::ROLLBACK,
-            label: "Roll back if anything failed",
-            command: "point current back at the previous release, then restart".to_owned(),
-        });
-
+        let rollback = Rollback::new(&mut position, folder);
+        let pending = preparations
+            .iter()
+            .map(|step| &step.planned)
+            .chain(live.planned())
+            .chain(after.iter().map(|step| &step.planned))
+            .chain([&rollback.planned])
+            .cloned()
+            .collect();
         Ok(Self {
             scripts,
             release,
-            steps,
-            commands,
+            preparations,
+            live,
+            after,
+            rollback,
+            pending,
             options,
         })
     }
 
     /// The steps, for storing as `pending` rows before the deploy starts.
     pub fn steps(&self) -> &[PlannedStep] {
-        &self.steps
+        &self.pending
     }
 
     /// The command a step runs, by key. The health check and the rollback have none here.
     pub fn command(&self, key: &str) -> Option<&RemoteCommand> {
-        self.commands
+        self.commands()
+            .find(|step| step.planned.key == key)
+            .map(|step| &step.command)
+    }
+
+    fn commands(&self) -> impl Iterator<Item = &CommandStep> {
+        self.preparations
             .iter()
-            .find(|command| command.key == format!("deploy.{key}"))
+            .chain(self.live.commands())
+            .chain(self.after.iter())
     }
 
     /// The command the rollback step runs to go back to `previous`.
     pub fn rollback_command(&self, previous: &str) -> Result<RemoteCommand, ValidationError> {
         parse_release_folder(previous)?;
-        Ok(self.scripts.command(
-            keys::ROLLBACK,
-            self.scripts
-                .rollback(previous, &release_folder(&self.release.sha, self.release.build_id)),
-            format!("ln -sfn releases/{previous} current, then restart"),
-            self.rollback_timeout(),
-        ))
+        Ok(self.rollback.command(&self.scripts, previous, self.rollback_timeout()))
     }
 
     /// For PHP: empties its cache of older releases, without losing a request. An agent that can leaves that out while
@@ -446,25 +416,6 @@ impl DeployPlan {
     pub fn health_url(&self) -> String {
         self.scripts.site.health_url()
     }
-}
-
-fn next(steps: &[PlannedStep]) -> u8 {
-    steps.last().map_or(1, |step| step.position + 1)
-}
-
-/// Steps that run one command each, from position 1.
-fn planned(labels: &[(&'static str, &'static str)], commands: &[RemoteCommand]) -> Vec<PlannedStep> {
-    labels
-        .iter()
-        .zip(commands)
-        .zip(1u8..)
-        .map(|((&(key, label), command), position)| PlannedStep {
-            position,
-            key,
-            label,
-            command: command.display.clone(),
-        })
-        .collect()
 }
 
 /// The agent ends the command after 10 minutes, and has to say so.
@@ -524,8 +475,8 @@ pub struct RollbackPlan {
     scripts: Scripts,
     folder: String,
     sha: String,
-    steps: Vec<PlannedStep>,
-    commands: Vec<RemoteCommand>,
+    live: ReleaseSteps,
+    pending: Vec<PlannedStep>,
     options: DeployOptions,
 }
 
@@ -576,35 +527,21 @@ impl RollbackPlan {
         server.validate()?;
         let (sha, _) = parse_release_folder(folder)?;
         let scripts = Scripts::new(server, site, &options)?;
-        let (mut commands, mut labels) = if scripts.tries {
-            (
-                vec![scripts.rollback_try_command(folder)?, scripts.switch_command(folder)],
-                vec![(keys::TRY_RELEASE, "Try the chosen release")],
-            )
-        } else {
-            (vec![scripts.rollback_switch_command(folder)], Vec::new())
-        };
-        commands.extend([scripts.restart_command(true), scripts.interrupt_command()]);
-        labels.extend([
-            (keys::SWITCH, "Switch to the chosen release"),
-            (keys::RESTART, "Restart the app and workers"),
-            (keys::SCHEDULE_INTERRUPT, "Interrupt the scheduler"),
-        ]);
-        let mut steps = planned(&labels, &commands);
-        steps.push(scripts.health_step(&steps));
+        let live = scripts.release_steps(folder, true, &mut 0)?;
+        let pending = live.planned().cloned().collect();
         Ok(Self {
             scripts,
             sha: sha.to_owned(),
             folder: folder.to_owned(),
-            steps,
-            commands,
+            live,
+            pending,
             options,
         })
     }
 
     /// The steps, in order.
     pub fn steps(&self) -> &[PlannedStep] {
-        &self.steps
+        &self.pending
     }
 }
 
@@ -772,9 +709,17 @@ impl Scripts {
         })
     }
 
-    fn download_command(&self, release: &Release, folder: &str, options: &DeployOptions) -> RemoteCommand {
-        let mut download = self.command(
+    fn download_step(
+        &self,
+        position: &mut u8,
+        release: &Release,
+        folder: &str,
+        options: &DeployOptions,
+    ) -> CommandStep {
+        let mut download = self.step(
+            position,
             keys::DOWNLOAD,
+            "Download the release",
             self.download(release, options.built_here.as_deref()),
             match &release.artifact_url {
                 _ if options.built_here.is_some() => format!("unpack the build into releases/{folder}"),
@@ -785,7 +730,7 @@ impl Scripts {
         );
         // The URL may be signed: it goes to curl on standard input, as a config file line, so it
         // never shows in a process list on the server or in the ssh arguments on the panel.
-        download.stdin = release
+        download.command.stdin = release
             .artifact_url
             .as_deref()
             .filter(|_| options.built_here.is_none())
