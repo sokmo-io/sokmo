@@ -521,6 +521,11 @@ impl Site {
         uses_program(&self.database)
     }
 
+    /// Whether Sokmo gave it a place on another server, for its database.
+    pub fn on_database_server(&self) -> bool {
+        self.database == "server" && self.database_server_id.is_some() && self.database_network.is_some()
+    }
+
     /// Whether the next setup has to make the login of its database on another server: there is none, or nobody
     /// knows. Never when the app has another database by now.
     pub fn login_missing(&self) -> bool {

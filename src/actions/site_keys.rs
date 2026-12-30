@@ -9,6 +9,8 @@
 //!
 //! So a change of the grants and the new version of its site are saved together.
 
+use std::net::IpAddr;
+
 use laravel::db;
 use laravel::model::update;
 use serde_json::json;
@@ -150,6 +152,14 @@ pub async fn placement_changed(site: &mut Site) -> laravel::Result<()> {
     Ok(())
 }
 
+/// After a change of the environment. `before` is where the tunnel ended until now.
+pub(super) async fn tunnel_may_change(site: &mut Site, before: Option<IpAddr>) -> laravel::Result<()> {
+    if super::databases::tunnel_address(site).await? != before {
+        placement_changed(site).await?;
+    }
+    Ok(())
+}
+
 /// Brings one site's server in step with its grants over `connection`. `now` also updates an old agent when
 /// a try failed a moment ago.
 async fn sync_over(connection: &Connection, server: &mut Server, site: &Site, now: bool) -> laravel::Result<usize> {
@@ -209,7 +219,7 @@ async fn send_keys(connection: &Connection, agent: Option<(u64, u64, u64)>, site
     let request = agent::SiteKeys {
         version: version_sent,
         keys: lines,
-        database_address: super::databases::tunnel_address(&site),
+        database_address: super::databases::tunnel_address(&site).await?,
         database_kind: site.database_program(),
     };
     let connection = connection.of_site(agent, &site);

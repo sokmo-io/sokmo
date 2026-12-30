@@ -608,6 +608,7 @@ async fn a_database_server_makes_the_login_and_forgets_all_when_the_site_leaves(
         .recycle(&team)
         .create()
         .role(ServerRole::Database)
+        .ip_address("203.0.113.9".parse::<std::net::IpAddr>().unwrap())
         .await?;
     on_agent(&mut host, "db-1").await?;
     update!(site {

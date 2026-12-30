@@ -121,6 +121,7 @@ export function DatabasePanel({
                         answers={!!facts}
                         canManage={canManage}
                         tunnel={access?.database_tunnel}
+                        waits={access?.database_waits}
                         foot={<NewPassword site={site} change={passwordChange} canManage={canManage} />}
                     />
                     <FromYourComputer
@@ -133,7 +134,12 @@ export function DatabasePanel({
                         canManage={canManage}
                     />
                     {postgres ? (
-                        <Logins siteId={site.id} tunnel={access?.database_tunnel} canManage={canManage} />
+                        <Logins
+                            siteId={site.id}
+                            tunnel={access?.database_tunnel}
+                            elsewhere={access?.database_elsewhere}
+                            canManage={canManage}
+                        />
                     ) : (
                         <NotYet kind={program}>Sokmo cannot make logins for people in {program} yet.</NotYet>
                     )}
@@ -198,6 +204,7 @@ function AppConnection({
     answers,
     canManage,
     tunnel,
+    waits,
     foot,
 }: {
     site: Pick<SiteDetail, 'id' | 'name' | 'runtime' | 'favicon_url' | 'server_name' | 'database_kind'>;
@@ -209,6 +216,7 @@ function AppConnection({
     answers: boolean;
     canManage: boolean;
     tunnel?: string | null;
+    waits?: boolean;
     foot: ReactNode;
 }) {
     const unknown = loading ? <Skeleton className="w-20" /> : <Unknown />;
@@ -279,7 +287,7 @@ function AppConnection({
                                 )}
                             </dd>
                         </div>
-                        {canManage && <ShowPassword siteId={site.id} tunnel={tunnel} />}
+                        {canManage && <ShowPassword siteId={site.id} tunnel={tunnel} waits={waits} />}
                     </div>
                 </dl>
             </div>
@@ -331,11 +339,21 @@ function FromYourComputer({
     const roomy = useRoomy();
     const steps = (
         <>
-            {!tunnel ? (
+            {access?.database_elsewhere ? (
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-3 p-4">
                     <p className="min-w-0 flex-[1_1_16rem] text-[12.5px] leading-[18px] text-fg-2">
-                        The database is not open to the internet. You reach it over SSH, and for that you need a key on
-                        this site.
+                        Your app does not use the address of the database that Sokmo made, so there is no tunnel to it.
+                    </p>
+                    <Link className="tap-compact text-[12.5px] text-fg underline" href={`/sites/${siteId}/environment`}>
+                        Check the address in Environment
+                    </Link>
+                </div>
+            ) : !tunnel ? (
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-3 p-4">
+                    <p className="min-w-0 flex-[1_1_16rem] text-[12.5px] leading-[18px] text-fg-2">
+                        {access?.database_waits
+                            ? 'The server does not have the latest change yet, so the tunnel is not ready. Sokmo tries again within five minutes.'
+                            : 'The database is not open to the internet. You reach it over SSH, and for that you need a key on this site.'}
                     </p>
                     <Link
                         className="tap-compact text-[12.5px] text-fg underline"
@@ -370,10 +388,7 @@ function FromYourComputer({
                             <p>Host, port, database, user and password in one go. The password is not shown.</p>
                         ) : (
                             <>
-                                <p>
-                                    The password is in <code>DATABASE_URL</code> in the site’s environment. Owners and
-                                    admins can see it here.
-                                </p>
+                                <p>The password is in the site’s environment. Owners and admins can see it here.</p>
                                 <CommandLine label="Copy address" value={name && user && `${near}/${name}`} />
                             </>
                         )}

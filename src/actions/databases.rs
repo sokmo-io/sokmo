@@ -31,21 +31,25 @@ use grant::{Attempt, Grant};
 
 mod grant;
 
-/// Only a managed placement can enable forwarding. User-supplied URLs never select a destination.
-pub fn tunnel_address(site: &Site) -> Option<IpAddr> {
+/// Only a managed placement can enable forwarding. The settings of the app choose between the addresses that Sokmo
+/// knows of the site's own database server, and can never add one.
+pub async fn tunnel_address(site: &Site) -> laravel::Result<Option<IpAddr>> {
     if site.database_revoking_at.is_some() || site.database_login_open {
-        return None;
+        return Ok(None);
     }
-    match site.database.as_str() {
-        "local" => Some(std::net::Ipv4Addr::LOCALHOST.into()),
-        "server" if site.database_server_id.is_some() && site.database_network.is_some() => {
-            remote_url(site.environment.as_deref()?, site.database_program())
-                // Already the address of somebody else's database, while the old login is still to close.
-                .filter(|(_, url)| site.pending_database_url.as_deref() != Some(url))
-                .map(|(ip, _)| ip)
-        }
-        _ => None,
+    if site.database == "local" {
+        return Ok(Some(std::net::Ipv4Addr::LOCALHOST.into()));
     }
+    if !site.on_database_server() {
+        return Ok(None);
+    }
+    Ok(placed_database(site)
+        .await?
+        .and_then(|own| own.used_by(site))
+        // Already the address of somebody else's database, while the old login is still to close.
+        .filter(|(_, url)| site.pending_database_url.as_deref() != Some(url))
+        .map(|(address, _)| address)
+        .filter(|address| !address.is_loopback()))
 }
 
 /// The words of an address for this program, as Laravel, Laravel for Rust and Go read them.
@@ -138,16 +142,6 @@ pub async fn ready_for(connection: &Connection, server: &mut Server, kind: Datab
         server.name,
         kind.name()
     )))
-}
-
-fn remote_url(environment: &str, kind: DatabaseKind) -> Option<(IpAddr, String)> {
-    let raw = environment
-        .lines()
-        .find_map(|line| line.strip_prefix("DATABASE_URL="))?;
-    let url = super::environments::unquote(raw);
-    let (_, authority) = url.strip_prefix(scheme(kind))?.strip_prefix("://")?.split_once('@')?;
-    let endpoint = authority.split_once('/')?.0.parse::<SocketAddr>().ok()?;
-    (endpoint.port() == kind.port() && !endpoint.ip().is_loopback()).then_some((endpoint.ip(), url))
 }
 
 pub async fn host(site: &Site) -> laravel::Result<Server> {
@@ -277,6 +271,20 @@ fn own_on(server: &Server, site: &Site) -> OwnDatabase {
             .collect(),
         ..own_at(server.ip_address, site)
     }
+}
+
+/// The site's database where the app gets in. Another server opened it at one of its addresses only.
+pub(super) async fn placed_database(site: &Site) -> laravel::Result<Option<OwnDatabase>> {
+    let Some(id) = site.database_server_id.filter(|_| site.on_database_server()) else {
+        return super::environments::own_database(site).await;
+    };
+    let address = Server::find(id)
+        .await?
+        .and_then(|host| match site.database_network.as_deref() {
+            Some("public") => Some(host.ip_address),
+            _ => host.private_ip_address,
+        });
+    Ok(address.map(|address| own_at(address, site)))
 }
 
 fn own_at(address: IpAddr, site: &Site) -> OwnDatabase {
@@ -932,25 +940,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_managed_url_selects_only_the_ip_of_its_program() {
+    fn a_public_address_checks_the_certificate_and_keeps_its_options() {
         const PG: DatabaseKind = DatabaseKind::Postgresql;
-        for (host, ip) in [
-            ("10.2.4.5", "10.2.4.5"),
-            ("203.0.113.9", "203.0.113.9"),
-            ("[2001:db8::9]", "2001:db8::9"),
-        ] {
-            let env = format!(
-                "OTHER_URL=postgres://other@10.0.0.1:5432/db\nDATABASE_URL=postgres://shop:secret@{host}:5432/shop?sslmode=require\n"
-            );
-            let (address, url) = remote_url(&env, PG).unwrap();
-            assert_eq!(remote_url(&env, DatabaseKind::Mysql), None);
-            assert_eq!(address, ip.parse::<IpAddr>().unwrap());
+        for (host, ip) in [("203.0.113.9", "203.0.113.9"), ("[2001:db8::9]", "2001:db8::9")] {
+            let url = format!("postgres://shop:secret@{host}:5432/shop?sslmode=require");
+            let address = ip.parse::<IpAddr>().unwrap();
             let expected = format!(
                 "postgres://shop:secret@{host}:5432/shop?sslmode=verify-full&sslrootcert=/home/shop/api/shared/pg-ca.pem"
             );
             assert_eq!(verified_url(PG, &url, "/home/shop/api"), expected);
             assert_eq!(verified_url(PG, &expected, "/home/shop/api"), expected);
-            assert_eq!(remote_url(&format!("DATABASE_URL={expected}"), PG).unwrap().0, address);
 
             // The options that choose the database and the login stay.
             let orders = verified_url(
@@ -967,15 +966,6 @@ mod tests {
             assert_eq!(
                 verified,
                 format!("{mysql}?ssl-mode=verify_identity&ssl-ca=/home/shop/api/shared/database-ca.pem")
-            );
-            let env = format!("DATABASE_URL=\"{verified}\"");
-            assert_eq!(remote_url(&env, DatabaseKind::Mysql).unwrap(), (address, verified));
-            assert_eq!(remote_url(&env, PG), None);
-        }
-        for host in ["example.org:5432", "10.2.4.5:22", "127.0.0.1:5432", "10.2.4.5"] {
-            assert_eq!(
-                remote_url(&format!("DATABASE_URL=postgres://shop:secret@{host}/shop"), PG),
-                None
             );
         }
     }

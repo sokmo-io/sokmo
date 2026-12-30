@@ -28,9 +28,12 @@ pub mod checks;
 /// The longest name of its own, so that the role is easy to type.
 const OWN_NAME: usize = 24;
 
-/// Whether the site has a database of Sokmo that such a login can open.
+/// Whether the site has a database of Sokmo where such logins can be. A new one needs the tunnel too.
 pub fn possible(site: &Site) -> bool {
-    !site.removing() && databases::not_yet(site, "logins").is_none() && databases::tunnel_address(site).is_some()
+    !site.removing()
+        && databases::not_yet(site, "logins").is_none()
+        && site.database_revoking_at.is_none()
+        && (site.database == "local" || site.on_database_server())
 }
 
 /// What a second request reads while the first one works on the server.
@@ -169,6 +172,9 @@ async fn reserve(site: &Site, label: &str, access: LoginAccess) -> laravel::Resu
         }
         if site.setup_status != SetupStatus::Ok || site.login_missing() {
             invalid!(login => "Finish the site setup first.");
+        }
+        if databases::tunnel_address(&site).await?.is_none() {
+            invalid!(login => "The app does not use the address of this database, so there is no tunnel for a new login. Check the address on the Environment tab.");
         }
         let known = SiteDatabaseLogin::query()
             .filter(SiteDatabaseLogin::site_id.eq(site.id))

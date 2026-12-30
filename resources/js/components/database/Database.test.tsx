@@ -163,7 +163,9 @@ it('has no buttons for people who may not see the password', () => {
     expect(button('Show password')).toBeUndefined();
     expect(button('Copy connection')).toBeUndefined();
     expect(text()).toContain('Owners and admins can see it');
-    expect(text()).toContain('DATABASE_URL');
+    // It can be in DATABASE_URL, DB_URL or DB_PASSWORD.
+    expect(text()).toContain('The password is in the site’s environment.');
+    expect(text()).not.toContain('DATABASE_URL');
 });
 
 it('says what is missing: a key, the numbers, the tables, the disk', () => {
@@ -189,4 +191,26 @@ it('a site with MySQL shows the whole version and can get a new password, but no
     expect(text()).toContain('MySQL 9.7 answers.');
     expect(button('New password')).toBeTruthy();
     expect(text()).toContain('Sokmo cannot make logins for people in MySQL yet.');
+});
+
+it('says why there is no tunnel when the app uses another address', () => {
+    show({ access: { database_tunnel: null, database_elsewhere: true } as SshAccess });
+    expect(text()).toContain('does not use the address of the database that Sokmo made, so there is no tunnel');
+    expect(text()).not.toContain('you need a key');
+    expect(document.querySelector('a[href="/sites/shop/environment"]')!.textContent).toBe(
+        'Check the address in Environment',
+    );
+
+    show({ access: { database_tunnel: null, database_elsewhere: false } as SshAccess });
+    expect(text()).toContain('you need a key on this site');
+});
+
+it('does not ask for a key while the server waits for the latest change', async () => {
+    show({ access: { database_tunnel: null, database_elsewhere: false, database_waits: true } as SshAccess });
+    expect(text()).toContain('The server does not have the latest change yet, so the tunnel is not ready.');
+    expect(text()).toContain('Sokmo tries again within five minutes.');
+    expect(text()).not.toContain('you need a key');
+    await press('Show password');
+    expect(text()).toContain('This works through an SSH tunnel. The server does not have the latest change yet');
+    expect(text()).not.toContain('you have no site key');
 });

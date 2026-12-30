@@ -352,7 +352,7 @@ async fn repaired_lists(sites: &[Site]) -> laravel::Result<Vec<Vec<String>>> {
 }
 
 /// A key of `user` on three sites, each on its own server, which all have it.
-async fn key_on_three_sites(
+pub async fn key_on_three_sites(
     user: &app::models::User,
     team: &app::models::Team,
 ) -> laravel::Result<(SshKey, Vec<Site>)> {

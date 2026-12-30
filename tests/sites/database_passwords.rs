@@ -352,6 +352,9 @@ async fn a_password_that_sokmo_cannot_write_is_refused_with_the_reason(app: Appl
     let signs = "is written with % signs";
     let options = "names a user or a password after the question mark";
     let good = format!("postgres://{name}:{OLD}@{network}/{name}{SOCKET}");
+    // The same database, at the address of the server that visitors use.
+    let public = Server::find_or_fail(site.server_id).await?.ip_address;
+    let outside = format!("postgres://{name}:{OLD}@{public}:5432/{name}");
     for (php, environment, words) in [
         (
             false,
@@ -370,6 +373,11 @@ async fn a_password_that_sokmo_cannot_write_is_refused_with_the_reason(app: Appl
         (false, format!("DATABASE_URL={good}&password=a+b"), options),
         (false, format!("DATABASE_URL={good}&user="), options),
         (true, format!("DATABASE_URL={good}&username={name}"), options),
+        (
+            true,
+            format!("DATABASE_URL={good}\nDB_URL={outside}?password={OLD}"),
+            options,
+        ),
         // Written without the sign it would still be a password that a person chose.
         (
             false,
@@ -412,6 +420,7 @@ async fn a_password_that_sokmo_cannot_write_is_refused_with_the_reason(app: Appl
     // An option that this language does not know, and another database in the other key.
     for (php, environment) in [
         (false, format!("DATABASE_URL={good}&username=web")),
+        (true, format!("DATABASE_URL={good}\nDB_URL={outside}")),
         (
             true,
             format!("DATABASE_URL={good}\nDB_URL=postgres://a:{encoded}@db.example.com/a?password=b"),
@@ -419,7 +428,10 @@ async fn a_password_that_sokmo_cannot_write_is_refused_with_the_reason(app: Appl
         (true, format!("DATABASE_URL={good}\nDB_URL=\"${{DATABASE_URL}}\"")),
     ] {
         let (owner, mut site) = live().await?;
-        let environment = environment.replace(&name, &site.database_name());
+        let here = Server::find_or_fail(site.server_id).await?.ip_address;
+        let environment = environment
+            .replace(&name, &site.database_name())
+            .replace(&public.to_string(), &here.to_string());
         update!(site {
             runtime: if php { Runtime::Php } else { Runtime::Rust },
             environment: environment.as_str(),

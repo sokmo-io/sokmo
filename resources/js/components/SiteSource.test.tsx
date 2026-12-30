@@ -482,7 +482,7 @@ it('shows the remote tunnel only for a developer with a site grant', () => {
         expect(html).toContain(
             network === 'private' ? 'over the private network' : 'over an encrypted internet connection',
         );
-        expect(html).toContain('DATABASE_URL');
+        expect(html).toContain('The password is in the site’s environment.');
     }
 });
 

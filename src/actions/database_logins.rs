@@ -1,6 +1,6 @@
 //! The login that an app uses for its own database.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 
 use laravel::rate_limit::{self, Limit};
 use serde::Serialize;
@@ -9,7 +9,7 @@ use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::look::DatabaseAddress;
 use url::Url;
 
-use super::databases::SOCKET_FOLDERS;
+use super::databases::{SOCKET_FOLDERS, placed_database, tunnel_address};
 use super::environments;
 use crate::models::{AuditLog, Runtime, Site, User};
 use crate::support::redact::urlencoding_decode;
@@ -50,7 +50,7 @@ pub struct AppLogin {
 /// Reads the login from the site's environment, and writes in the Diary who asked for it.
 pub async fn app_login(user: &User, site: &Site, purpose: LoginUse) -> laravel::Result<Option<AppLogin>> {
     rate_limit::attempt(&format!("database:login:{}", user.id), Limit::per_minute(10)).await??;
-    let Some(login) = read(site) else {
+    let Some(login) = read(site).await? else {
         return Ok(None);
     };
     AuditLog::user(
@@ -64,55 +64,60 @@ pub async fn app_login(user: &User, site: &Site, purpose: LoginUse) -> laravel::
     Ok(Some(login))
 }
 
-pub(super) fn read(site: &Site) -> Option<AppLogin> {
+/// From the same key as [`tunnel_address`], so that both lead to one server. When none leads to the site's own
+/// database, from the first one that the app reads.
+pub(super) async fn read(site: &Site) -> laravel::Result<Option<AppLogin>> {
     if !site.uses_program() {
-        return None;
+        return Ok(None);
     }
-    login_at(site, &address(site)?)
+    let used = placed_database(site).await?.and_then(|own| own.used_by(site));
+    // Beside the site the tunnel ends at 127.0.0.1, and that is the same database as at another address of the server.
+    let end = tunnel_address(site)
+        .await?
+        .and(used.as_ref().map(|(address, _)| *address));
+    let php = site.runtime == Runtime::Php;
+    let first = || addresses(environments::contents(site), php, site.database_program()).next();
+    let Some(url) = used.map(|(_, url)| url).or_else(first) else {
+        return Ok(None);
+    };
+    Ok(login_at(site, &url, end))
 }
 
-fn address(site: &Site) -> Option<String> {
-    environments::contents(site)
-        .lines()
-        .find_map(|line| line.strip_prefix("DATABASE_URL="))
-        .map(environments::unquote)
-}
-
-fn login_at(site: &Site, raw: &str) -> Option<AppLogin> {
-    parse(
-        raw,
-        site.runtime == Runtime::Php,
-        super::databases::tunnel_address(site),
-        site.database_network.as_deref() == Some("public"),
-    )
+fn login_at(site: &Site, raw: &str, tunnel: Option<IpAddr>) -> Option<AppLogin> {
+    let encrypted = site.database_network.as_deref() == Some("public");
+    parse(raw, site.runtime == Runtime::Php, tunnel, encrypted)
 }
 
 /// Why Sokmo cannot put a new password into the addresses of the site's own database. It replaces the old
 /// one, `managed`, as text where it stands before the `@`.
-pub(super) fn not_writable(site: &Site, managed: Option<&str>) -> Option<String> {
+pub(super) async fn not_writable(site: &Site, managed: Option<&str>) -> laravel::Result<Option<String>> {
     let php = site.runtime == Runtime::Php;
+    let open = tunnel_address(site).await?.is_some();
+    let own = placed_database(site).await?.filter(|_| open);
+    let value = |key| environments::last_value(environments::contents(site), key).flatten();
     // PHP can have an address of its own in the second one.
-    let second = php.then(|| environments::last_value(environments::contents(site), "DB_URL").flatten());
-    for (key, raw) in [("DATABASE_URL", address(site)), ("DB_URL", second.flatten())] {
+    let second = php.then(|| value("DB_URL")).flatten();
+    for (key, raw) in [("DATABASE_URL", value("DATABASE_URL")), ("DB_URL", second)] {
         let Some(url) = raw.as_deref().and_then(|raw| Url::parse(raw).ok()) else {
             continue;
         };
-        let login = login_at(site, url.as_str());
+        let end = own.as_ref().and_then(|own| own.reached_by(url.as_str(), php));
+        let login = login_at(site, url.as_str(), end);
         if login.as_ref().is_some_and(|login| !login.tunnel) {
             continue;
         }
         if Goal::of(&url, php).is_some_and(|goal| goal.user.is_some() || goal.password.is_some()) {
-            return Some(format!(
+            return Ok(Some(format!(
                 "{key} names a user or a password after the question mark. Put them before the @ on the Environment tab first."
-            ));
+            )));
         }
         if login.is_some_and(|login| managed == Some(login.password.as_str())) && url.password() != managed {
-            return Some(format!(
+            return Ok(Some(format!(
                 "The password in {key} is written with % signs, so Sokmo cannot replace it. Write it without them on the Environment tab first."
-            ));
+            )));
         }
     }
-    None
+    Ok(None)
 }
 
 /// Whether the app comes over a socket that stands in its address, and not in `DB_HOST`.
@@ -356,31 +361,101 @@ impl OwnDatabase {
         if let Some(url) = value("DB_URL") {
             return self.is_at(&url?, php);
         }
-        let kind = match value("DB_CONNECTION") {
-            Some(connection) => match connection?.as_str() {
-                "sqlite" => return Some(false),
-                connection => program(connection)?,
-            },
-            // The app's own files choose it, and it has a host.
-            None => value("DB_HOST").map(|_| self.kind)?,
-        };
-        let host = value("DB_HOST").unwrap_or_else(|| Some("localhost".to_owned()))?;
-        let port = value("DB_PORT").map_or(Some(kind.port()), |port| port?.parse().ok())?;
-        let name = value("DB_DATABASE")??;
+        if value("DB_CONNECTION").flatten().as_deref() == Some("sqlite") {
+            return Some(false);
+        }
+        let Parts { kind, host, port, name } = Parts::of(environment, self.kind)?;
         let host = Host::of(&host, kind);
         Some(host.is_some_and(|host| self.is(kind, &host, port, &name)))
     }
 
+    /// The first address of the app that leads to the server of this database, and which one of the server's it is.
+    /// The name does not count: a tunnel opens no database, and another one there is still on this server.
+    pub fn used_by(&self, site: &Site) -> Option<(IpAddr, String)> {
+        let php = site.runtime == Runtime::Php;
+        addresses(environments::contents(site), php, self.kind).find_map(|raw| Some((self.reached_by(&raw, php)?, raw)))
+    }
+
+    fn reached_by(&self, raw: &str, php: bool) -> Option<IpAddr> {
+        let goal = Goal::of(&Url::parse(raw).ok()?, php)?;
+        self.reached(goal.kind, &goal.host, goal.port)
+    }
+
     fn is(&self, kind: DatabaseKind, host: &Host, port: u16, name: &str) -> bool {
+        self.reached(kind, host, port).is_some() && name == self.name
+    }
+
+    /// Which of the addresses this is, when the program answers there.
+    fn reached(&self, kind: DatabaseKind, host: &Host, port: u16) -> Option<IpAddr> {
         let here = self.addresses.iter().any(IpAddr::is_loopback);
-        let reached = match host {
-            Host::Socket => here,
-            Host::Network(host) => match host.parse::<IpAddr>() {
-                Ok(address) => self.addresses.contains(&address) || (address.is_loopback() && here),
-                Err(_) => host == "localhost" && here,
-            },
+        let address = match host {
+            Host::Socket => Ipv4Addr::LOCALHOST.into(),
+            Host::Network(host) if host == "localhost" => Ipv4Addr::LOCALHOST.into(),
+            Host::Network(host) => host.parse::<IpAddr>().ok()?,
         };
-        reached && kind.port() == self.kind.port() && port == kind.port() && name == self.name
+        let known = self.addresses.contains(&address) || (address.is_loopback() && here);
+        (known && kind.port() == self.kind.port() && port == kind.port()).then_some(address)
+    }
+}
+
+/// The addresses in the environment, in the order in which the app looks for them.
+fn addresses(environment: &str, php: bool, usual: DatabaseKind) -> impl Iterator<Item = String> {
+    let url = |key| {
+        let value = environments::last_value(environment, key).flatten();
+        value.filter(|value| !value.is_empty())
+    };
+    let first = php.then(|| url("DB_URL").or_else(|| Parts::of(environment, usual)?.url(environment)));
+    // Laravel for PHP before 11 reads this one, and so do the others.
+    first.flatten().into_iter().chain(url("DATABASE_URL"))
+}
+
+/// What Laravel for PHP reads from the keys beside each other when there is no `DB_URL`.
+struct Parts {
+    kind: DatabaseKind,
+    host: String,
+    port: u16,
+    name: String,
+}
+
+impl Parts {
+    /// `None` when it cannot be told.
+    fn of(environment: &str, usual: DatabaseKind) -> Option<Self> {
+        let value = |key| environments::last_value(environment, key).filter(|value| value.as_deref() != Some(""));
+        if value("DB_URL").is_some() {
+            return None;
+        }
+        let kind = match value("DB_CONNECTION") {
+            Some(connection) => program(&connection?)?,
+            // The app's own files choose it, and it has a host.
+            None => value("DB_HOST").map(|_| usual)?,
+        };
+        Some(Self {
+            kind,
+            host: value("DB_HOST").unwrap_or_else(|| Some("localhost".to_owned()))?,
+            port: value("DB_PORT").map_or(Some(kind.port()), |port| port?.parse().ok())?,
+            name: value("DB_DATABASE")??,
+        })
+    }
+
+    /// All of them in one address, with the login beside them.
+    fn url(&self, environment: &str) -> Option<String> {
+        let value = |key| environments::last_value(environment, key).flatten();
+        let scheme = match self.kind {
+            DatabaseKind::Postgresql => "postgres",
+            DatabaseKind::Mysql | DatabaseKind::Mariadb => "mysql",
+        };
+        let host = match self.host.parse::<IpAddr>() {
+            Ok(IpAddr::V6(address)) => format!("[{address}]"),
+            // A folder with a socket.
+            _ => encoded(&self.host),
+        };
+        let mut url = Url::parse(&format!("{scheme}://{host}:{}", self.port)).ok()?;
+        url.set_path(&encoded(&self.name));
+        url.set_username(&encoded(&value("DB_USERNAME").unwrap_or_default()))
+            .ok()?;
+        url.set_password(value("DB_PASSWORD").map(|password| encoded(&password)).as_deref())
+            .ok()?;
+        Some(url.into())
     }
 }
 

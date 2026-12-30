@@ -32,6 +32,17 @@ alert again ([#612](https://github.com/sokmo-io/sokmo/issues/612)).
 the backup upload open, follows a database switch and retries the same PHP installation for a new site
 ([#729](https://github.com/sokmo-io/sokmo/issues/729)).
 
+**The database tunnel of a PHP site could lead to another server.** This happened when the app used its Sokmo database
+through `DB_URL` or the `DB_` settings, while `DATABASE_URL` held the address of another server. The tunnel now leads
+only to the site's own database server, and **Copy connection** gives the login that belongs to it. When you change the
+address on the Environment tab, the tunnel follows. If the app does not use the address of its Sokmo database, the
+Database tab says so, and you can still remove the logins of people. After the update, Sokmo sends the right address to
+the servers by itself ([#660](https://github.com/sokmo-io/sokmo/issues/660)).
+
+**A value that begins with a quote could reach the app cut short.** With `'one'two`, an app could read less than you
+entered, or refuse the whole `.env`. Sokmo now writes such a value so that the app reads all of it. Save the value again
+to repair one that is there already ([#660](https://github.com/sokmo-io/sokmo/issues/660)).
+
 **A quiet database server could let its certificate expire.** Sokmo now checks it while sites use
 the public address. If renewal fails, the server's **Updates** shows the end date and the reason
 ([#591](https://github.com/sokmo-io/sokmo/issues/591)).

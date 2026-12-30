@@ -1246,6 +1246,10 @@ export interface SshKeyOption {
 export interface SshAccess {
     can_connect?: boolean;
     database_tunnel?: string | null;
+    /** No key helps: the app does not use the address of the database that Sokmo made. */
+    database_elsewhere?: boolean;
+    /** You have a key, and the server does not have the latest list yet. */
+    database_waits?: boolean;
     shared_sites: string[];
     user: string;
     host: string;

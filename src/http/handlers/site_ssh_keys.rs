@@ -129,6 +129,10 @@ pub async fn destroy(
 pub struct SshAccess {
     pub can_connect: bool,
     pub database_tunnel: Option<String>,
+    /// No key helps: the app does not use the address of the database that Sokmo made.
+    pub database_elsewhere: bool,
+    /// This person has a key, and the server does not have the latest list yet.
+    pub database_waits: bool,
     pub shared_sites: Vec<String>,
     pub user: String,
     pub host: String,
@@ -209,9 +213,8 @@ impl SshAccess {
                 .find(|member| member.id == key.user_id)
                 .map_or_else(String::new, |member| member.name.clone()),
         };
-        let has_key = |peer: &Site| {
+        let granted = |peer: &Site| {
             server.ssh_user == sokmo_engine::agent::USER
-                && peer.ssh_keys_synced_version == peer.ssh_keys_version
                 && team_keys.iter().any(|key| {
                     key.user_id == user.id
                         && grants
@@ -219,9 +222,12 @@ impl SshAccess {
                             .any(|grant| grant.site_id == peer.id && grant.ssh_key_id == key.id)
                 })
         };
+        let has_key = |peer: &Site| peer.ssh_keys_synced_version == peer.ssh_keys_version && granted(peer);
         let can_connect = peers.iter().any(has_key);
+        let address = databases::tunnel_address(site).await?;
+        let database_elsewhere = address.is_none() && site.on_database_server() && site.database_revoking_at.is_none();
         let database_tunnel = if has_key(site) {
-            databases::tunnel_address(site).map(|address| {
+            address.map(|address| {
                 let kind = site.database_program();
                 let destination = std::net::SocketAddr::new(address, kind.port());
                 let near = database_logins::tunnel_port(kind);
@@ -262,6 +268,8 @@ impl SshAccess {
         Ok(Self {
             can_connect,
             database_tunnel,
+            database_elsewhere,
+            database_waits: granted(site) && !has_key(site),
             user: site.unix_user(),
             shared_sites: peers
                 .iter()
