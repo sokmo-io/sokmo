@@ -269,7 +269,8 @@ impl<H: Host> Jobs<'_, H> {
         } else if request.database.kind == DatabaseKind::Postgresql {
             restore::clear(self.host, &request.id, &request.database)?
         } else if mysql::left(self.host, &request.id)? {
-            // Neither its account nor its copy says for which site the job worked. The next job removes both.
+            // Neither its account nor its copy says for which site the job worked. The next job removes the
+            // account, and the copy with it.
             Cleared::Unproven
         } else {
             Cleared::Gone

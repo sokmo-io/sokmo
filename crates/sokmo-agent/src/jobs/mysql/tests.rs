@@ -15,6 +15,7 @@ use super::*;
 const ID: &str = "019b4d3c-7a00-7c3e-9b1a-0123456789ab";
 const ACCOUNT: &str = "019b4d3c7a007c3e9b1a0123456789ab";
 const COPY: &str = "sokmo_restore_019b4d3c7a007c3e9b1a0123456789ab";
+const OLD: &str = "sokmo_restore_019b4d3c7a007c3e9b1a0123456789ac";
 
 struct Server {
     /// Every statement, with the account that asked it.
@@ -45,6 +46,15 @@ impl Server {
             name: "shop".into(),
             owner: "owner-1".into(),
             kind: self.kind(),
+        }
+    }
+
+    fn job<'a>(&'a self, database: &'a DatabaseIdentity) -> Mysql<'a, Self> {
+        Mysql {
+            host: self,
+            bin: "/usr/bin",
+            id: ID,
+            database,
         }
     }
 }
@@ -268,6 +278,83 @@ fn a_test_reads_the_backup_with_an_account_that_has_only_the_copy() {
     // Root never reads what came with the backup, and nothing touches the site's database.
     assert!(!root.contains("COUNT(*)") && all(&server, ACCOUNT).contains("COUNT(*)"));
     assert!(!root.contains("`shop`"));
+}
+
+#[test]
+fn cleanup_requires_the_marked_account_of_that_copy() {
+    for server in [server(), mariadb()] {
+        server
+            .left
+            .replace(format!("copy\t{OLD}\naccount\t{ACCOUNT}\ncopy\t{COPY}\n"));
+        clean(&server, server.kind()).unwrap();
+        let root = all(&server, "root");
+        let mark = if server.kind() == DatabaseKind::Mariadb {
+            "JSON_VALUE(priv, '$.authentication_string') = 'sokmo:job'"
+        } else {
+            "JSON_UNQUOTE(JSON_EXTRACT(user_attributes, '$.metadata.comment')) = 'sokmo:job'"
+        };
+        assert!(root.contains(mark));
+        assert!(!root.contains(OLD));
+        assert!(root.contains(&format!("DROP DATABASE IF EXISTS `{COPY}`")));
+        assert!(root.contains(&format!("DROP USER IF EXISTS '{ACCOUNT}'@'localhost'")));
+    }
+}
+
+#[test]
+fn an_old_copy_without_an_account_does_not_stop_a_backup() {
+    for server in [server(), mariadb()] {
+        server.left.replace(format!("copy\t{OLD}\naccount\t{ACCOUNT}\n"));
+        server.job(&server.site()).prepare().unwrap();
+        let root = all(&server, "root");
+        assert!(!root.contains(OLD));
+        assert!(root.contains(&format!("DROP DATABASE IF EXISTS `{COPY}`")));
+        assert!(root.find("DROP USER").unwrap() < root.find("CREATE USER").unwrap());
+    }
+}
+
+#[test]
+fn the_account_and_grant_come_before_the_copy() {
+    for server in [server(), mariadb()] {
+        server.job(&server.site()).make_copy().unwrap();
+        let root = all(&server, "root");
+        let mark = if server.kind() == DatabaseKind::Mariadb {
+            "OR unix_socket AS 'sokmo:job'"
+        } else {
+            "COMMENT 'sokmo:job'"
+        };
+        let grant = root.find("GRANT SELECT").unwrap();
+        assert!(root.find(&format!("CREATE USER '{ACCOUNT}'@'localhost'")).unwrap() < grant);
+        assert!(root.find(mark).unwrap() < grant);
+        assert!(grant < root.find(&format!("CREATE DATABASE `{COPY}`")).unwrap());
+        assert!(root.contains(&format!(
+            "ON `{}`.* TO '{ACCOUNT}'@'localhost'",
+            COPY.replace('_', "\\_")
+        )));
+    }
+}
+
+#[test]
+fn a_job_never_claims_an_existing_database_with_its_id() {
+    for server in [server(), mariadb()] {
+        server.left.replace(format!("copy\t{COPY}\n"));
+        let site = server.site();
+        let mysql = server.job(&site);
+        let error = mysql.make_copy().unwrap_err();
+        assert_eq!(error.downcast_ref(), Some(&JobProblem::ForeignDatabase));
+        assert!(mysql.prepare().is_err());
+        clean(&server, server.kind()).unwrap();
+        let root = all(&server, "root");
+        assert!(!root.contains("CREATE USER") && !root.contains("CREATE DATABASE") && !root.contains("DROP"));
+    }
+}
+
+#[test]
+fn a_restore_test_reports_a_foreign_database_before_reading_into_it() {
+    let server = server();
+    server.left.replace(format!("copy\t{COPY}\n"));
+    let (problem, _, read) = try_text(&server, DUMP, READ);
+    assert_eq!(problem, Some(JobProblem::ForeignDatabase));
+    assert!(read.is_empty());
 }
 
 #[test]
