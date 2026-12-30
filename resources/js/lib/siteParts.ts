@@ -20,27 +20,25 @@ interface Part {
 /** Its first card says one thing from all of these, so they have to be of one moment. */
 const answersOfNow = ['site', 'pulse', 'outage', 'answers_day'];
 
+/** What a deploy changes. Always asked for together: the page looks at the newest deploy to see whether it has the rest. */
+export const deployProps = ['deployments', 'latest_steps', 'failed_build', 'releases_kept', 'rollback_target'];
+
 const parts: Record<SiteTab, Part> = {
     overview: {
         label: 'Overview',
         icon: 'overview',
         about: 'Health, uptime and the last deploy',
         asks: ['what_changed', 'php_limit', 'app_news', 'env_keys', 'first_deploy', ...answersOfNow],
-        // A deploy can start and end between two of these, so they ask for deploys too.
         follows: [
             ...answersOfNow,
             'uptime_days',
             'database_stopped',
             'what_changed',
             'where_it_stops',
-            'failed_build',
             'app_news',
             'php_limit',
             'fleet',
-            'deployments',
-            'latest_steps',
-            'releases_kept',
-            'rollback_target',
+            ...deployProps,
             'daemons',
             'env_keys',
             'first_deploy',
@@ -51,8 +49,8 @@ const parts: Record<SiteTab, Part> = {
         icon: 'deploy',
         about: 'Releases, their logs and roll back',
         finds: 'commit build version history',
-        asks: ['deployments', 'rollback_target'],
-        follows: ['site', 'deployments', 'releases_kept', 'rollback_target', 'fleet'],
+        asks: deployProps,
+        follows: ['site', ...deployProps, 'fleet'],
     },
     logs: {
         label: 'Logs',

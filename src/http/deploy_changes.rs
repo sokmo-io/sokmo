@@ -78,7 +78,32 @@ struct Next {
     message: String,
 }
 
+#[derive(Serialize)]
+pub(crate) struct ReleaseNews {
+    live: bool,
+    pending: bool,
+}
+
 impl DeployChanges {
+    pub(crate) async fn news(deployment: &Deployment) -> laravel::Result<ReleaseNews> {
+        let site = deployment.site_id.cast_signed();
+        let id = deployment.id.cast_signed();
+        let (release, noted) = db::query!(
+            "SELECT current_release_id, EXISTS (SELECT 1 FROM deployment_changes WHERE deployment_id = {id})
+             FROM sites WHERE id = {site}"
+        )
+        .select_one_as::<(Option<i64>, bool)>()
+        .await?
+        .or_abort(404)?;
+        let live = deployment.has_worked()
+            && release == Some(deployment.release_id.cast_signed())
+            && !later(deployment).exists().await?;
+        Ok(ReleaseNews {
+            live,
+            pending: !noted && waits_for_commits(deployment),
+        })
+    }
+
     /// `None` for a deploy that did not go live. `deployment` has its release and the one before.
     pub async fn load(
         deployment: &Deployment,
@@ -114,9 +139,6 @@ impl DeployChanges {
             }
             _ => None,
         };
-        let waits = deployment
-            .finished_at
-            .is_some_and(|at| at.plus(LIST_MINUTES.minutes()) > laravel::now().timestamp());
         let nothing_before = before.is_none() && !something_was_live(deployment).await?;
         let source = match &noted {
             Some(noted) if noted.source == CommitSource::First && deployment.was_live => {
@@ -124,7 +146,7 @@ impl DeployChanges {
             }
             Some(noted) if noted.source == CommitSource::First && !nothing_before => Source::Unsure,
             Some(noted) => Source::Known(noted.source),
-            None if waits => Source::Pending,
+            None if waits_for_commits(deployment) => Source::Pending,
             None => Source::Unknown,
         };
         let compare_url = match (deployment.previous_release.as_ref(), source) {
@@ -181,14 +203,21 @@ impl DeployChanges {
     }
 }
 
-async fn next(deployment: &Deployment) -> laravel::Result<Option<Deployment>> {
+fn waits_for_commits(deployment: &Deployment) -> bool {
+    deployment
+        .finished_at
+        .is_some_and(|at| at.plus(LIST_MINUTES.minutes()) > laravel::now().timestamp())
+}
+
+fn later(deployment: &Deployment) -> db::Builder<Deployment> {
     Deployment::query()
         .filter(Deployment::site_id.eq(deployment.site_id) & Deployment::id.gt(deployment.id))
         .filter(Deployment::worked())
         .order_by(Deployment::id)
-        .with(Deployment::release)
-        .first()
-        .await
+}
+
+async fn next(deployment: &Deployment) -> laravel::Result<Option<Deployment>> {
+    later(deployment).with(Deployment::release).first().await
 }
 
 async fn previous(deployment: &Deployment) -> laravel::Result<Option<Deployment>> {

@@ -8,7 +8,7 @@ import DeploymentsIndex from '@/pages/Deployments/Index';
 import type { ListedDeployment } from '@/types/models';
 import type { DeploymentsIndexPageProps } from '@/types/pages';
 
-const poll = vi.hoisted(() => ({ start: vi.fn(), stop: vi.fn(), options: vi.fn() }));
+const poll = vi.hoisted(() => vi.fn());
 const page = vi.hoisted(() => ({
     url: '/deployments',
     flash: {},
@@ -22,10 +22,10 @@ vi.mock('@inertiajs/react', async (original) => ({
     ...(await original<typeof import('@inertiajs/react')>()),
     Link: 'a',
     usePage: () => page,
-    usePoll: (_interval: number, _reload: unknown, options: unknown) => {
-        poll.options(options);
-        return poll;
-    },
+    usePoll: (interval: number, ask: () => object, options: object) => ({
+        start: () => poll('start', interval, ask(), options),
+        stop: () => poll('stop', interval),
+    }),
 }));
 
 const shop = { id: 'site-shop', name: 'shop', domain: 'shop.example.com' };
@@ -126,7 +126,7 @@ it('clears the filters when nothing matches', () => {
     expect(get.mock.lastCall?.slice(0, 2)).toEqual(['/deployments', {}]);
 });
 
-it('keeps waiting and running deploys apart and polls only while there are some', () => {
+it('keeps waiting and running deploys apart and asks less often when they finish', () => {
     const finished = deploy('done', 'succeeded', { serving: true, duration_ms: 31_000 });
     show({ active: [deploy('run', 'running'), deploy('wait', 'queued')], deployments: [finished] });
 
@@ -135,14 +135,44 @@ it('keeps waiting and running deploys apart and polls only while there are some'
     );
     expect(tables).toEqual([['/deployments/run', '/deployments/wait'], ['/deployments/done']]);
     expect(document.querySelector('#active-title')?.textContent).toContain('In progress');
-    expect(poll.options).toHaveBeenCalledWith(expect.objectContaining({ background: 'pause' }));
-    expect(poll.start).toHaveBeenCalledTimes(1);
+    expect(poll).toHaveBeenCalledWith(
+        'start',
+        3000,
+        expect.anything(),
+        expect.objectContaining({ background: 'pause' }),
+    );
 
-    poll.stop.mockClear();
+    poll.mockClear();
     show({ deployments: [deploy('run', 'succeeded', { duration_ms: 9_000 }), finished] });
     expect(document.querySelector('#active-title')).toBeNull();
-    expect(poll.stop).toHaveBeenCalled();
-    expect(poll.start).toHaveBeenCalledTimes(1);
+    expect(poll).toHaveBeenCalledWith('stop', 3000);
+    expect(poll).toHaveBeenCalledWith(
+        'start',
+        15000,
+        expect.anything(),
+        expect.objectContaining({ background: 'pause' }),
+    );
+});
+
+it('finds a later push on an empty Running list without downloading the list again while quiet', () => {
+    const reload = vi.spyOn(router, 'reload').mockImplementation(() => {});
+    const filters = { site: null, result: 'running' as const };
+    show({ filters, deploy_version: 'before' });
+    const started = poll.mock.calls.find(([what]) => what === 'start');
+    expect(started?.[1]).toBe(15000);
+    const ask = started![2];
+    expect(ask.only).toEqual(['deploy_news']);
+    ask.onBeforeUpdate({ props: { deploy_news: 'before' } });
+    expect(reload).not.toHaveBeenCalled();
+    ask.onBeforeUpdate({ props: { deploy_news: 'after' } });
+    expect(reload).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+            only: expect.arrayContaining(['active', 'deployments', 'failed_builds', 'deploy_version']),
+            preserveErrors: true,
+        }),
+    );
+    show({ filters, deploy_version: 'after', active: [deploy('push', 'running')] });
+    expect(document.querySelector('a[href="/deployments/push"]')).not.toBeNull();
 });
 
 it('names the columns and offers no sorting, since the server sends one page at a time', () => {

@@ -1,6 +1,8 @@
+mod deployments;
 mod tabs;
 mod workers;
 
+use deployments::recent_deployments;
 use tabs::{SiteAddress, SiteTab, moved};
 use workers::{daemons, refuse_workers};
 
@@ -41,8 +43,8 @@ pub use crate::actions::sites::NewSite;
 use crate::actions::sites::{check_hostnames, check_name, check_port};
 use crate::actions::what_changed::WhatChanged;
 use crate::actions::{
-    app_readings, build_memory, deploy_changes, failed_builds, php_versions, projects, restores, server_builds,
-    server_composers, site_changes, site_data, sites, status_pages,
+    app_readings, build_memory, deploy_changes, php_versions, projects, restores, server_builds, server_composers,
+    site_changes, site_data, sites, status_pages,
 };
 use crate::http::answers::{AnswerTimes, Range};
 use crate::http::changes::Changes;
@@ -70,13 +72,11 @@ use crate::http::server_programs::{DatabaseHost, SetupDatabase};
 use crate::http::site_protection::SiteProtection;
 use crate::jobs::SetUpSite;
 use crate::models::{
-    AuditLog, Deployment, GitHubApp, HealthCheck, KeptDatabase, OUT_OF_REACH, PULSE_LENGTH, Project, Runtime, Server,
+    AuditLog, GitHubApp, HealthCheck, KeptDatabase, OUT_OF_REACH, PULSE_LENGTH, Project, Runtime, Server,
     ServerComposer, ServerMetric, ServerPair, ServerStatus, SetupStatus, Site, SiteDatabaseLogin, SitePolicy,
     SiteStatus, StorageOption, Team, TeamRole, User, VisitorAnswer, shown_teams,
 };
 use crate::support::writes::boxed_transaction;
-
-const DEPLOYMENTS_SHOWN: u64 = 20;
 
 /// The name, domains, workers and queues of a site that exists (`PUT /sites/{site}`)...
 #[laravel::input(fills = Site)]
@@ -793,6 +793,9 @@ pub async fn show(
                 Site::load_latest_check(from_mut(&mut site)).await?;
                 SiteDetail::load(&site).await
             })),
+            deploy_news => inertia::optional(page.callback(async move |page| {
+                deployments::news(&page.site, tab == SiteTab::Build).await
+            })),
             deployments => inertia::lazy(async move || {
                 let recent = recent_deployments(site_id).await?;
                 DeploymentRow::list(&recent, runtime).await
@@ -845,9 +848,7 @@ pub async fn show(
                 }
                 WhereItStops::load(&page.site).await
             })),
-            failed_build => inertia::lazy(async move || {
-                Ok::<_, laravel::Error>(failed_builds::open(team_id, None, Some(site_id)).await?.into_iter().next())
-            }),
+            failed_build => inertia::lazy(async move || deployments::failure(team_id, site_id).await),
             releases_kept => inertia::lazy(page.callback(async |page| {
                 Ok::<_, laravel::Error>(crate::actions::releases::kept_on_page(page.site.id).await?.len())
             })),
@@ -1061,19 +1062,6 @@ impl SitePage {
     async fn can_deploy(&self) -> laravel::Result<bool> {
         Ok(self.role().await?.is_some_and(TeamRole::can_deploy))
     }
-}
-
-#[laravel::once]
-async fn recent_deployments(site_id: u64) -> laravel::Result<Arc<Vec<Deployment>>> {
-    let recent = Deployment::query()
-        .filter(Deployment::site_id.eq(site_id))
-        .with(Deployment::release)
-        .order_by(Deployment::created_at.desc())
-        .order_by(Deployment::id.desc())
-        .limit(DEPLOYMENTS_SHOWN)
-        .get()
-        .await?;
-    Ok(Arc::new(recent))
 }
 
 async fn pulse(site_id: u64) -> laravel::Result<Vec<PulseCheck>> {

@@ -248,6 +248,45 @@ function showLog() {
         ?.scrollIntoView({ block: 'start', behavior: canMove() ? 'smooth' : 'instant' });
 }
 
+interface ReleaseNews {
+    live: boolean;
+    pending: boolean;
+}
+
+function useDeploymentPolls(live: boolean, changes: DeploymentShowPageProps['changes']) {
+    useLivePoll(
+        live,
+        2000,
+        [
+            'deployment',
+            'site',
+            'steps',
+            'log',
+            'cause',
+            'newest',
+            'rollback_sha',
+            'env_keys',
+            'changes',
+            'build',
+            'warnings',
+            'fleet',
+        ],
+        'pause',
+    );
+    const serving = changes?.live === true;
+    const pending = serving && changes.source === 'pending';
+    const release = ['changes', 'site', 'newest', 'rollback_sha'];
+    // The list of commits comes a few seconds after the end.
+    useLivePoll<ReleaseNews>(
+        pending,
+        3000,
+        { prop: 'release_news', changed: (news) => !news.live || !news.pending, reload: release },
+        'pause',
+    );
+    // Each minute brings another health check, so there is always something to load.
+    useLivePoll(serving && !pending, 60_000, release, 'pause');
+}
+
 export default function DeploymentsShow({
     deployment,
     site,
@@ -339,22 +378,7 @@ export default function DeploymentsShow({
         }
     }, [deployment.status, look.label, steps]);
 
-    useLivePoll(live, 2000, [
-        'deployment',
-        'site',
-        'steps',
-        'log',
-        'cause',
-        'newest',
-        'rollback_sha',
-        'env_keys',
-        'changes',
-        'build',
-        'warnings',
-        'fleet',
-    ]);
-    // The list of commits comes a few seconds after the end.
-    useLivePoll(changes?.source === 'pending', 3000, ['changes']);
+    useDeploymentPolls(live, changes);
 
     useEffect(() => {
         const step = /^#step-(-?\d+)$/.exec(window.location.hash);

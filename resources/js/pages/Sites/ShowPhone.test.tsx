@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
 import { QueuePanel } from '@/pages/Sites/Queue';
 import Show from '@/pages/Sites/Show';
-import type { SiteDetail } from '@/types/models';
+import type { SiteBuild, SiteDetail } from '@/types/models';
 import type { SiteShowPageProps } from '@/types/pages';
 
 const mock = vi.hoisted(() => ({
@@ -17,15 +17,25 @@ const mock = vi.hoisted(() => ({
     request: vi.fn(() => new Promise(() => {})),
 }));
 vi.mock('@inertiajs/react', () => ({
-    Link: 'a',
+    Link: ({ href, children, ...props }: React.ComponentProps<'a'> & { onSuccess?: unknown }) => {
+        delete props.onSuccess;
+        return (
+            <a href={href} {...props}>
+                {children}
+            </a>
+        );
+    },
     router: mock,
     http: { getClient: () => mock },
     usePage: () => ({ url: location.pathname, props: {} }),
-    usePoll: (interval: number, ask: () => object) =>
+    usePoll: (interval: number, ask: () => object, options: { background: string }) =>
         useMemo(() => {
             let timer: ReturnType<typeof setInterval>;
             return {
-                start: () => (timer = setInterval(() => mock.reload(ask()), interval)),
+                start: () =>
+                    (timer = setInterval(() => {
+                        if (!document.hidden || options.background !== 'pause') mock.reload(ask());
+                    }, interval)),
                 stop: () => clearInterval(timer),
             };
             // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -176,17 +186,138 @@ it.each([
     expect(pages.closest('.max-lg\\:sr-only')).toBeNull();
 });
 
-it.each([
-    ['overview', ['pulse', 'site', 'deployments', 'latest_steps', 'releases_kept', 'rollback_target', 'daemons']],
-    ['deployments', ['site', 'deployments', 'releases_kept', 'rollback_target', 'fleet']],
-] as const)('asks every minute for deploys on the %s tab, all in one answer', (tab, parts) => {
+it.each(['overview', 'deployments', 'build'] as const)('notices a later push on %s and pauses while hidden', (tab) => {
     vi.useFakeTimers();
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
     try {
-        show({ tab, deployments: [{ id: 'd1', status: 'succeeded', release_id: 1 }] as never });
+        const command = { value: null, suggestion: null, custom: false };
+        const build = {
+            builds_on: 'server',
+            last: [],
+            memory: { limit_mib: 600, suggested_mib: 600, free_mib: 1300, peak_mib: null },
+            commands: { install: command, before_live: command, after_live: command },
+            waiting_push: null,
+            frontend: null,
+            composer: null,
+        } as unknown as SiteBuild;
+        const page = tab === 'build' ? { tab, build, site: { ...site, runtime: 'php' as const } } : { tab };
+        show(page);
+        if (tab === 'build') {
+            act(() =>
+                [...document.querySelectorAll('button')]
+                    .find((one) => one.textContent?.includes('Before going live'))!
+                    .click(),
+            );
+            const draft = sheet()!.querySelector('textarea');
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(
+                draft,
+                'php artisan check',
+            );
+            act(() => void draft!.dispatchEvent(new Event('input', { bubbles: true })));
+        }
         mock.reload.mockClear();
         act(() => void vi.advanceTimersByTime(60_000));
+        expect(mock.reload).not.toHaveBeenCalled();
+        hidden.mockReturnValue(false);
+        act(() => void vi.advanceTimersByTime(15_000));
         expect(mock.reload).toHaveBeenCalledOnce();
-        expect(mock.reload.mock.calls[0]![0].only).toEqual(expect.arrayContaining([...parts]));
+        const ask = mock.reload.mock.calls[0][0];
+        expect(ask.only).toEqual(['deploy_news']);
+        const quiet = {
+            release_id: site.release_id,
+            id: null,
+            status: null,
+            failure: null,
+            build: null,
+            state: null,
+            push: null,
+        };
+        ask.onBeforeUpdate({ props: { deploy_news: quiet } });
+        expect(mock.reload).toHaveBeenCalledOnce();
+        const changes = [{ id: 'new' }, { status: 'failed' }, { release_id: 2 }, { failure: '2026-12-21T10:00:00Z' }];
+        const ofBuild = tab === 'build' ? [{ build: 'new' }, { state: 'waiting' }, { push: '1234567' }] : [];
+        for (const one of [...changes, ...ofBuild]) {
+            mock.reload.mockClear();
+            ask.onBeforeUpdate({ props: { deploy_news: { ...quiet, ...one } } });
+            expect(mock.reload, JSON.stringify(one)).toHaveBeenCalledOnce();
+            expect(mock.reload.mock.calls[0][0].only).toContain(tab === 'build' ? 'build' : 'failed_build');
+        }
+        mock.reload.mockClear();
+        hidden.mockReturnValue(true);
+        const push = { ...quiet, id: 'new', status: 'running', build: 'new', state: 'waiting' };
+        ask.onBeforeUpdate({ props: { deploy_news: push } });
+        expect(mock.reload).not.toHaveBeenCalled();
+        hidden.mockReturnValue(false);
+        // Preserved form errors make Inertia skip onSuccess.
+        ask.onBeforeUpdate({ props: { deploy_news: push, errors: { install: 'Check the command.' } } });
+        expect(mock.reload).toHaveBeenCalledOnce();
+        const only = mock.reload.mock.calls[0][0].only;
+        expect(only).toEqual(expect.arrayContaining(['deployments', 'site', 'latest_steps', 'failed_build', 'fleet']));
+        if (tab === 'build') expect(only).toContain('build');
+        else expect(only).toEqual(expect.arrayContaining(['releases_kept', 'rollback_target']));
+        const deployment = {
+            id: 'new',
+            status: 'running',
+            sha: '1234567',
+            message: 'A push',
+            created_at: '2026-12-21T10:00:00Z',
+        };
+        const last = [
+            {
+                deployment_id: 'new',
+                state: 'waiting',
+                sha: '1234567',
+                steps: {},
+                at: deployment.created_at,
+                peak_mib: null,
+                total_ms: null,
+            },
+        ] as SiteBuild['last'];
+        show({ ...page, build: { ...build, last }, deployments: [deployment] as SiteShowPageProps['deployments'] });
+        if (tab === 'build') {
+            expect(document.body.textContent).toContain('1234567 waits for its turn');
+            expect(sheet()?.querySelector('textarea')?.value).toBe('php artisan check');
+            // The build has a clock of its own while it runs.
+            show({ ...page, build: { ...build, last } });
+            mock.reload.mockClear();
+            act(() => void vi.advanceTimersByTime(15_000));
+            expect(new Set(mock.reload.mock.calls.flatMap(([asked]) => asked.only))).toEqual(new Set(['build']));
+        } else {
+            expect(document.querySelector('a[href="/deployments/new"]')).not.toBeNull();
+        }
+        hidden.mockReturnValue(true);
+        mock.reload.mockClear();
+        act(() => void vi.advanceTimersByTime(30_000));
+        expect(mock.reload).not.toHaveBeenCalled();
+    } finally {
+        hidden.mockRestore();
+        vi.useRealTimers();
+    }
+});
+
+it.each(['overview', 'deployments'] as const)('follows on %s each minute what changes without a deploy', (tab) => {
+    vi.useFakeTimers();
+    try {
+        let page: Partial<SiteShowPageProps> = { tab };
+        show(page);
+        // The page gets only what it asks for.
+        const aMinuteLater = (now: Partial<SiteShowPageProps>) => {
+            mock.reload.mockClear();
+            act(() => void vi.advanceTimersByTime(60_000));
+            const asked = mock.reload.mock.calls.map(([ask]) => ask.only).filter((only) => only[0] !== 'deploy_news');
+            expect(asked).toHaveLength(1);
+            page = { ...page, ...Object.fromEntries(Object.entries(now).filter(([prop]) => asked[0].includes(prop))) };
+            show(page);
+            return asked[0];
+        };
+        expect(document.body.textContent).not.toContain('Down');
+        const only = aMinuteLater({ site: { ...site, status: 'down' } });
+        expect(document.body.textContent).toContain('Down');
+        const deploys = ['deployments', 'latest_steps', 'failed_build', 'releases_kept', 'rollback_target'];
+        expect(only).toEqual(expect.arrayContaining([...deploys, 'fleet']));
+        if (tab === 'overview') expect(only).toEqual(expect.arrayContaining(['pulse', 'outage', 'answers_day']));
+        aMinuteLater({ site: { ...site, removing: true } });
+        expect(document.body.textContent).toContain('Removing…');
     } finally {
         vi.useRealTimers();
     }
