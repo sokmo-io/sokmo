@@ -71,6 +71,13 @@ it('shows release notes without their Markdown marks', () => {
     ]);
 });
 
+it('shows release notes that have a line separator from another program', () => {
+    expect(noteLines('- One\u2028Two\nThree')).toEqual([
+        { kind: 'item', text: 'One\u2028Two' },
+        { kind: 'text', text: 'Three' },
+    ]);
+});
+
 it('keeps asking while the panel restarts', async () => {
     act(() => root.render(<Page last={running} />));
     answers.push(new Error('offline'), { ...running, step: 'health' });

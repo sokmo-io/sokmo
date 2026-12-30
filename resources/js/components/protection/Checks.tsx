@@ -71,8 +71,9 @@ export function Checks({
         ...protection.uploads,
         on: change?.uploads?.on ?? protection.uploads.on,
     };
-    const saved = `${protection.limits.sign_in.per_minute} ${protection.limits.site.per_minute}`;
-    useEffect(() => setDraft({}), [saved]);
+    // Each number follows only its own limit: one that is saved elsewhere leaves a draft of the other alone.
+    useEffect(() => setDraft((now) => ({ ...now, sign_in: undefined })), [protection.limits.sign_in.per_minute]);
+    useEffect(() => setDraft((now) => ({ ...now, site: undefined })), [protection.limits.site.per_minute]);
     const changed = (Object.keys(draft) as ProtectionLimit[]).filter(
         (check) => draft[check] !== undefined && draft[check] !== protection.limits[check].per_minute,
     );

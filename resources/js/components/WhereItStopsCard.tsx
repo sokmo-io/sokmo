@@ -7,6 +7,7 @@ import { Icon } from '@/components/Icon';
 import { Server, X } from '@/components/icons';
 import { Skeleton } from '@/components/Skeleton';
 import { Time } from '@/components/Time';
+import { useNow } from '@/hooks/useNow';
 import { cn } from '@/lib/cn';
 import { formatPercent } from '@/lib/format';
 import type { IconName } from '@/lib/status';
@@ -205,6 +206,7 @@ function Line({
 }
 
 function Room({ room }: { room: NonNullable<WhereItStops['room']> }) {
+    const now = useNow(30_000);
     const facts = [
         ['CPU', room.cpu_percent],
         ['memory', room.mem_used_percent],
@@ -212,7 +214,7 @@ function Room({ room }: { room: NonNullable<WhereItStops['room']> }) {
     ] as const;
     const known = facts.filter(([, value]) => value !== null);
     if (known.length === 0) return null;
-    const old = Date.now() - Date.parse(room.at) > FRESH_READING;
+    const old = now - Date.parse(room.at) > FRESH_READING;
     return (
         <span className="nums">
             {known.map(([name, value]) => `${name} ${formatPercent(value)}`).join(' · ')}

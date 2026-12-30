@@ -22,10 +22,15 @@ export default defineConfig(({ isSsrBuild }) => ({
             'react/globals': 'off',
             'react/immutability': 'error',
             'react/jsx-key': 'error',
-            'react/purity': 'off',
+            // A time that must stay right while a page is open comes from hooks/useNow.
+            'react/purity': 'error',
+            // Refs keep what the page showed last, such as the words of a dialog that closes. See hook-dependencies.md.
             'react/refs': 'off',
+            // Drafts, focus and requests follow a change after it is on the page. See hook-dependencies.md.
             'react/set-state-in-effect': 'off',
             'react/use-memo': 'error',
+            // Most of them stand below a check that TypeScript cannot follow. See hook-dependencies.md.
+            'typescript/no-non-null-assertion': 'off',
         },
     },
     fmt: {

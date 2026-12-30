@@ -24,6 +24,7 @@ import { Time } from '@/components/Time';
 import { useNewIds } from '@/hooks/useChanges';
 import { useFlash } from '@/hooks/useFlash';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
+import { useNow } from '@/hooks/useNow';
 import { usePersistentChoice } from '@/hooks/usePersistentChoice';
 import { useTableSort } from '@/hooks/useTableSort';
 import { useRoomy } from '@/hooks/useWide';
@@ -632,7 +633,8 @@ function StackedLabel({ children }: { children: string }) {
 
 /** One token in two lines. Its sheet has the dates, the sites and Revoke. */
 function PhoneToken({ token, children }: { token: AccessToken; children: ReactNode }) {
-    const expired = Boolean(token.expires_at) && Date.parse(token.expires_at!) <= Date.now();
+    const now = useNow(30_000);
+    const expired = Boolean(token.expires_at) && Date.parse(token.expires_at!) <= now;
     const used = <Time at={token.last_used_at} fallback="Never" />;
     return (
         <li>
@@ -672,8 +674,9 @@ function PhoneToken({ token, children }: { token: AccessToken; children: ReactNo
 /** One token: its name, scope and sites, how much it was used, its dates, and Revoke. */
 function TokenRow({ token, revoke }: { token: AccessToken; revoke: ReactNode }) {
     const calls = token.calls_per_day.length > 0 ? token.calls_per_day : null;
-    const recent = token.last_used_at ? Date.now() - new Date(token.last_used_at).getTime() < 3600_000 : false;
-    const expired = Boolean(token.expires_at) && Date.parse(token.expires_at!) <= Date.now();
+    const now = useNow(30_000);
+    const recent = token.last_used_at ? now - new Date(token.last_used_at).getTime() < 3600_000 : false;
+    const expired = Boolean(token.expires_at) && Date.parse(token.expires_at!) <= now;
     return (
         <Row
             className={cn(

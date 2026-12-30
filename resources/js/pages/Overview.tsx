@@ -66,7 +66,8 @@ export default function Overview({
     const checkedAt = useMemo(
         () =>
             typeof summary.last_check_seconds === 'number'
-                ? new Date(Date.now() - summary.last_check_seconds * 1000).toISOString()
+                ? // oxlint-disable-next-line react/purity -- the moment that this summary came, kept until the next one
+                  new Date(Date.now() - summary.last_check_seconds * 1000).toISOString()
                 : null,
         [summary],
     );

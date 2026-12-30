@@ -11,6 +11,7 @@ import { PageHeader } from '@/components/PageHeader';
 import { PartPicker } from '@/components/PartPicker';
 import { DetailsToggle } from '@/components/PhoneRows';
 import { DefaultMark } from '@/components/visitors/DefaultSite';
+import { useNow } from '@/hooks/useNow';
 import { useSiteSwitcher } from '@/hooks/useSiteSwitcher';
 import { useWide } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
@@ -198,6 +199,7 @@ export function SiteHeader({
     canDeploy: boolean;
 }) {
     const wide = useWide();
+    const now = useNow(60_000, tab === 'protection');
     const switcher = useSiteSwitcher(site, tab);
     if (tab === 'build') {
         return (
@@ -230,7 +232,7 @@ export function SiteHeader({
                     parts={siteParts(site)}
                     state={
                         tab === 'protection' && protection
-                            ? [protectionLook(protection, Date.now())]
+                            ? [protectionLook(protection, now)]
                             : [
                                   {
                                       tone: lookFor(siteStatus, site.status).tone,

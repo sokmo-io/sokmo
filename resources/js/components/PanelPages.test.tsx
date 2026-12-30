@@ -936,6 +936,31 @@ it('says in the Diary what the server wrote about Protection, and only a main do
     expect(words).not.toContain('from watch to on');
 });
 
+it.each([true, false])('says that a token expired while the page is open, with room for a table: %s', (matches) => {
+    vi.useFakeTimers({ now: Date.parse('2026-12-21T10:00:00Z'), toFake: ['Date'] });
+    vi.stubGlobal('matchMedia', () => ({ matches, addEventListener() {}, removeEventListener() {} }));
+    page.url = '/agents';
+    const token = {
+        id: 'a',
+        name: 'ci',
+        scope: 'read' as const,
+        sites: null,
+        created_at: '2026-12-20T10:00:00Z',
+        last_used_at: '2026-12-21T09:30:00Z',
+        expires_at: '2026-12-21T10:30:00Z',
+        calls_per_day: [],
+    };
+    const none = { grants: [], sites: [], tools: [], mcp_url: 'https://panel.test/mcp' };
+    act(() => root.render(<AgentsIndex {...none} tokens={[token]} can_manage={false} />));
+    const recent = () => document.querySelector('[aria-label="Recent activity"]') !== null;
+    expect(document.body.textContent).not.toContain('Expired ');
+    expect(recent()).toBe(matches);
+    vi.setSystemTime(Date.parse('2026-12-21T10:31:00Z'));
+    act(() => void document.dispatchEvent(new Event('visibilitychange')));
+    expect(document.body.textContent).toContain('Expired ');
+    expect(recent()).toBe(false);
+});
+
 it('shows how to connect an AI client only to who may do it', () => {
     const guide = (can_manage: boolean) => {
         const none = { grants: [], tokens: [], sites: [], tools: [], mcp_url: 'https://panel.test/mcp' };
