@@ -12,6 +12,14 @@ Rust, and the last one for PHP and Go. The Environment page, **Reveal**, a paste
 agree. A value that you save without a change leaves both lines as they are
 ([#1260](https://github.com/sokmo-io/sokmo/issues/1260)).
 
+**The pages of a quiet site no longer read what the busy sites did.** On a panel with few sites and a long history,
+PostgreSQL could read the backups, builds and deploys of all of them to find the last ones of one site. This also held
+for the backups of a team and for work that runs in the background
+([#690](https://github.com/sokmo-io/sokmo/issues/690)).
+
+**The first backup schedule suggests the storage of your newest backup.** Sokmo suggested the
+one that was connected last ([#1279](https://github.com/sokmo-io/sokmo/issues/1279)).
+
 **Notifications stays open after an update rolls back.** The older panel shows messages about events it
 does not know and sends those still waiting ([#1276](https://github.com/sokmo-io/sokmo/issues/1276)).
 

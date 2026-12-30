@@ -18,7 +18,7 @@ use super::{backup_plans, backups, restore_leftovers, restores};
 use crate::jobs::MoveRestore;
 use crate::models::{
     ActorType, AuditLog, Backup, BackupEvery, BackupPlan, BackupRestore, BackupStatus, RestorePurpose, RestoreStatus,
-    Server, ServerDatabase, SetupStatus, Site, StopCause, User,
+    Server, ServerDatabase, SetupStatus, Site, StopCause, User, newest_of,
 };
 use crate::notifications::{FailedBackups, notify, restore_tests_failed, restore_tests_passed};
 use crate::services::jobs;
@@ -117,10 +117,9 @@ pub(super) async fn after_first(site: &Site, backup: &Backup) -> laravel::Result
 /// turn, once. Call it with the plan of the site locked: the end of that copy locks it too, so one of the
 /// two sees the other.
 async fn first_is_next(test: &BackupRestore) -> laravel::Result<()> {
-    let first = Backup::query()
-        .filter(Backup::site_id.eq(test.site_id.unwrap_or_default()) & Backup::first.eq(true))
-        .filter(Backup::status.eq(BackupStatus::Succeeded) & Backup::restore_tested_at.is_null())
-        .order_by(Backup::id.desc())
+    let first = newest_of(Backup::query(), Backup::site_id, test.site_id.unwrap_or_default())
+        .filter(Backup::first.eq(true) & Backup::status.eq(BackupStatus::Succeeded))
+        .filter(Backup::restore_tested_at.is_null())
         .lock_for_update()
         .first()
         .await?;
@@ -751,8 +750,10 @@ async fn news(team: Option<i64>) -> laravel::Result<Vec<News>> {
          FROM backup_plans plans
          JOIN sites ON sites.id = plans.site_id AND sites.removing_at IS NULL
          LEFT JOIN LATERAL (
+            -- See `newest_of`.
             SELECT error, backup_at FROM backup_restores
-            WHERE site_id = plans.site_id AND purpose <> 'keep' AND status = 'failed' ORDER BY id DESC LIMIT 1
+            WHERE site_id BETWEEN plans.site_id AND plans.site_id AND purpose <> 'keep' AND status = 'failed'
+            ORDER BY site_id DESC, id DESC LIMIT 1
          ) last ON true
          WHERE plans.every <> 'off' AND ({team}::bigint IS NULL OR plans.team_id = {team})
             AND CASE WHEN plans.test_failing_since IS NOT NULL

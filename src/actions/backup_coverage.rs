@@ -285,8 +285,10 @@ impl SiteCoverage {
                     ORDER BY id DESC LIMIT 1
                 ) END AS reason,
                 CASE WHEN plans.test_failing_since IS NOT NULL AND plans.every <> 'off' THEN (
-                    SELECT error FROM backup_restores WHERE site_id = sites.id AND purpose <> 'keep' AND status = 'failed'
-                    ORDER BY id DESC LIMIT 1
+                    -- See `newest_of`.
+                    SELECT error FROM backup_restores
+                    WHERE site_id BETWEEN sites.id AND sites.id AND purpose <> 'keep' AND status = 'failed'
+                    ORDER BY site_id DESC, id DESC LIMIT 1
                 ) END AS test_failed,
                 made.status AS first_status, made.tested AS first_tested, opened.status AS first_test,
                 opened.sent AS first_test_sent, keeper.public_id AS keeper_id, keeper.name AS keeper,

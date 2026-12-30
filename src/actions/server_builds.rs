@@ -31,6 +31,7 @@ use crate::jobs::{BuildSite, ChangeComposer, RunDeployment};
 use crate::models::{
     AuditLog, BuildState, BuildTrouble, BuildsOn, Deployment, DeploymentStatus, DeploymentStep, FoundFrontend,
     NextPush, Release, Runtime, Server, ServerComposer, Site, SiteBuild, StepStatus, Trigger, TroubleCode, User,
+    newest_of,
 };
 use crate::services::github::{CodeToBuild, GitHub};
 use crate::services::jobs::{self, Next, Start};
@@ -180,18 +181,18 @@ async fn last_commit(site: &Site) -> laravel::Result<Option<String>> {
     let live = site
         .deployments()
         .filter(deployments::went_live(site) | deployments::is_active());
-    site.releases()
+    newest_of(Release::query(), Release::site_id, site.id)
         .filter(Release::branch.eq(site.branch.as_str()))
         .filter(Release::id.is_in(deployments.select_column(Deployment::release_id)))
         .filter(Release::built_here.eq(true) | Release::id.is_in(live.select_column(Deployment::release_id)))
-        .order_by(Release::id.desc())
         .value(Release::sha)
         .await
 }
 
 /// The newest deploy, when somebody chose a release for it that was there already.
 async fn chosen(site: &Site) -> laravel::Result<Option<Deployment>> {
-    let Some(newest) = site.deployments().order_by(Deployment::id.desc()).first().await? else {
+    let newest = newest_of(Deployment::query(), Deployment::site_id, site.id);
+    let Some(newest) = newest.first().await? else {
         return Ok(None);
     };
     let chosen = !of_a_push(&newest) && SiteBuild::of(newest.id).await?.is_none();
@@ -557,12 +558,16 @@ async fn place(server: &Server, mut site: Site, want: Want<'_>) -> laravel::Resu
         })
         .await?;
     }
-    let of_the_branch = Release::branch.eq(site.branch.as_str()) & Release::outdated.eq(false);
-    let newest = site.releases().filter(of_the_branch).order_by(Release::id.desc());
-    let newest = newest.value(Release::sha).await?;
     let mut release = new_release(&site, &want.commit, want.branch).await?;
-    if !want.newest && newest.is_some_and(|sha| sha != release.sha) {
-        update!(release { outdated: true }).await?;
+    if !want.newest {
+        let of_the_branch = Release::branch.eq(site.branch.as_str()) & Release::outdated.eq(false);
+        let newest = newest_of(Release::query(), Release::site_id, site.id)
+            .filter(of_the_branch & Release::id.ne(release.id))
+            .value(Release::sha)
+            .await?;
+        if newest.is_some_and(|sha| sha != release.sha) {
+            update!(release { outdated: true }).await?;
+        }
     }
     let deployment = create!(Deployment {
         team_id: site.team_id,
@@ -734,12 +739,13 @@ pub async fn advance(remote: &dyn Remote, github: &GitHub, id: u64) -> laravel::
 }
 
 /// The builds of a server that wait for their turn, in the order of it. A push that only GitHub can explain is
-/// not in line, so it holds up no other site.
+/// not in line, so it holds up no other site. The state stands in the SQL, or PostgreSQL cannot use the index
+/// `site_builds_open` once it plans the question for any state, and reads every build.
 fn in_line(server_id: u64) -> db::Builder<SiteBuild> {
     SiteBuild::query()
-        .filter(SiteBuild::server_id.eq(server_id) & SiteBuild::state.eq(BuildState::Waiting))
+        .filter(SiteBuild::server_id.eq(server_id))
         .filter(db::raw!(
-            "NOT EXISTS (
+            "site_builds.state = 'waiting' AND NOT EXISTS (
                 SELECT FROM sites JOIN deployments ON deployments.site_id = sites.id
                 WHERE deployments.id = site_builds.deployment_id AND deployments.trigger = 'push'
                   AND sites.next_push ->> 'unsure_since' IS NOT NULL
@@ -1773,9 +1779,8 @@ pub(crate) async fn clear_for_removal(connection: &Connection, site: &Site) -> l
         let of = build.job_id.map_or(Of::Waiting, Of::Job);
         Box::pin(settle(build.id, of, End::Stopped("Sokmo".to_owned()))).await?;
     }
-    let last = SiteBuild::query()
-        .filter(SiteBuild::site_id.eq(site.id) & SiteBuild::job_id.is_not_null())
-        .order_by(SiteBuild::id.desc())
+    let last = newest_of(SiteBuild::query(), SiteBuild::site_id, site.id)
+        .filter(SiteBuild::job_id.is_not_null())
         .first()
         .await?;
     match last.and_then(|build| build.job_id) {

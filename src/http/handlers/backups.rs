@@ -17,7 +17,7 @@ use crate::http::changes::Changes;
 use crate::http::resources::BackupRow;
 use crate::models::{
     AuditLog, Backup, BackupDefault, BackupEvery, BackupKey, BackupKeyPolicy, BackupPolicy, BackupStatus, Server,
-    ServerRole, Site, StorageConnection, StorageOption, TeamRole, User, team_access,
+    ServerRole, Site, StorageConnection, StorageOption, TeamRole, User, newest_of, team_access,
 };
 use crate::services::public_http::Resolver;
 
@@ -80,10 +80,8 @@ pub async fn index(
     let mut nights = (!changes.is_partial()).then(TeamNights::default);
     match query.view {
         View::History => {
-            let page = Backup::query()
-                .filter(Backup::team_id.eq(team_id))
+            let page = newest_of(Backup::query(), Backup::team_id, team_id)
                 .with((Backup::site, Backup::storage_connection))
-                .order_by(Backup::id.desc())
                 .cursor_paginate(50)
                 .await?
                 .with_query_string();
@@ -215,7 +213,9 @@ async fn plan_storage(team_id: u64) -> laravel::Result<Vec<StorageOption>> {
             SELECT storage_connection_id AS id, count(*) AS plans FROM backup_plans GROUP BY storage_connection_id
          ) AS planned ON planned.id = storage.id
          LEFT JOIN (
-            SELECT storage_connection_id AS id FROM backups WHERE team_id = {team} ORDER BY id DESC LIMIT 1
+            -- See `newest_of`.
+            SELECT storage_connection_id AS id FROM backups WHERE backups.team_id BETWEEN {team} AND {team}
+            ORDER BY backups.team_id DESC, backups.id DESC LIMIT 1
          ) AS latest ON latest.id = storage.id
          WHERE storage.team_id = {team}
          ORDER BY COALESCE(planned.plans, 0) DESC, latest.id IS NULL, storage.name, storage.id"

@@ -2,12 +2,38 @@
 //! gets slower with the years, and takes minutes while PostgreSQL believes that the table is empty. Here the index gives one row for each, and only those are loaded.
 //!
 //! Ask for the newest by time. With `ORDER BY id DESC LIMIT 1` PostgreSQL may walk back through the whole
-//! table by its primary key, looking for a parent that has no rows yet or only old ones.
+//! table by its primary key, looking for a parent that has no rows yet or only old ones. Where the id has to
+//! decide, [`newest_of`] and [`oldest_of`] read the index of the parent and the id.
 
-use laravel::db;
+use laravel::db::{self, Builder, Decode};
+use laravel::model::{Column, ComparableTo, Model};
 use laravel::prelude::*;
 
 use crate::models::{Deployment, Server, ServerMetric, Site};
+
+/// The rows of one parent, the newest first by id. With an index of `parent` and the id it reads only what it gives,
+/// and with another index of `parent` the rows of that parent.
+///
+/// With `parent = 7` PostgreSQL knows that the order by `parent` says nothing, so it may take the primary key again.
+/// `BETWEEN 7 AND 7` finds the same rows, and the primary key does not have them in this order.
+pub fn newest_of<M: Model, T: Decode>(rows: Builder<M>, parent: Column<M, T>, id: u64) -> Builder<M>
+where
+    u64: ComparableTo<T>,
+{
+    rows.filter(parent.between(id, id))
+        .order_by(parent.desc())
+        .order_by(M::META.key.desc())
+}
+
+/// [`newest_of`] from the other end.
+pub fn oldest_of<M: Model, T: Decode>(rows: Builder<M>, parent: Column<M, T>, id: u64) -> Builder<M>
+where
+    u64: ComparableTo<T>,
+{
+    rows.filter(parent.between(id, id))
+        .order_by(parent.asc())
+        .order_by(M::META.key.asc())
+}
 
 impl Server {
     pub async fn load_latest_metric(servers: &mut [Server]) -> laravel::Result<()> {

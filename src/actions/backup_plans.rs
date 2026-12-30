@@ -13,7 +13,7 @@ use super::status_report::array;
 use super::{backups, restore_tests, storage};
 use crate::models::{
     ActorType, AuditLog, Backup, BackupDefault, BackupEvery, BackupKey, BackupPlan, BackupStatus, BackupTrigger,
-    Server, Site, SiteDatabase, StopCause, StorageConnection, Team, User,
+    Server, Site, SiteDatabase, StopCause, StorageConnection, Team, User, newest_of,
 };
 use crate::notifications::{FailedBackups, backups_failed, backups_missing, backups_recovered, notify};
 use crate::support::counted;
@@ -673,13 +673,11 @@ async fn start_one(site_id: u64) -> laravel::Result<()> {
 
 /// The good backups that hold what the schedule copies, in the `place` where it goes. See [`counts_for`].
 fn good_in(site: &Site, place: Option<u64>) -> db::Builder<Backup> {
-    ended_in(site, place, BackupStatus::Succeeded)
+    Backup::query().filter(Backup::site_id.eq(site.id) & ended_in(site, place, BackupStatus::Succeeded))
 }
 
-fn ended_in(site: &Site, place: Option<u64>, status: BackupStatus) -> db::Builder<Backup> {
-    Backup::query()
-        .filter(Backup::site_id.eq(site.id) & Backup::status.eq(status))
-        .filter(Backup::storage_connection_id.eq(place) & Backup::database_kind.eq(&site.database_kind))
+fn ended_in(site: &Site, place: Option<u64>, status: BackupStatus) -> db::Condition {
+    Backup::status.eq(status) & Backup::storage_connection_id.eq(place) & Backup::database_kind.eq(&site.database_kind)
 }
 
 /// When the newest good backup of this schedule began.
@@ -710,9 +708,8 @@ pub async fn failing_because(site: &Site, plan: &BackupPlan) -> laravel::Result<
     let Some(since) = plan.failing_since else {
         return Ok(None);
     };
-    let newest = ended_in(site, plan.storage_connection_id, BackupStatus::Failed)
-        .filter(Backup::finished_at.ge(since))
-        .order_by(Backup::id.desc())
+    let newest = newest_of(Backup::query(), Backup::site_id, site.id)
+        .filter(ended_in(site, plan.storage_connection_id, BackupStatus::Failed) & Backup::finished_at.ge(since))
         .first()
         .await?;
     Ok(newest.and_then(|backup| backup.error))
@@ -728,10 +725,8 @@ async fn settled(site: &Site, place: Option<u64>, due: Timestamp, next: Option<T
         return Ok(true);
     }
     // The backup of the schedule that was still on its way when this run was due.
-    let late = Backup::query()
-        .filter(Backup::site_id.eq(site.id) & Backup::trigger.eq(BackupTrigger::Schedule))
-        .filter(Backup::finished_at.ge(due))
-        .order_by(Backup::id.desc())
+    let late = newest_of(Backup::query(), Backup::site_id, site.id)
+        .filter(Backup::trigger.eq(BackupTrigger::Schedule) & Backup::finished_at.ge(due))
         .first()
         .await?;
     let Some(late) = late else {

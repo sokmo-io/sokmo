@@ -1378,3 +1378,31 @@ async fn an_edit_does_not_write_over_a_newer_one(app: Application) -> laravel::R
     assert_eq!(saved(&team).await?.prefix.as_deref(), Some("theirs"));
     Ok(())
 }
+
+#[laravel::test]
+async fn the_storage_of_the_newest_backup_is_offered_first(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    let mut archive = connection(&world.team, &world.s3.endpoint).await?;
+    update!(archive { name: "Archive" }).await?;
+    for storage in [archive.id, world.connection.id] {
+        create!(Backup {
+            team_id: world.team.id,
+            site_id: Some(world.site.id),
+            storage_connection_id: Some(storage),
+            kind: BackupKind::Database,
+            site_name: "shop",
+            domain: "shop.example.com",
+            database_name: "shop",
+            actor: "The schedule",
+            status: BackupStatus::Succeeded,
+            trigger: BackupTrigger::Schedule,
+            public_key: "age1example",
+        })
+        .await?;
+    }
+    let page = world.app.get("/backups").acting_as(&world.owner).await;
+    page.assert_inertia()
+        .equals("storage.0.id", world.connection.public_id)
+        .equals("storage.1.id", archive.public_id);
+    Ok(())
+}

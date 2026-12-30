@@ -6,7 +6,7 @@ use laravel::queue::{Queueable, job};
 use laravel::time::ToSpan;
 
 use crate::actions::{deployments, releases, site_protection, sites};
-use crate::models::{Deployment, DeploymentStatus, Site, SiteStatus};
+use crate::models::{Deployment, DeploymentStatus, Site, SiteStatus, newest_of};
 use crate::services::remote::Remote;
 
 /// Asks a server which release is live after a deploy that did not say. The deploy may have stopped
@@ -93,8 +93,7 @@ impl CheckLiveRelease {
     }
 
     async fn latest(site: &Site) -> laravel::Result<Option<u64>> {
-        site.deployments()
-            .order_by(Deployment::id.desc())
+        newest_of(Deployment::query(), Deployment::site_id, site.id)
             .value(Deployment::id)
             .await
     }

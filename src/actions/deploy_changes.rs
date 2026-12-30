@@ -16,7 +16,7 @@ use crate::actions::{
 };
 use crate::models::{
     ActorType, AuditLog, CommitSource, Deployment, DeploymentChange, DeploymentStep, FileCounts, GitHubApp, KeyChange,
-    KeyFact, PhpChangeState, PhpFact, Release, SettingFacts, Site, SitePhpChange, StepStatus,
+    KeyFact, PhpChangeState, PhpFact, Release, SettingFacts, Site, SitePhpChange, StepStatus, newest_of,
 };
 use crate::services::github::GitHub;
 use crate::services::github::compare::Comparison;
@@ -70,10 +70,8 @@ pub async fn note(github: &GitHub, deployment_id: u64) -> laravel::Result<()> {
 
 /// The deploy that last put a release live before this one.
 async fn last_live(deployment: &Deployment) -> laravel::Result<Option<Deployment>> {
-    Deployment::query()
-        .filter(Deployment::site_id.eq(deployment.site_id) & Deployment::id.lt(deployment.id))
-        .filter(Deployment::worked())
-        .order_by(Deployment::id.desc())
+    newest_of(Deployment::query(), Deployment::site_id, deployment.site_id)
+        .filter(Deployment::id.lt(deployment.id) & Deployment::worked())
         .first()
         .await
 }
@@ -87,11 +85,11 @@ pub async fn something_was_live(deployment: &Deployment) -> laravel::Result<bool
                    AND (step.key = 'switch' AND step.status IN ('running', 'ok', 'failed')
                         OR step.status = 'failed' AND step.duration_ms IS NULL))"
     );
-    Deployment::query()
-        .filter(Deployment::site_id.eq(deployment.site_id) & Deployment::id.lt(deployment.id))
-        .filter(Deployment::worked() | switched)
-        .exists()
-        .await
+    let live = newest_of(Deployment::query(), Deployment::site_id, deployment.site_id)
+        .filter(Deployment::id.lt(deployment.id) & (Deployment::worked() | switched))
+        .value(Deployment::id)
+        .await?;
+    Ok(live.is_some())
 }
 
 async fn commits(github: &GitHub, deployment: &Deployment) -> laravel::Result<Comparison> {
@@ -495,9 +493,8 @@ impl GoingBack {
         let Some((good, since)) = good.and_then(|good| Some((good.id, good.finished_at?))) else {
             return Ok(Self::default());
         };
-        let after: Vec<Deployment> = Deployment::query()
-            .filter(Deployment::site_id.eq(site.id) & Deployment::id.gt(good))
-            .order_by(Deployment::id.desc())
+        let after: Vec<Deployment> = newest_of(Deployment::query(), Deployment::site_id, site.id)
+            .filter(Deployment::id.gt(good))
             .limit(Self::DEPLOYS)
             .get()
             .await?;

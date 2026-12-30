@@ -18,7 +18,7 @@ use crate::http::handlers::deployment_builds::DeploymentBuild;
 use crate::http::resources::{ProjectRef, SiteDetail, failed_after_live_steps};
 use crate::models::{
     Deployment, DeploymentPolicy, DeploymentStatus, DeploymentStep, OUT_OF_REACH, Project, Runtime, Site, SitePolicy,
-    StepStatus, Team, Trigger, User,
+    StepStatus, Team, Trigger, User, oldest_of,
 };
 use crate::services::{deploy_errors, step_log};
 
@@ -463,9 +463,8 @@ pub async fn show(
     let build = Box::pin(DeploymentBuild::load(&user, &deployment, &deployment.site)).await?;
     let deploy_site = deployment.site.clone();
     // What can help now depends on the site, and only its newest deploy still says something about it.
-    let newest = Deployment::query()
-        .filter(Deployment::site_id.eq(deployment.site_id) & Deployment::id.gt(deployment.id))
-        .order_by(Deployment::id)
+    let newest = oldest_of(Deployment::query(), Deployment::site_id, deployment.site_id)
+        .filter(Deployment::id.gt(deployment.id))
         .value(Deployment::id)
         .await?
         .is_none();
