@@ -12,6 +12,11 @@ server closed the login and its answer got lost. Sokmo now opens the login again
 back. If it cannot, the app stays as it is, and the **Environment** tab says why
 ([#849](https://github.com/sokmo-io/sokmo/issues/849)).
 
+**A running app could lose its database when a setup gave it another address or password.** The setup wrote the new
+address and ended, and the app kept the old one until somebody restarted it. The setup now restarts the app after
+that. If writing the file or restarting the app fails, the setup says so and the next one tries again
+([#898](https://github.com/sokmo-io/sokmo/issues/898)).
+
 **The Diary says what became of an interrupted installation of MySQL or MariaDB.** When another program or
 version was there already, the entry names it and no longer says that Sokmo installed it. A site keeps the reason
 that the server gave, such as a file in the way. The page of two servers names the version that Sokmo found, and a

@@ -235,6 +235,7 @@ impl Outcome {
             environment_claimed: false,
             environment_error: self.error.clone(),
             environment_changes: changes,
+            database_address_new: site.database_address_new && !self.restarted,
             database_switch_open: site.database_switch_open && !self.old_url && !self.old_file,
         })
         .await?;

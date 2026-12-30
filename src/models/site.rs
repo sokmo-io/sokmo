@@ -181,6 +181,11 @@ pub struct Site {
     #[default]
     #[serde(skip)]
     pub database_login_unsure: bool,
+    /// A setup saved another address or password of the site's own database, and the running app has not started with
+    /// it yet. `environment_changes` has the keys then, but it also has those of a person who wants no restart.
+    #[default]
+    #[serde(skip)]
+    pub database_address_new: bool,
     /// Whether the units, web server file, timer and database are on the server yet...
     #[default]
     pub setup_status: SetupStatus,

@@ -754,9 +754,10 @@ async fn create_on(
         })
         .await?;
         super::kept_databases::forget(server.id, site).await?;
-        let led = |key| before.is_in(super::environments::contents(site), key, php) == Some(true);
+        let old = super::environments::before_address(site).await?;
+        let led = |key| before.is_in(&old, key, php) == Some(true);
         let written = php && led("DB_URL");
-        let parts = before.is_in_parts(super::environments::contents(site), php);
+        let parts = before.is_in_parts(&old, php);
         // PHP can have an address of its own there, beside the one that it reads.
         let own_address = !(written || parts) || led("DATABASE_URL");
         if parts {
@@ -769,6 +770,7 @@ async fn create_on(
         if written && now.is_in(super::environments::contents(site), "DB_URL", php) != Some(true) {
             Box::pin(super::environments::set_address(site, "DB_URL", &url)).await?;
         }
+        Box::pin(super::environments::note_address(site, &old)).await?;
         Box::pin(super::site_keys::placement_changed(site)).await
     }))
     .await;

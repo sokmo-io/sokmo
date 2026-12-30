@@ -5,7 +5,7 @@ use sokmo_engine::{Cause, DomainProblem, LiveRelease};
 
 use super::Run;
 use crate::actions;
-use crate::models::{DeploymentStatus, OUT_OF_REACH, SiteStatus};
+use crate::models::{DeploymentStatus, OUT_OF_REACH, SetupStatus, SiteStatus};
 
 /// What a run left live, and how it ended.
 pub(super) struct Ending {
@@ -157,13 +157,11 @@ impl Run {
             }
         }
 
-        if self.steps.restarted() && ending.works() && site.environment_status() == Some("saved") {
-            update!(site {
-                environment_restart: true,
-                environment_changes: Vec::<String>::new(),
-                environment_before: None::<String>,
-            })
-            .await?;
+        // Deploys and rollbacks use the file already on the server. An unfinished setup may never have written it.
+        let written =
+            !site.database_address_new || (site.setup_status == SetupStatus::Ok && !site.database_login_unsure);
+        if written && self.steps.restarted() && ending.works() {
+            actions::environments::all_in_use(site, true).await?;
         }
         Ok(())
     }

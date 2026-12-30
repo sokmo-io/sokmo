@@ -3,6 +3,7 @@ use laravel::model::{create, update};
 use laravel::queue::{Attempt, Queueable, job};
 use laravel::{cache, db, prelude::*};
 use serde_json::json;
+use sokmo_engine::agent::ENVIRONMENT_AGENT;
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::look::LoginLook;
 use sokmo_engine::{RemoteCommand, SitePlan, SiteSetupOutcome, SiteTarget, SiteTemplates, StepEvent, run_site_setup};
@@ -11,7 +12,9 @@ use crate::actions::database_programs::{self, Standing};
 use crate::actions::log_sources::agent_version;
 use crate::actions::site_protection::{self, ForSetup};
 use crate::actions::sites::Turn;
-use crate::actions::{databases, environments, kept_databases, php_versions, restore_tests, site_changes, site_redis};
+use crate::actions::{
+    agent_updates, databases, environments, kept_databases, php_versions, restore_tests, site_changes, site_redis,
+};
 use crate::models::{
     ActorType, AuditLog, Deployment, DeploymentStatus, Server, ServerStatus, SetupStatus, Site, SiteDatabase,
 };
@@ -376,30 +379,40 @@ async fn configure(
         )?;
         commands::require(&connection, &account).await?;
     }
-    if existing_public && connection.agent() {
-        return Ok(());
-    }
     if !existing_public {
         Box::pin(ensure_database(remote, &mut server, &connection, site)).await?;
     }
-    progress(site, "files").await;
 
-    if connection.agent() {
-        return Box::pin(agent_files(&connection, site, turn)).await;
+    if !connection.agent() {
+        progress(site, "files").await;
+        Box::pin(root_files(&connection, site, &target, existing_public, turn)).await?;
+    } else if !existing_public {
+        progress(site, "files").await;
+        Box::pin(agent_files(&connection, site, turn)).await?;
     }
+    Box::pin(use_new_address(&connection, &mut server, site, &target, turn)).await
+}
+
+async fn root_files(
+    connection: &Connection,
+    site: &mut Site,
+    target: &SiteTarget,
+    existing_public: bool,
+    turn: &mut Option<Turn>,
+) -> laravel::Result<()> {
     let environment = environments::add_baseline(site).await?;
     if existing_public {
-        Box::pin(push(&connection, site, turn)).await?;
+        Box::pin(push(connection, site, turn)).await?;
     }
     let templates = SiteTemplates::from_dir(
         &laravel::config().app.base_path.join("ops/templates"),
         connection.target.web_server,
     )
     .map_err(|error| laravel::Error::msg(format!("Sokmo could not read its site templates: {error}")))?;
-    let files = templates.render(&target, sokmo_engine::WORKER_STOP_SECS, None)?;
-    let plan = SitePlan::new(&connection.target, &target, &files, Some(environment))?;
+    let files = templates.render(target, sokmo_engine::WORKER_STOP_SECS, None)?;
+    let plan = SitePlan::new(&connection.target, target, &files, Some(environment))?;
 
-    install_files(&connection, site, &plan, turn).await?;
+    install_files(connection, site, &plan, turn).await?;
 
     if existing_public {
         return Ok(());
@@ -407,7 +420,50 @@ async fn configure(
     progress(site, "environment").await;
     // The plan writes `.env` only when the server has none; writing it again keeps the server in
     // step with the panel when the setup runs a second time.
-    Box::pin(push_again(&connection, site, turn)).await
+    Box::pin(push_again(connection, site, turn)).await
+}
+
+/// The new address is in `.env` now. A restart may have waited for the panel to learn which release is live.
+async fn use_new_address(
+    connection: &Connection,
+    server: &mut Server,
+    site: &mut Site,
+    target: &SiteTarget,
+    turn: &mut Option<Turn>,
+) -> laravel::Result<()> {
+    let Some(turn) = turn else { return Ok(()) };
+    // After a deploy that was cut off, there may be nothing to start. The next deploy brings the address then.
+    if site.release_unknown() || !site.database_address_new {
+        return Ok(());
+    }
+    if connection.agent() && agent_version(server).is_none_or(|version| version < ENVIRONMENT_AGENT) {
+        let version = Box::pin(agent_updates::keep_current_now(connection, server, ENVIRONMENT_AGENT)).await?;
+        if version.is_none_or(|version| version < ENVIRONMENT_AGENT) {
+            return Err(laravel::Error::msg(server.newer_agent().unwrap_or_else(|| {
+                format!(
+                    "The database has a new address, and the app needs a restart to use it. For that, {} needs \
+                     sokmo-agent 0.10.0 or later. Update it on the server page, then retry setup.",
+                    server.name
+                )
+            })));
+        }
+    }
+    turn.keep_or_wait(site).await?;
+    let restart = commands::restart_environment(target, connection.agent());
+    let restarted = turn.run(&*connection.runner, &restart).await;
+    if turn.lost() {
+        return Err(laravel::Error::msg(
+            "The database has a new address, and the server did not answer while the app restarted to use it. Retry \
+             setup in a few minutes.",
+        ));
+    }
+    if !restarted.is_ok_and(|answer| answer.succeeded) {
+        return Err(laravel::Error::msg(
+            "The database has a new address, but the app did not restart to use it. Check the site logs, then retry \
+             setup.",
+        ));
+    }
+    environments::all_in_use(site, false).await
 }
 
 async fn install_files(
@@ -639,7 +695,9 @@ async fn create_database(connection: &Connection, server: &mut Server, site: &mu
         databases::url(kind, &name, &password, std::net::Ipv4Addr::LOCALHOST.into())
     };
     Box::pin(db::transaction(async |_| {
+        let old = environments::before_address(site).await?;
         Box::pin(environments::set_database_url(site, &url)).await?;
+        Box::pin(environments::note_address(site, &old)).await?;
         if !site.databases().exists().await? {
             create!(SiteDatabase {
                 site: &*site,
