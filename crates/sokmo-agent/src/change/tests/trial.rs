@@ -363,8 +363,10 @@ fn a_real_php_fpm_writes_why_a_release_does_not_start() {
         path: "/up",
         release: &release,
     };
+    // SAFETY: getuid takes no arguments and only reads the real user ID.
     let uid = unsafe { libc::getuid() };
     let _ = crate::fastcgi::status(&socket, Some(uid), &page, Duration::from_secs(5));
+    // SAFETY: the child has not been reaped, so its PID still belongs to it.
     unsafe { libc::kill(service.id() as i32, libc::SIGTERM) };
     let mut said = String::new();
     std::io::Read::read_to_string(service.stderr.as_mut().unwrap(), &mut said).unwrap();

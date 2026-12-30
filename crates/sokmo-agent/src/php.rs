@@ -714,12 +714,14 @@ impl FinishFirst {
         extern "C" fn stop(_: libc::c_int) {
             STOPPED.store(true, Ordering::Relaxed);
         }
+        // SAFETY: stop has the C signal handler signature and only sets an atomic flag.
         Self(unsafe { libc::signal(libc::SIGTERM, stop as *const () as libc::sighandler_t) })
     }
 }
 
 impl Drop for FinishFirst {
     fn drop(&mut self) {
+        // SAFETY: this restores the disposition returned by signal for SIGTERM.
         unsafe { libc::signal(libc::SIGTERM, self.0) };
     }
 }
@@ -864,9 +866,11 @@ fn dpkg_lock(lock: impl AsRef<Path>) -> Result<Option<File>> {
 }
 
 fn is_held(file: &File) -> Result<bool> {
+    // SAFETY: flock contains integer fields, all valid at zero.
     let mut holder: libc::flock = unsafe { std::mem::zeroed() };
     holder.l_type = libc::F_WRLCK as libc::c_short;
     ensure!(
+        // SAFETY: file stays open and holder is a writable flock for the duration of the call.
         unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLK, &mut holder) } == 0,
         "Could not read the dpkg lock. Try again later."
     );

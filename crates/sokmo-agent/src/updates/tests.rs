@@ -334,8 +334,10 @@ impl Fixture {
 fn dpkg_works(lock: &fs::File, works: bool) {
     use std::os::fd::AsRawFd;
 
+    // SAFETY: all fields of flock are integers for which zero is valid.
     let mut whole: libc::flock = unsafe { std::mem::zeroed() };
     whole.l_type = if works { libc::F_WRLCK } else { libc::F_UNLCK } as libc::c_short;
+    // SAFETY: the file stays open and the lock points to an initialized flock during the call.
     assert_eq!(unsafe { libc::fcntl(lock.as_raw_fd(), libc::F_OFD_SETLK, &whole) }, 0);
 }
 

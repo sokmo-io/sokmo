@@ -105,6 +105,19 @@ impl Write for Parts<'_> {
     }
 }
 
+/// Others can read a program's arguments, so the URL goes through a pipe.
+pub(super) fn curl_pipe(settings: &str) -> Result<io::PipeReader> {
+    let (reader, mut writer) = io::pipe()?;
+    ensure!(
+        // SAFETY: reader owns this open descriptor. F_SETFD takes an integer flag mask.
+        unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_SETFD, 0) } == 0,
+        "Could not prepare the pipe"
+    );
+    writer.write_all(settings.as_bytes())?;
+    drop(writer);
+    Ok(reader)
+}
+
 /// One `PUT` with curl. Returns the HTTP status, or 0 when there was no answer.
 fn put(url: &str, part: &[u8]) -> Result<u16> {
     let settings = format!(
@@ -119,14 +132,7 @@ fn put(url: &str, part: &[u8]) -> Result<u16> {
         part.len(),
         BASE64_STANDARD.encode(Md5::digest(part)),
     );
-    // Others can read a program's arguments, so the URL goes through a pipe.
-    let (reader, mut writer) = io::pipe()?;
-    ensure!(
-        unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_SETFD, 0) } == 0,
-        "Could not prepare the pipe"
-    );
-    writer.write_all(settings.as_bytes())?;
-    drop(writer);
+    let reader = curl_pipe(&settings)?;
     let mut curl = Command::new("/usr/bin/curl")
         .args(["-q", "--silent", "--http1.1", "--proto", "=https,http"])
         .args(["--connect-timeout", "15", "--max-time", "1800"])

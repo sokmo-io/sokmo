@@ -210,7 +210,15 @@ fn known(read: impl Fn(&str) -> String) -> Vec<Vec<Part>> {
     let main = without_comments(&read("main"));
     // Those that do not run as root stand in a function of their own.
     let mut commands = patterns(body(&main, "as_a_user"));
-    commands.extend(patterns(body(&main, "main")));
+    for function in [
+        "main",
+        "site_command<'a>",
+        "server_command",
+        "locked_command",
+        "registry_command",
+    ] {
+        commands.extend(patterns(body(&main, function)));
+    }
     for (command, _, does) in commands {
         let [Part::Word(first), Part::Rest] = &command[..] else {
             // `main` lists the forms of `journal` before it reads one.

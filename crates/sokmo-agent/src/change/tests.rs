@@ -1369,6 +1369,7 @@ fn a_trial_has_the_sandbox_of_the_site_and_ends_with_the_job() {
 #[test]
 fn what_still_runs_the_old_version_is_counted_for_this_site_only() {
     let server = Server::new();
+    // SAFETY: getuid takes no arguments and only reads the real user ID.
     let uid = unsafe { libc::getuid() };
     let mut record = server.record();
     record.uid = uid;

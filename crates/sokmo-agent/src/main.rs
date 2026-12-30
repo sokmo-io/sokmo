@@ -4,6 +4,8 @@ mod changes;
 mod cloudflare;
 #[cfg(test)]
 mod command_table;
+#[cfg(test)]
+mod command_tests;
 mod copies;
 mod database;
 mod excess;
@@ -27,6 +29,7 @@ mod registry;
 mod release;
 mod remote_db;
 mod security;
+mod site_command;
 mod system;
 mod updates;
 mod usage;
@@ -53,6 +56,9 @@ use host::{Host, Lock, System, account, private_dir};
 use jobs::build::USER as BUILD_USER;
 use php::Php;
 use registry::{Record, check_files, render, validate};
+#[cfg(test)]
+use site_command::Preparation;
+use site_command::{SiteCommand, Verb};
 
 const SYSTEMCTL: &str = "/usr/bin/systemctl";
 const JOURNALCTL: &str = "/usr/bin/journalctl";
@@ -75,6 +81,7 @@ fn say(answer: &impl serde::Serialize) -> Result<()> {
 
 /// The commands that a unit of a site or a build runs as its own user. They refuse to run as root. Whether it was one.
 fn as_a_user() -> Result<bool> {
+    // SAFETY: geteuid takes no arguments and only reads the effective user ID.
     let root = unsafe { libc::geteuid() } == 0;
     // Before a Redis starts. The files are of that user, so root must not follow them.
     if std::env::args().skip(1).eq(["redis", "mend"]) {
@@ -99,7 +106,8 @@ fn main() -> Result<()> {
     if as_a_user()? {
         return Ok(());
     }
-    // This binary never starts a thread. Reset inherited state before spawning anything.
+    // SAFETY: no thread has started yet, so nothing else can access the environment.
+    // umask takes a permission mask and geteuid takes no arguments.
     unsafe {
         for (name, _) in std::env::vars_os() {
             std::env::remove_var(name);
@@ -112,117 +120,42 @@ fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     let (owner, args) = owner_in(&args)?;
+    if let Some(command) = site_command(args) {
+        return command.run(owner);
+    }
     let limit = match args {
         ["job" | "build", "start"] => sokmo_engine::job::START_LIMIT,
         ["visitors", "apply"] => sokmo_engine::visitors::REQUEST_LIMIT,
-        ["site", "remove", ..] | ["db", "remote"] => REMOVAL_LIMIT,
+        ["db", "remote"] => REMOVAL_LIMIT,
         _ => LIMIT,
     };
     let data = match args {
         // Its input stays open for as long as the panel is there.
-        ["journal", _, _, _, "follow", ..] | ["log", _, _, "follow", ..] => Vec::new(),
+        ["log", _, _, "follow", ..] => Vec::new(),
         _ => input(io::stdin().lock(), limit)?,
     };
     // Bootstrap holds the main lock across apt. Its postinst takes only the configure lock.
     match args {
-        ["version"] if data.is_empty() => {
-            // Keep the protocol line last for older panels.
-            let state = if system::configured(&System) {
-                "configured"
-            } else {
-                "unconfigured"
-            };
-            if system::role(&System)?.needs("postgresql")
-                && let Ok(pending) = system::pending(&System)
-            {
-                println!("postgres_restart_pending={pending}");
-            }
-            if let Ok(Some(pending)) = database::pending(&System) {
-                println!("database_restart_pending={pending}");
-            }
-            for (kind, address) in database::unreachable(&System) {
-                println!("database_unreachable={} {address}", kind.key());
-            }
-            if let Ok(enabled) = system::reboot_enabled(&System) {
-                println!("reboot_window={enabled}");
-            }
-            if system::web_server(&System).is_ok_and(|server| cloudflare::current(&System, server).is_err()) {
-                println!("cloudflare_list_lost=true");
-            }
-            let unfinished = system::package_unfinished(&System).map(|is| is.to_string());
-            println!("package_unfinished={}", unfinished.as_deref().unwrap_or("unknown"));
-            println!("tuning_errors={}", system::tuning_errors(&System).len());
-            println!("sokmo-agent {} protocol {PROTOCOL} {state}", env!("CARGO_PKG_VERSION"));
-            return Ok(());
-        }
+        ["version"] if data.is_empty() => version(),
         ["tuning", "status"] if data.is_empty() => {
             for failure in system::tuning_errors(&System) {
                 println!("{failure}");
             }
-            return Ok(());
+            Ok(())
         }
-        ["site", "diagnose", id, options @ ..] => {
-            ensure!(data.is_empty(), "Unexpected input");
-            let (since, trial) = match options {
-                [] => (None, false),
-                ["--since", time] => (Some(time.parse()?), false),
-                ["--since", time, "--trial"] => (Some(time.parse()?), true),
-                _ => bail!("Expected --since <unix seconds> [--trial]"),
-            };
-            let id = id.parse()?;
-            let report = diagnose(&System, registry::inspect(&System, id)?.as_slice(), id, since, trial)?;
-            println!("{}", serde_json::to_string_pretty(&report)?);
-            return Ok(());
-        }
-        ["site", "look", id, path, since] => {
-            ensure!(data.is_empty(), "Unexpected input");
-            let id = id.parse()?;
-            let look = look::look(
-                &System,
-                registry::inspect(&System, id)?.as_slice(),
-                id,
-                path,
-                since.parse()?,
-            )?;
-            return say(&look);
-        }
-        ["site", "answer", id, path] => {
-            ensure!(data.is_empty(), "Unexpected input");
-            let id = id.parse()?;
-            println!(
-                "{}",
-                look::health(&System, registry::inspect(&System, id)?.as_slice(), id, path)?
-            );
-            return Ok(());
-        }
-        ["db", report @ ("status" | "queue" | "failures"), id] => {
-            let look = match *report {
-                "failures" => {
-                    database::sites::Look::Failures(serde_json::from_slice(&data).context("Invalid request")?)
-                }
-                _ if !data.is_empty() => bail!("Unexpected input"),
-                "queue" => database::sites::Look::Queue,
-                _ => database::sites::Look::Facts,
-            };
-            let id = id.parse()?;
-            print!(
-                "{}",
-                site_report(&System, registry::inspect(&System, id)?.as_slice(), id, owner, look)?
-            );
-            return Ok(());
-        }
+        ["db", report @ ("status" | "queue" | "failures"), id] => database_report(report, id, owner, &data),
         ["db", "remote"] if remote_db::only_reads(&data) => {
             System.check_directory("/var/lib/sokmo")?;
             ensure!(
                 system::role(&System)? == sokmo_engine::provision::ProvisionRole::Database,
                 "Not a database server"
             );
-            return remote_db::execute(&System, &data);
+            remote_db::execute(&System, &data)
         }
         // The mark in the database program says whose it is, on every kind of server.
         ["db", "copies"] => {
             System.check_directory("/var/lib/sokmo")?;
-            return say(&copies::execute(&System, &data)?);
+            say(&copies::execute(&System, &data)?)
         }
         ["db", "sizes"] => {
             ensure!(data.is_empty(), "Unexpected input");
@@ -230,8 +163,14 @@ fn main() -> Result<()> {
             System.check_directory(registry::DIR)?;
             registry::check_parents()?;
             print!("{}", database::sites::local_sizes(&System)?);
-            return Ok(());
+            Ok(())
         }
+        _ => server_command(args, owner, &data),
+    }
+}
+
+fn server_command(args: &[&str], owner: Option<&str>, data: &[u8]) -> Result<()> {
+    match args {
         // These only count and answer. They have a lock of their own.
         ["protection", "sums", since] => {
             ensure!(data.is_empty(), "Unexpected input");
@@ -253,31 +192,34 @@ fn main() -> Result<()> {
             let facts = security::look(&System, since.parse()?, certificates)?;
             return say(&facts);
         }
-        ["certificates", rest @ ..] => return certificates::execute(&System, rest, &data),
+        ["certificates", rest @ ..] => return certificates::execute(&System, rest, data),
         // Jobs have their own lock: a deploy or a removal must not wait for one.
-        ["job", rest @ ..] => return jobs::execute(rest, &data),
-        ["build", rest @ ..] => return jobs::execute_build(rest, &data),
+        ["job", rest @ ..] => return jobs::execute(rest, data),
+        ["build", rest @ ..] => return jobs::execute_build(rest, data),
         // The apt hook of agents before 0.13.0 calls it by this name.
-        ["php", "refresh"] => return updates::execute(&["refresh"], &data),
-        ["php", rest @ ..] => return php::execute(rest, &data),
-        ["updates", rest @ ..] => return updates::execute(rest, &data),
+        ["php", "refresh"] => return updates::execute(&["refresh"], data),
+        ["php", rest @ ..] => return php::execute(rest, data),
+        ["updates", rest @ ..] => return updates::execute(rest, data),
         // No site has a part in these, so a deploy must not wait for them.
-        ["log", rest @ ..] => return logs::execute(&System, rest, &data),
-        ["database", rest @ ..] => return database::execute(rest, &data),
-        ["redis", rest @ ..] => return redis::execute(&System, rest, &data, owner),
+        ["log", rest @ ..] => return logs::execute(&System, rest, data),
+        ["database", rest @ ..] => return database::execute(rest, data),
+        ["redis", rest @ ..] => return redis::execute(&System, rest, data, owner),
         // A worker also ends while another command holds the locks.
         ["worker", rest @ ..] if data.is_empty() => return worker::execute(&System, rest),
         ["configure"] if data.is_empty() => return system::configure(),
         ["update"] if data.is_empty() => return system::update(),
         _ => {}
     }
-    let (own, locks) = command_locks(&System, args, &data)?;
+    locked_command(args, owner, data)
+}
+
+fn locked_command(args: &[&str], owner: Option<&str>, data: &[u8]) -> Result<()> {
+    let _locks = host::site_locks(&System)?;
     if data.is_empty() {
         match args {
             ["reboot-window", "on"] => return system::reboot_window(&System, true),
             ["reboot-window", "off"] => return system::reboot_window(&System, false),
             ["postgres", "restart"] => return system::restart(&System),
-            ["site", "removal", id] => return say(&registry::removal(&System, id.parse()?, owner)?),
             _ => {}
         }
     }
@@ -294,175 +236,139 @@ fn main() -> Result<()> {
             return openings::expire(&System, updates::now()?);
         }
         ensure!(args == ["db", "remote"], "Database server operation required");
-        return remote_db::execute(&System, &data);
+        return remote_db::execute(&System, data);
     }
-    private_dir(registry::DIR)?;
-    registry::check_parents()?;
-    registry::tidy(registry::DIR.as_ref())?;
-    if args == ["site", "apply"] {
-        let spec: SiteSpec = serde_json::from_slice(&data)?;
-        let records = registry::for_apply(&System, &spec)?;
-        return apply(&System, spec, &records);
-    }
+    prepare_registry()?;
+    registry_command(args, owner, data)
+}
+
+fn registry_command(args: &[&str], owner: Option<&str>, data: &[u8]) -> Result<()> {
     if args == ["visitors", "apply"] {
-        let visitors = serde_json::from_slice(&data)?;
+        let visitors = serde_json::from_slice(data)?;
         let records = visitors::shown(&System, &visitors)?;
         return visitors::apply(&System, &visitors, &records, registry::panel_port()?);
     }
     if args == ["cloudflare", "apply"] {
         let records = registry::load()?;
-        cloudflare::apply(&System, &serde_json::from_slice(&data)?)?;
+        cloudflare::apply(&System, &serde_json::from_slice(data)?)?;
         // Its addresses never count for a limit.
         return protection::refresh(&System, &records);
     }
     if let ["protection", "apply", id] = args {
-        let (id, next) = (id.parse()?, serde_json::from_slice(&data)?);
+        let (id, next) = (id.parse()?, serde_json::from_slice(data)?);
         let records = registry::for_command(&System, args, id)?;
         same_owner(&System, &records, id, owner)?;
         return protection::apply(&System, id, &next, &records, registry::panel_port()?);
     }
     let id: u64 = match args {
-        ["unit", id, _, _]
-        | ["journal", id, _, _]
-        | ["journal", id, _, _, "json" | "follow"]
-        | ["journal", id, _, _, "json" | "follow", _]
-        | ["site", "remove", id]
-        | ["site", "remove", id, "--drop-database"]
-        | ["site", "owner" | "keys", id]
-        | ["site", "release" | "try", id, _, _]
-        | ["site", "command", id, _]
-        | ["site", "pg-ca" | "database-ca", id]
-        | ["db", "create", id]
-        | ["db", "login", id, "add" | "remove"] => id.parse()?,
+        ["db", "create", id] | ["db", "login", id, "add" | "remove"] => id.parse()?,
         _ => bail!("Unknown operation"),
     };
     let records = registry::for_command(&System, args, id)?;
     same_owner(&System, &records, id, owner)?;
-    if args.starts_with(&["site", "owner"]) {
-        ensure!(owner.is_some() && data.is_empty(), "Name the owner");
-        return Ok(());
-    }
-    if args.starts_with(&["site", "remove"]) {
-        let drop = goes_too(args.len() == 4, &data)?;
-        let databases = remove_site(&System, &records, id, drop.as_deref())?;
-        if !databases.is_empty() {
-            say(&RemovedDatabases { databases })?;
-        }
-        return Ok(());
-    }
-    if matches!(args, ["site", "release" | "try" | "command", ..] | ["unit", ..])
-        && !matches!(args, ["unit", _, "is-active", _])
-        && let Some(record) = records.iter().find(|r| r.site.id == id)
-    {
-        change::settle(&System, record)?;
-        if loads_php(args) {
-            protection::files::check(&System, record);
-        }
-    }
-    let (record, site, files, _) = registered(&System, &records, id)?;
-    if let ["site", "release", _, folder, ..] | ["site", "command", _, folder] = args {
-        let task = args.get(4).copied();
-        ensure!(data.is_empty() || task.is_none(), "Unexpected input");
-        let command = match task {
-            Some(task) => release::prepare(&System, &site, &files, folder, task)?,
-            None => Some(release::own_command(&System, &site, &files, folder, &data)?),
-        };
-        let Some(command) = command else {
-            println!("The site has no release yet.");
-            return Ok(());
-        };
-        let deploy = *folder != sokmo_engine::agent::CURRENT;
-        if deploy {
-            let limit = task.map_or(release::OWN_LIMIT, release::limit);
-            change::deploy_goes_on(&System, id, limit + change::BETWEEN_COMMANDS)?;
-        }
-        // Migrations can take minutes, and nothing must wait for them.
-        drop((own, locks));
-        let code = System.stream("/usr/bin/systemd-run", &command, &data)?;
-        if deploy {
-            let silent = if code == 0 {
-                change::BETWEEN_COMMANDS
-            } else {
-                change::LAST_COMMAND
-            };
-            // What the task said matters more.
-            let _ = change::deploy_goes_on(&System, id, silent);
-        }
-        // No message of its own: the last line is the app's, which says what went wrong.
-        std::process::exit(code);
-    }
-    if let ["site", "try", _, folder, path] = args {
-        ensure!(data.is_empty(), "Unexpected input");
-        change::deploy_goes_on(&System, id, change::trial::LONGEST + change::BETWEEN_COMMANDS)?;
-        // The lock of this site stays, and the others go on.
-        drop(locks);
-        let pace = change::trial::Pace::default();
-        let trial = change::trial::try_release(&System, record, &site, &files, folder, &[path], &pace)
-            .and_then(|trial| change::handover::before_switch(&System, record, &site, (folder, path), trial));
-        let silent = match &trial {
-            Ok(trial) if trial.failed().is_none() => change::BETWEEN_COMMANDS,
-            _ => change::LAST_COMMAND,
-        };
-        let _ = change::deploy_goes_on(&System, id, silent);
-        return say(&trial?);
-    }
-    if let ["site", operation @ ("pg-ca" | "database-ca"), _] = args {
-        ensure!(
-            sokmo_engine::agent::valid_postgres_ca(std::str::from_utf8(&data)?),
-            "Invalid database CA"
-        );
-        let kind = if *operation == "pg-ca" {
-            DatabaseKind::Postgresql
-        } else {
-            DatabaseKind::Mysql
-        };
-        System.run(
-            "/usr/sbin/runuser",
-            &[
-                "-u",
-                &site.user,
-                "--",
-                "/usr/bin/dash",
-                "-c",
-                sokmo_engine::agent::INSTALL_DATABASE_CA,
-                "pg-ca",
-                &site.base_dir,
-                sokmo_engine::agent::database_ca_file(kind),
-            ],
-            &data,
-            &[0],
-        )?;
-        return Ok(());
-    }
-    if args[0] == "db" {
-        return match args {
-            ["db", "login", _, verb] => {
-                logins::execute(&System, &record.site.database_identity(), &records, verb, &data)
-            }
-            _ => create_database(&System, record, &data),
-        };
-    }
-    if args == ["site", "keys", args[2]] {
-        return site_keys(&System, &records, &site, record.uid, serde_json::from_slice(&data)?);
-    }
-    ensure!(data.is_empty(), "Unexpected input");
+    let (record, _, _, _) = registered(&System, &records, id)?;
     match args {
-        ["journal", _, kind, lines, "follow", cursor @ ..] => {
-            let lines = lines.parse()?;
-            // Under the locks: a removal takes the time of the site away.
-            let source = journal_source(&site, record.uid, kind, registry::began(&System, id)?)?;
-            // It goes on for as long as someone watches, and nothing may wait for that.
-            drop(locks);
-            let cursor = cursor.first().copied();
-            follow::follow(&System, &mut io::stdout(), &source, lines, cursor)
-        }
-        ["unit", _, verb, kind] => unit_command(&System, record, &site, verb, kind, locks),
-        ["journal", _, kind, lines, options @ ..] => {
-            let source = journal_source(&site, record.uid, kind, registry::began(&System, id)?)?;
-            journal(&System, &source, lines.parse()?, options)
-        }
-        _ => bail!("Unknown operation"),
+        ["db", "login", _, verb] => logins::execute(&System, &record.site.database_identity(), &records, verb, data),
+        _ => create_database(&System, record, data),
     }
+}
+
+fn version() -> Result<()> {
+    // Keep the protocol line last for older panels.
+    let state = if system::configured(&System) {
+        "configured"
+    } else {
+        "unconfigured"
+    };
+    if system::role(&System)?.needs("postgresql")
+        && let Ok(pending) = system::pending(&System)
+    {
+        println!("postgres_restart_pending={pending}");
+    }
+    if let Ok(Some(pending)) = database::pending(&System) {
+        println!("database_restart_pending={pending}");
+    }
+    for (kind, address) in database::unreachable(&System) {
+        println!("database_unreachable={} {address}", kind.key());
+    }
+    if let Ok(enabled) = system::reboot_enabled(&System) {
+        println!("reboot_window={enabled}");
+    }
+    if system::web_server(&System).is_ok_and(|server| cloudflare::current(&System, server).is_err()) {
+        println!("cloudflare_list_lost=true");
+    }
+    let unfinished = system::package_unfinished(&System).map(|is| is.to_string());
+    println!("package_unfinished={}", unfinished.as_deref().unwrap_or("unknown"));
+    println!("tuning_errors={}", system::tuning_errors(&System).len());
+    println!("sokmo-agent {} protocol {PROTOCOL} {state}", env!("CARGO_PKG_VERSION"));
+    Ok(())
+}
+
+fn database_report(report: &str, id: &str, owner: Option<&str>, data: &[u8]) -> Result<()> {
+    let look = match report {
+        "failures" => database::sites::Look::Failures(serde_json::from_slice(data).context("Invalid request")?),
+        _ if !data.is_empty() => bail!("Unexpected input"),
+        "queue" => database::sites::Look::Queue,
+        _ => database::sites::Look::Facts,
+    };
+    let id = id.parse()?;
+    print!(
+        "{}",
+        site_report(&System, registry::inspect(&System, id)?.as_slice(), id, owner, look)?
+    );
+    Ok(())
+}
+
+fn prepare_registry() -> Result<()> {
+    private_dir(registry::DIR)?;
+    registry::check_parents()?;
+    registry::tidy(registry::DIR.as_ref())
+}
+
+fn site_command<'a>(args: &'a [&'a str]) -> Option<SiteCommand<'a>> {
+    use SiteCommand::*;
+
+    if args == ["site", "apply"] {
+        return Some(Apply);
+    }
+    Some(match args {
+        ["site", "diagnose", id, options @ ..] => match options {
+            [] => Diagnose(id, None, false),
+            ["--since", time] => Diagnose(id, Some(time), false),
+            ["--since", time, "--trial"] => Diagnose(id, Some(time), true),
+            _ => BadDiagnosis,
+        },
+        ["site", "look", id, path, since] => Look(id, path, since),
+        ["site", "answer", id, path] => Answer(id, path),
+        ["site", "removal", id] | ["site", "owner" | "keys", id] => match args[1] {
+            "removal" => Removal(id),
+            "owner" => Owner(id),
+            "keys" => Keys(id),
+            _ => return None,
+        },
+        ["site", "pg-ca", id] => Ca(id, DatabaseKind::Postgresql),
+        ["site", "database-ca", id] => Ca(id, DatabaseKind::Mysql),
+        ["site", "remove", id, options @ ..] => match options {
+            [] => Remove(id, false),
+            ["--drop-database"] => Remove(id, true),
+            _ => BadRemove(Some(id)),
+        },
+        ["site", "release", id, folder, task] => Release(id, folder, task),
+        ["site", "command", id, folder] => Command(id, folder),
+        ["site", "try", id, folder, path] => Try(id, folder, path),
+        ["unit", id, verb, kind] => Unit(id, Verb::read(verb), kind),
+        ["journal", id, kind, lines, options @ ..] => match options {
+            [] => Journal(id, kind, lines, options),
+            ["json"] => Journal(id, kind, lines, options),
+            ["json", _] => Journal(id, kind, lines, options),
+            ["follow"] => Follow(id, kind, lines, None),
+            ["follow", cursor] => Follow(id, kind, lines, Some(cursor)),
+            _ if options.first() == Some(&"follow") => BadFollow,
+            _ => return None,
+        },
+        _ if args.starts_with(&["site", "remove"]) => BadRemove(None),
+        _ => return None,
+    })
 }
 
 /// Whose site the panel means, and the command. Only [`BY_NUMBER`] commands can say it: any other one would not
@@ -516,20 +422,12 @@ fn site_report(
     database::sites::report(host, &site, look)
 }
 
-/// The lock of the command's own site, when it works with the units of one, and the locks for sites.
+#[cfg(test)]
 fn command_locks(host: &impl Host, args: &[&str], data: &[u8]) -> Result<(Option<Lock>, (Lock, Lock))> {
-    let id = match args {
-        ["site", "apply"] => Some(serde_json::from_slice::<SiteSpec>(data)?.id),
-        // It only asks.
-        ["unit", _, "is-active", _] => None,
-        ["unit", id, _, _]
-        | ["site", "remove", id, ..]
-        | ["site", "release" | "try", id, _, _]
-        | ["site", "command", id, _] => Some(id.parse()?),
-        _ => None,
-    };
-    let own = id.map(|id| host::own_lock(host, id)).transpose()?;
-    Ok((own, host::site_locks(host)?))
+    site_command(args)
+        .context("Unknown operation")?
+        .locks(host, data)?
+        .context("No locks")
 }
 
 /// Whether every unit of the app has loaded the files of the site after this command, or is stopped. PHP only
@@ -570,18 +468,9 @@ fn unit_command(
     change::with_unit(host, site.id, verb, kind, run)
 }
 
-/// Whether PHP starts or reloads now, or at the end of what begins here.
+#[cfg(test)]
 fn loads_php(args: &[&str]) -> bool {
-    matches!(
-        args,
-        ["site", "release" | "try" | "command", ..]
-            | [
-                "unit",
-                _,
-                "start" | "restart" | "reload" | "refresh",
-                "web" | "all" | "environment"
-            ]
-    )
+    site_command(args).is_some_and(|command| command.preparation() == Preparation::Php)
 }
 
 fn registered<'a>(

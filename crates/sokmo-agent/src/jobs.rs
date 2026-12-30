@@ -644,7 +644,7 @@ impl<H: Host> Jobs<'_, H> {
             fs::remove_file(entry?.path())?;
         }
         let pipe = self.pipes.join(&request.id);
-        let name = std::ffi::CString::new(pipe.as_os_str().as_bytes())?;
+        let name = std::ffi::CString::new(pipe.as_os_str().as_bytes())?; // SAFETY: live C string for mkfifo.
         if unsafe { libc::mkfifo(name.as_ptr(), 0o600) } != 0 {
             return Err(std::io::Error::last_os_error().into());
         }
@@ -667,10 +667,10 @@ impl<H: Host> Jobs<'_, H> {
 
     fn receive(&self, id: &str) -> Result<JobRequest> {
         let mut data = Vec::new();
-        // Ends the process if nobody writes: the agent that started it was killed.
+        // SAFETY: this job process owns its alarm. It must exit if the sender dies.
         unsafe { libc::alarm(2 * HANDOVER.as_secs() as libc::c_uint) };
         File::open(self.pipes.join(id))?.read_to_end(&mut data)?;
-        unsafe { libc::alarm(0) };
+        unsafe { libc::alarm(0) }; // SAFETY: zero cancels this same alarm.
         let request: JobRequest = serde_json::from_slice(&data).map_err(|_| anyhow::anyhow!("Invalid job request"))?;
         request.validate()?;
         ensure!(request.id == id, "Wrong job");
@@ -831,6 +831,7 @@ fn hand_over(pipe: &Path, data: &[u8]) -> Result<()> {
         }
     };
     ensure!(
+        // SAFETY: writer owns the descriptor and F_SETFL takes an integer mask.
         unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETFL, 0) } == 0,
         "Could not prepare the pipe"
     );
@@ -882,8 +883,8 @@ fn dump(
     let (mut bytes, mut errors) = (0, Vec::new());
     let mut buffer = vec![0; 64 * 1024];
     let mut reported = Instant::now();
-    // Both pipes are read in turn, or a full one would block the command for ever.
     while fds.iter().any(|entry| entry.fd >= 0) {
+        // SAFETY: both pipes have a writable pollfd. Watching both keeps a full pipe from blocking the other.
         if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) } < 0 {
             let error = std::io::Error::last_os_error();
             ensure!(error.kind() == ErrorKind::Interrupted, error);

@@ -101,6 +101,15 @@ for the next attempt.
 
 ## Sites
 
+The agent reads each site, unit or journal command once. Before taking locks it reads standard input,
+even when the command expects it to be empty. Following a journal leaves the input open.
+The [command tests](../crates/sokmo-agent/src/command_tests.rs) list the locks in order, the input
+limit and when the agent checks the file PHP uses to screen uploads.
+
+A release task or a custom command gives up all three locks before it runs. A trial and a change
+to a unit keep the site's lock and let the other sites go ahead. Checking whether a unit is active
+takes only the two main locks and releases them before asking for its state.
+
 | Command | Called by | Changes | Checks first | Send twice |
 |---|---|---|---|---|
 | `site apply` | Panel | Account, registry, units, PHP pool, web server file, role in PostgreSQL. Reloads the web server, restarts the units that run, and starts them when there is a release | The owner. Every setting. Slug, port, domains, user and database against the other sites. That the web server and the PHP version are the ones here. That files in the way are from Sokmo. The web server's own check. When the files or the web server fail, the old files come back. When only the restart of the app fails at the end, the new ones stay and the command fails | Same result, but units that run restart again |
