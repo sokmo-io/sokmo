@@ -231,7 +231,10 @@ impl RestoreState {
             live_bytes: restore.live_bytes,
             error: restore.error.clone(),
             waiting: restore.job_id.is_none(),
-            unsure: restore.unsure() || restore.unseen_switch(),
+            unsure: restore.unsure()
+                || restore.unseen_switch()
+                || crate::actions::restores::overdue_switch(restore)
+                || crate::actions::restores::cleaning_up(restore),
             deploys,
             deploy_again,
             created_at: restore.created_at,

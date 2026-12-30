@@ -247,3 +247,43 @@ async fn a_backup_whose_follower_is_gone_is_followed_again_soon(app: Application
     assert_eq!(healthy.keys(), ["job.status"]);
     Ok(())
 }
+
+#[laravel::test(app = local_storage)]
+async fn an_unconfirmed_switch_still_stops_a_deploy_after_a_week(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Restores::new(app)).await?;
+    let ready = Box::pin(it.ready()).await?;
+    Box::pin(it.switch(&ready)).await.assert_redirect();
+    let sent = Box::pin(it.sent()).await?;
+    it.world.app.travel(8.days());
+    let runner = server("0.22.0");
+    let pending = sokmo_engine::FakeResponse::exit(1).stderr(sokmo_engine::job::SWITCH_NOT_KNOWN);
+    knows_only(&runner, &sent.id, pending);
+    Box::pin(it.advance(&runner)).await?;
+    assert!(restores::switching(&it.world.site).await?);
+    assert!(!restores::wait_for_switch(&it.world.site).await?);
+
+    let runner = server("0.22.0");
+    knows_only(
+        &runner,
+        &sent.id,
+        answer("succeeded", "switching_database", r#","problem":null"#),
+    );
+    Box::pin(it.advance(&runner)).await?;
+    assert!(restores::wait_for_switch(&it.world.site).await?);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_refused_backup_explains_the_unfinished_restore(app: Application) -> laravel::Result<()> {
+    let world = Box::pin(World::ready(app)).await?;
+    let (backup, _) = Box::pin(world.sent()).await?;
+    let refused = job(&backup, "failed", 0, "\"restore_cleanup\"");
+    let (ended, _) = Box::pin(world.follow(&backup, refused)).await?;
+    assert_eq!(ended.status, BackupStatus::Failed);
+    let reason = ended.error.unwrap();
+    assert!(
+        reason.contains("PostgreSQL") && reason.contains("try again"),
+        "{reason}"
+    );
+    Ok(())
+}

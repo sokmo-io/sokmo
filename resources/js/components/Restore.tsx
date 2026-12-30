@@ -303,7 +303,9 @@ const isLost = (restore: Restore) =>
     restore.unsure && (restore.status === 'switching' || restore.status === 'returning');
 
 function sentence(restore: Restore): ReactNode {
-    if (isLost(restore)) return 'Sokmo keeps asking the server which database the site uses.';
+    if (isLost(restore)) {
+        return 'Sokmo starts no new deploy until it knows which database is live. Check PostgreSQL and the connection to the server, then wait for Sokmo to confirm the switch result.';
+    }
     if (restore.unsure && restore.status === 'restoring') {
         return 'Sokmo keeps asking the server how the restore ended. The site keeps using its own database.';
     }

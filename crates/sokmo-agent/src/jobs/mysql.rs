@@ -22,6 +22,7 @@ use sokmo_engine::laravel_php::MAX_MISSING;
 use sokmo_engine::mysql::{all_tables, fresh_sizes, main_version, sizes_sql};
 use sokmo_engine::restore::{Download, Restored, Space};
 
+use super::Cleanup;
 use super::download::{Got, Object, open};
 use super::restore::{RESERVE, Tell, check, feed, free, temporary, terminate, wait};
 use super::script::{Script, release, version};
@@ -70,11 +71,16 @@ pub fn left(host: &impl Host, id: &str) -> Result<bool> {
         "SELECT (SELECT COUNT(*) FROM mysql.user WHERE user = '{account}')
     + (SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name = '{copy}');\n"
     );
-    Ok(ask(host, &sql)?.trim() != "0")
+    Ok(crate::database::look(host, &sql)?.trim() != "0")
 }
 
 /// Removes the accounts and copies of every job that is over, and closes what still works in them.
 pub fn clean(host: &impl Host, program: DatabaseKind) -> Result<()> {
+    clean_with(host, program, Cleanup::Unit)
+}
+
+pub(super) fn clean_with(host: &impl Host, program: DatabaseKind, cleanup: Cleanup) -> Result<()> {
+    let ask = |sql: &str| crate::database::ask_for(host, sql, &cleanup.seconds()?);
     // MariaDB has no comments on accounts. There the mark is a second way in, which nobody can use.
     let accounts = if program == DatabaseKind::Mariadb {
         format!(
@@ -94,7 +100,7 @@ SELECT 'copy', schema_name FROM information_schema.schemata WHERE schema_name LI
 "
     );
     let name = program.name();
-    let left = ask(host, &left).with_context(|| format!("{name} does not answer"))?;
+    let left = ask(&left).with_context(|| format!("{name} does not answer"))?;
     let of = |kind: &str| -> Vec<&str> {
         left.lines()
             .filter_map(|line| line.split_once('\t'))
@@ -110,7 +116,7 @@ SELECT 'copy', schema_name FROM information_schema.schemata WHERE schema_name LI
             .iter()
             .map(|name| format!("ALTER USER IF EXISTS '{name}'@'localhost' ACCOUNT LOCK;\n"))
             .collect();
-        ask(host, &lock)?;
+        ask(&lock)?;
         // A statement goes on after the program that asked for it is gone, and a database that is in use
         // is not removed.
         let names = accounts
@@ -119,7 +125,7 @@ SELECT 'copy', schema_name FROM information_schema.schemata WHERE schema_name LI
             .collect::<Vec<_>>()
             .join(", ");
         let open = format!("SELECT id FROM information_schema.processlist WHERE user IN ({names});\n");
-        sites::disconnect(host, program, &open)?;
+        sites::disconnect_with(host, program, &open, ask)?;
     }
     let drop: String = copies
         .iter()
@@ -131,7 +137,7 @@ SELECT 'copy', schema_name FROM information_schema.schemata WHERE schema_name LI
         )
         .collect();
     if !drop.is_empty() {
-        ask(host, &drop).with_context(|| format!("{name} could not remove what a job left"))?;
+        ask(&drop).with_context(|| format!("{name} could not remove what a job left"))?;
     }
     Ok(())
 }

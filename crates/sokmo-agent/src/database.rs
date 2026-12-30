@@ -41,8 +41,11 @@ pub const DATA: &str = "/var/lib/mysql";
 /// The packages, the first data and the log for changes, with 1 GB left over. Measured: 540 MB and the log.
 const DISK: u64 = 2 * 1024 * 1024 * 1024;
 const MIB: u64 = 1024 * 1024;
-/// How long `database status` waits for one program.
-const PATIENCE: &str = "5";
+/// How long status and ownership checks wait for one program.
+pub(crate) const PATIENCE: &str = "5";
+
+/// For a question that decides about a job. A busy server can need longer than [`PATIENCE`].
+pub(crate) const BUSY: &str = "15";
 
 /// The kernel ends any other program first when the memory is full, as with PostgreSQL's own unit.
 /// The package has the rule that starts it again, which gives up in seconds. It makes no try after

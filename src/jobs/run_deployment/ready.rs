@@ -16,9 +16,8 @@ impl Run {
     ) -> laravel::Result<Result<Connection, String>> {
         // Without migrations it does no harm to the two databases.
         if !Box::pin(actions::restores::wait_for_switch(&self.site)).await? && !self.is_rollback {
-            return Ok(Err(
-                "The database of this site is still being switched. Try again.".to_owned()
-            ));
+            let held = actions::restores::held_by_switch(&self.site).await?;
+            return Ok(Err(held.unwrap_or(actions::deployments::SiteBusy::Switch).to_string()));
         }
         let connection = match services.remote.connect(&self.server).await {
             Ok(connection) => connection,

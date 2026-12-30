@@ -416,7 +416,7 @@ impl Fixture {
 
     fn remove(&self) {
         let name = &self.database.name;
-        clean(&self.host, &self.id).unwrap();
+        clean(&self.host, &self.id, Cleanup::Unit).unwrap();
         self.sql(
             "postgres",
             &format!(
@@ -478,7 +478,7 @@ impl Fixture {
             })
             .unwrap();
         if problem.is_some() {
-            clean(&self.host, &self.id).unwrap();
+            clean(&self.host, &self.id, Cleanup::Unit).unwrap();
         }
         (problem, status, steps)
     }
@@ -725,7 +725,7 @@ fn a_backup_becomes_a_second_database_and_a_switch_can_be_undone() {
     std::thread::sleep(Duration::from_millis(500));
     let restore = fixture.restore();
     assert_eq!(restore.switch(&copy, &before).unwrap(), None);
-    assert!(switched(&fixture.host, &fixture.id).unwrap());
+    assert!(switched(&fixture.host, &fixture.id, Cleanup::Unit).unwrap());
     assert_eq!(
         (fixture.count(&live), fixture.count(&before)),
         ("20000".into(), "20001".into())
@@ -824,7 +824,7 @@ fn a_switch_that_is_cut_off_closes_no_more_connections() {
     closer.wait().unwrap();
     assert_eq!(works(), "1");
 
-    end_work(&fixture.host, &fixture.id).unwrap();
+    end_work(&fixture.host, &fixture.id, Cleanup::Unit).unwrap();
     assert_eq!(works(), "0");
     assert_eq!(fixture.sql(live, "SELECT pg_sleep(0.3), 'whole'"), "|whole");
 }
@@ -875,7 +875,7 @@ fn a_restore_that_stops_while_its_database_is_made_leaves_none() {
     made.wait().unwrap();
     assert_eq!(fixture.sql("postgres", &making), "1");
 
-    clean(&fixture.host, &fixture.id).unwrap();
+    clean(&fixture.host, &fixture.id, Cleanup::Unit).unwrap();
     assert_eq!(fixture.sql("postgres", &making), "0");
     fixture.sql(
         "postgres",

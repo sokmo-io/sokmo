@@ -11,6 +11,11 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 the public address. If renewal fails, the server's **Updates** shows the end date and the reason
 ([#591](https://github.com/sokmo-io/sokmo/issues/591)).
 
+**A restore that was cut off could hold up every job on the server.** When its database program does not answer,
+PHP and the other database programs can go ahead, and the page of the restore names the program to check. Backups
+still wait up to 13 hours behind a restore on the same server, and no new deploy starts while Sokmo does
+not know which database is live. Needs agent 0.22.0 ([#582](https://github.com/sokmo-io/sokmo/issues/582)).
+
 **A failed change of `DATABASE_URL` now says why Sokmo could not write `shared/.env`.** It names a full disk, a
 read-only file system or another change that still runs, also when it cannot put the old address back
 ([#1221](https://github.com/sokmo-io/sokmo/issues/1221)).
@@ -2625,6 +2630,10 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
   It also reports missing or unreadable certificates for PostgreSQL, MySQL and MariaDB, and a new one
   that the program does not use yet. MySQL and MariaDB get back a copy that was lost
   ([#591](https://github.com/sokmo-io/sokmo/issues/591)).
+- When a restore was cut off and its database program does not answer, the agent keeps trying to clean up, also
+  after seven days. PHP and other database programs can go ahead, and that program can be repaired. Clean-up gets
+  15 seconds in total per start, stop or status check. A stop request is kept until the clean-up is done
+  ([#582](https://github.com/sokmo-io/sokmo/issues/582)).
 - A new database login cannot take the account or database name of another site.
 - Builds, database creation and login changes can go ahead when another site has a broken setting
   and the agent can still check who owns each name and port. Reports name the files to check.

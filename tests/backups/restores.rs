@@ -545,6 +545,10 @@ async fn a_server_that_is_away_does_not_end_a_restore(app: Application) -> larav
     let silent = FakeResponse::exit(255);
     let (restore, more) = Box::pin(it.told(silent)).await?;
     assert!(more && restore.status == RestoreStatus::Restoring && restore.error.is_some());
+    assert!(
+        !it.page_is_unsure().await,
+        "one lost look says nothing about the restore"
+    );
     let (restore, _) = Box::pin(it.told(answer("running", "building_indexes", r#","problem":null"#))).await?;
     assert_eq!(restore.error, None);
 
@@ -1353,7 +1357,7 @@ async fn a_switch_that_can_still_arrive_is_not_called_refused(app: Application) 
     Ok(())
 }
 
-/// An hour after the way back was sent, a deploy may start. It ran on the site's own database already.
+/// A deployment that was already in flight may still report its migrations.
 #[laravel::test(app = local_storage)]
 async fn a_deploy_before_the_way_back_was_confirmed_is_not_missed(app: Application) -> laravel::Result<()> {
     let it = Box::pin(Restores::new(app)).await?;
@@ -1362,7 +1366,9 @@ async fn a_deploy_before_the_way_back_was_confirmed_is_not_missed(app: Applicati
     Box::pin(it.delete(&live, "/switch")).await.assert_redirect();
     Box::pin(it.sent()).await?;
     it.world.app.travel(90.minutes());
-    assert!(!restores::switching(&it.world.site).await?);
+    assert!(restores::switching(&it.world.site).await?);
+    assert!(!restores::wait_for_switch(&it.world.site).await?);
+    assert!(it.page_is_unsure().await);
     went_live(&it, &release, true).await?;
     let (back, _) = Box::pin(it.told_names(&unreadable("failed"), &[&live.restored_name])).await?;
     assert_eq!(back.status, RestoreStatus::Ready);
@@ -1411,7 +1417,8 @@ async fn without_a_record_the_names_say_which_database_the_site_uses(app: Applic
         let error = unsure.error.unwrap();
         assert!(error.contains("does not know which database the site uses"), "{error}");
     }
-    assert!(!restores::switching(&it.world.site).await?);
+    assert!(restores::switching(&it.world.site).await?);
+    assert!(!restores::wait_for_switch(&it.world.site).await?);
     let backup = Box::pin(it.world.request()).await?;
     assert!(Box::pin(it.world.start(&backup)).await?.1);
 
@@ -1888,5 +1895,27 @@ async fn an_old_worker_does_not_send_a_later_switch(app: Application) -> laravel
     assert_eq!(restore.status, RestoreStatus::Switching);
     assert_eq!(restore.kept_name.as_deref(), Some("later"));
     assert!(sent_job(&runner).is_none(), "nothing was sent");
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn the_restore_page_names_the_program_that_could_not_clean_up(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Restores::new(app)).await?;
+    Box::pin(it.requested()).await?;
+    Box::pin(it.sent()).await?;
+    let reason = sokmo_engine::job::JobProblem::RestoreCleanup.message();
+    let reply = FakeResponse::exit(1).stderr(format!("planted private detail: {reason}"));
+    let (waiting, more) = Box::pin(it.told(reply)).await?;
+    assert!(more && waiting.finished_at.is_none());
+    let path = format!("/sites/{}/backups", it.world.site.public_id);
+    let page = it.world.app.get(path).acting_as(&it.world.owner);
+    let page = Box::pin(page.into_future()).await;
+    let response = page.assert_ok().assert_inertia();
+    let note = response.page().props["backups"]["restore"]["error"].as_str().unwrap();
+    assert!(
+        note.contains("clean up") && note.contains("Check that PostgreSQL") && note.contains("keeps asking"),
+        "{note}"
+    );
+    assert!(!note.contains("planted") && !note.contains("cannot reach"));
     Ok(())
 }

@@ -347,6 +347,8 @@ it('marks no database as the one in use while nobody knows which it is', () => {
         expect(text()).not.toContain('The site uses this');
         expect(text()).not.toContain('for a few seconds');
         expect(text()).toContain('Not known');
+        expect(text()).toContain('no new deploy');
+        expect(text()).toContain('Check PostgreSQL');
         expect(text()).not.toContain('Switching');
         expect(document.querySelector('[role="group"] li')!.className).not.toContain('success');
         expect(document.querySelector('[role="group"]')!.getAttribute('aria-label')).toBe(

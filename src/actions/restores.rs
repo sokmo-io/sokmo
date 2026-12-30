@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use sokmo_engine::copies::COPIES_AGENT;
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::deploy::keys;
-use sokmo_engine::job::{JobAnswer, JobProblem, JobRequest, JobState, JobStatus, JobStep, SWITCH_NOT_KNOWN};
+use sokmo_engine::job::{JobAnswer, JobProblem, JobRequest, JobState, JobStatus, JobStep};
 use sokmo_engine::mysql::agent_for;
 use sokmo_engine::restore::{Copy, Download, RESTORE_AGENT, copy_name, is_copy_name};
 
@@ -43,9 +43,16 @@ use crate::services::remote::{Connection, Remote};
 use crate::support::counted;
 use crate::support::writes::won;
 
+mod deploys;
+mod follow;
+pub(crate) use deploys::overdue_switch;
+pub use deploys::{held_by_switch, switching, wait_for_switch};
+pub(crate) use follow::cleaning_up;
+use follow::follow;
+
 /// The server reads the backup with this link, also after breaks.
 const LINK_VALID: Duration = Duration::from_secs(24 * 60 * 60);
-/// A restore that could not start or be followed for so long is over.
+/// How long to wait for a start or for a test whose server cannot be reached.
 const GIVE_UP_HOURS: i64 = 24;
 /// A switch that no server has after so long is called off. The site's database is away for some
 /// seconds, so it happens while the person who pressed the button is still there, or not at all.
@@ -56,9 +63,6 @@ pub(super) const WORKS_AT_MOST_HOURS: i64 = 13;
 const SWITCHES_WITHIN_HOURS: i64 = 1;
 /// The server keeps how a job ended for 7 days. Its clock can be another one, so this is a day less.
 const RECORDED_DAYS: i64 = 6;
-/// How long a deploy that has begun waits for a switch.
-const WAIT_MINUTES: i64 = 2;
-
 /// Puts a restore in line. It changes nothing about the site.
 pub async fn request(user: &User, backup: &Backup) -> laravel::Result<(Site, BackupRestore)> {
     let (site, restore) = db::transaction(async |_| {
@@ -274,15 +278,6 @@ async fn migrated_since(site_id: u64, from: Timestamp) -> laravel::Result<Vec<De
         (succeeded && !deployments::is_rollback(&deploy.steps)) || migrated(deploy)
     });
     Ok(deploys)
-}
-
-/// Whether the site's database is on its way to another name, by a person's wish.
-pub async fn switching(site: &Site) -> laravel::Result<bool> {
-    BackupRestore::query()
-        .filter(BackupRestore::site_id.eq(site.id) & BackupRestore::status.is_in(RestoreStatus::SWITCHES))
-        .filter(BackupRestore::job_id.is_null() | BackupRestore::sent_at.gt(ago(SWITCHES_WITHIN_HOURS.hours())))
-        .exists()
-        .await
 }
 
 /// Whether a server works for a restore or a test, so nothing else may start there. A server runs one
@@ -1266,119 +1261,6 @@ async fn prepare(resolver: &Resolver, site: &Site, restore: &BackupRestore) -> R
     Ok(jobs::restore_database(site, Download { url, bytes, file_key }, keep_as))
 }
 
-/// What a step looks like in the output.
-fn words(job: &JobStatus) -> Option<(&'static str, RestoreStep)> {
-    Some(match job.step {
-        JobStep::ReadingBackup => ("Opening the backup and looking for free disk space", RestoreStep::Check),
-        JobStep::RestoringData => ("Reading the data into a new database", RestoreStep::Read),
-        JobStep::BuildingIndexes => ("All data is in. Building indexes and checking keys", RestoreStep::Index),
-        JobStep::CountingRows => ("Counting the rows of every table", RestoreStep::Count),
-        JobStep::SwitchingDatabase => (
-            "Closing the site's connections and changing the names",
-            RestoreStep::Switch,
-        ),
-        JobStep::RemovingDatabase => ("Removing the copy", RestoreStep::Remove),
-        _ => return None,
-    })
-}
-
-async fn follow(remote: &dyn Remote, mut restore: BackupRestore) -> laravel::Result<bool> {
-    restore.load(BackupRestore::server).await?;
-    let (Some(server), Some(job)) = (Option::<Server>::clone(&restore.server), restore.job_id) else {
-        return Ok(false);
-    };
-    let sent = restore.sent_at.unwrap_or(restore.updated_at);
-    let known = match remote.connect_for_poll(&server).await {
-        Ok(ssh) => match jobs::status(&ssh, &job.to_string()).await {
-            Ok(JobAnswer::Job(status)) => Ok(status),
-            Ok(_) if sent > ago(jobs::ARRIVAL_MINUTES.minutes()) => return Ok(true),
-            Ok(_) => {
-                let came = sent <= ago(RECORDED_DAYS.days()) || told(&restore, sent);
-                return Box::pin(without_record(&ssh, &server, &restore, came)).await;
-            }
-            Err(error) if jobs::lost(&ssh, &job.to_string(), &error).await => {
-                return Box::pin(without_record(&ssh, &server, &restore, true)).await;
-            }
-            Err(error) => Err(error),
-        },
-        Err(error) => Err(error),
-    };
-    let status = match known {
-        Ok(status) => status,
-        Err(error) => {
-            tracing::warn!(restore_id = restore.id, %error, "could not read the job of a restore");
-            // The server removes the copy of a test itself. One that a person asked for stays there, so
-            // the panel must hear of it.
-            if sent <= laravel::now().minus(GIVE_UP_HOURS.hours()).timestamp() && restore.purpose.is_test() {
-                restore_leftovers::note(&restore).await?;
-                let reason = if jobs::newer(&error) {
-                    jobs::newer_note(&server.name)
-                } else {
-                    format!("Sokmo could not reach {} for a day.", server.name)
-                };
-                Box::pin(settle(&restore, End::Failed(reason.into()))).await?;
-                return Ok(false);
-            }
-            let note = if error.to_string().contains(SWITCH_NOT_KNOWN) {
-                format!(
-                    "PostgreSQL on {} has not said yet whether the switch happened, so Sokmo does not know yet which \
-                     database the site uses. Sokmo keeps asking.",
-                    server.name
-                )
-            } else if jobs::newer(&error) {
-                jobs::newer_note(&server.name)
-            } else {
-                format!(
-                    "Sokmo cannot reach {} right now. The work goes on there, and Sokmo keeps asking.",
-                    server.name
-                )
-            };
-            // Of a job that is over, the last thing that the server said stays.
-            if restore.unsure_since.is_none() && restore.error.as_ref() != Some(&note) {
-                update!(still(&restore) { error: Some(note) }).await?;
-            }
-            return Ok(true);
-        }
-    };
-    let end = match (status.state, status.problem) {
-        (JobState::Running, _) => None,
-        // A word from a newer agent. Only the end time tells whether it still works.
-        (JobState::Unknown, _) if status.finished_at.is_none() => None,
-        (JobState::Succeeded, _) => Some(End::Done(Some(Box::new(status.clone())))),
-        (JobState::Stopped, _) => Some(End::Stopped(
-            "It was stopped on the server. Nothing was changed.".to_owned(),
-        )),
-        (JobState::Failed | JobState::Unknown, problem) => Some(End::Failed(explain(problem, &status))),
-    };
-    if let Some(end) = end {
-        Box::pin(settle(&restore, end)).await?;
-        return Ok(false);
-    }
-    let log = match words(&status) {
-        Some((words, part)) => with(&restore, step(words, Some(part))),
-        None => restore.log.0.clone(),
-    };
-    let bytes = if restore.status == RestoreStatus::Restoring {
-        i64::try_from(status.bytes).ok()
-    } else {
-        restore.bytes
-    };
-    update!(still(&restore) {
-        bytes,
-        log: Json(log),
-        unsure_since: None::<Timestamp>,
-        error: None::<String>,
-    })
-    .await?;
-    Ok(true)
-}
-
-/// Whether the server said anything about the job that was sent at this time.
-fn told(restore: &BackupRestore, sent: Timestamp) -> bool {
-    let progress = |line: &RestoreLine| line.step.is_some() && line.at >= sent;
-    restore.log.0.iter().any(progress) || (restore.status == RestoreStatus::Restoring && restore.bytes.is_some())
-}
-
 /// The job is over, and the server cannot say how it ended. The names and the marks of the databases tell it,
 /// because each step changes them last and all at once. When they do not, nothing is forgotten and the next check
 /// asks again.
@@ -1870,17 +1752,4 @@ async fn record(restore: &BackupRestore, end: &End) -> laravel::Result<()> {
     })
     .await?;
     Ok(())
-}
-
-/// A deploy waits while the site's database changes its name, which takes seconds. Returns whether that
-/// is over.
-pub async fn wait_for_switch(site: &Site) -> laravel::Result<bool> {
-    let until = laravel::now().plus(WAIT_MINUTES.minutes());
-    while switching(site).await? {
-        if laravel::now() >= until {
-            return Ok(false);
-        }
-        tokio::time::sleep(Duration::from_secs(2)).await;
-    }
-    Ok(true)
 }

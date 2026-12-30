@@ -11,9 +11,15 @@ use sokmo_engine::restore::Download;
 use crate::kept_answers::keep;
 use crate::listen::{self, Hear};
 
-mod sweep;
+mod dumps;
+mod packages;
+pub(super) mod sweep;
 
-/// Stands in for systemd and PostgreSQL. `systemd-run` reads the pipe as the unit would.
+thread_local! {
+    pub(super) static CLOCK: Cell<Option<Duration>> = const { Cell::new(None) };
+}
+
+/// Stands in for systemd and the database programs. `systemd-run` reads the pipe as the unit would.
 struct Server {
     calls: RefCell<Vec<String>>,
     state: Cell<&'static str>,
@@ -25,6 +31,8 @@ struct Server {
     received: RefCell<Option<Receiver<Vec<u8>>>>,
     /// Reading the sites fails, and with it putting one back.
     damaged: Cell<bool>,
+    mysql_down: Cell<bool>,
+    postgres_down: Cell<bool>,
     neighbour: Cell<bool>,
     shuts_down: Cell<bool>,
     /// What the next apt or dpkg does, for a shell.
@@ -74,10 +82,15 @@ impl Host for Server {
     }
 
     fn run(&self, program: &str, args: &[&str], input: &[u8], _: &[i32]) -> Result<String> {
+        sweep::simulate_delay(program, args, input)?;
         self.calls.borrow_mut().push(format!("{program} {}", args.join(" ")));
         Ok(match (program, args[0]) {
             ("/usr/bin/pg_lsclusters", "--no-header") => String::new(),
+            ("/usr/bin/timeout", _) if args[2] == SYSTEMCTL => self.exec(SYSTEMCTL, &args[3..])?,
             (SYSTEMCTL, "show") if self.state.get() == "unavailable" => bail!("No answer from systemd"),
+            (SYSTEMCTL, "show") if self.state.get() == "timeout" => {
+                return Err(io::Error::from(ErrorKind::TimedOut).into());
+            }
             (SYSTEMCTL, "show") => format!("{}\n", self.state.get()),
             (SYSTEMCTL, "is-system-running") => {
                 let state = if self.shuts_down.get() { "stopping" } else { "running" };
@@ -96,8 +109,11 @@ impl Host for Server {
                 self.received.replace(Some(receive));
                 String::new()
             }
-            ("/usr/sbin/runuser", _) if input.starts_with(b"SELECT pg_terminate_backend") => {
-                ensure!(!self.damaged.get(), "PostgreSQL is not up yet");
+            ("/usr/bin/timeout", _) if input.starts_with(b"SELECT pg_terminate_backend") => {
+                ensure!(
+                    !self.damaged.get() && !self.postgres_down.get(),
+                    "PostgreSQL is not up yet"
+                );
                 let sql = String::from_utf8_lossy(input).into_owned();
                 self.calls.borrow_mut().push(sql);
                 // Nothing works on it any more.
@@ -105,7 +121,7 @@ impl Host for Server {
             }
             ("/usr/bin/timeout", _) if args[2] == "/usr/bin/mysql" => {
                 let sql = String::from_utf8_lossy(input).into_owned();
-                ensure!(!self.damaged.get(), "MySQL is not up yet");
+                ensure!(!self.damaged.get() && !self.mysql_down.get(), "MySQL is not up yet");
                 let answer = if sql.starts_with("SELECT 'database'") {
                     let owner = if self.owned.get() { "planted-owner" } else { "another" };
                     format!("database\t\t\naccount\tlocalhost\tsokmo:{owner}\n")
@@ -117,8 +133,11 @@ impl Host for Server {
                 self.calls.borrow_mut().push(sql);
                 answer
             }
-            ("/usr/sbin/runuser", _) => {
-                ensure!(!self.damaged.get(), "PostgreSQL is not up yet");
+            ("/usr/sbin/runuser", _) | ("/usr/bin/timeout", _) if args.contains(&"/usr/bin/psql") => {
+                ensure!(
+                    !self.damaged.get() && !self.postgres_down.get(),
+                    "PostgreSQL is not up yet"
+                );
                 assert!(input.starts_with(b"SELECT count(*)"));
                 format!("{}\n", u8::from(self.owned.get()))
             }
@@ -134,6 +153,7 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        CLOCK.set(Some(Duration::from_secs(1_800_000_000)));
         let dir = tempfile::tempdir().unwrap();
         let pipes = dir.path().join("pipes");
         fs::create_dir(&pipes).unwrap();
@@ -148,6 +168,8 @@ impl Fixture {
             pipes,
             received: RefCell::default(),
             damaged: Cell::new(false),
+            mysql_down: Cell::new(false),
+            postgres_down: Cell::new(false),
             neighbour: Cell::new(false),
             shuts_down: Cell::new(false),
             apt: Cell::default(),
@@ -544,233 +566,6 @@ fn php_request(id: &str) -> JobRequest {
 }
 
 #[test]
-fn a_job_with_packages_may_write_everywhere_and_dpkg_is_not_killed() {
-    let args = unit_args(&php_request(&id(NEW, 1)), Path::new(DIR));
-    for limit in [
-        "RuntimeMaxSec=1800",
-        "MemoryMax=1024M",
-        "LimitFSIZE=1024M",
-        "TasksMax=512",
-        "KillMode=mixed",
-        "TimeoutStopSec=600",
-        "StandardError=null",
-    ] {
-        assert!(args.contains(&format!("--property={limit}")), "{limit}");
-    }
-    assert!(
-        !args
-            .iter()
-            .any(|arg| arg.contains("Protect") || arg.contains("ReadWrite"))
-    );
-    const { assert!(APT_WAIT.as_secs() * 2 < JobLimits::PACKAGES.seconds as u64) };
-}
-
-#[test]
-fn a_php_job_that_was_cut_off_repairs_apt_before_it_reports() {
-    let fixture = Fixture::new();
-    let jobs = fixture.jobs();
-    let id = id(NEW, 1);
-    let status = job(jobs.start(&serde_json::to_vec(&php_request(&id)).unwrap()).unwrap());
-    assert_eq!((status.kind, status.state), (JobKind::InstallPhp, JobState::Running));
-    fixture
-        .server
-        .cgroup
-        .replace(format!("0::/system.slice/{}\n", Lane::Jobs.unit(&id)));
-    let repairs = || {
-        let calls = fixture.server.calls.borrow();
-        calls.iter().filter(|call| call.contains("--configure -a")).count()
-    };
-    fixture.server.memory_events.set("oom 1\noom_kill 1\n");
-    jobs.finish(&id, "oom-kill").unwrap();
-    assert_eq!(repairs(), 1);
-    let status = job(jobs.status(&id).unwrap());
-    assert_eq!(status.problem, Some(JobProblem::MemoryLimit));
-    jobs.finish(&id, "success").unwrap();
-    assert_eq!(repairs(), 1);
-}
-
-fn change_request(id: &str) -> JobRequest {
-    JobRequest {
-        work: JobWork::ChangePhp {
-            settings: None,
-            extensions: None,
-            site: 7,
-            owner: "owner-7".into(),
-            version: PhpVersion::V8_5,
-            health_path: "/up".into(),
-        },
-        ..php_request(id)
-    }
-}
-
-#[test]
-fn a_change_of_an_unknown_site_starts_nothing_and_says_so() {
-    let fixture = Fixture::new();
-    let request = serde_json::to_vec(&change_request(&id(NEW, 1))).unwrap();
-    let error = fixture.jobs().start(&request).unwrap_err();
-    assert_eq!(error.to_string(), "This server has no such site");
-    assert_eq!((fixture.started(), fixture.kept()), (0, String::new()));
-}
-
-#[test]
-fn a_change_that_was_cut_off_puts_the_site_back_before_it_reports() {
-    for (damaged, stop, step, state, problem) in [
-        (
-            false,
-            false,
-            JobStep::Changing,
-            JobState::Failed,
-            Some(JobProblem::TimeLimit),
-        ),
-        (false, true, JobStep::Changing, JobState::Stopped, None),
-        // Also a requested stop must not hide a site that is still broken.
-        (
-            true,
-            true,
-            JobStep::Changing,
-            JobState::Failed,
-            Some(JobProblem::PhpNotRestored),
-        ),
-        (
-            false,
-            false,
-            JobStep::Installing,
-            JobState::Failed,
-            Some(JobProblem::TimeLimit),
-        ),
-    ] {
-        let fixture = Fixture::new();
-        let jobs = fixture.jobs();
-        let id = id(NEW, 1);
-        let mut status = job(fixture.start(&id).unwrap());
-        status.kind = JobKind::ChangePhp;
-        status.step = step;
-        jobs.write(&mut status).unwrap();
-        if stop {
-            fs::write(jobs.stopping(&id), "").unwrap();
-        }
-        fixture
-            .server
-            .cgroup
-            .replace(format!("0::/system.slice/{}\n", Lane::Jobs.unit(&id)));
-        fixture.server.damaged.set(damaged);
-        jobs.finish(&id, "timeout").unwrap();
-        let status = job(jobs.status(&id).unwrap());
-        assert_eq!((status.state, status.problem), (state, problem));
-        // apt was at work only in the first step.
-        let calls = fixture.server.calls.borrow();
-        let repaired = calls.iter().any(|call| call.contains("--configure -a"));
-        assert_eq!(repaired, step == JobStep::Installing);
-    }
-}
-
-#[test]
-fn a_record_that_cannot_be_read_does_not_make_a_cut_off_change_of_another_site_look_broken() {
-    let fixture = Fixture::new();
-    let jobs = fixture.jobs();
-    let id = id(NEW, 1);
-    let mut status = job(fixture.start(&id).unwrap());
-    status.kind = JobKind::ChangePhp;
-    status.step = JobStep::Installing;
-    jobs.write(&mut status).unwrap();
-    fixture
-        .server
-        .cgroup
-        .replace(format!("0::/system.slice/{}\n", Lane::Jobs.unit(&id)));
-    fixture.server.neighbour.set(true);
-    jobs.finish(&id, "timeout").unwrap();
-    let status = job(jobs.status(&id).unwrap());
-    assert_eq!(status.problem, Some(JobProblem::TimeLimit));
-    // The repair of apt was left out too, as long as this counted as a site that stays broken.
-    let calls = fixture.server.calls.borrow();
-    assert!(calls.iter().any(|call| call.contains("--configure -a")));
-}
-
-#[test]
-fn a_server_that_shuts_down_is_not_a_site_that_stays_broken() {
-    let fixture = Fixture::new();
-    let jobs = fixture.jobs();
-    let id = id(NEW, 1);
-    let mut status = job(fixture.start(&id).unwrap());
-    status.kind = JobKind::ChangePhp;
-    status.step = JobStep::Changing;
-    jobs.write(&mut status).unwrap();
-    fixture
-        .server
-        .cgroup
-        .replace(format!("0::/system.slice/{}\n", Lane::Jobs.unit(&id)));
-    fixture.server.shuts_down.set(true);
-    // Nothing starts any more, so every check of the change fails too.
-    for problem in [JobProblem::TrialFailed, JobProblem::PhpNotRestored] {
-        assert_eq!(
-            jobs.cause(&status, Some(problem)).unwrap(),
-            Some(JobProblem::Interrupted)
-        );
-    }
-    assert_eq!(jobs.cause(&status, None).unwrap(), None);
-    fixture.server.damaged.set(true);
-    jobs.finish(&id, "signal").unwrap();
-    let status = job(jobs.status(&id).unwrap());
-    assert_eq!(
-        (status.state, status.problem),
-        (JobState::Failed, Some(JobProblem::Interrupted))
-    );
-}
-
-#[test]
-fn what_a_change_reports_is_kept_for_the_panel() {
-    let fixture = Fixture::new();
-    let jobs = fixture.jobs();
-    let id = id(NEW, 1);
-    let mut status = job(fixture.start(&id).unwrap());
-    let old = OldPhp {
-        scheduler: 1,
-        ..OldPhp::default()
-    };
-    for told in [
-        Told::Step(JobStep::Trying),
-        Told::Missing(vec!["gmp".into()]),
-        Told::Health(Some(500)),
-        Told::OldPhp(old),
-    ] {
-        jobs.tell(&mut status, told).unwrap();
-    }
-    let kept = jobs.read(&id).unwrap().unwrap();
-    assert_eq!(
-        (kept.step, kept.health, kept.old_php),
-        (JobStep::Trying, Some(500), Some(old))
-    );
-    assert_eq!(kept.missing, ["gmp"]);
-    jobs.end(&mut status, JobState::Failed, Some(JobProblem::SiteUnhealthy))
-        .unwrap();
-    keep("job-status.failed", &jobs.status(&id).unwrap());
-}
-
-#[test]
-fn a_program_that_the_kernel_ended_for_memory_is_not_blamed() {
-    let fixture = Fixture::new();
-    let jobs = fixture.jobs();
-    let status = job(jobs
-        .start(&serde_json::to_vec(&php_request(&id(NEW, 1))).unwrap())
-        .unwrap());
-    let failed = Some(JobProblem::PackagesFailed);
-    assert_eq!(jobs.cause(&status, failed).unwrap(), failed);
-    fixture.server.calls.borrow_mut().clear();
-    fixture.server.memory_events.set("oom 1\noom_kill 1\n");
-    assert_eq!(jobs.cause(&status, None).unwrap(), None);
-    assert!(fixture.server.calls.borrow().is_empty());
-    assert_eq!(jobs.cause(&status, failed).unwrap(), Some(JobProblem::MemoryLimit));
-    assert!(
-        fixture
-            .server
-            .calls
-            .borrow()
-            .iter()
-            .any(|call| call.contains("--configure -a"))
-    );
-}
-
-#[test]
 fn a_reason_is_kept_and_a_stop_is_left_to_systemd() {
     assert_eq!(problem(Ok(())).unwrap(), None);
     let busy = problem(Err(JobProblem::PackagesBusy.into())).unwrap();
@@ -817,6 +612,10 @@ fn a_job_never_keeps_or_answers_a_url_a_key_or_data() {
     assert!(said.contains("\"bytes\":12"), "{said}");
     assert!(!said.contains("planted") && !said.contains("http"), "{said}");
 
+    check_status_fields(status);
+}
+
+fn check_status_fields(status: JobStatus) {
     // A new field must be a number or a fixed word too, or be added here with a reason.
     let JobStatus {
         id: _, // checked: a UUID in one spelling
@@ -893,246 +692,6 @@ fn a_job_never_keeps_or_answers_a_url_a_key_or_data() {
 }
 
 #[test]
-fn what_apt_says_is_in_the_status_while_it_works() {
-    let fixture = Fixture::new();
-    let jobs = fixture.jobs();
-    let mut status = job(fixture.start(&id(NEW, 1)).unwrap());
-    fixture
-        .server
-        .apt
-        .set("echo 'Setting up first (1) ...'; sleep 3; echo 'Setting up second (1) ...'");
-    let path = jobs.path(&status.id);
-    let watcher = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(2200));
-        serde_json::from_slice::<JobStatus>(&fs::read(path).unwrap()).unwrap()
-    });
-    let problem = jobs.packages(&mut status, |php| php.repair()).unwrap();
-    assert_eq!(watcher.join().unwrap().output.lines, ["Setting up first (1) ..."]);
-    jobs.end(&mut status, JobState::Succeeded, problem).unwrap();
-    keep("job-status", &jobs.status(&status.id).unwrap());
-    // The last line comes with the result, however soon after it that is.
-    let kept = jobs.read(&status.id).unwrap().unwrap();
-    assert_eq!(kept.output.lines.len(), 2);
-}
-
-#[test]
-fn a_flood_from_a_package_leaves_a_small_status_without_its_secrets() {
-    let fixture = Fixture::new();
-    let jobs = fixture.jobs();
-    let mut status = job(fixture.start(&id(NEW, 1)).unwrap());
-    fixture.server.apt.set(
-        r#"printf '\033]0;planted\007\033[31mE: \033[2J"\\https://acme:planted@apt.example.com/planted\033[0m\n'
-        echo 'Your new password is planted'
-        echo 'Setting up the password planted ...' >&2
-        head -c 2000000 /dev/zero | tr '\0' '"'; echo
-        i=0; while [ $i -lt 5000 ]; do i=$((i+1)); echo "Setting up a$i (1) ..."; done
-        printf 'E: '; head -c 2000000 /dev/zero | tr '\0' '"'"#,
-    );
-    jobs.packages(&mut status, |php| php.repair()).unwrap();
-    jobs.end(&mut status, JobState::Succeeded, None).unwrap();
-    let kept = fixture.kept();
-    assert!(!kept.contains("planted") && !kept.contains("u001b"), "{kept}");
-    assert!(kept.len() < 32 * 1024, "{}", kept.len());
-    let output = jobs.read(&status.id).unwrap().unwrap().output;
-    assert_eq!(output.lines.len(), MAX_OUTPUT_LINES);
-    assert_eq!(output.before as usize + output.lines.len(), 5002);
-}
-
-#[test]
-fn a_status_that_cannot_be_written_does_not_stop_apt() {
-    let fixture = Fixture::new();
-    let mut status = job(fixture.start(&id(NEW, 1)).unwrap());
-    let nowhere = Jobs {
-        dir: fixture.dir.path().join("gone"),
-        ..fixture.jobs()
-    };
-    fixture
-        .server
-        .apt
-        .set("echo 'Setting up a (1) ...'; sleep 1.5; echo 'Setting up b (1) ...'");
-    assert_eq!(nowhere.packages(&mut status, |php| php.repair()).unwrap(), None);
-    assert_eq!(status.output.lines.len(), 2);
-}
-
-fn shell(script: &str) -> Result<(u64, Option<JobProblem>)> {
-    let mut command = Command::new("/bin/sh");
-    command.args(["-c", script]);
-    let mut total = 0;
-    let problem = dump(command, &mut io::sink(), |bytes| {
-        total = bytes;
-        Ok(())
-    })?;
-    Ok((total, problem))
-}
-
-#[test]
-fn a_dump_is_counted_and_its_end_is_judged() {
-    let count = |script| shell(script).unwrap();
-    assert_eq!(count("head -c 3000000 /dev/zero"), (3_000_000, None));
-    // More than a pipe holds on both sides at once.
-    let both = "head -c 300000 /dev/zero >&2; head -c 300000 /dev/zero; head -c 300000 /dev/zero >&2";
-    assert_eq!(count(both), (300_000, None));
-    assert_eq!(count("exit 0"), (0, Some(JobProblem::DumpFailed)));
-    assert_eq!(count("echo x; exit 1"), (2, Some(JobProblem::DumpFailed)));
-    let locked = "echo 'pg_dump: detail: Query was: LOCK TABLE public.t IN ACCESS SHARE MODE' >&2; exit 1";
-    assert_eq!(count(locked), (0, Some(JobProblem::TableLocked)));
-    // Stopped from outside: systemd knows why, so the runner must not decide.
-    for stopped in [
-        "kill -9 $$",
-        "exit 143",
-        "echo 'pg_dump: terminated by user' >&2; exit 1",
-    ] {
-        assert!(shell(stopped).is_err(), "{stopped}");
-    }
-}
-
-#[expect(deprecated)]
-fn new_key() -> age::x25519::Identity {
-    age::x25519::Identity::generate()
-}
-
-fn back_up(
-    storage: &Storage,
-    key: &age::x25519::Identity,
-    script: &str,
-) -> (JobStatus, Result<Option<JobProblem>>, String) {
-    back_up_with(DatabaseKind::Postgresql, storage, key, script)
-}
-
-fn back_up_with(
-    program: DatabaseKind,
-    storage: &Storage,
-    key: &age::x25519::Identity,
-    script: &str,
-) -> (JobStatus, Result<Option<JobProblem>>, String) {
-    let fixture = Fixture::new();
-    let id = id(NEW, 1);
-    let mut status = job(fixture.start(&id).unwrap());
-    status.database = program;
-    let recipient = key.to_public().to_string();
-    let mut command = Command::new("/bin/sh");
-    command.args(["-c", script]);
-    let result = fixture
-        .jobs()
-        .back_up(&mut status, command, &storage.upload(&recipient, 3));
-    (status, result, fixture.kept())
-}
-
-#[test]
-fn storage_gets_the_dump_encrypted_and_only_the_key_opens_it() {
-    let key = new_key();
-    let storage = Storage::new([]);
-    // Longer than one part, and with text that is easy to find when it is not encrypted.
-    let (status, result, _) = back_up(&storage, &key, "yes planted-row | head -c 6000000");
-    assert_eq!(result.unwrap(), None);
-    let object = storage.object();
-    assert_eq!(status.bytes, object.len() as u64);
-    assert!(object.starts_with(b"age-encryption.org/v1\n"));
-    assert!(!object.windows(11).any(|text| text == b"planted-row"));
-
-    let open = |key: &age::x25519::Identity, object: &[u8]| -> Result<Vec<u8>> {
-        let mut data = Vec::new();
-        age::Decryptor::new(object)?
-            .decrypt(std::iter::once(key as _))?
-            .read_to_end(&mut data)?;
-        Ok(data)
-    };
-    let data = open(&key, &object).unwrap();
-    assert_eq!(data.len(), 6_000_000);
-    assert!(data.starts_with(b"planted-row\nplanted-row\n"));
-    assert!(open(&key, &object[..object.len() / 2]).is_err(), "cut off");
-    assert!(open(&new_key(), &object).is_err(), "wrong key");
-}
-
-#[test]
-fn a_backup_that_fails_says_why_and_never_sends_its_end() {
-    let key = new_key();
-    let storage = Storage::new([]);
-    let (_, result, _) = back_up(&storage, &key, "head -c 100000 /dev/zero; exit 1");
-    assert_eq!(result.unwrap(), Some(JobProblem::DumpFailed));
-    assert!(storage.object().is_empty());
-
-    let storage = Storage::new([Act::Accept, Act::Answer(403)]);
-    let (status, result, kept) = back_up(&storage, &key, "head -c 12000000 /dev/zero");
-    assert_eq!(result.unwrap(), Some(JobProblem::UploadRefused));
-    assert_eq!(status.bytes, 5 * 1024 * 1024);
-    assert!(!kept.contains("planted") && !kept.contains("http"), "{kept}");
-
-    let storage = Storage::new([]);
-    assert!(
-        back_up(&storage, &key, "head -c 100000 /dev/zero; kill -9 $$")
-            .1
-            .is_err()
-    );
-    assert!(storage.object().is_empty());
-}
-
-/// What storage has, without its two covers.
-fn unpacked(storage: &Storage, key: &age::x25519::Identity) -> String {
-    let object = storage.object();
-    let opened = age::Decryptor::new(&object[..]).unwrap();
-    let opened = opened.decrypt(std::iter::once(key as _)).unwrap();
-    let mut text = String::new();
-    flate2::read::GzDecoder::new(opened).read_to_string(&mut text).unwrap();
-    text
-}
-
-const MYSQL_ROWS: &str =
-    "echo '-- MySQL dump 10.13'; yes \"INSERT INTO t VALUES ('planted-row');\" | head -c 6000000; echo;";
-
-#[test]
-fn a_dump_of_mysql_is_packed_and_encrypted_and_names_no_account() {
-    let (key, storage) = (new_key(), Storage::new([]));
-    let script = format!(
-        "{MYSQL_ROWS} echo '/*!50013 DEFINER=`shop`@`127.0.0.1` SQL SECURITY DEFINER */'; echo '-- Dump completed on 2026-12-24'"
-    );
-    let (status, result, _) = back_up_with(DatabaseKind::Mysql, &storage, &key, &script);
-    assert_eq!(result.unwrap(), None);
-    assert_eq!(status.bytes, storage.object().len() as u64);
-    assert!(status.bytes < 600_000, "{}", status.bytes);
-    let text = unpacked(&storage, &key);
-    assert!(text.len() > 6_000_000 && text.starts_with("-- MySQL dump"));
-    assert!(text.ends_with("\n/*!50013  SQL SECURITY DEFINER */\n-- Dump completed on 2026-12-24\n"));
-}
-
-#[test]
-fn a_dump_of_mysql_without_its_last_line_is_no_backup() {
-    let key = new_key();
-    let end = "echo '-- Dump completed on 2026-12-24'";
-    for (script, expected) in [
-        // It says that all is well, and it is not.
-        (MYSQL_ROWS.to_owned(), JobProblem::DumpFailed),
-        (format!("{MYSQL_ROWS} {end}; echo more"), JobProblem::DumpFailed),
-        (format!("{MYSQL_ROWS} {end}; exit 2"), JobProblem::DumpFailed),
-        ("exit 0".into(), JobProblem::DumpFailed),
-        (
-            format!(
-                "{MYSQL_ROWS} echo 'mysqldump: Error 1412: Table definition has changed, please retry transaction when dumping table `t` at row: 0' >&2; exit 3"
-            ),
-            JobProblem::TableChanged,
-        ),
-        (
-            "echo 'mysqldump: Error in field count for table: `t` !  Aborting.' >&2; exit 3".into(),
-            JobProblem::TableChanged,
-        ),
-    ] {
-        let storage = Storage::new([]);
-        let (_, result, _) = back_up_with(DatabaseKind::Mysql, &storage, &key, &script);
-        assert_eq!(result.unwrap(), Some(expected), "{script}");
-        assert!(storage.object().is_empty(), "{script}");
-    }
-    // Killed, or storage says no in the middle.
-    let storage = Storage::new([]);
-    let killed = format!("{MYSQL_ROWS} kill -9 $$");
-    assert!(back_up_with(DatabaseKind::Mysql, &storage, &key, &killed).1.is_err());
-    assert!(storage.object().is_empty());
-    let storage = Storage::new([Act::Accept, Act::Answer(403)]);
-    let random = "head -c 14000000 /dev/urandom";
-    let (_, result, _) = back_up_with(DatabaseKind::Mysql, &storage, &key, random);
-    assert_eq!(result.unwrap(), Some(JobProblem::UploadRefused));
-}
-
-#[test]
 fn a_job_for_mysql_asks_for_the_mark_and_cleans_up_there() {
     let fixture = Fixture::new();
     let start = |last: u8, restore: bool| {
@@ -1192,49 +751,6 @@ fn a_job_for_mysql_asks_for_the_mark_and_cleans_up_there() {
 }
 
 #[test]
-fn a_public_key_with_a_typing_mistake_starts_nothing() {
-    let fixture = Fixture::new();
-    let mut request = request(&id(NEW, 1));
-    let storage = Storage::new([]);
-    request.work = JobWork::BackUp {
-        database: database(),
-        upload: storage.upload(&format!("age1{}", "q".repeat(58)), 1),
-    };
-    let start = fixture.jobs().start(&serde_json::to_vec(&request).unwrap());
-    assert_eq!(start.unwrap_err().to_string(), "Invalid public key");
-    assert_eq!((fixture.started(), fixture.kept()), (0, String::new()));
-}
-
-#[test]
-fn a_postgresql_dump_asks_only_postgresql() {
-    let fixture = Fixture::new();
-    let mut status = restore::tests::status(&id(NEW, 1));
-    status.kind = JobKind::MeasureDump;
-    let result = fixture.jobs().dump(&mut status, &database(), None).unwrap();
-    assert_eq!(result, Some(JobProblem::DumpFailed));
-    assert_eq!(*fixture.server.calls.borrow(), ["/usr/bin/pg_lsclusters --no-header"]);
-}
-
-#[test]
-fn the_dump_uses_the_servers_own_version() {
-    let command = pg_dump("18", "shop");
-    let args: Vec<_> = command.get_args().map(|arg| arg.to_str().unwrap()).collect();
-    assert_eq!(
-        args[..4],
-        ["-u", "postgres", "--", "/usr/lib/postgresql/18/bin/pg_dump"]
-    );
-    assert_eq!(args[args.len() - 2..], ["--dbname", "shop"]);
-    assert!(args.contains(&"--lock-wait-timeout=60s") && args.contains(&"--compress=zstd"));
-}
-
-#[test]
-fn postgresql_15_cannot_compress_with_zstd() {
-    let command = pg_dump("15", "shop");
-    assert!(command.get_args().any(|arg| arg == "--format=custom"));
-    assert!(!command.get_args().any(|arg| arg.to_string_lossy().contains("compress")));
-}
-
-#[test]
 fn a_job_is_cleared_only_when_it_is_over_and_for_the_owner_of_the_site() {
     let fixture = Fixture::new();
     let job = id(Duration::ZERO, 1);
@@ -1260,4 +776,222 @@ fn a_job_is_cleared_only_when_it_is_over_and_for_the_owner_of_the_site() {
     assert_eq!(clear(DatabaseKind::Mysql).unwrap().state, Cleared::Unproven);
     assert!(!sent("DROP") && !sent("KILL") && !sent("pg_terminate_backend"));
     assert!(fixture.jobs().clear(b"{\"id\":\"x\"}").is_err());
+}
+
+impl Fixture {
+    fn interrupted(&self, kind: DatabaseKind, last: u8) -> String {
+        let id = id(NEW, last);
+        let mut status = restore::tests::status(&id);
+        status.database = kind;
+        self.jobs().write(&mut status).unwrap();
+        self.down(kind).set(true);
+        id
+    }
+
+    fn down(&self, kind: DatabaseKind) -> &Cell<bool> {
+        match kind {
+            DatabaseKind::Postgresql => &self.server.postgres_down,
+            _ => &self.server.mysql_down,
+        }
+    }
+
+    fn send(&self, request: &JobRequest) -> Result<JobAnswer> {
+        self.jobs().start(&serde_json::to_vec(request).unwrap())
+    }
+
+    fn runs(&self, request: JobRequest) {
+        assert_eq!(job(self.send(&request).unwrap()).state, JobState::Running);
+        self.server.state.set("inactive");
+    }
+
+    fn pending(&self, id: &str) {
+        let status = self.jobs().read(id).unwrap().unwrap();
+        assert_eq!(
+            (status.state, status.finished_at, status.problem),
+            (JobState::Running, None, None)
+        );
+    }
+
+    fn refused(&self, request: JobRequest, program: DatabaseKind) -> JobAnswer {
+        let before = self.started();
+        let answer = self.send(&request).unwrap();
+        let status = job(answer.clone());
+        assert_eq!(status.state, JobState::Failed);
+        let message = status.problem.unwrap().message_for(status.database);
+        assert!(
+            message.contains(program.name()) && message.contains("try again"),
+            "{message}"
+        );
+        assert_eq!(self.started(), before);
+        assert_eq!(self.jobs().status(&request.id).unwrap(), answer);
+        answer
+    }
+}
+
+fn backup(kind: DatabaseKind, last: u8) -> JobRequest {
+    JobRequest {
+        work: JobWork::BackUp {
+            database: DatabaseIdentity { kind, ..database() },
+            upload: Upload {
+                recipient: dumps::new_key().to_public().to_string(),
+                url: "https://s3.example.com/a?planted".into(),
+                part_mib: 5,
+                signatures: vec!["a".repeat(64)],
+            },
+        },
+        ..request(&id(NEW, last))
+    }
+}
+
+fn other_jobs(down: DatabaseKind, up: DatabaseKind) {
+    let fixture = Fixture::new();
+    let old = fixture.interrupted(down, 1);
+    fixture.runs(php_request(&id(NEW, 2)));
+    fixture.runs(backup(up, 3));
+    let answer = fixture.refused(backup(down, 4), down);
+    if down == DatabaseKind::Mysql {
+        keep("job-start.cleanup", &answer);
+    }
+    fixture.pending(&old);
+    fixture.down(down).set(false);
+    let ended = job(fixture.jobs().status(&old).unwrap());
+    assert_eq!(
+        (ended.state, ended.problem),
+        (JobState::Failed, Some(JobProblem::Interrupted))
+    );
+}
+
+#[test]
+fn pending_mysql_cleanup_allows_php_and_a_postgresql_backup() {
+    other_jobs(DatabaseKind::Mysql, DatabaseKind::Postgresql);
+}
+
+#[test]
+fn pending_postgresql_cleanup_allows_php_and_a_mysql_backup() {
+    other_jobs(DatabaseKind::Postgresql, DatabaseKind::Mysql);
+}
+
+#[test]
+fn pending_cleanup_allows_repair_of_the_installed_program() {
+    for program in [DatabaseKind::Mysql, DatabaseKind::Mariadb] {
+        let fixture = Fixture::new();
+        let old = fixture.interrupted(program, 1);
+        fixture.runs(JobRequest {
+            work: JobWork::InstallDatabase {
+                program,
+                version: program.suggested().into(),
+            },
+            ..php_request(&id(NEW, 2))
+        });
+        fixture.pending(&old);
+        fixture.refused(backup(program, 3), program);
+    }
+}
+
+#[test]
+fn pending_cleanup_keeps_the_job_and_stop_request_past_seven_days() {
+    let fixture = Fixture::new();
+    let old = fixture.interrupted(DatabaseKind::Mysql, 1);
+    fs::write(fixture.jobs().stopping(&old), "").unwrap();
+    CLOCK.set(Some(now() + KEEP + DAY));
+    fixture.runs(php_request(&id(NEW, 2)));
+    fixture.pending(&old);
+    fixture.server.mysql_down.set(false);
+    fixture.runs(backup(DatabaseKind::Mysql, 3));
+    let ended = job(fixture.jobs().status(&old).unwrap());
+    assert_eq!(
+        (ended.state, ended.finished_at),
+        (JobState::Stopped, Some(now().as_secs()))
+    );
+}
+
+#[test]
+fn pending_cleanup_needs_a_definite_answer_from_systemd() {
+    let fixture = Fixture::new();
+    let old = fixture.interrupted(DatabaseKind::Mysql, 1);
+    let php = php_request(&id(NEW, 2));
+    for state in ["unavailable", "timeout", "deactivating"] {
+        fixture.server.state.set(state);
+        assert!(matches!(fixture.send(&php), Err(_) | Ok(JobAnswer::Busy { .. })));
+        assert_eq!(fixture.started(), 0);
+        fixture.pending(&old);
+    }
+    fixture.server.state.set("failed");
+    fixture.runs(php);
+}
+
+#[test]
+fn pending_cleanup_is_retried_before_refusing_the_next_backup() {
+    let fixture = Fixture::new();
+    let old = fixture.interrupted(DatabaseKind::Mysql, 1);
+    fixture.refused(backup(DatabaseKind::Mysql, 2), DatabaseKind::Mysql);
+    fixture.server.mysql_down.set(false);
+    fixture.runs(backup(DatabaseKind::Mysql, 3));
+    let status = fixture.jobs().read(&old).unwrap().unwrap();
+    assert_eq!(status.problem, Some(JobProblem::Interrupted));
+}
+
+#[test]
+fn pending_cleanups_of_both_programs_are_independent() {
+    let fixture = Fixture::new();
+    let mysql = fixture.interrupted(DatabaseKind::Mysql, 1);
+    let postgres = fixture.interrupted(DatabaseKind::Postgresql, 2);
+    fixture.runs(php_request(&id(NEW, 3)));
+    fixture.refused(backup(DatabaseKind::Mysql, 4), DatabaseKind::Mysql);
+    fixture.refused(backup(DatabaseKind::Postgresql, 5), DatabaseKind::Postgresql);
+    fixture.server.postgres_down.set(false);
+    fixture.runs(backup(DatabaseKind::Postgresql, 6));
+    fixture.pending(&mysql);
+    assert_eq!(
+        fixture.jobs().read(&postgres).unwrap().unwrap().problem,
+        Some(JobProblem::Interrupted)
+    );
+}
+
+#[test]
+fn pending_switch_waits_for_its_mark_and_blocks_postgresql_work() {
+    let fixture = Fixture::new();
+    let old = id(NEW, 1);
+    fixture.jobs().start(&switch(&old)).unwrap();
+    fixture.server.state.set("inactive");
+    fixture.server.postgres_down.set(true);
+    fixture.runs(backup(DatabaseKind::Mysql, 2));
+    let postgres = DatabaseKind::Postgresql;
+    let refused = fixture.refused(backup(postgres, 3), postgres);
+    keep("job-start.switch-pending", &refused);
+    fixture.refused(serde_json::from_slice(&switch(&id(NEW, 4))).unwrap(), postgres);
+    fixture.refused(
+        JobRequest {
+            work: JobWork::RestoreDatabase {
+                database: database(),
+                download: Download {
+                    url: "https://s3.example.com/a?b".into(),
+                    bytes: 1,
+                    file_key: "0a".repeat(16),
+                },
+                keep_as: None,
+            },
+            ..request(&id(NEW, 5))
+        },
+        postgres,
+    );
+    fixture.pending(&old);
+    fixture.server.postgres_down.set(false);
+    fixture.runs(backup(postgres, 6));
+    assert_eq!(fixture.jobs().read(&old).unwrap().unwrap().state, JobState::Succeeded);
+}
+
+#[test]
+fn pending_postgresql_cleanup_blocks_an_installation_that_would_reconfigure_it() {
+    let fixture = Fixture::new();
+    let old = fixture.interrupted(DatabaseKind::Postgresql, 1);
+    let install = JobRequest {
+        work: JobWork::InstallDatabase {
+            program: DatabaseKind::Mysql,
+            version: "9.7".into(),
+        },
+        ..php_request(&id(NEW, 2))
+    };
+    fixture.refused(install, DatabaseKind::Postgresql);
+    fixture.pending(&old);
 }
