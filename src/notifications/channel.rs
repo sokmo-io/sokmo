@@ -80,6 +80,12 @@ impl EventName {
     }
 }
 
+impl From<EventType> for EventName {
+    fn from(event: EventType) -> Self {
+        Self::Known(event)
+    }
+}
+
 impl PartialEq<EventType> for EventName {
     fn eq(&self, other: &EventType) -> bool {
         self.known() == Some(*other)
@@ -197,6 +203,14 @@ pub enum ChannelSecrets {
 impl Channel {
     pub fn subscribes_to(&self, event: EventType) -> bool {
         self.events.contains(&event)
+    }
+
+    /// Also for an event that only a newer panel knows. The channel keeps its name.
+    pub(super) fn subscribes_to_name(&self, event: &EventName) -> bool {
+        match event {
+            EventName::Known(event) => self.subscribes_to(*event),
+            EventName::Unknown(name) => self.events.unknown.contains(name),
+        }
     }
 }
 

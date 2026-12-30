@@ -306,22 +306,49 @@ pub struct Notice {
     pub message: Message,
 }
 
-impl Notice {
+/// A [`Notice`] as it is saved until its deliveries are. After going back to an older panel, that one can
+/// find an event which it does not know.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SavedNotice {
+    pub team_id: u64,
+    pub event: EventName,
+    pub also: Option<EventName>,
+    pub message: Message,
+}
+
+impl From<Notice> for SavedNotice {
+    fn from(notice: Notice) -> Self {
+        Self {
+            team_id: notice.team_id,
+            event: notice.event.into(),
+            also: notice.also.map(EventName::from),
+            message: notice.message,
+        }
+    }
+}
+
+impl SavedNotice {
     fn reaches(&self, channel: &Channel) -> bool {
-        let subscribed = channel.subscribes_to(self.event) || self.also.is_some_and(|also| channel.subscribes_to(also));
-        subscribed && MinSeverity::of(self.event, self.message.severity) >= channel.min_severity
+        let subscribed = channel.subscribes_to_name(&self.event)
+            || (self.also.as_ref()).is_some_and(|also| channel.subscribes_to_name(also));
+        let severity = match self.event.known() {
+            Some(event) => MinSeverity::of(event, self.message.severity),
+            None => self.message.severity.into(),
+        };
+        subscribed && severity >= channel.min_severity
     }
 }
 
 /// Queues the notice for every channel of the team that subscribes to it, and returns how many
 /// deliveries were queued.
-pub async fn notify(notice: Notice) -> laravel::Result<usize> {
+pub async fn notify(notice: impl Into<SavedNotice>) -> laravel::Result<usize> {
     notify_with(notice, &[]).await
 }
 
 /// [`notify`] that also reaches the channels in `told`, whatever they subscribe to: they heard about
 /// the outage because nobody reacted, so they must hear that it is over.
-pub(crate) async fn notify_with(notice: Notice, told: &[u64]) -> laravel::Result<usize> {
+pub(crate) async fn notify_with(notice: impl Into<SavedNotice>, told: &[u64]) -> laravel::Result<usize> {
+    let notice = notice.into();
     let channels = Channel::query()
         .filter(Channel::team_id.eq(notice.team_id))
         .order_by(Channel::id)
@@ -333,7 +360,7 @@ pub(crate) async fn notify_with(notice: Notice, told: &[u64]) -> laravel::Result
         .iter()
         .filter(|channel| notice.reaches(channel) || told.contains(&channel.id))
     {
-        deliver(channel, notice.event, &notice.message).await?;
+        deliver(channel, notice.event.clone(), &notice.message).await?;
         queued += 1;
     }
 
@@ -342,6 +369,7 @@ pub(crate) async fn notify_with(notice: Notice, told: &[u64]) -> laravel::Result
 
 /// [`notify`] without the channels that subscribe to `heard`: they know already.
 pub(crate) async fn notify_others(notice: Notice, heard: EventType) -> laravel::Result<()> {
+    let notice = SavedNotice::from(notice);
     let channels = Channel::query()
         .filter(Channel::team_id.eq(notice.team_id))
         .order_by(Channel::id)
@@ -351,7 +379,7 @@ pub(crate) async fn notify_others(notice: Notice, heard: EventType) -> laravel::
         .iter()
         .filter(|channel| notice.reaches(channel) && !channel.subscribes_to(heard))
     {
-        deliver(channel, notice.event, &notice.message).await?;
+        deliver(channel, notice.event.clone(), &notice.message).await?;
     }
     Ok(())
 }
@@ -368,7 +396,8 @@ pub async fn notify_quietly(notice: Notice) {
 }
 
 /// Writes the delivery and queues the job that sends it.
-pub async fn deliver(channel: &Channel, event: EventType, message: &Message) -> laravel::Result<Delivery> {
+pub async fn deliver(channel: &Channel, event: impl Into<EventName>, message: &Message) -> laravel::Result<Delivery> {
+    let event = event.into();
     once(async {
         let delivery = create!(Delivery {
             team_id: channel.team_id,

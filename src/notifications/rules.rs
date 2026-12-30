@@ -21,6 +21,16 @@ pub enum MinSeverity {
     Danger,
 }
 
+impl From<Severity> for MinSeverity {
+    fn from(severity: Severity) -> Self {
+        match severity {
+            Severity::Info | Severity::Success => Self::All,
+            Severity::Warning => Self::Warning,
+            Severity::Danger => Self::Danger,
+        }
+    }
+}
+
 impl MinSeverity {
     /// The level of a message. Good news counts as much as the alert it ends, so a channel that
     /// heard about a problem always hears that it is over.
@@ -38,11 +48,7 @@ impl MinSeverity {
             | EventType::DiskRecovered
             | EventType::SchedulerStopped
             | EventType::RedisFull => Self::Warning,
-            _ => match severity {
-                Severity::Info | Severity::Success => Self::All,
-                Severity::Warning => Self::Warning,
-                Severity::Danger => Self::Danger,
-            },
+            _ => Self::from(severity),
         }
     }
 
