@@ -3,15 +3,20 @@
 use laravel::prelude::*;
 use laravel::validation::Sometimes;
 use sokmo_engine::build::PackageManager;
-use sokmo_mcp::{Build, BuildFrontend, BuildsOn as On, ChosenManager, LastBuild, SetBuild};
+use sokmo_mcp::{Build, BuildFrontend, BuildsOn as On, ChosenManager, FailedBuild, LastBuild, SetBuild};
 
-use super::{Result, internal, refused, signed};
+use super::{Result, internal, refused, signed, time};
 use crate::actions::build_frontends::{self, Plan};
 use crate::actions::build_memory::{self, Memory};
 use crate::actions::build_settings::{self, Changes};
+use crate::actions::failed_builds;
 use crate::actions::frontend_choice::FrontendChanges;
 use crate::actions::server_builds;
-use crate::models::{BuildState, BuildsOn, Deployment, FoundFrontend, FrontendChoice, Site, SiteBuild, User};
+use crate::models::{
+    BuildFailure, BuildState, BuildsOn, Deployment, FoundFrontend, FrontendChoice, Site, SiteBuild, User,
+};
+use crate::support::outside::one_line;
+use crate::support::redact::Redactor;
 
 pub(super) const fn builds_on(on: On) -> BuildsOn {
     match on {
@@ -60,6 +65,7 @@ pub(super) async fn of(site: &Site) -> Result<Build> {
         has_sign_in: site.composer_auth.is_some(),
         next_sha: site.next_push.as_ref().map(|push| push.sha.clone()),
         last: last(site).await.map_err(internal)?,
+        failed_build: failed_build(site).await.map_err(internal)?,
     })
 }
 
@@ -74,6 +80,23 @@ fn frontend(found: &FoundFrontend, choice: &FrontendChoice) -> BuildFrontend {
     }
 }
 
+async fn failed_build(site: &Site) -> laravel::Result<Option<FailedBuild>> {
+    let open = failed_builds::open(site.team_id, None, Some(site.id)).await?;
+    Ok(open.into_iter().next().map(|run| FailedBuild {
+        builds_on: On::Github,
+        sha: run.full_sha,
+        message: one_line(&Redactor::for_site(site).redact(&run.message), 200),
+        reason: match run.reason {
+            BuildFailure::Failed => "failed",
+            BuildFailure::TimedOut => "timed_out",
+            BuildFailure::NotStarted => "not_started",
+        }
+        .to_owned(),
+        failed_at: time(run.failed_at),
+        url: run.url,
+    }))
+}
+
 async fn last(site: &Site) -> laravel::Result<Option<LastBuild>> {
     let newest = SiteBuild::query()
         .filter(SiteBuild::site_id.eq(site.id))
@@ -85,6 +108,7 @@ async fn last(site: &Site) -> laravel::Result<Option<LastBuild>> {
         return Ok(None);
     };
     Ok(Some(LastBuild {
+        builds_on: On::Server,
         deployment_id: signed(build.deployment_id),
         sha: build.deployment.release.sha.clone(),
         state: match build.state {

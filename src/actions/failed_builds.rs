@@ -94,13 +94,13 @@ struct OpenRow {
 #[derive(Serialize)]
 pub struct OpenFailure {
     site: FailedSite,
-    full_sha: String,
+    pub(crate) full_sha: String,
     live_full_sha: Option<String>,
     sha: String,
-    message: String,
-    reason: BuildFailure,
-    url: String,
-    failed_at: Timestamp,
+    pub(crate) message: String,
+    pub(crate) reason: BuildFailure,
+    pub(crate) url: String,
+    pub(crate) failed_at: Timestamp,
     /// The commit that is live, which the failed build did not change.
     live_sha: Option<String>,
     live_unknown: bool,

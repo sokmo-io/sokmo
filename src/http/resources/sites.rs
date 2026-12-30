@@ -295,10 +295,7 @@ impl From<&Site> for SiteDetail {
             release_id: site.current_release_id,
             repeated_releases: Vec::new(),
             release_unknown: site.release_unknown(),
-            running_sha: site
-                .running_release
-                .as_ref()
-                .map(|folder| folder.chars().take(40).collect()),
+            running_sha: site.running_sha(),
             restored_at: site.restored_at.filter(|_| site.running_release.is_some()),
             release_sha: release_sha(site),
             built_with: site

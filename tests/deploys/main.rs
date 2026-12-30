@@ -20,6 +20,7 @@ mod frontend_values;
 mod github;
 mod github_pushes;
 mod kept_packages;
+mod mcp;
 mod missed_builds;
 mod next_build;
 mod recovery;

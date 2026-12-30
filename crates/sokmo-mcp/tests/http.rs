@@ -66,6 +66,8 @@ fn site(id: i64, domain: &str, server_id: i64) -> Site {
 
 fn site_status(site: Site) -> SiteStatus {
     SiteStatus {
+        release_unknown: false,
+        running_sha: None,
         database_server: None,
         database_network: None,
         database_stopped: None,
@@ -122,6 +124,7 @@ fn finished_deploy(id: i64) -> DeployLog {
             cause: None,
             build_stopped: false,
             findings: Vec::new(),
+            finding_details: Vec::new(),
             restored_healthy: None,
             started_at: Some("2026-12-18T10:00:00Z".to_owned()),
             finished_at: Some("2026-12-18T10:01:00Z".to_owned()),
@@ -377,6 +380,8 @@ async fn site_status_returns_the_display_name_and_domain() {
     )
     .await;
     let site = &body["result"]["structuredContent"]["site"];
+    assert_eq!(body["result"]["structuredContent"]["release_unknown"], false);
+    assert!(body["result"]["structuredContent"].get("running_sha").is_none());
     assert_eq!(site["name"], "Shop");
     assert_eq!(site["domain"], "shop.example.com");
     let daemons = &body["result"]["structuredContent"]["daemons"];

@@ -83,6 +83,7 @@ impl State {
             cause: None,
             build_stopped: false,
             findings: Vec::new(),
+            finding_details: Vec::new(),
             restored_healthy: None,
             started_at: None,
             finished_at: None,
