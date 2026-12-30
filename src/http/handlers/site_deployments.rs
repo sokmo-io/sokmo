@@ -166,8 +166,12 @@ pub async fn show(
             Err(error) => return Ok(Json(json!({ "error": could_not_check(&error) }))),
         },
     };
+    preview_plan(&site, &github, found, chosen).await
+}
+
+async fn preview_plan(site: &Site, github: &GitHub, found: Found, chosen: bool) -> laravel::Result<Json<Value>> {
     let waits = match &found {
-        Found::Release(release) => !chosen && deployments::waits_for_live(&site, release).await?,
+        Found::Release(release) => !chosen && deployments::waits_for_live(site, release).await?,
         Found::Build(_) => site.release_unknown(),
         Found::Commit(_) => false,
     };
@@ -183,7 +187,7 @@ pub async fn show(
         Found::Build(_) => false,
         Found::Commit(_) => true,
     };
-    let repeated = crate::actions::releases::repeated(&site).await?;
+    let repeated = crate::actions::releases::repeated(site).await?;
     let prior = match &found {
         Found::Release(release) => Some(site.deployments().filter(Deployment::release_id.eq(release.id))),
         Found::Commit(commit) => {
@@ -227,11 +231,12 @@ pub async fn show(
         }
         None => (None, None, None),
     };
-    let (sha, message, artifact_id) = preview_commit(found, &site, &github, on_server).await;
+    let (sha, message, artifact_id) = preview_commit(found, site, github, on_server).await;
     let live = site.current_release.as_ref().map(|r| &r.sha);
     Ok(Json(json!({
         "name": site.name,
         "site": site.domain,
+        "health_path": site.health_path,
         "server": site.server.name,
         "branch": site.branch,
         "repository": site.repository,
@@ -242,7 +247,7 @@ pub async fn show(
         "repeated": release_id.is_some_and(|id| repeated.contains(&id)),
         "live_id": site.current_release_id,
         "builds_on": if on_server { "server" } else { "github" },
-        "tries_first": deployments::tries_first(&site.server, &site),
+        "tries_first": deployments::tries_first(&site.server, site),
         "redeploy": !on_server && release_id.is_some() && release_id == site.current_release_id,
         // A new release, which can differ from the live one: other commands, another PHP.
         "rebuild": on_server && live == Some(&sha),

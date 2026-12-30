@@ -4,6 +4,7 @@ import { AppPicture, BranchChanges, CardFoot, FindingCell, Need, wide } from '@/
 import {
     atAGlance,
     cannotRun,
+    deployCheck,
     keysToAdd,
     listed,
     phpNeeds,
@@ -33,8 +34,28 @@ function isProgramUnsure({ runtime, binaryTouched, opened, reading: { source } }
 function Needs({ site, project }: { site: NewSite; project: Project }) {
     const { php, php_version, phpRefused, onServer, binary_name } = site;
     const { source, folder, laravelApps } = site.reading;
+    const check = deployCheck(
+        site.health_path,
+        site.form.data.health_path === null && !site.ownRuntime ? project : undefined,
+    );
     return (
         <ul>
+            {check && (
+                <Need
+                    action={
+                        <Button
+                            size="sm"
+                            variant="default"
+                            aria-label="Change the page Sokmo checks"
+                            onClick={site.opened.changeHealthPath}
+                        >
+                            Change
+                        </Button>
+                    }
+                >
+                    {check}
+                </Need>
+            )}
             {phpRefused && (
                 <Need
                     action={
