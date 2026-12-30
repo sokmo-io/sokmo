@@ -6,4 +6,5 @@ mod support;
 mod answer_times;
 mod fleet;
 mod large_history;
+mod quiet_site;
 mod retention;

@@ -11,7 +11,7 @@ use serde::Serialize;
 use crate::actions::{restore_tests, restores};
 use crate::models::{
     Backup, BackupEvery, BackupPlan, BackupRestore, RestorePurpose, RestoreStatus, RestoreStep, Server, Site,
-    SitePolicy, User,
+    SitePolicy, User, newest_of,
 };
 
 const WEEKS: i64 = 8;
@@ -123,11 +123,7 @@ impl RestoreTests {
             .minus(((WEEKS - 1) * 7).days())
             .to_zoned_datetime(zone.clone())?
             .timestamp();
-        let of_site = || {
-            BackupRestore::query()
-                .filter(BackupRestore::site_id.eq(site.id))
-                .order_by(BackupRestore::id.desc())
-        };
+        let of_site = || newest_of(BackupRestore::query(), BackupRestore::site_id, site.id);
         // One that did not restore stands until the copies open again, however old it is.
         let failures =
             BackupRestore::status.eq(RestoreStatus::Failed) & BackupRestore::purpose.ne(RestorePurpose::Keep);

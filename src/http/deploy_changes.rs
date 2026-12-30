@@ -10,6 +10,7 @@ use serde::Serialize;
 use crate::actions::deploy_changes::{Migrations, something_was_live};
 use crate::models::{
     CommitSource, DeployCommit, Deployment, DeploymentChange, DeploymentStep, FileCounts, KeyFact, PhpFact, Site,
+    oldest_of,
 };
 use crate::services::github::compare::compare_page;
 
@@ -97,7 +98,7 @@ impl DeployChanges {
         .or_abort(404)?;
         let live = deployment.has_worked()
             && release == Some(deployment.release_id.cast_signed())
-            && !later(deployment).exists().await?;
+            && later(deployment).value(Deployment::id).await?.is_none();
         Ok(ReleaseNews {
             live,
             pending: !noted && waits_for_commits(deployment),
@@ -210,10 +211,8 @@ fn waits_for_commits(deployment: &Deployment) -> bool {
 }
 
 fn later(deployment: &Deployment) -> db::Builder<Deployment> {
-    Deployment::query()
-        .filter(Deployment::site_id.eq(deployment.site_id) & Deployment::id.gt(deployment.id))
-        .filter(Deployment::worked())
-        .order_by(Deployment::id)
+    oldest_of(Deployment::query(), Deployment::site_id, deployment.site_id)
+        .filter(Deployment::id.gt(deployment.id) & Deployment::worked())
 }
 
 async fn next(deployment: &Deployment) -> laravel::Result<Option<Deployment>> {

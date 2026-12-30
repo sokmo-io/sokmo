@@ -272,7 +272,9 @@ async fn last_builds(site_id: u64) -> laravel::Result<Vec<LastBuild>> {
                 SELECT jsonb_object_agg(steps.key, steps.duration_ms) FROM deployment_steps AS steps
                 WHERE steps.deployment_id = builds.deployment_id AND steps.position <= 0 AND steps.status = 'ok'
             ), '{{}}'::jsonb) AS steps
-         FROM (SELECT * FROM site_builds WHERE site_id = {site_id} ORDER BY id DESC LIMIT {LAST}) AS builds
+         -- See `newest_of`.
+         FROM (SELECT * FROM site_builds WHERE site_id BETWEEN {site_id} AND {site_id}
+               ORDER BY site_id DESC, id DESC LIMIT {LAST}) AS builds
          JOIN deployments ON deployments.id = builds.deployment_id
          JOIN releases ON releases.id = deployments.release_id
          ORDER BY builds.id DESC"

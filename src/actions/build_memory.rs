@@ -3,7 +3,7 @@
 use sokmo_engine::build::frontend::FRONTEND_MEMORY;
 use sokmo_engine::build::{LEAST_MEMORY, MEMORY};
 
-use crate::models::{BuildState, Server, ServerMetric, Site, SiteBuild};
+use crate::models::{BuildState, Server, ServerMetric, Site, SiteBuild, newest_of};
 use crate::services::recognise::Library;
 
 const MIB: i64 = 1024 * 1024;
@@ -109,10 +109,8 @@ const MEASURED: u64 = 5;
 /// The most memory that one of the last good builds of the site used, because a build with kept packages takes less
 /// than one without. The server wants this much free before the next one begins, and the page shows it.
 pub async fn highest_peak(site_id: u64) -> laravel::Result<Option<i32>> {
-    let good = SiteBuild::site_id.eq(site_id) & SiteBuild::state.eq(BuildState::Built);
-    let peaks: Vec<Option<i32>> = SiteBuild::query()
-        .filter(good & SiteBuild::peak_mib.is_not_null())
-        .order_by(SiteBuild::id.desc())
+    let peaks: Vec<Option<i32>> = newest_of(SiteBuild::query(), SiteBuild::site_id, site_id)
+        .filter(SiteBuild::state.eq(BuildState::Built) & SiteBuild::peak_mib.is_not_null())
         .limit(MEASURED)
         .pluck(SiteBuild::peak_mib)
         .await?;

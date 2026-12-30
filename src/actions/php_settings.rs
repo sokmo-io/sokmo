@@ -296,6 +296,7 @@ pub async fn total_memory(server: &Server) -> laravel::Result<Option<u64>> {
     const MIB: i64 = 1024 * 1024;
     let bytes: Option<Option<i64>> = ServerMetric::query()
         .filter(ServerMetric::server_id.eq(server.id))
+        .order_by(ServerMetric::captured_at.desc())
         .order_by(ServerMetric::id.desc())
         .value(ServerMetric::mem_total_bytes)
         .await?;

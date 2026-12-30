@@ -718,6 +718,36 @@ async fn two_pushes_that_come_at_the_same_time_do_not_hide_the_newer_one(app: Ap
     Ok(())
 }
 
+/// A push that is told again is known by the last commit. The clock of the panel can go back between two.
+#[laravel::test]
+async fn the_later_release_is_the_last_commit_whatever_the_clock_said(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = team().await?;
+    let site = shop(&team).await?;
+    let _github = github(&app);
+    for sha in [FIRST, SECOND] {
+        let build = queued(&site, sha).await?;
+        ended(&build).await?;
+    }
+    update!(Release::query().filter(Release::site_id.eq(site.id) & Release::sha.eq(FIRST)) {
+        created_at: laravel::now().plus(1.hours())
+    })
+    .await?;
+    for (sha, taken) in [(SECOND, vec![]), (FIRST, vec![site.id])] {
+        let push = server_builds::Push {
+            team_id: team.id,
+            repository_id: 1296269,
+            repository: site.repository.to_lowercase(),
+            branch: site.branch.clone(),
+            commit: commit(sha),
+            // From before the server built the site, so Sokmo compares the commits.
+            pushed_at: -3600,
+        };
+        assert_eq!(server_builds::take_push(&push).await?, taken, "{sha}");
+    }
+    Ok(())
+}
+
 /// GitHub's number decides which repository a site has. Its name can change, and then go to somebody else.
 #[laravel::test]
 async fn a_push_counts_for_the_repository_with_the_number_of_the_site(app: Application) -> laravel::Result<()> {
