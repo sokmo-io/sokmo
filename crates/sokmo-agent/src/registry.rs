@@ -87,6 +87,10 @@ impl Record {
         self
     }
 
+    pub fn owes_restart(&self, host: &impl Host) -> Result<bool> {
+        Ok(host.config(&restart_path(self.site.id))?.as_ref() == Some(&self.site.owner))
+    }
+
     pub fn save(&self, host: &impl Host) -> Result<()> {
         let beside = arrival_path(self.site.id);
         let mut record = self.clone();
@@ -190,6 +194,11 @@ pub fn arrival_path(id: u64) -> String {
 /// The owner of the site when it has Horizon. A file of its own, also for that reason.
 pub fn horizon_path(id: u64) -> String {
     format!("{DIR}/{id}.horizon")
+}
+
+/// The owner whose app still needs to load the files of a site change.
+pub fn restart_path(id: u64) -> String {
+    format!("{DIR}/{id}.restart")
 }
 
 /// Another file of the same site, for whoever knows only the name of the record.

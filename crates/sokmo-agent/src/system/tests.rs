@@ -169,6 +169,10 @@ struct Machine {
     power: Cell<Option<usize>>,
     /// The same, for files and commands together.
     steps: Cell<Option<usize>>,
+    cut_before_restart: Cell<bool>,
+    four_workers: Cell<bool>,
+    /// Whether other sites waited for the locks during a restart.
+    others_waited: Cell<bool>,
     /// Whether a command finds the records of the sites by itself.
     known: Cell<bool>,
     /// The files as the programs read them last.
@@ -542,6 +546,13 @@ impl Host for Machine {
     }
     fn run(&self, program: &str, args: &[&str], input: &[u8], _: &[i32]) -> Result<String> {
         let call = format!("{program} {}", args.join(" "));
+        if program == SYSTEMCTL && args.first() == Some(&"try-restart") && self.cut_before_restart.take() {
+            self.steps.set(Some(0));
+        }
+        if program == SYSTEMCTL && args.first() == Some(&"try-restart") {
+            let lock = crate::host::try_lock(self.lock_dir().join("sokmo-agent.lock"))?;
+            self.others_waited.set(lock.is_none());
+        }
         ensure!(self.power.get() != Some(0), "no power");
         self.step()?;
         self.calls.borrow_mut().push(call.clone());
@@ -1028,6 +1039,7 @@ impl Host for Machine {
                     "app-1-hold.socket" => self.hold.get(),
                     // A deploy goes on, unless a test ends it.
                     "app-1-artisan.service" => !self.stopped.borrow().contains(args[1]),
+                    "app-1-worker@3.service" | "app-1-worker@4.service" => self.four_workers.get(),
                     name => !name.contains("worker@") || name.ends_with("@1.service") || name.ends_with("@2.service"),
                 };
                 match (args[0], on) {
@@ -4295,7 +4307,8 @@ fn a_site_that_was_cut_off_anywhere_takes_any_domain_and_no_edits() -> Result<()
         .count();
     assert!(writes > 1);
 
-    for (first, second) in (0..=writes).flat_map(|first| (0..=writes).map(move |second| (first, second))) {
+    // The last write takes away the note of the restart. After it, the change is complete.
+    for (first, second) in (0..writes).flat_map(|first| (0..writes).map(move |second| (first, second))) {
         host.files.replace(files.clone());
         for (writes, domain) in [(first, "shop.example.com"), (second, "store.example.com")] {
             host.power.set(Some(writes));
@@ -6407,3 +6420,4 @@ mod horizon;
 mod loading;
 mod reboots;
 mod records;
+mod restart;

@@ -2659,6 +2659,8 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
   It reloads on the third try or if PHP cannot report its status ([#887](https://github.com/sokmo-io/sokmo/issues/887)).
 - A package that was cut off while it was unpacked could stop later installations. The agent now
   installs it again first ([#895](https://github.com/sokmo-io/sokmo/issues/895)).
+- A failed site change no longer stops workers the site still needs. If a change is cut off before
+  the app restarts, the agent finishes the restart on its own ([#886](https://github.com/sokmo-io/sokmo/issues/886)).
 - The agent puts back missing PostgreSQL addresses before the next restart, even when all sites
   connect over a private network ([#667](https://github.com/sokmo-io/sokmo/issues/667)).
 - If a connection check fails, the agent still reports a database as down when systemd says it failed

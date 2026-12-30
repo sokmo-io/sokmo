@@ -131,9 +131,11 @@ write /etc/caddy/sites/app-1.caddy
 /usr/bin/systemctl daemon-reload
 /usr/bin/systemctl enable --now app-1-scheduler.timer
 /usr/bin/systemctl reload caddy
+write /var/lib/sokmo/sites/1.restart
 write /var/lib/sokmo/sites/1.json
 /usr/bin/systemctl try-restart app-1-web.service app-1-worker@1.service app-1-worker@2.service
 /usr/sbin/runuser -u shop -- /usr/bin/readlink -- /home/shop/app-1/current
+write /var/lib/sokmo/sites/1.restart
 === a site on a port: another main domain
 write /var/lib/sokmo/sites/shop.pending
 write /var/lib/sokmo/sites/1.creating
@@ -145,9 +147,11 @@ write /etc/caddy/sites/app-1.caddy
 /usr/bin/caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
 /usr/bin/systemctl daemon-reload
 /usr/bin/systemctl reload caddy
+write /var/lib/sokmo/sites/1.restart
 write /var/lib/sokmo/sites/1.json
 /usr/bin/systemctl try-restart app-1-web.service app-1-worker@1.service app-1-worker@2.service
 /usr/sbin/runuser -u shop -- /usr/bin/readlink -- /home/shop/app-1/current
+write /var/lib/sokmo/sites/1.restart
 === a site on a port: a PHP site of the same user is removed
 write /var/lib/sokmo/sites/2.removing
 write /var/lib/sokmo/sites/2.grants
@@ -258,10 +262,12 @@ write /etc/caddy/sites/app-1.caddy
 /usr/bin/systemctl enable --now app-1-scheduler.timer
 /usr/bin/systemctl reload caddy
 /usr/bin/systemctl try-reload-or-restart app-1-web.service
+write /var/lib/sokmo/sites/1.restart
 write /var/lib/sokmo/sites/1.json
 write /var/lib/sokmo/php-memory-left
 /usr/bin/systemctl try-restart app-1-web.service app-1-worker@1.service app-1-worker@2.service
 /usr/sbin/runuser -u shop -- /usr/bin/readlink -- /home/shop/app-1/current
+write /var/lib/sokmo/sites/1.restart
 === a PHP site: another main domain
 write /var/lib/sokmo/sites/shop.pending
 write /var/lib/sokmo/sites/1.creating
@@ -294,9 +300,11 @@ write /etc/caddy/sites/app-1.caddy
 /usr/bin/systemctl daemon-reload
 /usr/bin/systemctl reload caddy
 /usr/bin/systemctl try-reload-or-restart app-1-web.service
+write /var/lib/sokmo/sites/1.restart
 write /var/lib/sokmo/sites/1.json
 /usr/bin/systemctl try-restart app-1-web.service app-1-worker@1.service app-1-worker@2.service
 /usr/sbin/runuser -u shop -- /usr/bin/readlink -- /home/shop/app-1/current
+write /var/lib/sokmo/sites/1.restart
 === a PHP site: a PHP site of the same user is removed
 write /var/lib/sokmo/sites/2.removing
 write /var/lib/sokmo/sites/2.grants

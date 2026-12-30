@@ -40,6 +40,14 @@ pub fn stop(host: &impl Host, site: &SiteTarget) -> Result<()> {
     Ok(())
 }
 
+/// Horizon has already stopped them under the protection of `end_before`.
+pub fn stop_after(host: &impl Host, site: &SiteTarget) -> Result<()> {
+    if !site.workers.horizon {
+        stop(host, site)?;
+    }
+    Ok(())
+}
+
 /// Runs `change`, which gives the workers a new command. With Horizon the others end before it: they share one file
 /// with the first, and when the agent is killed in the middle, that one could start as Horizon beside them. If
 /// `change` fails, they work again.
