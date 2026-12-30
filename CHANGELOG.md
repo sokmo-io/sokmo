@@ -7,6 +7,11 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**An app that went back to its own database could find its login closed.** This happened when the database
+server closed the login and its answer got lost. Sokmo now opens the login again before the app gets the address
+back. If it cannot, the app stays as it is, and the **Environment** tab says why
+([#849](https://github.com/sokmo-io/sokmo/issues/849)).
+
 **A dollar sign, quote or backslash in an Environment value could cut it short or stop the app from starting.**
 Sokmo now writes typed and pasted values the same way. Save an affected key again to repair its line. If you put a `\`
 before a `$` yourself, leave it out when you type a new value

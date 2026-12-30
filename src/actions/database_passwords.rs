@@ -571,17 +571,11 @@ impl Run {
         let Some(host) = &self.host else {
             return Ok(Place::Local);
         };
-        let public = self.site.database_network.as_deref() == Some("public");
-        let pair = if public {
-            Some((self.server.ip_address, host.ip_address))
-        } else {
-            self.server.private_ip_address.zip(host.private_ip_address)
-        };
         let known = databases::tunnel_address(&self.site)
             .await
             .map_err(|_| "Sokmo could not read the address of the database server.")?;
-        let (source, address) = pair
-            .filter(|(_, address)| known == Some(*address))
+        let (source, address, public) = databases::endpoints(&self.site, &self.server, host)
+            .filter(|(_, address, _)| known == Some(*address))
             .ok_or_else(|| format!("The address of {} is not the one that the app uses.", host.name))?;
         Ok(Place::Server {
             source,

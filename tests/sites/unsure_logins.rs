@@ -2,6 +2,7 @@
 
 mod people;
 mod reservations;
+mod way_back;
 
 use std::sync::{Arc, Mutex};
 

@@ -1,3 +1,5 @@
+use std::pin::Pin;
+
 use laravel::config::Section;
 use laravel::container::Inject;
 use laravel::db;
@@ -8,7 +10,7 @@ use serde_json::json;
 use sokmo_engine::{DeployOptions, SiteTarget, agent};
 
 use crate::actions::environments::NotSaved;
-use crate::actions::{agent_updates, environments, health, site_alerts, site_keys, sites};
+use crate::actions::{agent_updates, database_people, environments, health, site_alerts, site_keys, sites};
 use crate::config::sokmo::Sokmo;
 use crate::models::{ActorType, AuditLog, Server, Site};
 use crate::notifications;
@@ -35,6 +37,8 @@ struct Outcome {
     old_url: bool,
     /// `.env` on the server has the old address again, also when the app may still run with the new one.
     old_file: bool,
+    /// The app did not start again with the old address, so it may still run with the new one.
+    not_back: bool,
     /// The change was only an `APP_KEY`, and the server had another one that stays.
     nothing_new: bool,
 }
@@ -71,7 +75,10 @@ impl PushEnvironment {
             return Ok(None);
         };
         let mut outcome = Outcome::default();
-        outcome.error = Box::pin(apply(remote, options, &mut site, &mut outcome)).await.err();
+        // Without its type: with those of the jobs that wait for this one, it is too deep for the compiler.
+        let write: Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>> =
+            Box::pin(apply(remote, options, &mut site, &mut outcome));
+        outcome.error = write.await.err();
         let applied = Applied {
             error: outcome.error.clone(),
             restarted: outcome.restarted,
@@ -156,6 +163,7 @@ impl Outcome {
     fn restored(&mut self, answer: &Result<Option<health::Checked>, ()>) -> &'static str {
         self.old_url = answer.is_ok();
         self.old_file = true;
+        self.not_back = !matches!(answer, Ok(Some(_)));
         match answer {
             Err(()) => {
                 "The old one is back in shared/.env, but the server did not answer while the app restarted, \
@@ -164,7 +172,11 @@ impl Outcome {
             Ok(Some(check)) if check.result.as_ref().is_ok_and(|answer| answer.is_up()) => {
                 "The old one is back, and the app works with it."
             }
-            Ok(_) => "The old one is back, but the app does not answer. Check the site logs.",
+            Ok(Some(_)) => "The old one is back, but the app does not answer. Check the site logs.",
+            Ok(None) => {
+                "The old one is back in shared/.env, but the app did not restart with it, so it may still use the \
+                        new one. Check the site logs. To keep the old one, save it again."
+            }
         }
     }
 
@@ -272,16 +284,33 @@ async fn apply(
         }
     }
     let connection = connection.of_site(version, site);
+    let reopened = Box::pin(environments::open_own_login(remote, site)).await?;
+    let done = Box::pin(deliver(remote, options, &connection, site, outcome)).await;
+    if reopened && done.is_ok() {
+        Box::pin(database_people::checks::after_setup(remote, site, true)).await;
+    } else if reopened && outcome.old_url && !outcome.not_back {
+        Box::pin(environments::close_own_login(remote, site)).await;
+    }
+    done
+}
+
+async fn deliver(
+    remote: &dyn Remote,
+    options: &DeployOptions,
+    connection: &Connection,
+    site: &mut Site,
+    outcome: &mut Outcome,
+) -> Result<(), String> {
     // Before the file is written: what another restart starts would read it already.
     let mut turn = sites::Turn::wait(site)
         .await
         .map_err(|_| "Another restart of this site may still run. Nothing was changed. Retry in a few minutes.")?;
-    let done = if switches {
-        Box::pin(switch_database(remote, options, &connection, site, outcome, &mut turn)).await
+    let done = if environments::switches_database(site) {
+        Box::pin(switch_database(remote, options, connection, site, outcome, &mut turn)).await
     } else if site.environment_restart {
-        Box::pin(write_and_restart(remote, &connection, site, outcome, &mut turn)).await
+        Box::pin(write_and_restart(remote, connection, site, outcome, &mut turn)).await
     } else {
-        Box::pin(write(remote, &connection, site, outcome, &mut turn)).await
+        Box::pin(write(remote, connection, site, outcome, &mut turn)).await
     };
     turn.give_back().await;
     done
@@ -590,7 +619,7 @@ mod tests {
         assert_eq!(outcome.changes(&keys), keys);
 
         let reason = outcome.restored(&Ok(None));
-        assert!(reason.contains("does not answer"));
+        assert!(reason.contains("may still use") && reason.contains("save it again"));
         assert_eq!(outcome.changes(&keys), ["REGION"]);
     }
 }

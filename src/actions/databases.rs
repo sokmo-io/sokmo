@@ -166,19 +166,48 @@ pub struct WaitsForRestart(String);
 #[error("{0} already has a user {1} that is not of this site.")]
 pub(super) struct NameRefused(String, String);
 
-fn restart_message(server: &Server, kind: DatabaseKind) -> String {
+const SETUP_AGAIN: &str = "retry setup";
+
+/// `then` is what the person does after the restart.
+fn restart_message(server: &Server, kind: DatabaseKind, then: &str) -> String {
     match kind {
         DatabaseKind::Postgresql => format!(
-            "Restart PostgreSQL on {} to bind its public address, then retry setup.",
+            "Restart PostgreSQL on {} to bind its public address, then {then}.",
             server.name
         ),
         // It reads every address only at its start, a private one too.
         _ => format!(
-            "Restart {} on {} so that it listens for this site, then retry setup. Its page has the button.",
+            "Restart {} on {} so that it listens for this site, then {then}. Its page has the button.",
             kind.name(),
             server.name
         ),
     }
+}
+
+/// Whether the program answered that it has to restart before it takes the login. Its server's page offers that then.
+pub(super) async fn restart_first(
+    server: &mut Server,
+    kind: DatabaseKind,
+    answer: Option<&commands::Captured>,
+    then: &str,
+) -> laravel::Result<Option<WaitsForRestart>> {
+    let wanted = format!("Restart {}", kind.name());
+    if !answer.is_some_and(|out| out.last_line().contains(&wanted)) {
+        return Ok(None);
+    }
+    if kind == DatabaseKind::Postgresql {
+        update!(server {
+            postgres_restart_pending: true
+        })
+        .await?;
+    } else {
+        ServerDatabase::query()
+            .filter(ServerDatabase::server_id.eq(server.id))
+            .update()
+            .restart_pending(true)
+            .await?;
+    }
+    Ok(Some(WaitsForRestart(restart_message(server, kind, then))))
 }
 
 /// The restart of PostgreSQL that this site waits for.
@@ -187,7 +216,7 @@ pub fn needs_restart(site: &Site, server: &Server) -> bool {
         && server.role == ServerRole::Database
         && site.database_server_id == Some(server.id)
         && site.setup_status == SetupStatus::Failed
-        && site.setup_error.as_deref() == Some(restart_message(server, DatabaseKind::Postgresql).as_str())
+        && site.setup_error.as_deref() == Some(restart_message(server, DatabaseKind::Postgresql, SETUP_AGAIN).as_str())
 }
 
 async fn tls_agent(connection: &Connection, server: &mut Server) -> laravel::Result<()> {
@@ -254,13 +283,31 @@ fn verified_url(kind: DatabaseKind, url: &str, base_dir: &str) -> String {
         .filter(|option| !option.is_empty() && !CHECKS.contains(&option.split('=').next().unwrap_or_default()))
         .flat_map(|option| [option, "&"])
         .collect();
-    let file = format!("{base_dir}/shared/{}", agent::database_ca_file(kind));
+    let file = authority_file(kind, base_dir);
     match kind {
         DatabaseKind::Postgresql => format!("{base}?{kept}sslmode=verify-full&sslrootcert={file}"),
         DatabaseKind::Mysql | DatabaseKind::Mariadb => {
             format!("{base}?{kept}ssl-mode=verify_identity&ssl-ca={file}")
         }
     }
+}
+
+fn authority_file(kind: DatabaseKind, base_dir: &str) -> String {
+    format!("{base_dir}/shared/{}", agent::database_ca_file(kind))
+}
+
+/// The authority of the site's own MySQL or MariaDB, for an app that reads it from a line beside its address.
+pub(super) fn own_authority(site: &Site) -> Option<String> {
+    let kind = site.database_program();
+    (site.runtime == Runtime::Php && kind != DatabaseKind::Postgresql).then(|| authority_file(kind, &site.base_dir()))
+}
+
+/// Where the app comes from and where its database answers, and whether that is the public way.
+pub(super) fn endpoints(site: &Site, app: &Server, host: &Server) -> Option<(IpAddr, IpAddr, bool)> {
+    if site.database_network.as_deref() == Some("public") {
+        return Some((app.ip_address, host.ip_address, true));
+    }
+    Some((app.private_ip_address?, host.private_ip_address?, false))
 }
 
 /// The site's database on `server`, at each address that it can have there.
@@ -633,25 +680,12 @@ async fn create_on(
             Ok(output) if output.succeeded => output,
             Err(error) if commands::never_ran(&error) => return Err(error),
             failure => {
-                let wanted = format!("Restart {}", kind.name());
                 let output = failure.as_ref().ok();
-                if output.is_some_and(|out| out.last_line().contains(&wanted)) {
+                if let Some(waits) = Box::pin(restart_first(server, kind, output, SETUP_AGAIN)).await? {
                     // It takes no second grant for another address, so the private one of this try is closed. One
                     // from before can be active at this address. The page looks for exactly this message.
                     attempt.open &= !elsewhere;
-                    if kind == DatabaseKind::Postgresql {
-                        update!(server {
-                            postgres_restart_pending: true
-                        })
-                        .await?;
-                    } else {
-                        ServerDatabase::query()
-                            .filter(ServerDatabase::server_id.eq(server.id))
-                            .update()
-                            .restart_pending(true)
-                            .await?;
-                    }
-                    return Err(WaitsForRestart(restart_message(server, kind)).into());
+                    return Err(waits.into());
                 }
                 let grant = Grant::failed(output);
                 Box::pin(attempt.clean_up(db, site, grant, live)).await;
