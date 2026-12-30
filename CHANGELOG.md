@@ -2626,6 +2626,8 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 
 ### 0.22.0 — not published
 
+- The agent puts back missing PostgreSQL addresses before the next restart, even when all sites
+  connect over a private network ([#667](https://github.com/sokmo-io/sokmo/issues/667)).
 - With fewer than 60 days left on a public database certificate, the agent asks for renewal.
   It also reports missing or unreadable certificates for PostgreSQL, MySQL and MariaDB, and a new one
   that the program does not use yet. MySQL and MariaDB get back a copy that was lost

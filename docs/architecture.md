@@ -49,6 +49,17 @@ Caddy tuning preserves other global options and warns about custom `servers` blo
 
 The server owns the reboot policy and PostgreSQL restart state. The panel caches both from version checks. Owners and admins can opt in to unattended reboots at 03:30 server time or confirm a pending PostgreSQL restart. Turning reboots off needs no confirm: the toast’s Undo turns them on again. The panel records each result in the diary. Configure validates and reloads the running cluster. It can restart PostgreSQL automatically when the registry is empty. With registered sites, startup settings wait for manual confirmation or the next server restart.
 
+On a database server, `version` and `tuning status` check the private and public addresses that active sites on other servers use.
+PostgreSQL can still be listening on an address that its files have lost. The last `listen_addresses` in the order
+PostgreSQL reads the files wins. That includes `conf.d` where `postgresql.conf` includes it, then `postgresql.auto.conf`
+last. If the setting is gone, PostgreSQL uses its default.
+
+A missing address raises a tuning warning so the panel retries `configure` hourly. It adds only addresses still on a
+network interface and keeps the rest of the list. `*` covers both families, `0.0.0.0` covers IPv4 and `::` covers IPv6.
+`ALTER SYSTEM` saves the list in `postgresql.auto.conf`. The agent reloads PostgreSQL and leaves any restart to the
+owner or an admin under **Updates**. If it cannot read the grants, settings or interfaces, it leaves the list alone
+and reports what to check. An address that returns to the server counts again at the next check.
+
 When the morning updates need a restart, `unattended-upgrade` requests it then with `shutdown -r 03:30`. Turning the setting on later, including with Undo, does not schedule a restart for that night. The next update run can do that. From agent 0.21.0, turning the setting off first reads `/run/systemd/shutdown/scheduled` and cancels the restart of the next night with `shutdown -c`. Then it removes the setting, so a change that was cut off can be sent again. Other times, other modes, unreadable plans and a restart typed in a terminal (`TTY=`) stay. One that a script requested for exactly 03:30 cannot be told apart. While apt looks for updates or installs them (`daily_lock`), the agent refuses the change, because that run could still plan a restart with the old setting.
 
 The panel asks for `updates status` after a change. With an older agent it says that a planned restart stays. Its optional `reboot_plan` is `"none"` or `{"at": …}` in Unix seconds, including a restart planned by a person. An older agent or an unreadable schedule leaves it out. The page shows the time in the viewer’s time zone and stops showing it once it has passed.

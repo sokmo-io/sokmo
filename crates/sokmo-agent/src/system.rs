@@ -683,10 +683,13 @@ struct TuningReport {
 impl TuningReport {
     fn step(&mut self, name: &str, result: Result<()>) {
         if let Err(error) = result {
-            let line = format!("{name}: {}", reason(&error));
-            eprintln!("{line}");
-            self.failures.push(line);
+            self.failure(format!("{name}: {}", reason(&error)));
         }
+    }
+
+    fn failure(&mut self, line: String) {
+        eprintln!("{line}");
+        self.failures.push(line);
     }
 
     fn save(&self, host: &impl Host) -> Result<()> {
@@ -729,6 +732,12 @@ pub fn tuning_errors(host: &impl Host) -> Vec<String> {
         Ok(report) => report.failures,
         Err(error) => vec![format!("tuning status: {error}")],
     };
+    if role(host).is_ok_and(|role| role == ProvisionRole::Database)
+        && let Some(problem) = crate::remote_db::listener_problem(host)
+        && !errors.contains(&problem)
+    {
+        errors.push(problem);
+    }
     errors.extend(database_certificates::problems(host));
     errors
 }
@@ -775,7 +784,8 @@ fn configure_server(host: &impl Host, role: ProvisionRole, sites: Result<(Vec<re
     }
     if role == ProvisionRole::Database {
         report.step("PostgreSQL network", postgres_network(host));
-        report.step("PostgreSQL TLS", crate::remote_db::configure(host));
+        report.step("PostgreSQL addresses", crate::remote_db::keep_listening(host));
+        report.step("PostgreSQL TLS", crate::remote_db::renew_certificate(host));
         report.step("test ports", crate::openings::configure(host));
     }
     match crate::database::there(host) {
@@ -879,8 +889,7 @@ pub fn share_with_databases(host: &impl Host) -> Result<()> {
 
 fn tune_postgres(host: &impl Host, empty: bool, shared: bool) -> Result<()> {
     postgres_config::configure(host, &Tuning::detect(host)?)?;
-    // With sites, the owner chooses when to interrupt connections. A database server does not know
-    // the sites of other servers, so there PostgreSQL itself has to be unused.
+    // A remote site still needs its listener even when PostgreSQL reports no users.
     if empty && postgres_config::pending(host)? && (!shared || postgres_config::unused(host).unwrap_or(false)) {
         postgres_config::restart(host)?;
         println!("PostgreSQL restarted with the new settings");

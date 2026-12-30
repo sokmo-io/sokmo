@@ -1,3 +1,4 @@
+use super::listen_addresses::{NEXT_ADDRESSES, listeners};
 use super::*;
 use std::{os::unix::fs::PermissionsExt, process::Command};
 
@@ -153,7 +154,16 @@ impl Host for Cluster {
         Ok(fs::read_to_string(path.replace("/var/lib/sokmo", &self.at("sokmo"))).ok())
     }
 
-    fn run(&self, _: &str, args: &[&str], input: &[u8], _: &[i32]) -> Result<String> {
+    fn run(&self, program: &str, args: &[&str], input: &[u8], _: &[i32]) -> Result<String> {
+        match program {
+            "/usr/sbin/ip" => return Ok(r#"[{"addr_info":[{"local":"10.8.2.8"}]}]"#.into()),
+            "/usr/bin/pg_lsclusters" => return Ok("18 main 5432 online postgres".into()),
+            "/usr/bin/pg_ctlcluster" => {
+                ensure!(args == ["18", "main", "reload"]);
+                return self.sql("SELECT pg_reload_conf()");
+            }
+            _ => {}
+        }
         let input = std::str::from_utf8(input)?;
         if args.contains(&"pg-tls") {
             let args: Vec<_> = args
@@ -186,7 +196,9 @@ impl Host for Cluster {
                 if sql.contains("ALTER SYSTEM") {
                     self.save()?;
                 }
-                said += &self.sql(sql)?;
+                // A second loopback stands in for the private interface. The cluster trusts local connections.
+                let sql = sql.replace("10.8.2.8", "127.0.0.2");
+                said += &self.sql(&sql)?.replace("127.0.0.2", "10.8.2.8");
             }
             return Ok(said);
         }
@@ -282,9 +294,17 @@ fn the_addresses_after_the_next_start_come_from_the_files() -> Result<()> {
     assert_eq!(next()?, "localhost\n");
     cluster.sql("ALTER SYSTEM SET listen_addresses = 'localhost,203.0.113.9'")?;
     assert_eq!(next()?, "localhost,203.0.113.9\n");
-    // A mistake hides what the files have.
+    // A mistake hides what the files have. The running setting cannot stand in for them.
     fs::write(&conf, whole.replace(line, "listen_addresses 'x' = y\n"))?;
-    assert_eq!(next()?, "127.0.0.1\n");
+    assert_eq!(next()?, "");
+    assert!(listeners(&cluster, NEXT_ADDRESSES).is_err());
+    // PostgreSQL goes on without a file that it cannot open, and names neither the file nor a setting.
+    fs::write(&conf, &whole)?;
+    let away = format!("{conf}.away");
+    fs::rename(&conf, &away)?;
+    assert_eq!(next()?, "");
+    fs::rename(&away, &conf)?;
+    assert_eq!(next()?, "localhost,203.0.113.9\n");
     Ok(())
 }
 
@@ -470,6 +490,51 @@ fn a_certificate_that_cannot_be_made_says_why() -> Result<()> {
     );
     fs::remove_file(path.join("pg-ca.key"))?;
     assert!(issue()?.starts_with("The private key of the server's own authority is missing ("));
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs the programs of a PostgreSQL"]
+fn configure_preserves_the_last_listener_and_respects_file_errors() -> Result<()> {
+    let cluster = Cluster::new()?;
+    ensure!(cluster.restart()?);
+    fs::write(
+        cluster.at("sokmo/databases.json"),
+        r#"[{"site":{"name":"shop","owner":"owner-shop"},
+        "source":"10.8.1.4","address":"10.8.2.8","public":false,"access":"Active"}]"#,
+    )?;
+    let override_file = cluster.at("etc/conf.d/99-local.conf");
+    fs::write(&override_file, "listen_addresses = 'localhost,127.0.0.1'\n")?;
+    cluster.left.set(1);
+    configure(&cluster)?;
+    assert_eq!(cluster.sql(NEXT_ADDRESSES)?, "localhost,127.0.0.1,127.0.0.2\n");
+    assert_eq!(cluster.sql("SHOW listen_addresses")?, "127.0.0.1\n");
+    cluster.sql("ALTER SYSTEM SET listen_addresses = '127.0.0.1,localhost'")?;
+    cluster.left.set(1);
+    configure(&cluster)?;
+    configure(&cluster)?;
+    assert_eq!(cluster.left.get(), 0);
+    ensure!(cluster.restart()?);
+    assert_eq!(cluster.sql("SHOW listen_addresses")?, "127.0.0.1,localhost,127.0.0.2\n");
+    ensure!(cluster.program(
+        "psql",
+        &[
+            "-Xw",
+            "-h",
+            "127.0.0.2",
+            "-p",
+            &cluster.port,
+            "-U",
+            "postgres",
+            "-c",
+            "SELECT 1"
+        ]
+    )?);
+    cluster.sql("ALTER SYSTEM SET listen_addresses = 'localhost'")?;
+    fs::write(override_file, "listen_addresses 'x' = y\n")?;
+    cluster.left.set(1);
+    assert!(configure(&cluster).is_err());
+    assert_eq!(cluster.left.get(), 1);
     Ok(())
 }
 

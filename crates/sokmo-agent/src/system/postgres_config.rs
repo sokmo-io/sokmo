@@ -187,6 +187,9 @@ pub fn pending(host: &impl Host) -> Result<bool> {
 
 /// Whether PostgreSQL has no database of an app and nobody is connected.
 pub(super) fn unused(host: &impl Host) -> Result<bool> {
+    if !crate::remote_db::addresses(host, DatabaseKind::Postgresql)?.is_empty() {
+        return Ok(false);
+    }
     ask(
         host,
         "SELECT NOT EXISTS (SELECT FROM pg_database WHERE datname NOT IN ('postgres','template0','template1'))
