@@ -70,11 +70,69 @@ pub struct DatabaseAnswers {
     /// How long the server runs, in seconds.
     pub uptime: u64,
     /// Sokmo or apt works on the server at this moment, so a program can be away on purpose. Only said
-    /// when one is silent.
+    /// when one is silent or could not be checked.
     #[serde(default)]
     pub busy: bool,
     /// Each program that is installed completely.
     pub programs: Known<DatabaseAnswer>,
+    /// Absent before 0.22.0. An older panel reads only the definite answers above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unchecked: Option<Known<UncheckedDatabase>>,
+}
+
+/// One program for which the agent has no connection result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UncheckedDatabase {
+    /// Which program.
+    pub kind: DatabaseKind,
+    /// Why its check gave no result.
+    pub reason: CheckFailure,
+}
+
+/// A reason safe to show, never the command or its output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckFailure {
+    /// The agent could not identify the local instance.
+    UnknownProgram,
+    /// The installation is still in progress.
+    Installing,
+    /// An executable was missing.
+    Missing,
+    /// The check ended on a signal.
+    Interrupted,
+    /// PostgreSQL's check made no connection attempt.
+    Invalid,
+    /// The check could not run, or a newer agent gave another reason.
+    #[serde(other)]
+    Failed,
+}
+
+impl CheckFailure {
+    /// One next step for the person looking after this server.
+    pub fn advice(self, kind: DatabaseKind) -> &'static str {
+        match self {
+            Self::Interrupted => "Look in the server journal for the signal that stopped the check.",
+            Self::Failed => match kind {
+                DatabaseKind::Mysql => "Check that mysqladmin can run on the server.",
+                DatabaseKind::Mariadb => "Check that mariadb-admin can run on the server.",
+                DatabaseKind::Postgresql => "Check that the postgres user can run pg_isready on the server.",
+            },
+            _ => "Repair the database installation on the server.",
+        }
+    }
+
+    /// The reason in one sentence.
+    pub fn explanation(self) -> &'static str {
+        match self {
+            Self::UnknownProgram => "Sokmo could not find the database to ask.",
+            Self::Installing => "The installation has not finished.",
+            Self::Missing => "The program that checks connections is missing.",
+            Self::Interrupted => "The check was interrupted.",
+            Self::Invalid => "The check stopped before it tried to connect.",
+            Self::Failed => "The connection check could not run.",
+        }
+    }
 }
 
 /// Whether one program takes connections.
@@ -91,6 +149,13 @@ pub struct DatabaseAnswer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<i64>,
 }
+
+/// A running program must not be restarted on a failed check alone.
+pub const RUNNING_UNCHECKED: &str =
+    "It is running, but Sokmo could not check its connections. Check the database installation on the server.";
+/// A start was sent but its result is unknown.
+pub const START_UNCHECKED: &str =
+    "Sokmo could not check whether it started. Check the database installation on the server.";
 
 /// Starts a database program that takes no connections, and waits for it.
 pub fn start(kind: DatabaseKind) -> RemoteCommand {

@@ -42,9 +42,9 @@ pub use email::{AlertEmail, Check, DayPicture, Need, OutagePicture, Picture, Row
 pub use escalation::{OutageEscalation, escalate_outages};
 pub(crate) use events::{
     FailedBackups, backups_failed, backups_missing, backups_recovered, check_refuses_much, database_down,
-    database_recovered, metric_notice, panel_copy_failed, panel_copy_missing, panel_copy_works, panel_security,
-    restore_tests_failed, restore_tests_passed, scheduler_status, server_down, server_recovered, services_stopped,
-    sites_stopped, watch_over,
+    database_recovered, database_unchecked, metric_notice, panel_copy_failed, panel_copy_missing, panel_copy_works,
+    panel_security, restore_tests_failed, restore_tests_passed, scheduler_status, server_down, server_recovered,
+    services_stopped, sites_stopped, watch_over,
 };
 pub use events::{
     SeenOutage, database_password_stuck, environment_failure, provision_finished, site_down, site_recovered,
@@ -83,6 +83,8 @@ pub enum EventType {
     /// A database program that sites use takes no connections, or does again.
     DatabaseDown,
     DatabaseRecovered,
+    /// A warning for channels that watch databases, without opening an outage.
+    DatabaseUnchecked,
     CpuHigh,
     CpuRecovered,
     MemoryHigh,
@@ -159,6 +161,7 @@ impl EventType {
             Self::ServerRecovered => "Server reachable again",
             Self::ServiceStopped => "Service did not start again",
             Self::DatabaseDown => "Database stopped",
+            Self::DatabaseUnchecked => "Database check failed",
             Self::DatabaseRecovered => "Database working again",
             Self::CpuHigh => "High CPU load",
             Self::CpuRecovered => "CPU load back to normal",
@@ -197,8 +200,9 @@ impl EventType {
             Self::ServerRecovered => "Sokmo can reach the server again.",
             Self::ServiceStopped => "A service did not start again after updates or a restart of the server.",
             Self::DatabaseDown => {
-                "PostgreSQL, MySQL or MariaDB accepts no connections for several checks in a row. One alert names the sites that use it."
+                "PostgreSQL, MySQL or MariaDB accepts no connections for several checks in a row. This also warns you if Sokmo cannot check it for 10 minutes."
             }
+            Self::DatabaseUnchecked => "Sokmo could not check a database for 10 minutes.",
             Self::DatabaseRecovered => "PostgreSQL, MySQL or MariaDB accepts connections again.",
             Self::CpuHigh => "Load per CPU stays high for about 10 minutes.",
             Self::CpuRecovered => "CPU load is back to normal.",

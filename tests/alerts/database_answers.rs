@@ -5,11 +5,11 @@ use std::sync::atomic::Ordering;
 
 use crate::support;
 
-use app::actions::{health, server_changes};
+use app::actions::{database_answers, health, server_changes};
 use app::jobs::AskDatabases;
 use app::models::{
     AccessToken, AuditLog, DatabaseMonitor, Membership, ProgramState, Server, ServerChange, ServerDatabase, ServerRole,
-    ServerStatus, Site, SiteStatus, Team, TeamRole, TokenScope, User,
+    ServerStatus, ServerUpdate, Site, SiteStatus, Team, TeamRole, TokenScope, User,
 };
 use app::notifications::{Channel, ChannelKind, ChannelSecrets, Delivery, EventType, Outage, SiteMonitor};
 use laravel::db::Json;
@@ -20,7 +20,7 @@ use laravel::time::{Dates, Timestamp};
 use serde_json::{Value, json};
 use sokmo_engine::{FakeHealthChecker, FakeResponse, FakeRunner, HealthChecker, HealthError, HealthResponse};
 
-use EventType::{DatabaseDown, DatabaseRecovered, SiteDown};
+use EventType::{DatabaseDown, DatabaseRecovered, DatabaseUnchecked, SiteDown};
 
 const HOUR: u64 = 3600;
 
@@ -635,5 +635,549 @@ async fn a_database_that_is_back_was_not_down_for_the_hours_without_checks(app: 
     let back = messages.iter().find(|sent| sent.event == DatabaseRecovered).unwrap();
     let said = "MySQL accepts connections again after 4 minutes or more, with a period without checks.";
     assert!(back.message.text.starts_with(said), "{}", back.message.text);
+    Ok(())
+}
+
+fn unchecked(busy: bool, missing: bool) -> FakeResponse {
+    let mut reply = json!({"uptime": HOUR, "busy":busy, "programs":[], "unchecked":[]});
+    if !missing {
+        reply["unchecked"] = json!([{"kind":"mysql","reason":"missing"}]);
+    }
+    FakeResponse::ok().stdout(reply.to_string())
+}
+
+impl Shop {
+    async fn missed(&self, app: &Application, minutes: usize) -> laravel::Result<()> {
+        for _ in 0..minutes {
+            self.minute(app, unchecked(false, false), &FakeHealthChecker::always(200))
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn overview(&self, app: &Application) -> Value {
+        self.page(app, format!("/servers/{}", self.db.public_id)).await
+    }
+}
+
+#[laravel::test]
+async fn a_used_program_left_out_for_eleven_minutes_has_one_warning(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let shop = Shop::new(&app, "0.22.0").await?;
+    for _ in 0..11 {
+        shop.minute(&app, unchecked(false, true), &FakeHealthChecker::always(200))
+            .await?;
+    }
+    assert_eq!(shop.events().await?, [DatabaseUnchecked]);
+    let message = &shop.sent().await?[0].message;
+    assert_eq!(message.title, "Sokmo cannot check MySQL on db-1");
+    assert!(message.text.contains("Repair"));
+    assert_eq!(shop.overview(&app).await["unchecked_databases"][0]["kind"], "mysql");
+    shop.missed(&app, 12).await?;
+    assert_eq!(shop.sent().await?.len(), 1);
+    assert_eq!(Outage::query().count().await?, 0);
+    shop.minute(&app, answer(true, HOUR, false), &FakeHealthChecker::always(200))
+        .await?;
+    assert_eq!(shop.overview(&app).await["unchecked_databases"], json!([]));
+    assert_eq!(shop.sent().await?.len(), 1);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_published_agent_omitting_mysql_does_not_start_a_warning(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let shop = Shop::new(&app, "0.21.0").await?;
+    for _ in 0..12 {
+        let old = FakeResponse::ok().stdout(r#"{"uptime":3600,"programs":[]}"#);
+        shop.minute(&app, old, &FakeHealthChecker::always(200)).await?;
+    }
+    assert!(shop.sent().await?.is_empty());
+    assert_eq!(shop.overview(&app).await["unchecked_databases"], json!([]));
+    // An automatic update can arrive before the panel learns the new version.
+    shop.missed(&app, 11).await?;
+    assert_eq!(shop.sent().await?.len(), 1);
+    Ok(())
+}
+
+#[laravel::test]
+async fn nine_minutes_without_a_check_give_no_head_start_to_an_outage(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let shop = Shop::new(&app, "0.22.0").await?;
+    shop.missed(&app, 10).await?;
+    let page = shop.overview(&app).await;
+    assert_eq!(page["stopped"], json!([]));
+    assert_eq!(page["unchecked_databases"], json!([]));
+    shop.stopped(&app, 2).await?;
+    assert!(shop.sent().await?.is_empty());
+    shop.stopped(&app, 1).await?;
+    assert_eq!(shop.events().await?, [DatabaseDown]);
+    shop.missed(&app, 11).await?;
+    assert_eq!(shop.events().await?.len(), 2);
+    assert_eq!(shop.sent().await?[1].message.title, "Sokmo cannot check MySQL on db-1");
+    assert_eq!(Outage::query().filter(Outage::ended_at.is_null()).count().await?, 1);
+    for _ in 0..3 {
+        shop.minute(&app, answer(true, HOUR, false), &FakeHealthChecker::always(200))
+            .await?;
+    }
+    assert_eq!(shop.events().await?[2], DatabaseRecovered);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_reported_check_failure_ends_when_the_database_is_silent(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let shop = Shop::new(&app, "0.22.0").await?;
+    shop.missed(&app, 11).await?;
+    shop.stopped(&app, 1).await?;
+    assert_eq!(shop.overview(&app).await["unchecked_databases"], json!([]));
+    shop.stopped(&app, 2).await?;
+    assert_eq!(shop.events().await?, [DatabaseUnchecked, DatabaseDown]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn work_and_a_lost_connection_do_not_count_as_failed_checks(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let shop = Shop::new(&app, "0.22.0").await?;
+    let mut program = ServerDatabase::on(shop.db.id).await?.unwrap();
+    update!(program {
+        state: ProgramState::Installing
+    })
+    .await?;
+    shop.missed(&app, 12).await?;
+    update!(program {
+        state: ProgramState::Ready
+    })
+    .await?;
+    for _ in 0..12 {
+        shop.minute(&app, unchecked(true, false), &FakeHealthChecker::always(200))
+            .await?;
+    }
+    assert!(shop.sent().await?.is_empty());
+    shop.missed(&app, 8).await?;
+    // Five lost polls leave six minutes between replies, beyond the shared gap.
+    for _ in 0..5 {
+        shop.minute(&app, FakeResponse::exit(255), &FakeHealthChecker::always(200))
+            .await?;
+    }
+    shop.missed(&app, 1).await?;
+    assert!(shop.sent().await?.is_empty());
+    shop.missed(&app, 10).await?;
+    assert_eq!(shop.sent().await?.len(), 1);
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_unchecked_program_does_not_hide_another_outage_or_a_site(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let mut shop = Shop::new(&app, "0.22.0").await?;
+    let site = &mut shop.sites[0];
+    update!(site {
+        database_kind: "postgresql"
+    })
+    .await?;
+    for _ in 0..11 {
+        let reply = json!({"uptime": HOUR, "programs":[{"kind":"postgresql","answers":false}],
+            "unchecked":[{"kind":"mysql","reason":"missing"}]});
+        shop.minute(&app, FakeResponse::ok().stdout(reply.to_string()), &AllButTheFirst)
+            .await?;
+    }
+    let page = shop.overview(&app).await;
+    assert_eq!(page["stopped"][0]["kind"], "postgresql");
+    assert_eq!(page["unchecked_databases"][0]["kind"], "mysql");
+    assert_eq!(
+        page["unchecked_databases"][0]["reason"],
+        "The program that checks connections is missing."
+    );
+    assert!(shop.events().await?.contains(&SiteDown));
+    assert_eq!(shop.events().await?.len(), 3);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_refused_restart_says_what_to_do_without_command_output(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let shop = Shop::new(&app, "0.22.0").await?;
+    let reason =
+        "It is running, but Sokmo could not check its connections. Check the database installation on the server.";
+    for (line, expected) in [
+        (
+            format!("Error: {reason}"),
+            format!("Sokmo did not restart MySQL. {reason}"),
+        ),
+        (
+            "Error: Sokmo could not check whether it started. Check the database installation on the server.".into(),
+            "Sokmo asked the server to start MySQL. Sokmo could not check whether it started. Check the database installation on the server.".into(),
+        ),
+        (
+            "private details".into(),
+            "Sokmo could not confirm the start of MySQL. The start command exited with code 1. Try again.".into(),
+        ),
+    ] {
+        support::FakeRemote::new()
+            .install(&app)
+            .on_key("database.start", FakeResponse::exit(1).stderr(line));
+        let reply = app
+            .post(format!("/servers/{}/databases/mysql/start", shop.db.public_id))
+            .acting_as(&shop.owner)
+            .json(json!({}))
+            .await;
+        reply.assert_status(422);
+        assert_eq!(reply.json()["errors"]["program"][0], expected);
+    }
+    Ok(())
+}
+
+async fn mixed(app: &Application, period: usize, minutes: usize) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let shop = Shop::new(app, "0.22.0").await?;
+    for minute in 1..=minutes {
+        let missed = minute % period == 0;
+        let reply = if missed {
+            unchecked(false, false)
+        } else {
+            answer(false, HOUR, false)
+        };
+        shop.minute(app, reply, &AllButTheFirst).await?;
+        let reported = minute - minute / period >= 3;
+        assert_eq!(
+            shop.events().await?.contains(&DatabaseDown),
+            reported,
+            "minute {minute}"
+        );
+        // Until the outage is reported, only a minute that was silent itself speaks for the sites.
+        assert_eq!(
+            database_answers::explained(&shop.sites)
+                .await?
+                .contains(&shop.sites[1].id),
+            reported || !missed,
+            "minute {minute}"
+        );
+    }
+    assert_eq!(shop.events().await?.iter().filter(|&&e| e == DatabaseDown).count(), 1);
+    Ok(())
+}
+
+impl Shop {
+    /// Both servers have said that nothing changed on them, so no alert waits for that answer.
+    async fn nothing_changed(&self) -> laravel::Result<()> {
+        for server_id in [self.db.id, self.sites[1].server_id] {
+            create!(ServerUpdate {
+                server_id,
+                report: Json(json!({})),
+                answered_at: laravel::now().plus(1.hour()).timestamp(),
+            })
+            .await?;
+        }
+        Ok(())
+    }
+}
+
+/// The two checks of one minute run side by side, so the one of the sites can end first.
+#[laravel::test]
+async fn sites_that_are_checked_first_leave_the_message_to_their_database(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let shop = Shop::new(&app, "0.22.0").await?;
+    shop.nothing_changed().await?;
+    for _ in 0..4 {
+        health::check_all(&AllButTheFirst).await?;
+        support::FakeRemote::new()
+            .install(&app)
+            .on_key("database.answers", answer(false, HOUR, false));
+        app.job(AskDatabases).await.assert_succeeded();
+        app.travel(1.minute());
+    }
+    assert_eq!(shop.events().await?, [DatabaseDown]);
+    Ok(())
+}
+
+/// A check that broke after one silent minute says nothing about the sites.
+#[laravel::test]
+async fn sites_alert_when_only_the_first_check_was_silent(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let shop = Shop::new(&app, "0.22.0").await?;
+    shop.nothing_changed().await?;
+    shop.stopped(&app, 1).await?;
+    for _ in 0..4 {
+        shop.minute(&app, unchecked(false, false), &AllButTheFirst).await?;
+    }
+    assert_eq!(shop.events().await?, [SiteDown]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn alternating_silence_and_failed_checks_reach_the_team(app: Application) -> laravel::Result<()> {
+    mixed(&app, 2, 40).await
+}
+
+#[laravel::test]
+async fn two_silent_minutes_then_one_failed_check_reach_the_team(app: Application) -> laravel::Result<()> {
+    mixed(&app, 3, 42).await
+}
+
+#[laravel::test]
+async fn a_busy_hour_does_not_hide_a_broken_check(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let shop = Shop::new(&app, "0.22.0").await?;
+    for minute in 0..60 {
+        shop.minute(&app, unchecked(true, false), &FakeHealthChecker::always(200))
+            .await?;
+        assert_eq!(shop.events().await?.len(), usize::from(minute >= 20));
+    }
+    assert_eq!(shop.events().await?, [DatabaseUnchecked]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_outage_that_nobody_can_check_any_more_is_not_called_still_down(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let shop = Shop::new(&app, "0.22.0").await?;
+    let mut channel = Channel::query().first_or_fail().await?;
+    update!(channel {
+        escalate_after: Some(15_i16)
+    })
+    .await?;
+    shop.stopped(&app, 3).await?;
+    shop.missed(&app, 10).await?;
+    // It was silent a moment ago, so that stays the best thing to say.
+    let page = shop.overview(&app).await;
+    assert_eq!(page["stopped"][0]["kind"], "mysql");
+    assert_eq!(page["stopped"][0]["since"], "2026-12-22T06:00:30Z");
+    assert_eq!(page["unchecked_databases"], json!([]));
+    assert_eq!(shop.events().await?, [DatabaseDown]);
+    shop.missed(&app, 1).await?;
+    let page = shop.overview(&app).await;
+    assert_eq!(page["stopped"], json!([]));
+    assert_eq!(page["unchecked_databases"][0]["kind"], "mysql");
+    shop.missed(&app, 20).await?;
+    app::notifications::escalate_outages().await?;
+    assert_eq!(shop.events().await?, [DatabaseDown, DatabaseUnchecked]);
+    // Silent once more: the outage goes on, and the second channel hears of it.
+    shop.stopped(&app, 1).await?;
+    assert_eq!(shop.overview(&app).await["stopped"][0]["kind"], "mysql");
+    app::notifications::escalate_outages().await?;
+    assert_eq!(
+        shop.events().await?,
+        [DatabaseDown, DatabaseUnchecked, EventType::StillDown]
+    );
+    for _ in 0..3 {
+        shop.minute(&app, answer(true, HOUR, false), &FakeHealthChecker::always(200))
+            .await?;
+    }
+    let messages = shop.sent().await?;
+    let back = messages.iter().find(|sent| sent.event == DatabaseRecovered).unwrap();
+    assert!(
+        back.message.text.contains("or more, with a period without checks"),
+        "{}",
+        back.message.text
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn only_ten_good_minutes_rearm_a_warning(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let shop = Shop::new(&app, "0.22.0").await?;
+    shop.missed(&app, 11).await?;
+    shop.minute(&app, answer(false, HOUR, false), &FakeHealthChecker::always(200))
+        .await?;
+    shop.missed(&app, 12).await?;
+    assert_eq!(shop.events().await?, [DatabaseUnchecked]);
+    for good in [1, 9, 10] {
+        for _ in 0..good {
+            shop.minute(&app, answer(true, HOUR, false), &FakeHealthChecker::always(200))
+                .await?;
+        }
+        assert_eq!(shop.overview(&app).await["unchecked_databases"], json!([]));
+        shop.missed(&app, 10).await?;
+        // The page starts a new count after each good answer.
+        assert_eq!(shop.overview(&app).await["unchecked_databases"], json!([]));
+        shop.missed(&app, 1).await?;
+        assert_eq!(shop.overview(&app).await["unchecked_databases"][0]["kind"], "mysql");
+        assert_eq!(shop.events().await?.len(), if good == 10 { 2 } else { 1 }, "{good}");
+    }
+    Ok(())
+}
+
+/// Silent, busy and failed checks in turn: some message comes within 25 minutes, whatever their order is.
+#[laravel::test]
+async fn a_warning_from_before_a_long_gap_does_not_hide_a_new_one(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let shop = Shop::new(&app, "0.22.0").await?;
+    shop.missed(&app, 11).await?;
+    assert_eq!(shop.events().await?, [DatabaseUnchecked]);
+    shop.minute(&app, answer(true, HOUR, false), &FakeHealthChecker::always(200))
+        .await?;
+    app.travel(3.hours());
+    shop.missed(&app, 11).await?;
+    assert_eq!(shop.events().await?, [DatabaseUnchecked, DatabaseUnchecked]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_end_of_an_outage_does_not_bring_the_same_warning_again(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let shop = Shop::new(&app, "0.22.0").await?;
+    shop.stopped(&app, 3).await?;
+    shop.missed(&app, 12).await?;
+    for _ in 0..3 {
+        shop.minute(&app, answer(true, HOUR, false), &FakeHealthChecker::always(200))
+            .await?;
+    }
+    let told = [DatabaseDown, DatabaseUnchecked, DatabaseRecovered];
+    assert_eq!(shop.events().await?, told);
+    let page = shop.overview(&app).await;
+    assert_eq!(
+        (&page["stopped"], &page["unchecked_databases"]),
+        (&json!([]), &json!([]))
+    );
+    shop.missed(&app, 12).await?;
+    assert_eq!(shop.events().await?, told);
+    // A new outage is still a new message, after the usual number of checks.
+    shop.stopped(&app, 2).await?;
+    assert_eq!(shop.events().await?, told);
+    shop.stopped(&app, 1).await?;
+    assert_eq!(shop.events().await?.len(), 4);
+    Ok(())
+}
+
+#[laravel::test]
+async fn one_good_answer_keeps_the_warning_and_ends_the_count_of_silent_checks(
+    app: Application,
+) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let shop = Shop::new(&app, "0.22.0").await?;
+    let up = FakeHealthChecker::always(200);
+    shop.missed(&app, 11).await?;
+    shop.stopped(&app, 2).await?;
+    shop.minute(&app, answer(true, HOUR, false), &up).await?;
+    shop.stopped(&app, 2).await?;
+    assert_eq!(shop.events().await?, [DatabaseUnchecked]);
+    shop.stopped(&app, 1).await?;
+    let told = [DatabaseUnchecked, DatabaseDown];
+    assert_eq!(shop.events().await?, told);
+    shop.minute(&app, answer(true, HOUR, false), &up).await?;
+    shop.missed(&app, 12).await?;
+    assert_eq!(shop.events().await?, told);
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_outage_that_is_seen_now_and_then_needs_no_warning(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let shop = Shop::new(&app, "0.22.0").await?;
+    shop.stopped(&app, 3).await?;
+    for _ in 0..4 {
+        shop.missed(&app, 4).await?;
+        shop.stopped(&app, 1).await?;
+    }
+    assert_eq!(shop.events().await?, [DatabaseDown]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn no_mix_of_silent_busy_and_failed_checks_hides_an_outage(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let shop = Shop::new(&app, "0.22.0").await?;
+    let up = FakeHealthChecker::always(200);
+    for pattern in [
+        "sb", "bs", "bbs", "sbm", "smb", "snb", "nb", "msb", "s", "sn", "bn", "m", "n",
+    ] {
+        for _ in 0..12 {
+            shop.minute(&app, answer(true, HOUR, false), &up).await?;
+        }
+        let before = shop.events().await?.len();
+        let mut first = None;
+        for (minute, kind) in pattern.chars().cycle().take(30).enumerate() {
+            let reply = match kind {
+                's' => answer(false, HOUR, true),
+                'b' => answer(false, HOUR, false),
+                'n' => unchecked(true, false),
+                _ => unchecked(false, false),
+            };
+            shop.minute(&app, reply, &up).await?;
+            if first.is_none() && shop.events().await?.len() > before {
+                first = Some(minute);
+            }
+        }
+        assert!(first.is_some_and(|minute| minute <= 25), "{pattern}: {first:?}");
+    }
+    Ok(())
+}
+
+/// The message about the database named its sites. That holds them back only while somebody can tell.
+#[laravel::test]
+async fn a_site_alerts_again_when_nobody_can_check_its_stopped_database(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let shop = Shop::new(&app, "0.22.0").await?;
+    shop.nothing_changed().await?;
+    for _ in 0..4 {
+        shop.minute(&app, answer(false, HOUR, false), &AllButTheFirst).await?;
+    }
+    for _ in 0..10 {
+        shop.minute(&app, unchecked(false, false), &AllButTheFirst).await?;
+    }
+    assert_eq!(shop.events().await?, [DatabaseDown]);
+    for _ in 0..2 {
+        shop.minute(&app, unchecked(false, false), &AllButTheFirst).await?;
+    }
+    let mut events = shop.events().await?;
+    events.sort_by_key(|event| format!("{event:?}"));
+    assert_eq!(events, [DatabaseDown, DatabaseUnchecked, SiteDown]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_lost_connection_during_start_keeps_its_reason(app: Application) -> laravel::Result<()> {
+    let shop = Shop::new(&app, "0.22.0").await?;
+    for remote in [
+        support::FakeRemote::new(),
+        support::FakeRemote::new().refusing("The connection was lost."),
+    ] {
+        remote
+            .install(&app)
+            .on_key("database.start", FakeResponse::exit(255).stderr("private details"));
+        let reply = app
+            .post(format!("/servers/{}/databases/mysql/start", shop.db.public_id))
+            .acting_as(&shop.owner)
+            .json(json!({}))
+            .await;
+        reply.assert_status(422);
+        let error = reply.json()["errors"]["program"][0].as_str().unwrap().to_owned();
+        assert!(error.contains("connection was lost"), "{error}");
+        assert!(!error.contains("private") && !error.contains("log"), "{error}");
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_page_and_warning_give_one_step_for_the_failed_check(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let shop = Shop::new(&app, "0.22.0").await?;
+    for (reason, advice) in [
+        (
+            "interrupted",
+            "Look in the server journal for the signal that stopped the check.",
+        ),
+        ("failed", "Check that mysqladmin can run on the server."),
+    ] {
+        for _ in 0..11 {
+            let reply = json!({"uptime": HOUR, "programs":[], "unchecked":[{"kind":"mysql","reason":reason}]});
+            shop.minute(
+                &app,
+                FakeResponse::ok().stdout(reply.to_string()),
+                &FakeHealthChecker::always(200),
+            )
+            .await?;
+        }
+        assert_eq!(shop.overview(&app).await["unchecked_databases"][0]["advice"], advice);
+        let messages = shop.sent().await?;
+        let text = &messages.last().unwrap().message.text;
+        assert!(text.contains(advice) && !text.contains("Repair"), "{text}");
+        for _ in 0..10 {
+            shop.minute(&app, answer(true, HOUR, false), &FakeHealthChecker::always(200))
+                .await?;
+        }
+    }
     Ok(())
 }

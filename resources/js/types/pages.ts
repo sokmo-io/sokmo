@@ -592,7 +592,7 @@ export interface ServerShowPageProps {
         app_server_id: PublicId;
         network?: string | null;
     }[];
-    /** Database programs that take no connections while sites need them. */
+    unchecked_databases?: Array<{ kind: DatabaseKind; reason: string; advice: string }>;
     stopped?: StoppedDatabase[];
     /** On the databases tab: those that stayed here without a site. */
     kept_databases?: Array<{

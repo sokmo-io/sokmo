@@ -1,0 +1,11 @@
+{
+"uptime":86400,
+"busy":false,
+"programs":[
+{
+"kind":"mysql",
+"answers":true}],
+"unchecked":[
+{
+"kind":"postgresql",
+"reason":"missing"}]}

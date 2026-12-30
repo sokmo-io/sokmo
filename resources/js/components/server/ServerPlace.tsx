@@ -6,7 +6,7 @@ import { PlaceMenu } from '@/components/PlaceMenu';
 import { AddressRow } from '@/components/ServerAddress';
 import { useServerSwitcher } from '@/hooks/useServerSwitcher';
 import { serverParts } from '@/lib/serverParts';
-import { serverAnswer } from '@/lib/serverState';
+import { overviewAnswer } from '@/lib/serverState';
 import type { ServerShowPageProps } from '@/types/pages';
 
 /** The menu of a server, once it is set up. Before that its page has one thing to do. */
@@ -17,13 +17,13 @@ export function ServerPlace({
     page: ServerShowPageProps;
     back: ComponentProps<typeof PlaceMenu>['back'] | null;
 }) {
-    const { server, sites, disk, reading, stopped, tab } = page;
+    const { server, reading, tab } = page;
     const switcher = useServerSwitcher(server, tab);
     return (
         <PlaceMenu
             kind="This server"
             name={server.name}
-            look={serverAnswer(server, sites, disk, reading, stopped).look}
+            look={overviewAnswer(page).look}
             mark={<ProviderMark provider={server.provider} size={20} />}
             foot={
                 <>

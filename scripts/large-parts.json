@@ -168,7 +168,7 @@
         "resources/js/components/security/Picture.tsx > SecurityPictureCard": 30,
         "resources/js/components/security/ServerSecurity.tsx > ServerSecurity": 25,
         "resources/js/components/server-setup/SetupProgress.tsx > SetupProgress": 30,
-        "resources/js/components/server/Answer.tsx > Answer": 95,
+        "resources/js/components/server/Answer.tsx > Answer": 85,
         "resources/js/components/server/Connect.tsx > Waiting": 30,
         "resources/js/components/server/Contents.tsx > Contents": 30,
         "resources/js/components/server/Contents.tsx > Machine": 30,
