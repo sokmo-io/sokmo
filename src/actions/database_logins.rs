@@ -143,8 +143,8 @@ pub(super) fn has_socket_address(site: &Site) -> bool {
     let given =
         |key| environments::value_in(environment, key, site.runtime).is_some_and(|value| value.as_deref() != Some(""));
     (given("DB_URL") || given("DATABASE_URL"))
-        && DatabaseAddress::from_environment(environment, site.runtime.into())
-            .is_some_and(|address| address.is_socket())
+        // The agents that this is asked for do not know the runtime.
+        && DatabaseAddress::from_environment(environment, None).is_some_and(|address| address.is_socket())
 }
 
 /// `managed` is the address of the database that Sokmo made. Somebody may have put another one in the

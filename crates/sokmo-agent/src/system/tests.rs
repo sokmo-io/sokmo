@@ -2142,6 +2142,8 @@ fn diagnosis_asks_postgresql_only_for_a_site_that_has_its_data_there() -> Result
     let url = |host: &str| format!("DATABASE_URL=postgres://shop:secret@{host}:5432/shop\n");
     for (role, environment, asked) in [
         ("app_database", url("127.0.0.1"), true),
+        ("app_database", url("10.0.0.2") + &url("127.0.0.1"), true),
+        ("app_database", url("127.0.0.1") + &url("10.0.0.2"), false),
         (
             "app_database",
             url("127.0.0.1").replace("/shop\n", "/shop?host=/var/run/postgresql\n"),
@@ -2165,6 +2167,16 @@ fn diagnosis_asks_postgresql_only_for_a_site_that_has_its_data_there() -> Result
         let counted = data["postgres"]["max_connections"].is_number();
         assert_eq!(counted, asked, "{role} {environment}");
         assert_eq!(data["postgres"]["active"], true);
+    }
+    // For an app on Rust the first of two lines counts.
+    for (first, second, asked) in [("10.0.0.2", "127.0.0.1", false), ("127.0.0.1", "10.0.0.2", true)] {
+        let (host, mut record) = upgrade();
+        host.install("/var/lib/sokmo/role.json", Some("\"app_database\""))?;
+        record.site.runtime = Some(sokmo_engine::Runtime::Rust);
+        let file = format!("{}/shared/.env", record.site.target()?.base_dir);
+        host.install(&file, Some(&(url(first) + &url(second))))?;
+        let data = serde_json::to_value(crate::diagnose(&host, &[record], 1, Some(123), false)?)?;
+        assert_eq!(data["postgres"]["max_connections"].is_number(), asked, "{first}");
     }
     Ok(())
 }

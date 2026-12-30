@@ -206,10 +206,16 @@ pub struct DatabaseAddress {
 }
 
 impl DatabaseAddress {
-    /// From the site's `.env`. `None` when it names no database of [`DatabaseKind`].
-    pub fn from_environment(environment: &str, runtime: Runtime) -> Option<Self> {
-        let get = |key| value(environment, key, runtime, 0).filter(|value| !value.is_empty());
-        let mut address = match get("DB_URL").or_else(|| get("DATABASE_URL")) {
+    /// From the site's `.env`. Laravel for Rust takes its connection only from `DATABASE_URL`.
+    pub fn from_environment(environment: &str, runtime: Option<Runtime>) -> Option<Self> {
+        let get = |key| {
+            if runtime == Some(Runtime::Rust) && key != "DATABASE_URL" {
+                return None;
+            }
+            value(environment, key, runtime).filter(|v| !v.is_empty())
+        };
+        let url = get("DB_URL").or_else(|| get("DATABASE_URL"));
+        let mut address = match url {
             Some(url) => Self::from_url(&url)?,
             None => {
                 let connection = get("DB_CONNECTION")?;
@@ -419,12 +425,29 @@ pub fn effective<T>(runtime: Runtime, mut values: impl DoubleEndedIterator<Item 
 }
 
 /// The value of a key in a `.env`, with `${OTHER}` filled in as Laravel does.
-pub(crate) fn value(environment: &str, key: &str, runtime: Runtime, depth: u8) -> Option<String> {
-    let values = environment.lines().enumerate().filter_map(|(at, line)| {
-        let (name, value) = line.trim_start().trim_start_matches("export ").split_once('=')?;
-        (name.trim() == key).then(|| (at, value.trim()))
-    });
-    let (at, raw) = effective(runtime, values.collect::<Vec<_>>().into_iter())?;
+/// Older records without a runtime keep the last assignment.
+pub(crate) fn value(environment: &str, key: &str, runtime: Option<Runtime>) -> Option<String> {
+    let mut values = assignments(environment, key);
+    let (at, raw) = match runtime {
+        Some(Runtime::Rust) => values.next(),
+        _ => values.last(),
+    }?;
+    expand(environment, at, raw, 0)
+}
+
+fn assignments<'a>(environment: &'a str, key: &str) -> impl Iterator<Item = (usize, &'a str)> {
+    environment.lines().enumerate().filter_map(move |(at, line)| {
+        let line = line.trim_start();
+        let line = match line.strip_prefix("export") {
+            Some(rest) if rest.starts_with([' ', '\t']) => rest.trim_start(),
+            _ => line,
+        };
+        let (name, value) = line.split_once('=')?;
+        (name.trim_end() == key).then(|| (at, value.trim()))
+    })
+}
+
+fn expand(environment: &str, at: usize, raw: &str, depth: u8) -> Option<String> {
     if let Some(plain) = raw.strip_prefix('\'').and_then(|raw| raw.strip_suffix('\'')) {
         return Some(plain.to_owned());
     }
@@ -449,10 +472,11 @@ pub(crate) fn value(environment: &str, key: &str, runtime: Runtime, depth: u8) -
             if depth < 3 {
                 // Every loader fills in what stands above, and the newest of two lines.
                 let above = environment.lines().take(at).collect::<Vec<_>>().join("\n");
-                let named = value(&above, name, Runtime::Go, depth + 1);
-                text += &named
-                    .or_else(|| value(environment, name, Runtime::Go, depth + 1))
-                    .unwrap_or_default();
+                let named = |file: &str| {
+                    let (line, raw) = assignments(file, name).last()?;
+                    expand(file, line, raw, depth + 1)
+                };
+                text += &named(&above).or_else(|| named(environment)).unwrap_or_default();
             }
             rest = end;
         } else {
@@ -551,8 +575,17 @@ mod tests {
     use super::*;
 
     fn input(environment: &str) -> Option<String> {
-        let address = DatabaseAddress::from_environment(environment, Runtime::Php)?;
+        let address = DatabaseAddress::from_environment(environment, Some(Runtime::Php))?;
         Some(String::from_utf8(address.input()).unwrap())
+    }
+
+    #[test]
+    fn rust_uses_only_database_url_for_the_database_address() {
+        let file = "DATABASE_URL=postgres://shop@localhost/one\nDB_URL=postgres://shop@localhost/two\n";
+        let rust = |file: &str| DatabaseAddress::from_environment(file, Some(Runtime::Rust));
+        assert_eq!(rust(file).unwrap().database, "one");
+        assert!(rust("DB_URL=postgres://shop@localhost/two").is_none());
+        assert!(rust("DB_CONNECTION=pgsql\nDB_DATABASE=shop\nDB_USERNAME=shop").is_none());
     }
 
     #[test]
@@ -567,7 +600,7 @@ mod tests {
             (above, Runtime::Php, "two"),
             (above, Runtime::Go, "two"),
         ] {
-            let address = DatabaseAddress::from_environment(file, runtime).unwrap();
+            let address = DatabaseAddress::from_environment(file, Some(runtime)).unwrap();
             assert!(address.database == name, "DATABASE_URL");
         }
     }
@@ -646,7 +679,7 @@ mod tests {
     #[test]
     fn a_socket_is_on_the_server_itself() {
         let local = |url: &str| {
-            DatabaseAddress::from_environment(&format!("DATABASE_URL={url}"), Runtime::Php)
+            DatabaseAddress::from_environment(&format!("DATABASE_URL={url}"), Some(Runtime::Php))
                 .unwrap()
                 .is_local()
         };

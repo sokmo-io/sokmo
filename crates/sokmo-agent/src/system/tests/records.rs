@@ -1,6 +1,25 @@
 use super::*;
 use crate::registry::{arrival_path, for_command, one, path};
 
+#[test]
+fn an_old_record_learns_the_site_runtime_on_the_next_apply() -> Result<()> {
+    let (host, _) = upgrade();
+    let old = one(&host, 1)?.unwrap();
+    assert_eq!(old.site.runtime, None);
+    let mut site = old.site.target()?;
+    site.runtime = sokmo_engine::Runtime::Go;
+    let apply = sokmo_engine::agent::apply(None, old.site.owner.clone(), &site, WebServer::Caddy, Some((0, 22, 0)))?;
+    crate::apply(&host, serde_json::from_slice(&apply.stdin.unwrap())?, &[old])?;
+    let updated = one(&host, 1)?.unwrap();
+    assert_eq!(updated.site.runtime, Some(site.runtime));
+
+    let mut older = updated.site.clone();
+    older.runtime = None;
+    crate::apply(&host, older, &[updated])?;
+    assert_eq!(one(&host, 1)?.unwrap().site.runtime, Some(site.runtime));
+    Ok(())
+}
+
 fn three() -> Result<Machine> {
     let host = Machine::default();
     host.php.set(true);

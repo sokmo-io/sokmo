@@ -478,6 +478,47 @@ fn record(id: u64) -> Record {
     }
 }
 
+fn debug(runtime: Option<sokmo_engine::Runtime>, file: &str) -> Option<bool> {
+    let host = Server::ubuntu_24().file("/home/site_1/app-1/shared/.env", file);
+    let mut record = record(1);
+    if runtime.is_some() {
+        record.site.runtime = runtime;
+    }
+    if runtime == Some(sokmo_engine::Runtime::Php) {
+        record.site.php = Some("8.5".parse().unwrap());
+    }
+    sites(&host, &Accounts::read(&host).unwrap(), &[record]).unwrap()[0].debug
+}
+
+#[test]
+fn the_site_runtime_decides_which_debug_setting_counts() {
+    use sokmo_engine::Runtime;
+    let file = "APP_DEBUG=false\nAPP_DEBUG=true\n";
+    assert_eq!(debug(Some(Runtime::Rust), file), Some(false));
+    assert_eq!(debug(Some(Runtime::Go), file), Some(true));
+    assert_eq!(debug(Some(Runtime::Php), file), Some(true));
+}
+
+#[test]
+fn without_a_site_runtime_the_last_debug_setting_counts() {
+    assert_eq!(debug(None, "APP_DEBUG=false\nAPP_DEBUG=true\n"), Some(true));
+    assert_eq!(debug(None, "APP_DEBUG=true\nAPP_DEBUG=false\n"), Some(false));
+    assert_eq!(debug(None, "APP_DEBUG=true\nAPP_DEBUG=true\n"), Some(true));
+    assert_eq!(debug(None, "APP_DEBUG=false\n"), Some(false));
+}
+
+#[test]
+fn the_site_runtime_matters_when_the_same_reference_changes_value() {
+    let file = "FLAG=false\nAPP_DEBUG=${FLAG}\nFLAG=true\nAPP_DEBUG=${FLAG}\n";
+    assert_eq!(debug(Some(sokmo_engine::Runtime::Rust), file), Some(false));
+    assert_eq!(debug(None, file), Some(true));
+}
+
+#[test]
+fn debug_counts_a_tab_after_export() {
+    assert_eq!(debug(None, "export\tAPP_DEBUG=false\n"), Some(false));
+}
+
 fn listeners_of(facts: &SecurityFacts) -> Vec<String> {
     let listeners = facts.listeners.as_ref().unwrap().iter();
     listeners

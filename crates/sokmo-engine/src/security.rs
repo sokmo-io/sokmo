@@ -280,10 +280,9 @@ pub struct Certificate {
     pub trusted: bool,
 }
 
-/// Whether a site's `.env` turns debug mode on. `None` when it does not say.
-pub fn debug_mode(environment: &str) -> Option<bool> {
-    // The last line, also for an app on Rust: the agent cannot tell it from one on Go.
-    let value = crate::look::value(environment, "APP_DEBUG", crate::Runtime::Go, 0)?;
+/// Whether a site's `.env` turns debug mode on. `None` when the setting is missing or unreadable.
+pub fn debug_mode(environment: &str, runtime: Option<crate::Runtime>) -> Option<bool> {
+    let value = crate::look::value(environment, "APP_DEBUG", runtime)?;
     // What `env()` of Laravel makes of the word, and PHP of what is left.
     Some(!matches!(
         value.trim_matches(['(', ')']).to_ascii_lowercase().as_str(),

@@ -2736,6 +2736,10 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 - Changing or removing a site no longer holds up the other sites while a worker finishes its job, which can take
   150 seconds. They still wait when the removed site shares its account with another site
   ([#685](https://github.com/sokmo-io/sokmo/issues/685)).
+- With two lines for one key in `.env`, the checks of the database and of debug mode now read the one that the app
+  reads. For a site on Rust that is the first one, from the next change of the site on. For Rust, the check of the
+  database reads only `DATABASE_URL`. A tab after `export` counts too
+  ([#1281](https://github.com/sokmo-io/sokmo/issues/1281)).
 - Removing the agent now ends Xdebug and PCOV on every site, and says so when it could not. It also turns off the
   timers of the agent, which failed again and again without their program. A new installation turns them on again. A
   purge takes the timer for PHP extensions away too ([#613](https://github.com/sokmo-io/sokmo/issues/613)).

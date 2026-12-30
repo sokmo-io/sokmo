@@ -508,7 +508,7 @@ fn diagnose(
         DatabaseKind::Mysql => DatabasePlace::Mysql,
         DatabaseKind::Mariadb => DatabasePlace::Mariadb,
         // The agent has no record of a database on another server. The app's own address says it.
-        DatabaseKind::Postgresql => match look::database_address(host, &site) {
+        DatabaseKind::Postgresql => match look::database_address(host, &site, record.site.runtime) {
             Ok(Some(address)) if address.kind() == DatabaseKind::Mysql => DatabasePlace::MysqlElsewhere,
             Ok(Some(address)) if address.kind() == DatabaseKind::Mariadb => DatabasePlace::MariadbElsewhere,
             _ if !system::role(host)?.needs("postgresql") => DatabasePlace::Elsewhere,
@@ -597,6 +597,9 @@ fn keep_settings(spec: &mut SiteSpec, records: &[Record]) -> Result<()> {
         spec.database_kind = old.site.database_kind;
         // An older panel says nothing about it.
         spec.arrival = spec.arrival.take().or_else(|| old.site.arrival.clone());
+        if old.site.php.is_none() && spec.php.is_none() {
+            spec.runtime = spec.runtime.or(old.site.runtime);
+        }
     } else {
         ensure!(
             spec.database_kind == DatabaseKind::default(),

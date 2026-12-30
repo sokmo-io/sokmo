@@ -702,7 +702,9 @@ fn sites(host: &impl Host, accounts: &Accounts, records: &[Record]) -> Result<Ve
                 id: record.site.id,
                 home: fact(format!("/home/{}", site.user))?,
                 folder: fact(site.base_dir.clone())?,
-                debug: read(&env, ENVIRONMENT).as_deref().and_then(debug_mode),
+                debug: read(&env, ENVIRONMENT)
+                    .as_deref()
+                    .and_then(|file| debug_mode(file, record.site.runtime)),
                 cached_debug: site
                     .php
                     .is_some()

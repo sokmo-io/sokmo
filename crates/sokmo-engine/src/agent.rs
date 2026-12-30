@@ -152,7 +152,8 @@ pub struct SiteSpec {
     /// beside the record.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub horizon: bool,
-    /// Absent for Rust and Go, which have the same files. Agents before 0.13 refuse this field.
+    /// Rust and Go have the same files, and read a key that is twice in `.env` differently. Older panels name
+    /// only PHP. Agents before 0.13 refuse this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime: Option<Runtime>,
     /// The version a PHP site runs on.
@@ -292,7 +293,7 @@ pub fn apply(
         workers: site.workers.count,
         queues: site.workers.queues.clone(),
         horizon: site.workers.horizon,
-        runtime: (site.runtime == Runtime::Php).then_some(Runtime::Php),
+        runtime: (site.runtime == Runtime::Php || agent >= Some(PHP_AGENT)).then_some(site.runtime),
         php: site.php,
         php_settings: site.php_settings,
         php_extensions: site.php_extensions,
@@ -589,7 +590,7 @@ mod version_tests {
     use super::*;
 
     #[test]
-    fn only_a_php_site_names_its_kind_in_the_request() {
+    fn an_agent_gets_the_runtime_of_a_site_only_when_it_knows_the_word() {
         let mut site = SiteTarget {
             id: 1,
             database: "shop".into(),
@@ -618,6 +619,17 @@ mod version_tests {
             request(&site),
             r#"{"id":1,"user":"shop","database":"shop","owner":"owner-1","slug":"shop","domain":"shop.example.com","aliases":[],"www_redirect":false,"port":8001,"binary_name":"shop","workers":1,"queues":[]}"#
         );
+        for runtime in [Runtime::Go, Runtime::Rust] {
+            site.runtime = runtime;
+            let named = |agent| {
+                let command = apply(None, "owner-1".into(), &site, WebServer::Caddy, Some(agent)).unwrap();
+                serde_json::from_slice::<SiteSpec>(&command.stdin.unwrap())
+                    .unwrap()
+                    .runtime
+            };
+            assert_eq!(named((0, 12, 0)), None);
+            assert_eq!([named((0, 13, 0)), named((0, 22, 0))], [Some(runtime); 2]);
+        }
         site.runtime = Runtime::Php;
         assert!(apply(None, "owner-1".into(), &site, WebServer::Caddy, None).is_err());
         site.php = Some(PhpVersion::V8_5);
