@@ -5,11 +5,122 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use sokmo_engine::build::frontend::MAX_VALUES_SIZE;
 
 use crate::actions::environments::unquote;
-use crate::models::environment_key;
+use crate::models::{Runtime, environment_key};
 
 /// What a value with `${KEY}` in it may become: as much as all values of one build of a frontend. A value itself has at
 /// most 4,096 letters.
 const MAX_EXPANDED: usize = MAX_VALUES_SIZE;
+
+/// How to put a decoded value on one line. Only a braced name ends at the same place in every loader.
+pub(crate) fn written(value: &str, expand: bool) -> String {
+    let reference = |at| expand && starts_with_reference(&value[at..]);
+    let bare = !value.starts_with('`')
+        && !value.char_indices().any(|(at, letter)| {
+            letter.is_whitespace() || matches!(letter, '#' | '\'' | '"' | '\\') || (letter == '$' && !reference(at))
+        });
+    if bare {
+        return value.to_owned();
+    }
+    let mut written = String::with_capacity(value.len() + 2);
+    written.push('"');
+    for (at, letter) in value.char_indices() {
+        match letter {
+            '\n' => written.push_str("\\n"),
+            '$' if reference(at) => written.push('$'),
+            '"' | '\\' | '$' => written.extend(['\\', letter]),
+            _ => written.push(letter),
+        }
+    }
+    written.push('"');
+    written
+}
+
+fn starts_with_reference(text: &str) -> bool {
+    text.strip_prefix("${")
+        .and_then(|rest| rest.split_once('}'))
+        .is_some_and(|(name, _)| {
+            name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        })
+}
+
+pub(crate) fn single_quoted(value: &str) -> Option<&str> {
+    value
+        .strip_prefix('\'')?
+        .strip_suffix('\'')
+        .filter(|inner| !inner.contains('\''))
+}
+
+/// The same value for Laravel for Go, which takes the `\` before a closing quote for an escape and then refuses the
+/// whole file, and drops a `"` there. No form of such a value is right for every loader. `None` when Go reads none.
+pub(crate) fn for_go(value: &str, written: String) -> Option<String> {
+    if !written.ends_with(r#"\\""#) && !written.ends_with(r#"\"""#) {
+        return Some(written);
+    }
+    let bare = value.trim_start() == value
+        && !value.starts_with(['\'', '"'])
+        && !value.contains(['#', '\n'])
+        && !written.contains(r"\$");
+    let single = !value.ends_with('\\') && !value.contains(['\'', '\n']) && !value.contains("${");
+    if bare {
+        Some(value.to_owned())
+    } else {
+        single.then(|| format!("'{value}'"))
+    }
+}
+
+/// What somebody types to get this line again. A `${NAME}` that is no reference shows the quotes that keep it so.
+pub(crate) fn shown(raw: &str) -> String {
+    let value = unquote(raw);
+    let literal = written(&value, false) == raw && written(&value, true) != raw;
+    if literal && !value.contains('\'') {
+        format!("'{value}'")
+    } else {
+        value
+    }
+}
+
+/// Whether a bare text was written for the loader: with a `\` that it takes off, or with the `$NAME` of a key above.
+/// Laravel for PHP knows neither. A text that the loader cuts or refuses is none.
+pub(crate) fn is_for_loader(raw: &str, runtime: Runtime, above: impl Fn(&str) -> bool) -> bool {
+    let go = runtime == Runtime::Go;
+    if runtime == Runtime::Php || raw.starts_with(['\'', '"']) {
+        return false;
+    }
+    let mut found = false;
+    let mut rest = raw;
+    while let Some(at) = rest.find(['\\', '$', '\'', '"']) {
+        let here = &rest[at..];
+        let (mark, after) = here.split_at(1);
+        let escapes = if go { &['$'][..] } else { &['\\', '\'', '"', '$', 'n'] };
+        rest = after;
+        match mark {
+            "\\" if after.starts_with(escapes) => {
+                found = true;
+                rest = &after[1..];
+            }
+            "$" if !starts_with_reference(here) => {
+                let part = |c: char| {
+                    if go {
+                        c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'
+                    } else {
+                        c.is_alphanumeric()
+                    }
+                };
+                let name = &after[..after.find(|c| !part(c)).unwrap_or(after.len())];
+                if above(name) {
+                    found = true;
+                } else if !go || !name.is_empty() {
+                    return false;
+                }
+            }
+            "$" => {}
+            _ if go => {}
+            _ => return false,
+        }
+    }
+    found
+}
 
 /// How a value names another key.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -181,6 +292,73 @@ fn expand<'a>(text: &str, escapes: bool, above: impl Fn(&str) -> Option<Above<'a
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn laravel_for_go_gets_a_form_that_it_reads_or_none() {
+        for (value, line) in [
+            (r"C:\dir", Some(r#""C:\\dir""#)),
+            (r"a\", Some(r"a\")),
+            (r"my pa\", Some(r"my pa\")),
+            (r"${DIR}\", Some(r"${DIR}\")),
+            (r#"it's "x""#, Some(r#"it's "x""#)),
+            (r#""quoted""#, Some(r#"'"quoted"'"#)),
+            (r##"#a""##, Some(r##"'#a"'"##)),
+            (r#"pa$x""#, Some(r#"'pa$x"'"#)),
+            (r#" a""#, Some(r#"' a"'"#)),
+            (r"pa$x\", None),
+            (r"a # b\", None),
+            (r"'a\", None),
+            (r#"'a""#, None),
+            (r#"$5 ${DIR}""#, None),
+            ("{\n\"", None),
+        ] {
+            assert_eq!(for_go(value, written(value, true)).as_deref(), line, "{value}");
+        }
+    }
+
+    #[test]
+    fn only_a_text_that_the_loader_reads_as_another_whole_one_is_for_it() {
+        for (raw, rust, go) in [
+            (r"pa\$word", true, true),
+            (r"\${NAME}", true, true),
+            ("x$NAME/y", true, true),
+            ("$MY_HOST", false, true),
+            (r"a\\b", true, false),
+            (r"my\'s", true, false),
+            (r"a\nb", true, false),
+            // They need the repair, or mean what they say.
+            ("pa$word", false, false),
+            (r"\$5 or $6", false, false),
+            (r"\$5 or $x", false, true),
+            (r"\$a\", false, true),
+            (r"\$it's", false, true),
+            ("${NAME}", false, false),
+            ("$OTHER", false, false),
+            ("plain", false, false),
+            (r"'pa\$word'", false, false),
+        ] {
+            let read = |runtime| is_for_loader(raw, runtime, |name| ["NAME", "MY_HOST"].contains(&name));
+            assert_eq!(
+                (read(Runtime::Rust), read(Runtime::Go), read(Runtime::Php)),
+                (rust, go, false),
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_name_that_is_no_reference_shows_its_quotes() {
+        assert_eq!(shown(r#""\${NAME}""#), "'${NAME}'");
+        for (raw, text) in [
+            ("${NAME}", "${NAME}"),
+            (r#""a ${NAME}""#, "a ${NAME}"),
+            (r#""pa\$word""#, "pa$word"),
+            (r#""my pa$s""#, "my pa$s"),
+            (r#""it's \${NAME}""#, "it's ${NAME}"),
+        ] {
+            assert_eq!(shown(raw), text);
+        }
+    }
 
     #[test]
     fn a_value_is_what_the_app_reads() {

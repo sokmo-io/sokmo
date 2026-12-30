@@ -49,6 +49,7 @@ webauthn-rs = { version = "0.6.3", default-features = false, features = [
 ] }
 
 [dev-dependencies]
+dotenvy = "0.15.7"
 webauthn-authenticator-rs = { version = "0.6.3", default-features = false, features = ["softpasskey"] }
 
 # Line tables keep panic and backtrace locations while making builds faster and binaries smaller.

@@ -4,7 +4,7 @@ use crate::support;
 
 use crate::support::SignsIn as _;
 use app::jobs::{PushEnvironment, SetUpSite};
-use app::models::{AuditLog, SetupStatus, Site, TeamRole, User};
+use app::models::{AuditLog, Runtime, SetupStatus, Site, TeamRole, User};
 use laravel::model::update;
 use laravel::queue;
 use laravel::testing::prelude::*;
@@ -86,6 +86,60 @@ async fn the_preview_names_what_changes_and_never_a_value(app: Application) -> l
     }
     queue.assert_nothing_pushed();
     assert_eq!(environment(&site).await?, before);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_typed_value_reads_back_and_matches_the_paste(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, site) = live(TeamRole::Admin).await?;
+    let value = r#"it's $5 at "shop\west""#;
+    let path = format!("/sites/{}/environment", site.public_id);
+    app.post(&path)
+        .signed_in_as(&user)
+        .from(&path)
+        .json(json!({"key": "TITLE", "type": "config", "value": value}))
+        .await
+        .assert_redirect_to(&path);
+    app.post(url(&site, "reveal"))
+        .signed_in_as(&user)
+        .json(json!({"key": "TITLE"}))
+        .await
+        .assert_ok()
+        .assert_json_path("value", value);
+    let preview = app
+        .post(url(&site, "import/preview"))
+        .acting_as(&user)
+        .json(json!({"entries": [entry("TITLE", value)]}))
+        .await;
+    preview.assert_ok().assert_json_path("keys.0.state", "same");
+    assert!(!preview.text().contains("shop"));
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_go_app_never_gets_a_line_that_it_cannot_read(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, mut site) = live(TeamRole::Admin).await?;
+    update!(site { runtime: Runtime::Go }).await?;
+    let path = format!("/sites/{}/environment", site.public_id);
+    let save = |value: &'static str| {
+        app.post(&path)
+            .signed_in_as(&user)
+            .from(&path)
+            .json(json!({"key": "TITLE", "type": "config", "value": value}))
+    };
+    save(r"ends\").await.assert_redirect_to(&path);
+    let saved = environment(&site).await?;
+    assert!(saved.contains("TITLE=ends\\\n"), "{saved}");
+    let preview = app
+        .post(url(&site, "import/preview"))
+        .acting_as(&user)
+        .json(json!({"entries": [entry("TITLE", r"ends\")]}))
+        .await;
+    preview.assert_ok().assert_json_path("keys.0.state", "same");
+    save(r"$5 ends\").await.assert_invalid(&["value"]);
+    assert_eq!(environment(&site).await?, saved);
     Ok(())
 }
 

@@ -12,6 +12,7 @@ use super::environments::{self, UpdateEnvironment};
 use super::site_redis::{App, AppNeeds};
 use super::{baseline, log_channels};
 use crate::models::{Runtime, SetupStatus, Site, User, environment_key};
+use crate::support::dotenv;
 
 #[laravel::input]
 pub struct PastedKey {
@@ -92,7 +93,10 @@ pub fn compare(site: &Site, pasted: &[PastedKey]) -> Vec<Comparison> {
                 .lines()
                 .find(|line| environment_key(line) == Some(key))
                 .and_then(|line| line.split_once('='))
-                .map(|(_, raw)| entry.is(raw))
+                .map(|(_, raw)| {
+                    let go = || dotenv::for_go(&entry.value, entry.written());
+                    entry.is(raw) || (site.runtime == Runtime::Go && go().as_deref() == Some(raw.trim()))
+                })
                 .or_else(|| {
                     let (_, value) = coming.iter().find(|(name, _)| *name == key)?;
                     Some(*value == entry.value)
@@ -173,37 +177,18 @@ impl PastedKey {
 
     /// Whether the site's `.env` already gives the app this value.
     fn is(&self, raw: &str) -> bool {
-        raw == self.written()
-            || (!self.value.contains(['$', '\\', '\'', '\n']) && environments::unquote(raw) == self.value)
+        let raw = raw.trim();
+        if let Some(literal) = dotenv::single_quoted(raw) {
+            return !self.expand && literal == self.value;
+        }
+        let written = self.written();
+        let double = raw.strip_prefix('"').and_then(|text| text.strip_suffix('"'));
+        raw == written || (written == self.value && double == Some(&written))
     }
 
-    /// The value as dotenvy (Rust) and godotenv (Go) both read it back, on one line.
     fn written(&self) -> String {
-        let bare = |byte: u8| byte.is_ascii_alphanumeric() || b"_-./:,=+@%".contains(&byte);
-        if self.value.bytes().all(bare) {
-            return self.value.clone();
-        }
-        let mut written = String::from("\"");
-        for (at, letter) in self.value.char_indices() {
-            match letter {
-                '\n' => written.push_str("\\n"),
-                '$' if self.expand && starts_with_reference(&self.value[at..]) => written.push('$'),
-                '"' | '\\' | '$' => written.extend(['\\', letter]),
-                _ => written.push(letter),
-            }
-        }
-        written.push('"');
-        written
+        dotenv::written(&self.value, self.expand)
     }
-}
-
-/// `${NAME}`. Bare `$NAME` is not one: the two loaders end the name at different letters.
-fn starts_with_reference(text: &str) -> bool {
-    text.strip_prefix("${")
-        .and_then(|rest| rest.split_once('}'))
-        .is_some_and(|(name, _)| {
-            !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-        })
 }
 
 #[cfg(test)]
@@ -240,6 +225,47 @@ mod tests {
         assert_eq!(pasted("${APP_NAME} for $5", true).written(), r#""${APP_NAME} for \$5""#);
         assert_eq!(pasted("${APP_NAME}", false).written(), r#""\${APP_NAME}""#);
         assert_eq!(pasted("${", true).written(), r#""\${""#);
+    }
+
+    #[test]
+    fn typing_and_pasting_write_the_same_values() {
+        for value in [
+            "pa$word",
+            "a$",
+            "it's",
+            r"a\b",
+            "my pa$s",
+            "${NAME}",
+            "a!b",
+            "postgres://example.com/db?sslmode=require&x=y",
+        ] {
+            let typed = environments::with_key("", "NAME", value);
+            let entry = pasted(value, value == "${NAME}");
+            assert_eq!(format!("NAME={}\n", entry.written()), typed);
+        }
+        // The browser has already removed the quotes around a pasted value.
+        let written = pasted("'literal'", false).written();
+        assert_eq!(environments::unquote(&written), "'literal'");
+        assert_ne!(written, "'literal'");
+    }
+
+    #[test]
+    fn the_preview_distinguishes_references_from_their_literal_text() {
+        assert!(pasted("plain", false).is(" plain "));
+        assert!(pasted("plain", false).is("'plain'"));
+        assert!(pasted("pa$word", false).is("'pa$word'"));
+        assert!(pasted(r"a\b", false).is(r"'a\b'"));
+        assert!(pasted("${TITLE}", true).is("${TITLE}"));
+        assert!(pasted("${TITLE}", true).is(r#""${TITLE}""#));
+        assert!(pasted("${TITLE}", false).is("'${TITLE}'"));
+        assert!(!pasted("${TITLE}", true).is("'${TITLE}'"));
+        assert!(!pasted("${TITLE}", false).is("${TITLE}"));
+        assert!(!pasted("${TITLE}", true).is(r#""\${TITLE}""#));
+        assert!(!pasted("it's", false).is("it's"));
+        assert!(!pasted(r"a\b", false).is(r"a\b"));
+        let written = pasted("${TITLE}", false).written();
+        let file = format!("NAME={written}\n");
+        assert_eq!(environments::last_value(&file, "NAME"), Some(Some("${TITLE}".into())));
     }
 
     #[test]
