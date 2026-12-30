@@ -13,7 +13,9 @@ use serde_json::json;
 
 use super::{backup_plans::MISSING_AFTER_DAYS, storage};
 use crate::jobs::DeleteOldBackups;
-use crate::models::{ActorType, AuditLog, Backup, BackupEvery, BackupPlan, BackupStatus, StorageConnection};
+use crate::models::{
+    ActorType, AuditLog, Backup, BackupEvery, BackupPlan, BackupRestore, BackupStatus, StorageConnection,
+};
 use crate::services::object_storage::{Bucket, StorageError};
 use crate::services::public_http::Resolver;
 use crate::support::counted;
@@ -67,13 +69,14 @@ async fn mark() -> laravel::Result<u64> {
         let past = past(None).await?;
         let ids = past.iter().map(|(id,)| id.to_string()).collect::<Vec<_>>().join(",");
         let ids = format!("{{{ids}}}");
-        db::query!(
-            "UPDATE backups SET status = 'expired', clean_up_at = {now}, updated_at = {now}
-             WHERE id = ANY({ids}::bigint[]) AND NOT EXISTS (
-                SELECT FROM backup_restores WHERE backup_id = backups.id AND status IN ('queued', 'restoring')
-             )"
-        )
-        .update()
+        let old = Backup::query()
+            .filter(db::raw!("backups.id = ANY({ids}::bigint[])"))
+            .filter(!has_reader());
+        update!(old {
+            status: BackupStatus::Expired,
+            clean_up_at: Some(now),
+            updated_at: now,
+        })
         .await
     })
     .await
@@ -122,10 +125,15 @@ async fn past(only: Option<i64>) -> laravel::Result<Vec<(i64,)>> {
     .await
 }
 
+fn has_reader() -> db::Condition {
+    db::exists(BackupRestore::reading().filter(BackupRestore::backup_id.eq(Backup::id)))
+}
+
 fn expired() -> db::Builder<Backup> {
     Backup::query()
         .filter(Backup::status.eq(BackupStatus::Expired))
         .filter(Backup::clean_up_at.le(laravel::now().timestamp()))
+        .filter(!has_reader())
 }
 
 /// Deletes the marked files of one bucket. A row goes only after storage said that its file is gone.

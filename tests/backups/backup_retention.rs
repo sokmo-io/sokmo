@@ -169,6 +169,79 @@ async fn a_backup_that_a_restore_reads_stays_until_that_is_done(app: Application
 }
 
 #[laravel::test(app = local_storage)]
+async fn an_unfamiliar_restore_keeps_its_backup_until_it_finishes(app: Application) -> laravel::Result<()> {
+    let world = world(app).await?;
+    for days in [0, 1, 5, 30] {
+        good(&world, &world.site, days).await?;
+    }
+    let backup = good(&world, &world.site, 20).await?;
+    let restore = create!(BackupRestore {
+        team_id: world.team.id,
+        site_id: Some(world.site.id),
+        server_id: Some(world.site.server_id),
+        backup_id: Some(backup.id),
+        site_name: &world.site.name,
+        domain: &world.site.domain,
+        database_name: "shop",
+        restored_name: "shop_restored",
+        actor: "Ada",
+        status: RestoreStatus::Queued,
+        backup_at: backup.created_at,
+        backup_bytes: 4_i64,
+    })
+    .await?;
+    let id = i64::try_from(restore.id)?;
+    for (status, purpose, stopping) in [
+        ("new_status", "keep", None),
+        ("ready", "new_purpose", None),
+        ("removing", "weekly_test", Some("new_cause")),
+    ] {
+        db::query!(
+            "UPDATE backup_restores SET status = {status}, purpose = {purpose}, stopping = {stopping} WHERE id = {id}"
+        )
+        .update()
+        .await?;
+        clean(&world).await?;
+        assert_eq!(left(&world).await?, [0, 1, 5, 20]);
+        world
+            .app
+            .delete(format!("/backups/{}", backup.public_id))
+            .acting_as(&world.owner)
+            .with_session(confirmed())
+            .json(json!({}))
+            .await
+            .assert_invalid(&["backup"]);
+    }
+    // A known status that still reads the file counts whatever its times say.
+    db::query!(
+        "UPDATE backup_restores SET status = 'restoring', purpose = 'keep', stopping = NULL,
+            finished_at = updated_at WHERE id = {id}"
+    )
+    .update()
+    .await?;
+    clean(&world).await?;
+    assert_eq!(left(&world).await?, [0, 1, 5, 20]);
+    db::query!("UPDATE backup_restores SET status = 'new_status', finished_at = NULL WHERE id = {id}")
+        .update()
+        .await?;
+    // An earlier panel may already have marked the file for deletion.
+    update!(Backup::query().filter(Backup::id.eq(backup.id)) {
+        status: BackupStatus::Expired,
+        clean_up_at: laravel::now().timestamp(),
+    })
+    .await?;
+    clean(&world).await?;
+    assert!(world.s3.contents().objects.contains_key(&path(&backup)));
+    db::query!("UPDATE backup_restores SET finished_at = updated_at WHERE id = {id}")
+        .update()
+        .await?;
+    assert!(!backup.being_restored().await?);
+    clean(&world).await?;
+    assert_eq!(left(&world).await?, [0, 1, 5]);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
 async fn the_last_three_good_backups_stay(app: Application) -> laravel::Result<()> {
     let world = world(app).await?;
     for days in [1, 30, 31, 32, 33] {

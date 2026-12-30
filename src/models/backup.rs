@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::mysql::main_version;
 
-use crate::models::{BackupRestore, RestoreStatus, Server, Site, StorageConnection, Team, TeamRole, User, team_access};
+use crate::models::{BackupRestore, Server, Site, StorageConnection, Team, TeamRole, User, team_access};
 
 /// The team's age key. Servers get the public half. The private half opens every backup of the
 /// team, so the panel keeps it encrypted and the owner keeps a copy.
@@ -219,9 +219,8 @@ impl Backup {
 
     /// Whether a server reads the file now, or will.
     pub async fn being_restored(&self) -> laravel::Result<bool> {
-        BackupRestore::query()
+        BackupRestore::reading()
             .filter(BackupRestore::backup_id.eq(self.id))
-            .filter(BackupRestore::status.is_in([RestoreStatus::Queued, RestoreStatus::Restoring]))
             .exists()
             .await
     }
