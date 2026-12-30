@@ -44,9 +44,12 @@ pub struct ServerChange {
     /// Programs that are not in the list.
     #[serde(default)]
     pub more_programs: u32,
-    /// How many sites answered before. One that was down, stopped or being deployed does not count.
+    /// Sites that answered before the change and were checked afterwards.
     #[serde(default)]
     pub sites: u32,
+    /// How many more the agent had no time to check.
+    #[serde(default, skip_serializing_if = "zero")]
+    pub unchecked: u32,
     /// The ones of them that do not answer any more.
     #[serde(default)]
     pub stopped: Vec<u64>,
@@ -163,10 +166,19 @@ impl ServerChange {
         self.stopped_sites() > 0 || !self.services.is_empty()
     }
 
-    /// Whether nothing can join it any more, `now` by the server's clock.
-    pub fn closed(&self, now: u64) -> bool {
-        now > self.checked_at + SAME_CHANGE
+    /// After an hour a new failure may have nothing to do with this change.
+    pub fn can_finish(&self, now: u64) -> bool {
+        now.saturating_sub(self.at) < 60 * 60
     }
+
+    /// When the panel can write the Diary line, by the server's clock.
+    pub fn closed(&self, now: u64) -> bool {
+        now.saturating_sub(self.checked_at) > SAME_CHANGE && (self.unchecked == 0 || !self.can_finish(now))
+    }
+}
+
+fn zero(count: &u32) -> bool {
+    *count == 0
 }
 
 fn without_epoch(version: &str) -> &str {
@@ -237,6 +249,38 @@ mod tests {
             names,
             ["nginx", "php8.4", "postgresql-18", "openssl", "bash", "linux-meta"]
         );
+    }
+
+    #[test]
+    fn only_an_incomplete_check_says_how_many_sites_were_not_asked() {
+        let text = r#"{"records":[
+            {"id":1,"at":5,"checked_at":9,"sites":3},
+            {"id":2,"at":15,"checked_at":19,"sites":1,"unchecked":2}
+        ]}"#;
+        let changes: ServerChanges = serde_json::from_str(text).unwrap();
+        assert_eq!(changes.records.len(), 2);
+        let records = serde_json::to_value(&changes.records).unwrap();
+        assert!(records[0].get("unchecked").is_none());
+        assert_eq!(records[1]["unchecked"], 2);
+        assert!(!changes.records[1].lost_something());
+    }
+
+    #[test]
+    fn an_incomplete_record_waits_for_the_missing_sites_for_one_hour() {
+        let mut change = ServerChange {
+            at: 100,
+            checked_at: 130,
+            unchecked: 1,
+            ..ServerChange::default()
+        };
+        assert!(!change.closed(3699));
+        assert!(change.closed(3700));
+        // A step can still join within ten minutes of the last check, however long the run takes.
+        change.checked_at = 3690;
+        assert!(!change.closed(3700));
+        change.checked_at = 130;
+        change.unchecked = 0;
+        assert!(change.closed(800));
     }
 
     #[test]

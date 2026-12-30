@@ -107,6 +107,7 @@ function Details({ one }: { one: ServerInstall }) {
 
 function InstallRow({ one }: { one: ServerInstall }) {
     const result = answered(one);
+    const unchecked = one.unchecked ?? 0;
     const said = (text: string) => (
         <span
             className={cn('inline-flex min-w-0 items-center gap-1.5', result?.bad ? 'text-danger-fg' : 'text-fg-muted')}
@@ -134,6 +135,12 @@ function InstallRow({ one }: { one: ServerInstall }) {
             >
                 {opens && <Details one={one} />}
             </ChangeRow>
+            {unchecked > 0 && (
+                <p className="flex items-center gap-1.5 px-4 pb-2.5 text-[12px] text-fg-muted">
+                    <StatusMark tone="warn" />
+                    The check right after it had no time for {plural(unchecked, 'site')}.
+                </p>
+            )}
         </li>
     );
 }
@@ -148,7 +155,7 @@ export function Installed({ server, installs }: { server: ServerDetail; installs
                 icon="history"
                 title="Installed updates"
                 beside
-                description={list.length > 0 && 'Every site is asked after each one'}
+                description={list.length > 0 && 'Site checks after updates and restarts'}
             />
             {list.length > 0 && (
                 <ShortList
@@ -183,7 +190,7 @@ export function Installed({ server, installs }: { server: ServerDetail; installs
                             </>
                         )
                     ) : list.length === 0 ? (
-                        'Nothing yet. After the next update or restart of the server, it says here whether every site still answers.'
+                        'Nothing yet. After the next update or restart of the server, it says here which sites still answer.'
                     ) : (
                         <>
                             {plural(more, 'older entry', 'older entries')}{' '}

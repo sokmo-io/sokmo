@@ -593,7 +593,7 @@ impl<'a, H: Host> Updates<'a, H> {
     }
 
     /// After each run of dpkg.
-    fn refresh(&self, changes: &Changes<'_, H>) -> Result<()> {
+    fn refresh(&self, changes: &Changes<'_, impl Host + Sync>) -> Result<()> {
         // Now, because apt's daily work can end while this waits.
         let mut automatic = changes.daily_work()?;
         let refreshed = {

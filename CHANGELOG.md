@@ -11,6 +11,11 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 and frees the name when the server says the database is gone. **Kept without a site** shows which
 databases the server confirmed ([#1207](https://github.com/sokmo-io/sokmo/issues/1207)).
 
+**The Updates page and MCP show how many sites the server missed after an update or restart.**
+The panel’s own checks can find those sites down, so the alert about stopped sites leaves out that count.
+The Diary waits up to an hour from the change for the missing results
+([#888](https://github.com/sokmo-io/sokmo/issues/888)).
+
 **A setup retry could lose the old database name or list a deleted restore copy again.** When a name
 clashes on the app server, Sokmo keeps the old name if the database may still be there. If a later step
 fails, Sokmo checks which databases remain before listing them ([#1205](https://github.com/sokmo-io/sokmo/issues/1205)).
@@ -2593,6 +2598,10 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 
 ### 0.22.0 — not published
 
+- The agent starts up to four site checks at once for a minute after updates or 90 seconds after a
+  restart. Each site gets two seconds to answer. A later step remembers earlier stops. Regular checks
+  can fill in missing results for an hour after the change
+  ([#888](https://github.com/sokmo-io/sokmo/issues/888)).
 - The panel keeps the name of a database on a separate server when setup stops after creating it or the
   server cannot say whether it was made ([#1205](https://github.com/sokmo-io/sokmo/issues/1205)).
 - A damaged record or visitor setting no longer stops the services of other sites from being changed.

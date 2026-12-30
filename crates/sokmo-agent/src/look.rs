@@ -22,7 +22,7 @@ use crate::registry::{self, Record, validate};
 use crate::remote_db::safely;
 use crate::{JOURNALCTL, SYSTEMCTL, database, journal_source, release, system};
 
-const ANSWER: Duration = Duration::from_secs(2);
+pub(crate) const ANSWER: Duration = Duration::from_secs(2);
 /// As long as the panel waits for the public address: a slow health page is not a broken one.
 const HEALTH: Duration = Duration::from_secs(10);
 const TIMEOUT: &str = "/usr/bin/timeout";
@@ -131,7 +131,6 @@ fn ask_for(host: &impl Host, site: &SiteTarget, path: &str, limit: Duration) -> 
 
 /// The status of a page on a port of this server, as the web server would ask for it.
 pub fn web_page(port: u16, domain: &str, path: &str, limit: Duration) -> Result<u16> {
-    let give_up = Instant::now() + limit;
     let mut stream = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), limit)?;
     stream.set_write_timeout(Some(limit))?;
     let request = format!(
@@ -140,6 +139,7 @@ pub fn web_page(port: u16, domain: &str, path: &str, limit: Duration) -> Result<
          Connection: close\r\n\r\n"
     );
     stream.write_all(request.as_bytes())?;
+    let give_up = Instant::now() + limit;
     let mut start = Vec::new();
     let mut part = [0; 64];
     // "HTTP/1.1 500" is all it needs.

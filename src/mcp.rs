@@ -638,6 +638,7 @@ async fn installed(server: &Server, allowed: Option<&[u64]>) -> Result<Vec<sokmo
                 .collect(),
             more_programs: row.more_programs,
             sites: allowed.is_none().then_some(row.sites),
+            unchecked: allowed.is_none().then_some(row.unchecked),
             stopped_sites: row
                 .stopped_list()
                 .into_iter()

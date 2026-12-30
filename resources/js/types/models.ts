@@ -255,6 +255,7 @@ export interface ServerInstall {
     /** The ones that did not answer after it. Without an ID, the site is gone. */
     stopped: Array<{ name: string; id?: PublicId }>;
     more_stopped: number;
+    unchecked?: number;
     /** Services that did not come back. */
     services: string[];
 }

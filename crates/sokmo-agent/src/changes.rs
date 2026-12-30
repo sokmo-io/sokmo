@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -78,6 +79,12 @@ struct State {
     calm: Option<Calm>,
     #[serde(default)]
     records: Vec<ServerChange>,
+    /// Sites left to check for the latest change. Only the count goes to the panel.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pending: BTreeSet<u64>,
+    /// The latest record names only the first hundred. A further step needs all their IDs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    extra_stopped: Vec<u64>,
 }
 
 /// How the server was the last time nothing had changed.
@@ -98,11 +105,19 @@ struct Package {
     version: String,
 }
 
+#[derive(Default)]
+struct Answers {
+    yes: BTreeSet<u64>,
+    no: BTreeSet<u64>,
+    unchecked: BTreeSet<u64>,
+}
+
 struct Outcome {
     /// The sites that answered before the change.
     before: BTreeSet<u64>,
     answered: BTreeSet<u64>,
     stopped: BTreeSet<u64>,
+    unchecked: BTreeSet<u64>,
     services: Vec<StoppedService>,
 }
 
@@ -115,6 +130,8 @@ pub struct Changes<'a, H> {
     daily_lock: PathBuf,
     look_lock: PathBuf,
     lock: PathBuf,
+    asking: Duration,
+    clock: &'a (dyn Fn() -> Instant + Sync),
     after_update: Duration,
     after_restart: Duration,
     pause: Duration,
@@ -127,7 +144,7 @@ pub fn configure(host: &impl Host) -> Result<()> {
     timer(host, TIMER_NAME, files, None)
 }
 
-impl<'a, H: Host> Changes<'a, H> {
+impl<'a, H: Host + Sync> Changes<'a, H> {
     pub fn new(host: &'a H) -> Self {
         Self {
             host,
@@ -137,6 +154,8 @@ impl<'a, H: Host> Changes<'a, H> {
             daily_lock: DAILY_LOCK.into(),
             look_lock: LOOK_LOCK.into(),
             lock: LOCK.into(),
+            asking: ASKING,
+            clock: &Instant::now,
             after_update: AFTER_UPDATE,
             after_restart: AFTER_RESTART,
             pause: Duration::from_secs(3),
@@ -155,6 +174,8 @@ impl<'a, H: Host> Changes<'a, H> {
             daily_lock: dir.join("daily"),
             look_lock: dir.join("look"),
             lock: dir.join("lock"),
+            asking: ASKING,
+            clock: &Instant::now,
             after_update: Duration::from_millis(20),
             after_restart: Duration::from_millis(20),
             pause: Duration::from_millis(1),
@@ -216,7 +237,9 @@ impl<'a, H: Host> Changes<'a, H> {
                 dpkg,
                 packages: self.packages()?,
                 running: self.running()?,
-                sites: self.ask(&sites.iter().collect::<Vec<_>>()).0,
+                sites: self
+                    .ask(&sites.iter().collect::<Vec<_>>(), (self.clock)() + self.asking)
+                    .yes,
             });
             return self.save(&state);
         };
@@ -228,77 +251,66 @@ impl<'a, H: Host> Changes<'a, H> {
         };
         let (programs, unpacked) = self.compare(&calm.packages, &packages)?;
         let restarted = calm.boot != boot;
+        let start = (self.clock)();
+        let (deadline, give_up) = if restarted {
+            (start + self.asking.max(self.after_restart), start + self.after_restart)
+        } else {
+            (start + self.asking, start + self.after_update)
+        };
         if programs.is_empty() && !restarted {
+            let mut open: Vec<_> = sites.iter().collect();
+            // A slow first site must not keep the same sites waiting on every look.
+            if !state.pending.is_empty() {
+                open.sort_by_key(|site| !state.pending.contains(&site.id));
+            }
+            let mut answers = self.ask(&open, deadline);
+            for site in &sites {
+                if calm.sites.contains(&site.id) && answers.no.contains(&site.id) && self.busy(site) {
+                    answers.no.remove(&site.id);
+                }
+            }
+            let changed = state.finish(&sites, &answers, now()?);
             let next = Calm {
                 boot,
                 dpkg,
                 packages,
                 running: self.running()?,
-                sites: self.remembered(&calm, &sites, None),
+                sites: Self::remembered(&calm, &sites, answers),
             };
-            let same = next == calm;
+            let same = !changed && next == calm;
             state.calm = Some(next);
             return if same { Ok(()) } else { self.save(&state) };
         }
 
         let time = now()?;
-        // A step of the same run. Its record grows.
-        let earlier = state
-            .records
-            .pop_if(|last| !restarted && !last.restarted && time < last.checked_at + SAME_CHANGE);
-        let outcome = self.settle(&calm, earlier.as_ref(), &sites, restarted)?;
-        // All was well after the earlier steps, so what stopped now has nothing to do with their packages.
-        let breaks = !outcome.stopped.is_empty() || !outcome.services.is_empty();
-        let earlier = match earlier {
-            Some(earlier) if breaks && !earlier.lost_something() => {
-                state.records.push(earlier);
-                None
-            }
-            earlier => earlier,
-        };
+        let earlier = state.earlier(time, restarted);
+        let outcome = self.settle(&calm, earlier.as_ref(), &sites, give_up, deadline)?;
         let at = if restarted {
             boot.trim_start_matches('@').parse().ok()
         } else {
             unpacked
         };
-        let mut record = ServerChange {
-            id: state.records.last().map_or(0, |last| last.id + 1).max(time),
+        let record = ServerChange {
             at: at.unwrap_or(time).min(time),
             checked_at: now()?,
             restarted,
             automatic,
             programs,
             sites: u32::try_from(outcome.answered.len() + outcome.stopped.len())?,
+            unchecked: u32::try_from(outcome.unchecked.len())?,
             ..ServerChange::default()
         };
-        if let Some(earlier) = earlier {
-            record.id = earlier.id;
-            record.at = record.at.min(earlier.at);
-            record.automatic &= earlier.automatic;
-            record.programs = joined(earlier.programs, record.programs);
-            record.more_programs = earlier.more_programs;
-            record.sites = record.sites.max(earlier.sites);
-        }
-        record.programs.sort_by_key(ProgramChange::rank);
-        record.more_programs += cut(&mut record.programs, PROGRAMS);
-        record.stopped = outcome.stopped.iter().copied().collect();
-        record.more_stopped = cut(&mut record.stopped, SITES);
-        record.services.clone_from(&outcome.services);
-        record.services.truncate(SERVICES);
-        // Every package is at its old version again.
-        if restarted || !record.programs.is_empty() || !record.stopped.is_empty() {
-            state.records.push(record);
-        }
-        let oldest = time.saturating_sub(KEPT);
-        state.records.retain(|record| record.checked_at >= oldest);
-        let extra = state.records.len().saturating_sub(RECORDS);
-        state.records.drain(..extra);
+        state.record(record, earlier, &outcome, &sites, time);
+        let new: Vec<_> = sites.iter().filter(|site| !outcome.before.contains(&site.id)).collect();
+        let mut answers = self.ask(&new, deadline);
+        answers.yes.extend(outcome.answered);
+        answers.no.extend(outcome.stopped);
         state.calm = Some(Calm {
             boot,
             dpkg,
             packages,
             running: self.running()?,
-            sites: self.remembered(&calm, &sites, Some(&outcome)),
+            sites: Self::remembered(&calm, &sites, answers),
         });
         self.save(&state)
     }
@@ -313,36 +325,36 @@ impl<'a, H: Host> Changes<'a, H> {
         calm: &Calm,
         earlier: Option<&ServerChange>,
         sites: &[SiteTarget],
-        restarted: bool,
+        give_up: Instant,
+        deadline: Instant,
     ) -> Result<Outcome> {
         let mut before = calm.sites.clone();
         let mut running = calm.running.clone();
+        let mut failed = BTreeSet::<u64>::new();
         if let Some(earlier) = earlier {
-            before.extend(&earlier.stopped);
+            failed.extend(&earlier.stopped);
+            before.extend(&failed);
             running.extend(earlier.services.iter().map(|service| service.unit.clone()));
         }
-        let give_up = Instant::now()
-            + if restarted {
-                self.after_restart
-            } else {
-                self.after_update
-            };
         let mut answered = BTreeSet::new();
         loop {
             let open: Vec<&SiteTarget> = sites
                 .iter()
                 .filter(|site| before.contains(&site.id) && !answered.contains(&site.id))
                 .collect();
-            let (yes, no) = self.ask(&open);
-            answered.extend(yes);
+            let answers = self.ask(&open, deadline);
+            answered.extend(answers.yes);
+            failed.extend(answers.no);
+            failed.retain(|id| !answered.contains(id));
             // Asked again each time: a deploy can begin while this waits.
             let mut stopped: BTreeSet<u64> = open
                 .iter()
-                .filter(|site| no.contains(&site.id) && !self.busy(site))
+                .filter(|site| failed.contains(&site.id) && !self.busy(site))
                 .map(|site| site.id)
                 .collect();
             let services = self.stopped_services(&running, sites, &stopped)?;
-            if stopped.is_empty() && services.is_empty() || Instant::now() >= give_up {
+            let left = deadline.min(give_up).saturating_duration_since((self.clock)());
+            if stopped.is_empty() && services.is_empty() || left.is_zero() {
                 // Nobody reaches a site without the web server, also when its own process answers.
                 if services.iter().any(|service| service.unit == self.web_server()) {
                     let unreached = sites
@@ -352,52 +364,64 @@ impl<'a, H: Host> Changes<'a, H> {
                     answered.retain(|id| !stopped.contains(id));
                 }
                 return Ok(Outcome {
+                    unchecked: answers.unchecked.difference(&failed).copied().collect(),
                     before,
                     answered,
                     stopped,
                     services,
                 });
             }
-            std::thread::sleep(self.pause);
+            std::thread::sleep(self.pause.min(left));
         }
     }
 
-    /// The sites that answer now, for the next comparison. The ones of `outcome` are not asked again.
-    fn remembered(&self, calm: &Calm, sites: &[SiteTarget], outcome: Option<&Outcome>) -> BTreeSet<u64> {
-        let known = outcome.map(|outcome| &outcome.before);
-        let open: Vec<&SiteTarget> = sites
-            .iter()
-            .filter(|site| known.is_none_or(|known| !known.contains(&site.id)))
-            .collect();
-        let (mut answering, _) = self.ask(&open);
-        if let Some(outcome) = outcome {
-            answering.extend(&outcome.answered);
+    fn remembered(calm: &Calm, sites: &[SiteTarget], answers: Answers) -> BTreeSet<u64> {
+        let mut answering = answers.yes;
+        // Only a confirmed failure takes a current site out of the comparison.
+        for site in sites {
+            if calm.sites.contains(&site.id) && !answers.no.contains(&site.id) {
+                answering.insert(site.id);
+            }
         }
-        // Somebody works on it, so it keeps what was known.
-        let silent = sites.iter().filter(|site| !answering.contains(&site.id));
-        let busy: Vec<u64> = silent
-            .filter(|site| calm.sites.contains(&site.id) && self.busy(site))
-            .map(|site| site.id)
-            .collect();
-        answering.extend(busy);
         answering
     }
 
-    /// Asks each site once on its own socket or port: the ones that answer, and the ones that do not.
-    /// The ones it had no time for are in neither.
-    fn ask(&self, sites: &[&SiteTarget]) -> (BTreeSet<u64>, BTreeSet<u64>) {
-        let give_up = Instant::now() + ASKING;
-        let (mut yes, mut no) = (BTreeSet::new(), BTreeSet::new());
-        for site in sites {
-            if Instant::now() >= give_up {
-                break;
+    /// Hand out sites in order and leave each answer in its own place.
+    fn ask(&self, sites: &[&SiteTarget], deadline: Instant) -> Answers {
+        let mut slots = vec![None; sites.len()];
+        let work = Mutex::new(sites.iter().zip(&mut slots));
+        let worker = || loop {
+            let (site, slot) = {
+                let mut work = work.lock().unwrap();
+                let Some((site, slot)) = work.next() else { break };
+                if (self.clock)() >= deadline {
+                    break;
+                }
+                (site, slot)
+            };
+            *slot = Some(matches!(look::ask(self.host, site, PAGE), Some(100..500)));
+        };
+        std::thread::scope(|scope| {
+            for _ in 1..sites.len().min(4) {
+                if std::thread::Builder::new()
+                    .stack_size(256 * 1024)
+                    .spawn_scoped(scope, worker)
+                    .is_err()
+                {
+                    break;
+                }
             }
-            match look::ask(self.host, site, PAGE) {
-                Some(100..500) => yes.insert(site.id),
-                _ => no.insert(site.id),
+            worker();
+        });
+        let mut answers = Answers::default();
+        for (site, slot) in sites.iter().zip(slots) {
+            match slot {
+                Some(true) => answers.yes.insert(site.id),
+                Some(false) => answers.no.insert(site.id),
+                None => answers.unchecked.insert(site.id),
             };
         }
-        (yes, no)
+        answers
     }
 
     /// Somebody works on this site, so its silence says nothing about the server.
@@ -569,6 +593,108 @@ impl<'a, H: Host> Changes<'a, H> {
             }
         }
         Ok((programs, first))
+    }
+}
+
+impl State {
+    /// An older agent kept only the count past the first hundred. Leave that record intact.
+    fn earlier(&mut self, time: u64, restarted: bool) -> Option<ServerChange> {
+        let mut earlier = self.records.pop_if(|last| {
+            !restarted
+                && !last.restarted
+                && time.saturating_sub(last.checked_at) < SAME_CHANGE
+                && last.can_finish(time)
+                && last.more_stopped as usize == self.extra_stopped.len()
+        })?;
+        earlier.stopped.append(&mut self.extra_stopped);
+        earlier.more_stopped = 0;
+        Some(earlier)
+    }
+
+    /// A later look can finish the comparison without moving the time of the change.
+    fn finish(&mut self, sites: &[SiteTarget], answers: &Answers, time: u64) -> bool {
+        let Some(record) = self.records.last_mut() else {
+            return false;
+        };
+        let previous = self.pending.len();
+        if previous == 0 {
+            return false;
+        }
+        if !record.can_finish(time) {
+            self.pending.clear();
+            return true;
+        }
+        for site in sites.iter().filter(|site| self.pending.contains(&site.id)) {
+            if answers.yes.contains(&site.id) {
+                record.sites = record.sites.saturating_add(1);
+            } else if answers.no.contains(&site.id) {
+                record.sites = record.sites.saturating_add(1);
+                record.stopped.push(site.id);
+            }
+        }
+        self.pending.retain(|id| answers.unchecked.contains(id));
+        limit_stopped(record, &mut self.extra_stopped);
+        let checked = previous - self.pending.len();
+        record.unchecked = record.unchecked.saturating_sub(checked as u32);
+        checked > 0
+    }
+
+    fn record(
+        &mut self,
+        mut record: ServerChange,
+        earlier: Option<ServerChange>,
+        outcome: &Outcome,
+        sites: &[SiteTarget],
+        time: u64,
+    ) {
+        // All was well after the earlier steps, so what stopped now has nothing to do with their packages.
+        let breaks = !outcome.stopped.is_empty() || !outcome.services.is_empty();
+        let earlier = match earlier {
+            Some(earlier) if breaks && earlier.unchecked == 0 && !earlier.lost_something() => {
+                self.records.push(earlier);
+                None
+            }
+            earlier => earlier,
+        };
+        record.id = self.records.last().map_or(0, |last| last.id + 1).max(time);
+        if let Some(earlier) = earlier {
+            record.id = earlier.id;
+            record.at = record.at.min(earlier.at);
+            record.automatic &= earlier.automatic;
+            record.programs = joined(earlier.programs, record.programs);
+            record.more_programs = earlier.more_programs;
+        }
+        record.programs.sort_by_key(ProgramChange::rank);
+        record.more_programs += cut(&mut record.programs, PROGRAMS);
+        record.stopped = sites
+            .iter()
+            .map(|site| site.id)
+            .filter(|id| outcome.stopped.contains(id))
+            .collect();
+        self.extra_stopped.clear();
+        limit_stopped(&mut record, &mut self.extra_stopped);
+        record.services.clone_from(&outcome.services);
+        record.services.truncate(SERVICES);
+        self.pending.clear();
+        // Every package is at its old version again.
+        if record.restarted || !record.programs.is_empty() || !record.stopped.is_empty() {
+            if record.can_finish(record.checked_at) {
+                self.pending.clone_from(&outcome.unchecked);
+            }
+            self.records.push(record);
+        }
+        let oldest = time.saturating_sub(KEPT);
+        self.records.retain(|record| record.checked_at >= oldest);
+        let extra = self.records.len().saturating_sub(RECORDS);
+        self.records.drain(..extra);
+    }
+}
+
+fn limit_stopped(record: &mut ServerChange, extra: &mut Vec<u64>) {
+    if record.stopped.len() > SITES {
+        let added = u32::try_from(record.stopped.len() - SITES).unwrap_or(u32::MAX);
+        extra.extend(record.stopped.drain(SITES..));
+        record.more_stopped = record.more_stopped.saturating_add(added);
     }
 }
 

@@ -28,6 +28,8 @@ pub struct ServerChange {
     pub sites: i32,
     pub stopped: Json<Vec<StoppedSite>>,
     pub more_stopped: i32,
+    #[default]
+    pub unchecked: i32,
     pub services: Json<Vec<LostService>>,
     /// The units of `services` that a message has named. More can join the record after a message. `None` in a
     /// row that only a panel from before this column wrote: then `told_at` counts for all of them.

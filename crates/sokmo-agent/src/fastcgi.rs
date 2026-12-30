@@ -34,9 +34,10 @@ pub fn status(socket: &str, owner: Option<u32>, page: &Page, limit: Duration) ->
     let public = format!("{}/{PUBLIC}", page.release);
     let script = format!("{public}/{ENTRY}");
     let name = format!("/{ENTRY}");
-    let answer = get(
-        socket,
-        owner,
+    let deadline = Instant::now() + limit;
+    let stream = open(socket, owner, limit)?;
+    let answer = ask(
+        stream,
         &[
             ("GATEWAY_INTERFACE", "CGI/1.1"),
             ("SERVER_SOFTWARE", "sokmo-agent"),
@@ -56,7 +57,7 @@ pub fn status(socket: &str, owner: Option<u32>, page: &Page, limit: Duration) ->
             ("HTTP_HOST", page.domain),
             ("HTTP_USER_AGENT", "sokmo-agent"),
         ],
-        limit,
+        deadline,
     )?;
     http_status(&answer)
 }
