@@ -127,7 +127,8 @@ impl Host for Server {
                     let owner = if self.owned.get() { "planted-owner" } else { "another" };
                     format!("database\t\t\naccount\tlocalhost\tsokmo:{owner}\n")
                 } else if sql.starts_with("SELECT 'account'") {
-                    "copy\tsokmo_restore_019b4d3c7a007c3e9b1a0123456789ab\n".into()
+                    let account = "019b4d3c7a007c3e9b1a0123456789ab";
+                    format!("account\t{account}\ncopy\tsokmo_restore_{account}\n")
                 } else {
                     String::new()
                 };

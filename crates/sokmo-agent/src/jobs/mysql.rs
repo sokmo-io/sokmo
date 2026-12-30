@@ -7,8 +7,8 @@
 //! change the copy.
 //!
 //! The account has the ID of the job as its name, which begins with a digit, and the copy a name that is
-//! longer than a site's can be. A server runs one job at a time, so whatever is there of either kind is
-//! of this job or was left by one before it, and [`clean`] removes it.
+//! longer than a site's can be. A server runs one job at a time. The marked account is made first and
+//! removed last, so [`clean`] can tell a job's copy from another database with a similar name.
 
 use std::io::{self, Read};
 use std::process::{Command, Stdio};
@@ -80,6 +80,10 @@ pub fn clean(host: &impl Host, program: DatabaseKind) -> Result<()> {
 }
 
 pub(super) fn clean_with(host: &impl Host, program: DatabaseKind, cleanup: Cleanup) -> Result<()> {
+    clean_before(host, program, cleanup, None)
+}
+
+fn clean_before(host: &impl Host, program: DatabaseKind, cleanup: Cleanup, next: Option<&str>) -> Result<()> {
     let ask = |sql: &str| crate::database::ask_for(host, sql, &cleanup.seconds()?);
     // MariaDB has no comments on accounts. There the mark is a second way in, which nobody can use.
     let accounts = if program == DatabaseKind::Mariadb {
@@ -101,16 +105,16 @@ SELECT 'copy', schema_name FROM information_schema.schemata WHERE schema_name LI
     );
     let name = program.name();
     let left = ask(&left).with_context(|| format!("{name} does not answer"))?;
-    let of = |kind: &str| -> Vec<&str> {
-        left.lines()
-            .filter_map(|line| line.split_once('\t'))
-            .filter(|(found, name)| {
-                *found == kind && is_account(name.strip_prefix(temporary("").as_str()).unwrap_or(name))
-            })
-            .map(|(_, name)| name)
-            .collect()
-    };
-    let (accounts, copies) = (of("account"), of("copy"));
+    // Even a dump would give an existing database a marked account of its own.
+    if let Some(id) = next {
+        let own = format!("copy\t{}", temporary(id));
+        ensure!(!left.lines().any(|line| line == own), JobProblem::ForeignDatabase);
+    }
+    let accounts: Vec<_> = left
+        .lines()
+        .filter_map(|line| line.strip_prefix("account\t"))
+        .filter(|name| is_account(name))
+        .collect();
     if !accounts.is_empty() {
         let lock: String = accounts
             .iter()
@@ -127,9 +131,10 @@ SELECT 'copy', schema_name FROM information_schema.schemata WHERE schema_name LI
         let open = format!("SELECT id FROM information_schema.processlist WHERE user IN ({names});\n");
         sites::disconnect_with(host, program, &open, ask)?;
     }
-    let drop: String = copies
+    // Also for an account without a copy: one that was asked for can come after the list was read.
+    let drop: String = accounts
         .iter()
-        .map(|name| format!("DROP DATABASE IF EXISTS `{name}`;\n"))
+        .map(|account| format!("DROP DATABASE IF EXISTS `{}`;\n", temporary(account)))
         .chain(
             accounts
                 .iter()
@@ -152,16 +157,16 @@ impl<H: Host> Mysql<'_, H> {
     }
 
     /// The account for this job, with these rights.
-    fn admit(&self, before: &str, grants: &str) -> Result<()> {
-        clean(self.host, self.database.kind)?;
+    fn admit(&self, grants: &str) -> Result<()> {
         let account = account(self.id);
         ensure!(is_account(&account), "Invalid job ID");
+        clean_before(self.host, self.database.kind, Cleanup::Unit, Some(self.id))?;
         let identity = if self.mariadb() {
             format!("IDENTIFIED VIA unix_socket AS 'root' OR unix_socket AS '{MARK}'")
         } else {
             format!("IDENTIFIED WITH auth_socket AS 'root' COMMENT '{MARK}'")
         };
-        let sql = format!("{before}CREATE USER '{account}'@'localhost' {identity};\n{grants}");
+        let sql = format!("CREATE USER '{account}'@'localhost' {identity};\n{grants}");
         let name = self.database.kind.name();
         ask(self.host, &sql).with_context(|| format!("{name} did not make the account of the job"))?;
         Ok(())
@@ -190,7 +195,7 @@ GRANT SHOW_ROUTINE ON *.* TO '{account}'@'localhost';
 "
             )
         };
-        self.admit("", &grants)?;
+        self.admit(&grants)?;
         Ok(Source { release, unsteady })
     }
 
@@ -291,7 +296,9 @@ GRANT SHOW_ROUTINE ON *.* TO '{account}'@'localhost';
 
         status.step = JobStep::RestoringData;
         tell(status)?;
-        self.make_copy()?;
+        if let Some(problem) = super::problem(self.make_copy())? {
+            return Ok(Some(problem));
+        }
         let child = self
             .client()?
             .stdin(Stdio::piped())
@@ -339,16 +346,14 @@ GRANT SHOW_ROUTINE ON *.* TO '{account}'@'localhost';
     /// would run.
     fn make_copy(&self) -> Result<()> {
         let (name, account) = (temporary(self.id), account(self.id));
-        self.admit(
-            &format!("CREATE DATABASE `{name}` CHARACTER SET utf8mb4;\n"),
-            &format!(
-                "GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, REFERENCES, INDEX, ALTER, CREATE TEMPORARY TABLES,
+        self.admit(&format!(
+            "GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, REFERENCES, INDEX, ALTER, CREATE TEMPORARY TABLES,
     LOCK TABLES, CREATE VIEW, SHOW VIEW, CREATE ROUTINE, ALTER ROUTINE, EXECUTE, TRIGGER
     ON {} TO '{account}'@'localhost';
+CREATE DATABASE `{name}` CHARACTER SET utf8mb4;
 ",
-                all_tables(&name)
-            ),
-        )
+            all_tables(&name)
+        ))
     }
 
     /// Reads every table once, with the rights of the job: the names come from the backup.

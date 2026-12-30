@@ -201,6 +201,12 @@ impl JobProblem {
                 "The backup comes from a newer MariaDB than this server has. Restore it on a newer server."
             }
             (Self::RestoreFailed, DatabaseKind::Mariadb) => "MariaDB refused a part of the backup.",
+            (Self::ForeignDatabase, DatabaseKind::Mysql) => {
+                "MySQL already has a database with the name of this test. Sokmo did not change it. Run the test again."
+            }
+            (Self::ForeignDatabase, DatabaseKind::Mariadb) => {
+                "MariaDB already has a database with the name of this test. Sokmo did not change it. Run the test again."
+            }
             _ => self.message(),
         }
     }

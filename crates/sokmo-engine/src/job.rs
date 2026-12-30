@@ -1208,6 +1208,7 @@ mod tests {
             JobProblem::DumpFailed,
             JobProblem::OlderPostgres,
             JobProblem::RestoreFailed,
+            JobProblem::ForeignDatabase,
         ] {
             for (kind, others) in [
                 (DatabaseKind::Mysql, ["Postgre", "MariaDB"]),

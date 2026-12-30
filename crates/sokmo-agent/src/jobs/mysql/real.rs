@@ -391,6 +391,24 @@ fn a_backup_that_reaches_for_another_database_is_refused() {
 
 #[test]
 #[ignore = "needs a real MySQL or MariaDB"]
+fn cleanup_keeps_a_database_without_a_marked_job_account() {
+    let fixture = Fixture::new();
+    let kept = temporary("019b4d3c-7a00-7c3e-9b1a-0123456789ac");
+    fixture.mysql().make_copy().unwrap();
+    fixture.sql(&format!("CREATE DATABASE `{kept}`;"));
+
+    clean(&fixture.host, fixture.site.kind).unwrap();
+    let remaining = fixture.sql(&format!(
+        "SELECT schema_name FROM information_schema.schemata WHERE schema_name IN ('{kept}', '{}');",
+        temporary(ID)
+    ));
+    fixture.sql(&format!("DROP DATABASE IF EXISTS `{kept}`;"));
+    assert_eq!(remaining, kept);
+    assert_eq!(fixture.left(), untouched());
+}
+
+#[test]
+#[ignore = "needs a real MySQL or MariaDB"]
 fn the_account_of_a_backup_reads_one_database_and_changes_nothing() {
     let fixture = Fixture::new();
     fixture.mysql().prepare().unwrap();
