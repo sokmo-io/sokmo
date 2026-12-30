@@ -969,3 +969,20 @@ it('keeps the outage and Start action when the same database check fails', () =>
         expect(menu).toContain('MySQL stopped');
     }
 });
+
+it('shows the agent warning with the command to copy on Access', () => {
+    const reason = 'To reinstall the agent, run this command as root on the server.';
+    const command = 'cd "$(mktemp -d)" && apt-get update && apt-get download sokmo-agent && dpkg -i sokmo-agent_*.deb';
+    const title = "Sokmo's agent on web has not answered for over an hour";
+    const problem = { ...server, agent_update_error: 'No version', agent_repair: { title, reason, command } };
+    for (const count of [1, 10, 400]) {
+        const box = page('access', count, { server: problem });
+        const warning = box.querySelector('[role="status"].bg-attention-muted');
+        expect(warning?.textContent).toContain(title);
+        expect(warning?.textContent).toContain(reason);
+        expect(box.textContent).not.toContain('Couldn’t update the agent');
+        const code = [...box.querySelectorAll('code')].find((node) => node.textContent === command);
+        expect(code?.parentElement?.querySelector('button')?.textContent).toContain('Copy');
+    }
+    expect(page('access', 1).textContent).not.toContain(command);
+});

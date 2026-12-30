@@ -1,7 +1,9 @@
 //! The notices for each event, in plain words.
 
+mod agent;
 mod changes;
 
+pub(crate) use agent::{AgentRepair, agent_recovered, agent_silent};
 use changes::about_change;
 pub(crate) use changes::{services_stopped, sites_stopped};
 use std::time::Duration;

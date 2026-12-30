@@ -1,5 +1,6 @@
 pub mod account_rescues;
 pub mod after_restore;
+mod agent_alerts;
 pub mod agent_updates;
 pub mod app_key_files;
 pub mod app_readings;

@@ -32,7 +32,8 @@ impl MinSeverity {
             | EventType::BackupFailed
             | EventType::BackupMissing
             | EventType::RestoreTestFailed => Self::Danger,
-            EventType::CpuRecovered
+            EventType::AgentRecovered
+            | EventType::CpuRecovered
             | EventType::MemoryRecovered
             | EventType::DiskRecovered
             | EventType::SchedulerStopped => Self::Warning,
@@ -49,7 +50,8 @@ impl MinSeverity {
         match event {
             EventType::DeploySucceeded | EventType::ProvisionSucceeded => Self::All,
             EventType::CpuHigh | EventType::MemoryHigh | EventType::DiskLow => Self::Warning,
-            EventType::CpuRecovered
+            EventType::AgentRecovered
+            | EventType::CpuRecovered
             | EventType::MemoryRecovered
             | EventType::DiskRecovered
             | EventType::SchedulerStopped => Self::Warning,

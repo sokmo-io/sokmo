@@ -2,13 +2,15 @@
 
 use crate::support;
 
-use app::actions::health;
+use app::actions::{agent_updates::keep_current, health};
 use app::jobs::CollectServerMetrics;
 use app::models::{Server, ServerRole, Team};
 use app::notifications::{Channel, ChannelKind, ChannelSecrets, Delivery, EventType, Severity};
+use app::services::remote::Remote;
 use laravel::model::{create, update};
 use laravel::queue;
 use laravel::testing::prelude::*;
+use laravel::time::civil::Time;
 use sokmo_engine::{FakeHealthChecker, FakeResponse};
 
 use EventType::{ServerDown, ServerRecovered, SiteDown, SiteRecovered};
@@ -354,5 +356,368 @@ async fn a_server_that_is_back_was_not_down_for_the_hours_without_checks(app: Ap
         messages[1].message.text,
         "The SSH connection works again after 3 minutes or more, with a period without checks."
     );
+    Ok(())
+}
+
+async fn enrolled(team: &Team) -> laravel::Result<Server> {
+    let mut server = Server::factory().recycle(team).create().name("web").await?;
+    update!(server {
+        ssh_user: "sokmo",
+        host_key: "ssh-ed25519 AAAAexample",
+        ssh_public_key: None::<String>,
+        ssh_private_key: None::<String>,
+        agent_private_key: "fake key",
+        agent_version: "0.22.0",
+    })
+    .await?;
+    Ok(server)
+}
+
+async fn upkeep(app: &Application, server: &Server, answer: FakeResponse) {
+    support::FakeRemote::new().install(app).on_key("agent.version", answer);
+    app.job(app::jobs::ServerUpkeep { server_id: server.id })
+        .await
+        .assert_succeeded();
+}
+
+async fn missed_agent(app: &Application, server: &Server, checks: usize) -> laravel::Result<()> {
+    for _ in 0..checks {
+        let runner = support::FakeRemote::new().install(app);
+        let reboot = "schema=1\nreboot_required=0\nreboot_required_packages=\nkernel_running=6.8.0\n\
+                      updates_pending=0\nsecurity_updates_pending=0\nservices_need_restart=0\nuptime_seconds=7200";
+        runner.on_key(
+            "health.reboot_required",
+            reboot.lines().fold(FakeResponse::ok(), FakeResponse::stdout),
+        );
+        app.job(CollectServerMetrics { server: server.clone() })
+            .await
+            .assert_succeeded();
+        upkeep(app, server, FakeResponse::exit(1)).await;
+        app.travel(5.minutes());
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn agent_silence_warns_once_after_an_hour_and_once_on_return(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let server = enrolled(&team).await?;
+    let pager = channel(&team, vec![ServerDown, ServerRecovered]).await?;
+    app.freeze_second();
+    missed_agent(&app, &server, 12).await?;
+    assert!(sent(&pager).await?.is_empty());
+    missed_agent(&app, &server, 3).await?;
+    let messages = sent(&pager).await?;
+    assert_eq!(messages.len(), 1);
+    let warning = &messages[0].message;
+    assert_eq!(warning.severity, Severity::Warning);
+    assert_eq!(warning.title, "Sokmo's agent on web has not answered for over an hour");
+    let command = "cd \"$(mktemp -d)\" && apt-get update && apt-get download sokmo-agent && dpkg -i sokmo-agent_*.deb";
+    for fact in [
+        "Sokmo cannot deploy or change anything on this server.",
+        "This does not stop your sites.",
+        "as root",
+        "Sokmo keeps checking and tells you when it answers.",
+    ] {
+        assert!(warning.text.contains(fact), "{}", warning.text);
+    }
+    assert!(warning.facts.iter().any(|fact| fact.value == command));
+    let path = format!("/servers/{}/access", server.public_id);
+    app.get(&path)
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .equals("server.agent_repair.title", &warning.title)
+        .equals("server.agent_repair.command", command)
+        .equals("server.agent_repair.reason", &warning.text);
+    for _ in 0..2 {
+        upkeep(
+            &app,
+            &server,
+            FakeResponse::ok().stdout("sokmo-agent 0.22.0 protocol 1 configured"),
+        )
+        .await;
+    }
+    let messages = sent(&pager).await?;
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[1].message.title, "Sokmo's agent on web answers again");
+    app.get(&path)
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .missing("server.agent_repair");
+    Ok(())
+}
+
+#[laravel::test]
+async fn other_reports_do_not_end_missed_version_checks_or_the_warning(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    let server = enrolled(&team).await?;
+    let pager = channel(&team, vec![ServerDown, ServerRecovered]).await?;
+    app.freeze_second();
+    missed_agent(&app, &server, 6).await?;
+    upkeep(
+        &app,
+        &server,
+        FakeResponse::ok().stdout("sokmo-agent 0.22.0 protocol 1 configured"),
+    )
+    .await;
+    for check in 1..=4 {
+        poll(&app, &server, Network::Up).await?;
+        let runner = support::FakeRemote::new().install(&app);
+        runner.on_key("agent.version", FakeResponse::ok().stdout("unreadable"));
+        runner.on_key(
+            "updates.status",
+            FakeResponse::ok().stdout(r#"{"now":1,"sources":[],"waiting":[],"old_files":[]}"#),
+        );
+        app.job(app::jobs::ServerUpkeep { server_id: server.id })
+            .await
+            .assert_succeeded();
+        assert_eq!(sent(&pager).await?.len(), usize::from(check >= 3));
+        app.travel(35.minutes());
+    }
+    assert_eq!(events(&pager).await?, [EventType::AgentSilent]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_daily_summary_lists_a_silent_agent_even_without_metric_alerts(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    let server = enrolled(&team).await?;
+    let mut pager = channel(&team, vec![]).await?;
+    app.freeze_second();
+    missed_agent(&app, &server, 13).await?;
+    update!(pager {
+        digest_at: Some("08:00".parse::<Time>()?),
+        next_digest_at: Some(laravel::now().timestamp()),
+    })
+    .await?;
+    app::notifications::send_digests().await?;
+    let messages = sent(&pager).await?;
+    assert_eq!(messages.len(), 1);
+    let summary = &messages[0].message;
+    assert_eq!(summary.title, "Daily summary: 1 server alert");
+    assert_eq!(summary.severity, Severity::Warning);
+    assert!(
+        summary
+            .facts
+            .iter()
+            .any(|fact| fact.label == "Needs a look" && fact.value == "web (Agent not answering)")
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn one_failed_ssh_check_does_not_hide_a_silent_agent_from_the_summary(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    let server = enrolled(&team).await?;
+    let mut pager = channel(&team, vec![]).await?;
+    app.freeze_second();
+    missed_agent(&app, &server, 13).await?;
+    poll(&app, &server, Network::Refused).await?;
+    update!(pager {
+        digest_at: Some("08:00".parse::<Time>()?),
+        next_digest_at: Some(laravel::now().timestamp()),
+    })
+    .await?;
+    app::notifications::send_digests().await?;
+    assert_eq!(sent(&pager).await?[0].message.title, "Daily summary: 1 server alert");
+    Ok(())
+}
+
+/// The switch to the agent is not over yet, and the page of the server already says what to do.
+#[laravel::test]
+async fn an_unfinished_switch_to_the_agent_gives_no_warning(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    let mut server = enrolled(&team).await?;
+    let pager = channel(&team, vec![ServerDown, ServerRecovered]).await?;
+    app.freeze_second();
+    update!(server {
+        agent_phase: Some(app::models::AgentPhase::Verified)
+    })
+    .await?;
+    missed_agent(&app, &server, 13).await?;
+    assert!(sent(&pager).await?.is_empty());
+    update!(server { agent_phase: None }).await?;
+    missed_agent(&app, &server, 13).await?;
+    assert_eq!(events(&pager).await?, [EventType::AgentSilent]);
+    Ok(())
+}
+
+/// A channel for warnings and worse hears the warning, so it must hear its end too.
+#[laravel::test]
+async fn a_channel_for_warnings_hears_that_the_agent_answers_again(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    let server = enrolled(&team).await?;
+    let mut pager = channel(&team, vec![ServerDown, ServerRecovered]).await?;
+    update!(pager {
+        min_severity: app::notifications::MinSeverity::Warning
+    })
+    .await?;
+    app.freeze_second();
+    missed_agent(&app, &server, 13).await?;
+    let answer = FakeResponse::ok().stdout("sokmo-agent 0.22.0 protocol 1 configured");
+    upkeep(&app, &server, answer).await;
+    assert_eq!(
+        events(&pager).await?,
+        [EventType::AgentSilent, EventType::AgentRecovered]
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn one_failed_version_check_is_quiet_but_an_hour_of_failures_warns_once(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    app.freeze_second();
+    let mut cut = FakeResponse::ok().stdout("sokmo-agent 0.22.0 protocol 1 configured");
+    cut.output[0].cut = true;
+    for answer in [
+        cut,
+        FakeResponse::exit(1).stderr("agent busy"),
+        FakeResponse::exit(255),
+        FakeResponse::killed(),
+        FakeResponse::exit(124),
+        FakeResponse::exit(137),
+        FakeResponse::exit(126).stderr("Exec format error"),
+        FakeResponse::exit(1).stderr("sudo: sokmo-agent: command not found"),
+        FakeResponse::exit(101)
+            .stderr("sudo: unable to resolve host web")
+            .stderr("panicked"),
+        FakeResponse::exit(1).stderr("sudo: a password is required"),
+        FakeResponse::exit(1).stderr("sudo-rs: Sorry, user sokmo is not allowed to execute this command"),
+        FakeResponse::exit(127).stderr("sh: 1: sudo: not found"),
+        FakeResponse::exit(1).stderr("Error: Unknown operation"),
+    ] {
+        let (_, team) = support::owner().await?;
+        let server = enrolled(&team).await?;
+        let pager = channel(&team, vec![ServerDown, ServerRecovered]).await?;
+        for check in 1..=4 {
+            poll(&app, &server, Network::Up).await?;
+            upkeep(&app, &server, answer.clone()).await;
+            assert_eq!(sent(&pager).await?.len(), usize::from(check >= 3), "{answer:?}");
+            app.travel(30.minutes());
+        }
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_miss_needs_a_new_ssh_poll_no_more_than_ten_minutes_old(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    let server = enrolled(&team).await?;
+    let pager = channel(&team, vec![ServerDown]).await?;
+    app.freeze_second();
+    for wait in [55, 5] {
+        poll(&app, &server, Network::Up).await?;
+        upkeep(&app, &server, FakeResponse::exit(1)).await;
+        app.travel(wait.minutes());
+    }
+
+    // An hour has passed, but this is still the second poll.
+    upkeep(&app, &server, FakeResponse::exit(1)).await;
+    assert!(sent(&pager).await?.is_empty());
+
+    poll(&app, &server, Network::Up).await?;
+    app.travel(11.minutes());
+    upkeep(&app, &server, FakeResponse::exit(1)).await;
+    assert!(sent(&pager).await?.is_empty());
+
+    let mut earlier = poll(&app, &server, Network::Up).await?;
+    app.travel(5.minutes());
+    let mut current = poll(&app, &server, Network::Up).await?;
+    let remote = support::FakeRemote::new();
+    remote.runner().on_key("agent.version", FakeResponse::exit(1));
+    let connection = remote.connect(&earlier).await?;
+    keep_current(&connection, &mut earlier).await?;
+    assert!(sent(&pager).await?.is_empty());
+
+    let mut before_update = current.clone();
+    update!(current {
+        agent_update_tried_at: laravel::now().timestamp()
+    })
+    .await?;
+    keep_current(&connection, &mut before_update).await?;
+    assert!(sent(&pager).await?.is_empty());
+
+    let lock = laravel::cache::lock(&format!("server:{}:agent-update", server.id), 15.minutes())?;
+    assert!(lock.acquire().await?);
+    upkeep(&app, &server, FakeResponse::exit(1)).await;
+    lock.release().await?;
+    assert!(sent(&pager).await?.is_empty());
+
+    app.travel(10.minutes());
+    upkeep(&app, &server, FakeResponse::exit(1)).await;
+    assert_eq!(events(&pager).await?, [EventType::AgentSilent]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn agent_silence_does_not_duplicate_ssh_alerts_or_count_work_on_the_server(
+    app: Application,
+) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    let mut server = enrolled(&team).await?;
+    let pager = channel(&team, vec![ServerDown, ServerRecovered]).await?;
+    app.freeze_second();
+    update!(server { switching_agent: true }).await?;
+    missed_agent(&app, &server, 13).await?;
+    update!(server {
+        switching_agent: false,
+        status: app::models::ServerStatus::Provisioning
+    })
+    .await?;
+    missed_agent(&app, &server, 13).await?;
+    update!(server {
+        status: app::models::ServerStatus::Ready
+    })
+    .await?;
+    assert!(sent(&pager).await?.is_empty());
+    for _ in 0..14 {
+        poll(&app, &server, Network::Refused).await?;
+        upkeep(&app, &server, FakeResponse::exit(1)).await;
+        app.travel(5.minutes());
+    }
+    assert_eq!(events(&pager).await?, [ServerDown]);
+    server.clone().delete().await?;
+    upkeep(&app, &server, FakeResponse::exit(1)).await;
+    assert_eq!(events(&pager).await?, [ServerDown]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn two_workers_see_one_agent_warning_and_one_recovery(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    let server = enrolled(&team).await?;
+    let pager = channel(&team, vec![ServerDown, ServerRecovered]).await?;
+    app.freeze_second();
+    for (answer, messages) in [
+        (FakeResponse::exit(1), 0),
+        (FakeResponse::exit(1), 0),
+        (FakeResponse::exit(1), 1),
+        (FakeResponse::ok().stdout("sokmo-agent 0.22.0 protocol 1 configured"), 2),
+    ] {
+        let mut first = poll(&app, &server, Network::Up).await?;
+        let mut second = first.clone();
+        let remote = support::FakeRemote::new();
+        remote.runner().on_key("agent.version", answer);
+        let connection = remote.connect(&server).await?;
+        let (a, b) = tokio::join!(
+            keep_current(&connection, &mut first),
+            keep_current(&connection, &mut second)
+        );
+        a?;
+        b?;
+        assert_eq!(sent(&pager).await?.len(), messages);
+        app.travel(30.minutes());
+    }
     Ok(())
 }
