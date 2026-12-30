@@ -434,7 +434,7 @@ impl Host for Machine {
         Ok(self.files.borrow().get(path).cloned())
     }
     fn config_start(&self, path: &str, most: u64) -> Result<Option<String>> {
-        let mut text = self.config(path)?;
+        let mut text = self.config_lossy(path)?;
         if let Some(text) = &mut text {
             text.truncate(text.floor_char_boundary(most as usize));
         }
@@ -700,7 +700,7 @@ impl Host for Machine {
                 assert_eq!(args, ["x509", "-noout", "-enddate"]);
                 let date = match std::str::from_utf8(input)? {
                     "pg-server.pem" => "Dec 29 08:00:00 2028 GMT",
-                    "broken" => bail!("invalid certificate"),
+                    "broken" | "\u{fffd}" => bail!("invalid certificate"),
                     date => date,
                 };
                 return Ok(format!("notAfter={date}\n"));
@@ -2756,6 +2756,9 @@ mod database_certificates {
         host.unused.set(Some(false));
         configure_server(&host, ProvisionRole::Database, Ok((vec![], None)));
         assert!(tuning_errors(&host).is_empty());
+        for (_, path) in mysql_config::tls_files() {
+            host.files.borrow_mut().insert(path, "its copy".into());
+        }
         let sites = [access(kind, "shop"), access(kind, "blog")];
         host.save(GRANTS, &serde_json::to_vec(&sites)?)?;
         host.calls.take();
@@ -2842,7 +2845,7 @@ mod database_certificates {
         host.save(GRANTS, &serde_json::to_vec(&sites)?)?;
         host.install(MYSQL, Some(SOON))?;
         let large = "x".repeat(100_000);
-        for (file, why) in [(large.as_str(), "too large"), ("\u{fffd}", "UTF-8")] {
+        for (file, why) in [(large.as_str(), "too large"), ("\u{fffd}", "invalid certificate")] {
             host.install(PG, Some(file))?;
             let errors = tuning_errors(&host);
             assert_eq!(errors.len(), 2, "{errors:?}");
@@ -2871,6 +2874,22 @@ mod database_certificates {
         }
         configure_server(&host, ProvisionRole::Database, Ok((vec![], None)));
         assert!(tuning_errors(&host).is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_lost_copy_counts_although_the_certificate_is_good() -> Result<()> {
+        for kind in [DatabaseKind::Mysql, DatabaseKind::Mariadb] {
+            for (_, path) in mysql_config::tls_files() {
+                let host = server(kind)?;
+                host.install(MYSQL, Some("Dec 29 08:00:00 2028 GMT"))?;
+                assert!(tuning_errors(&host).is_empty());
+                host.files.borrow_mut().remove(&path);
+                let errors = tuning_errors(&host);
+                assert_eq!(errors.len(), 1, "{errors:?}");
+                assert!(errors[0].contains(kind.name()) && errors[0].contains("lost its copy"));
+            }
+        }
         Ok(())
     }
 

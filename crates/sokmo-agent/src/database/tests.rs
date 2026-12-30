@@ -710,8 +710,11 @@ impl Host for Server {
                 }
                 "mysql-tls" => {
                     let new = self.file("/var/lib/sokmo/mysql-server.pem");
-                    let path = format!("{}/server.pem", args[4]);
-                    let old = self.files.borrow_mut().insert(path, new.clone().unwrap());
+                    let mut files = self.files.borrow_mut();
+                    for name in ["ca.pem", "server.key"] {
+                        files.insert(format!("{}/{name}", args[4]), "its copy".into());
+                    }
+                    let old = files.insert(format!("{}/server.pem", args[4]), new.clone().unwrap());
                     if old == new { "done \n" } else { "done new\n" }.into()
                 }
                 "mysql-check" => {
@@ -2432,7 +2435,31 @@ fn database_certificates_renew_after_two_failed_attempts_without_a_restart() -> 
         assert!(copy.is_some());
         configure(&server)?;
         assert_eq!(server.restarts.get(), before);
+        // Nor when it cannot be made.
+        let copy = server.files.borrow_mut().remove("/etc/mysql/sokmo-tls/server.pem");
+        assert!(copy.is_some());
+        server.broken.set("pg-tls");
+        assert!(configure(&server).is_err());
+        assert_eq!(server.restarts.get(), before);
+        server.broken.set("");
+        configure(&server)?;
+        assert_eq!(server.restarts.get(), before);
     }
+    Ok(())
+}
+
+#[test]
+fn many_sites_on_one_lost_address_are_one_name_in_the_certificate() -> Result<()> {
+    let server = Server::installed_with(&MYSQL);
+    for name in ["shop", "blog"] {
+        remote(&server, &grant(name, "203.0.113.4", "203.0.113.9", true))?;
+    }
+    server.addresses.set("127.0.0.1");
+    server.calls.take();
+    configure(&server)?;
+    let calls = server.calls.borrow();
+    let made = calls.iter().find(|call| call.contains("pg-tls")).unwrap();
+    assert_eq!(made.matches("203.0.113.9").count(), 1, "{made}");
     Ok(())
 }
 

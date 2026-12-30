@@ -5,6 +5,8 @@ use anyhow::{Context, Result, ensure};
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::provision::ProvisionRole;
 
+use super::mysql_config;
+
 /// What is wrong with the certificates of the databases that sites reach over the internet. Every site there
 /// checks them, so one that ended stops them all.
 pub(super) fn problems(host: &impl Host) -> Vec<String> {
@@ -31,6 +33,9 @@ pub(super) fn problems(host: &impl Host) -> Vec<String> {
             Ok(Some(State::Ends(date, false))) => Some(format!(
                 "The certificate of {name} expires on {date}. Sokmo tries to renew it every hour."
             )),
+            Ok(Some(State::NoCopy)) => Some(format!(
+                "{name} lost its copy of the certificate. Sokmo tries to put it back every hour."
+            )),
             Ok(Some(State::Unused(None))) => Some(format!(
                 "{name} may not use its new certificate yet. Sokmo tries again every hour."
             )),
@@ -51,6 +56,8 @@ enum State {
     Ends(String, bool),
     /// There is a new one, and nobody has seen the program show it. With the end of the old one.
     Unused(Option<String>),
+    /// The program still shows it, but would miss it at its next start.
+    NoCopy,
 }
 
 fn certificate(host: &impl Host, kind: DatabaseKind) -> Result<Option<State>> {
@@ -73,6 +80,9 @@ fn certificate(host: &impl Host, kind: DatabaseKind) -> Result<Option<State>> {
     let now = i64::try_from(host.now()?)?;
     if until < now.saturating_add(60 * 86_400) {
         return Ok(Some(State::Ends(date, until <= now)));
+    }
+    if kind != DatabaseKind::Postgresql && !mysql_config::has_certificate(host)? {
+        return Ok(Some(State::NoCopy));
     }
     let old = host.config_start(&format!("{file}.old"), 100)?;
     Ok(old.map(|text| State::Unused(end(&text).map(|(date, _)| date))))

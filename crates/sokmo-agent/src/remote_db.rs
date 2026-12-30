@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::{fs, io::Read, net::IpAddr};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -241,7 +242,9 @@ pub fn public_programs(host: &impl Host) -> Result<Vec<DatabaseKind>> {
 }
 
 pub fn public_addresses(host: &impl Host, kind: DatabaseKind) -> Result<Vec<IpAddr>> {
-    Ok(public(&registry(host)?, kind).collect())
+    // Many sites can share one.
+    let addresses: BTreeSet<_> = public(&registry(host)?, kind).collect();
+    Ok(addresses.into_iter().collect())
 }
 
 /// Its certificate in Sokmo's own directory, without the ending. `.old` is there from a new `.pem` until the

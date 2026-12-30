@@ -654,7 +654,9 @@ pub fn configure(host: &impl Host) -> Result<()> {
     }
     settings.apply(host)?;
     if mysql_config::pending(host, program)? {
-        if mysql_config::unused(host).unwrap_or(false) {
+        // Without the files its settings name no certificate, and a restart would take it from the sites.
+        let keeps_certificate = certificate.is_ok() || mysql_config::has_certificate(host)?;
+        if keeps_certificate && mysql_config::unused(host).unwrap_or(false) {
             clear_tries(host, program.unit)?;
             host.exec(SYSTEMCTL, &["restart", program.unit])?;
             println!("{} restarted with the new settings", program.kind.name());

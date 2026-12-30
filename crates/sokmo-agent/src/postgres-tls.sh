@@ -56,7 +56,11 @@ openssl req -config /dev/null -new -x509 -sha256 -days 730 -key "$server.key" -s
     -addext 'keyUsage=critical,digitalSignature' -addext 'extendedKeyUsage=serverAuth' \
     -addext "subjectAltName=$san" -out pg-cert.new
 matches pg-cert.new "$@"
-# Until the program shows the new one, this has the end of the old one.
-[ -f "$server.old" ] || openssl x509 -in "$server.pem" -noout -enddate >"$server.old" 2>/dev/null || :
+# Until the program shows the new one, this has the end of the old one. Without it nobody would know, so
+# the old certificate stays when it cannot be written.
+if [ ! -f "$server.old" ]; then
+    end=$(openssl x509 -in "$server.pem" -noout -enddate 2>/dev/null) || end=
+    echo "$end" >"$server.old"
+fi
 mv pg-cert.new "$server.pem"
 echo done

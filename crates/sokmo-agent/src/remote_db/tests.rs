@@ -412,7 +412,7 @@ fn certificates_cover_both_ips_and_only_the_leaf_renews() -> Result<()> {
         fs::remove_file(path.join(name))?;
     }
     issue(&ISSUE.replace("-days 730", "-days 89"))?;
-    assert_eq!(read("pg-server.old")?, "");
+    assert_eq!(read("pg-server.old")?, "\n");
     fs::remove_file(path.join("pg-server.old"))?;
     let expiring = read("pg-server.pem")?;
     issue(ISSUE)?;
