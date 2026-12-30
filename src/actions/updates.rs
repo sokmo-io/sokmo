@@ -50,12 +50,11 @@ pub async fn refresh(connection: &Connection, server: &Server) -> laravel::Resul
         return Ok(());
     }
     let answer = capture_data(&*connection.runner, &updates::status()).await?;
-    keep(server, &answer).await
+    keep(server, &answer).await.map(drop)
 }
 
-/// Restarts what can restart without harm, and keeps what the server says afterwards. Returns how
-/// many things still use old files, apart from what only a restart of the server renews.
-pub async fn restart_services(connection: &Connection, server: &Server) -> laravel::Result<usize> {
+/// Restarts what can restart without harm and reports what the server still has to do.
+pub async fn restart_services(connection: &Connection, server: &Server) -> laravel::Result<&'static str> {
     let answer = capture_data(&*connection.runner, &updates::restart()).await?;
     let busy = [updates::INSTALLING, updates::RESTARTING];
     if !answer.succeeded
@@ -63,17 +62,10 @@ pub async fn restart_services(connection: &Connection, server: &Server) -> larav
     {
         return Err(laravel::Error::msg(said));
     }
-    keep(server, &answer).await?;
-    Ok(UpdatesStatus::parse(&answer.lines.join("\n")).map_or(0, |status| {
-        status
-            .old_files
-            .iter()
-            .filter(|old| old.kind != OldFilesKind::Server)
-            .count()
-    }))
+    Ok(keep(server, &answer).await?.restart_message())
 }
 
-async fn keep(server: &Server, answer: &Captured) -> laravel::Result<()> {
+async fn keep(server: &Server, answer: &Captured) -> laravel::Result<UpdatesStatus> {
     if !answer.succeeded {
         return Err(laravel::Error::msg(format!(
             "The server did not finish ({}): {}",
@@ -103,7 +95,8 @@ async fn keep(server: &Server, answer: &Captured) -> laravel::Result<()> {
         (ServerUpdate::report, ServerUpdate::answered_at),
     )
     .await?;
-    kept
+    kept?;
+    Ok(status)
 }
 
 /// Why nobody knows whether the server is up to date.

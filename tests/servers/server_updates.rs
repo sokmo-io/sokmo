@@ -733,3 +733,25 @@ async fn reboot_plan_is_refreshed_when_the_setting_changes(app: Application) -> 
     assert_eq!(runner.keys().iter().filter(|key| *key == "updates.status").count(), 2);
     Ok(())
 }
+
+#[laravel::test]
+async fn restart_tells_the_owner_one_php_site_will_reload_later(app: Application) -> laravel::Result<()> {
+    let (owner, team) = support::owner().await?;
+    let server = server(&team, Some("0.22.0")).await?;
+    let runner = support::FakeRemote::new().install(&app);
+    let report = with(json!({"php_sites_starting": 1}));
+    runner.on_key("updates.restart", FakeResponse::ok().stdout(report.to_string()));
+    let url = format!("/servers/{}", server.public_id);
+    let back = app
+        .post(format!("{url}/maintenance"))
+        .acting_as(&owner)
+        .form([("operation", "restart_services")])
+        .await;
+    back.assert_redirect();
+    let page = app.get(url).acting_as(&owner).with_cookies_from(&back).await;
+    page.assert_inertia().flash(
+        "success",
+        "One PHP site was still starting. Sokmo will try to reload it at the next check.",
+    );
+    Ok(())
+}

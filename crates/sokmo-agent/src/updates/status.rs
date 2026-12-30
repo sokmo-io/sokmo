@@ -26,6 +26,16 @@ impl<H: Host> Updates<'_, H> {
         self.status(registry::inventory(self.host)?)
     }
 
+    pub(super) fn after_restart(
+        &self,
+        inventory: registry::Inventory,
+        restarted: &Result<usize>,
+    ) -> Result<UpdatesStatus> {
+        let mut status = self.status(inventory)?;
+        status.php_sites_starting = restarted.as_ref().ok().copied();
+        Ok(status)
+    }
+
     pub(super) fn status(&self, inventory: registry::Inventory) -> Result<UpdatesStatus> {
         let state = self.recount(false)?.unwrap_or_default();
         let mut sources: Vec<UpdateSource> = state.sources.into_iter().map(|read| read.source).collect();
@@ -39,6 +49,7 @@ impl<H: Host> Updates<'_, H> {
         Ok(UpdatesStatus {
             now: now()?,
             reboot_plan: crate::system::reboots::plan(self.host),
+            php_sites_starting: None,
             sources: sources.into(),
             waiting: state.waiting.map(Known::from),
             agent_held: state.agent_held,

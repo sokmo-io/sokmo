@@ -266,6 +266,7 @@ fn many_holds_fit_in_the_panels_answer_and_still_wait_for_a_person() {
     let status = sokmo_engine::updates::UpdatesStatus {
         now: 0,
         reboot_plan: None,
+        php_sites_starting: None,
         sources: Default::default(),
         waiting: Some(updates.into()),
         agent_held: true,

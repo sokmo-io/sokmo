@@ -60,6 +60,9 @@ pub struct UpdatesStatus {
     pub agent_held: bool,
     /// What still runs files that an update replaced.
     pub old_files: Known<OldFiles>,
+    /// PHP sites left for a later reload after a successful restart. Absent on older agents and on status.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "known::one")]
+    pub php_sites_starting: Option<usize>,
     /// Site files the agent could not read, with the reason and what to check.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub record_errors: Vec<String>,
@@ -281,6 +284,22 @@ impl UpdatesStatus {
         serde_json::from_str(output.trim()).ok()
     }
 
+    /// What the panel says after a successful restart.
+    pub fn restart_message(&self) -> &'static str {
+        match self.php_sites_starting {
+            Some(1) => "One PHP site was still starting. Sokmo will try to reload it at the next check.",
+            Some(2..) => "Some PHP sites were still starting. Sokmo will try to reload them at the next check.",
+            _ if self.old_files.iter().any(|old| old.kind != OldFilesKind::Server) => {
+                "Restarted what Sokmo can restart. The page names what is left."
+            }
+            Some(0) if self.old_files.is_empty() && self.old_files.skipped() == 0 => {
+                "Everything uses the new files now."
+            }
+            // An older agent does not say whether a PHP site was still starting.
+            _ => "Restarted what was ready.",
+        }
+    }
+
     /// The entries this version of Sokmo cannot read.
     pub fn skipped(&self) -> usize {
         self.sources.skipped() + self.waiting.as_ref().map_or(0, Known::skipped) + self.old_files.skipped()
@@ -405,9 +424,33 @@ mod tests {
             waiting: Some(Known::default()),
             agent_held: false,
             record_errors: Vec::new(),
+            php_sites_starting: None,
             old_files: Known::default(),
             changes: None,
         }
+    }
+
+    #[test]
+    fn restart_says_when_a_php_site_will_reload_later() {
+        let mut report = serde_json::to_value(fine()).unwrap();
+        let message = |report: &serde_json::Value| UpdatesStatus::parse(&report.to_string()).unwrap().restart_message();
+        report["php_sites_starting"] = 1.into();
+        assert_eq!(
+            message(&report),
+            "One PHP site was still starting. Sokmo will try to reload it at the next check."
+        );
+        report["php_sites_starting"] = 2.into();
+        assert_eq!(
+            message(&report),
+            "Some PHP sites were still starting. Sokmo will try to reload them at the next check."
+        );
+        report["php_sites_starting"] = 0.into();
+        assert_eq!(message(&report), "Everything uses the new files now.");
+        report["old_files"] = serde_json::json!([{"kind": "server", "unit": "dbus.service"}]);
+        assert_eq!(message(&report), "Restarted what was ready.");
+        report["old_files"] = serde_json::json!(["a word from the future"]);
+        assert_eq!(message(&report), "Restarted what was ready.");
+        assert_eq!(fine().restart_message(), "Restarted what was ready.");
     }
 
     #[test]

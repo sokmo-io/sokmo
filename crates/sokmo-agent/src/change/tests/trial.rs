@@ -13,6 +13,18 @@ const NEXT: &str = "2222222bbbbbbb-8";
 const TRIED: &str = "ask /run/app-1_trial/web.sock";
 
 impl Server {
+    pub(super) fn trial_properties(&self, args: &[&str]) -> String {
+        let transient = self.trial.get().is_some() && !self.foreign.get();
+        let value = if transient { "yes" } else { "no" };
+        assert_eq!(args[1], "--property=Transient,Description,User");
+        let path = format!("/run/systemd/transient/{}", args.last().unwrap());
+        let properties = self.config(&path).unwrap().unwrap_or_else(|| {
+            let version = self.trial.get().unwrap_or(OLD);
+            format!("Description=app1.example.com trial of PHP {version} (Sokmo)\nUser=site_1")
+        });
+        format!("{properties}\nTransient={value}\n")
+    }
+
     fn try_next(&self) -> Result<Trial> {
         self.try_folder(NEXT, "/up")
     }
@@ -217,6 +229,27 @@ fn a_service_of_somebody_else_is_never_stopped() {
     settle(&server, &server.record()).unwrap();
     assert_eq!(server.called("stop "), 0);
     assert!(!server.exists("/run/app-1_trial.conf").unwrap());
+}
+
+#[test]
+fn a_temporary_service_with_the_trial_name_is_left_alone() {
+    for name in ["app-1_trial", "app-1-trial"] {
+        for properties in [
+            "Description=Another job\nUser=site_1",
+            "Description=app1.example.com trial of PHP 8.4 (Sokmo)\nUser=someone_else",
+        ] {
+            let server = Server::new();
+            let pool = format!("/run/{name}.conf");
+            let unit = format!("/run/systemd/transient/{name}.service");
+            server.set(&pool, "cut off before the trial started");
+            server.set(&unit, properties);
+            server.trial.set(Some(OLD));
+            settle(&server, &server.record()).unwrap();
+            assert_eq!(server.called("stop "), 0, "{name} {properties}");
+            assert_eq!(server.file(&unit), properties);
+            assert!(!server.exists(&pool).unwrap());
+        }
+    }
 }
 
 #[test]

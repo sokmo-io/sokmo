@@ -584,15 +584,7 @@ impl Host for Server {
                     "\n".into()
                 }
             }
-            (SYSTEMCTL, "show") => {
-                assert_eq!(args[..args.len() - 1], ["show", "--property=Transient", "--value"]);
-                if self.trial.get().is_some() && !self.foreign.get() {
-                    "yes\n"
-                } else {
-                    "no\n"
-                }
-                .into()
-            }
+            (SYSTEMCTL, "show") => self.trial_properties(args),
             ("/usr/bin/install", _) => {
                 assert_eq!(args, ["-d", "-m", "0755", jobs::FOLDER]);
                 String::new()

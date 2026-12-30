@@ -94,7 +94,7 @@ pub fn try_release(
         if errors.contains("Failed to ") {
             host.install(&pool_path(&name), None)?;
         } else {
-            end_trial(host, &name)?;
+            end_trial(host, site, &name)?;
         }
         return Ok(Trial::NotStarted);
     }
@@ -106,7 +106,7 @@ pub fn try_release(
     let invocation = invocation.trim();
     if invocation.is_empty() {
         // It ended before the first question, so the release did not come to say anything.
-        end_trial(host, &name)?;
+        end_trial(host, site, &name)?;
         return Ok(Trial::NotStarted);
     }
 
@@ -141,7 +141,7 @@ pub fn try_release(
         }
     }
     // What the release answered matters more. The next command of the site tries this again.
-    if let Err(error) = end_trial(host, &name) {
+    if let Err(error) = end_trial(host, site, &name) {
         eprintln!("The trial did not end: {error:#}");
     }
     Ok(if killed {
