@@ -162,7 +162,9 @@ it('marks a line that the journal calls an error, whatever it says', async () =>
         ];
         latest().send('lines', { lines, skipped: 0, start: null }, 's=a;i=2');
     });
-    await act(async () => void (await vi.advanceTimersByTimeAsync(300)));
+    await act(async () => {
+        await vi.advanceTimersByTimeAsync(300);
+    });
     const rows = [...document.querySelectorAll('[data-line]')].map((row) => /error/i.test(row.textContent ?? ''));
     expect(rows).toEqual([true, false]);
 });

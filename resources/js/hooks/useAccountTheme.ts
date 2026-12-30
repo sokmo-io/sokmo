@@ -520,7 +520,9 @@ export function watchAccountTheme(): void {
     meetAccount(window.sokmoLook);
     // A page can also ask for something in the background meanwhile.
     const changes = new Set<unknown>();
-    router.on('start', ({ detail: { visit } }) => void (visit.method !== 'get' && changes.add(visit)));
+    router.on('start', ({ detail: { visit } }) => {
+        if (visit.method !== 'get') changes.add(visit);
+    });
     router.on('finish', ({ detail: { visit } }) => void changes.delete(visit));
     router.on('beforeUpdate', ({ detail: { page } }) => {
         const { auth, look } = page.props as { auth?: { user: unknown }; look?: Sent | null };

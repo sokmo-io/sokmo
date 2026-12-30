@@ -581,11 +581,14 @@ export function CommandPalette() {
     // Another team replaces the open palette without closing it.
     useEffect(() => {
         const dialog = dialogRef.current;
-        return () => void (dialog && leaveDialog(dialog));
+        return () => (dialog ? leaveDialog(dialog) : undefined);
     }, []);
 
     // Close when a visit starts somewhere else (a link outside, the back button), not when the page polls.
-    useEffect(() => router.on('start', ({ detail: { visit } }) => void (isOpen && !visit.async && setOpen(false))), []);
+    useEffect(
+        () => router.on('start', ({ detail }) => (isOpen && !detail.visit.async ? setOpen(false) : undefined)),
+        [],
+    );
 
     const { commands, perItem } = useMemo<{ commands: Searchable[]; perItem: PerItem[] }>(() => {
         if (!open) {

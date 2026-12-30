@@ -36,7 +36,10 @@ class FakeSource extends EventTarget {
 const said = (n: number) => `line ${String(n).replace(/\d/g, (digit) => 'ghijklmnop'[Number(digit)])}`;
 const line = (n: number) => ({ t: '2026-12-23T10:00:00Z', msg: said(n) });
 const latest = () => FakeSource.opened.at(-1)!;
-const pass = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+const pass = (ms: number) =>
+    act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+    });
 const text = () => document.body.textContent ?? '';
 const log = () => Array.from(document.querySelectorAll('[data-line]'), (row) => row.textContent);
 const numbers = () => Array.from(document.querySelectorAll('[data-line]'), (row) => row.getAttribute('data-line'));

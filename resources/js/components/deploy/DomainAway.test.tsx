@@ -58,7 +58,7 @@ afterEach(() => {
     vi.unstubAllGlobals();
 });
 
-const settle = () => act(async () => void (await new Promise((done) => setTimeout(done, 5))));
+const settle = () => act(async () => await new Promise<void>((done) => setTimeout(done, 5)));
 const text = () => document.querySelector('dialog')?.textContent ?? '';
 const button = (name: string) =>
     [...document.querySelectorAll('button')].find((item) => item.textContent?.trim().startsWith(name));
