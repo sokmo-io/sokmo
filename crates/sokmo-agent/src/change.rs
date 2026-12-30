@@ -28,9 +28,13 @@ use crate::registry::{self, Record};
 use crate::{SYSTEMCTL, release, systemctl};
 
 pub mod handover;
+mod memory;
 mod repair;
 pub mod trial;
 
+#[cfg(test)]
+use memory::LEFT;
+pub use memory::{share_left, share_memory, share_with, will_share};
 use repair::{repair, undo};
 pub use repair::{repair_all, repair_readable};
 
@@ -424,86 +428,6 @@ pub fn hold(host: &impl Host, record: &Record) -> Result<Option<Lock>> {
 
 fn try_hold(host: &impl Host, id: u64) -> Result<Option<Lock>> {
     host::try_lock(host.lock_dir().join(format!("sokmo-php-change-{id}.lock")))
-}
-
-/// There while PHP sites still have to follow in [`share_memory`].
-const LEFT: &str = "/var/lib/sokmo/php-memory-left";
-
-/// Before a PHP site comes or goes or a database program is ready, so that a cut right after it leaves
-/// the work to [`share_left`].
-pub fn will_share(host: &impl Host) -> Result<()> {
-    host.save(LEFT, b"")
-}
-
-/// How a PHP site keeps its processes depends on how many of them the server has. So this follows
-/// after a site came or went. It only reloads, so requests of up to 10 seconds finish. The caller's `own`
-/// new site is right already, and the caller has its lock.
-pub fn share_memory(host: &impl Host, own: Option<u64>) -> Result<()> {
-    let (mut failed, mut left) = (Vec::new(), false);
-    for record in registry::readable(host, &mut failed)?
-        .iter()
-        .filter(|record| record.site.php.is_some())
-    {
-        let id = record.site.id;
-        if own == Some(id) || host.exists(&registry::removing(id))? {
-            continue;
-        }
-        // While its PHP changes or its units restart, a site keeps what it has, and `share_left` does it
-        // later.
-        let (Some(_own), Some(_hold)) = (host::try_own_lock(host, id)?, try_hold(host, id)?) else {
-            left = true;
-            continue;
-        };
-        if host.exists(&registry::changing(id))? {
-            left = true;
-            continue;
-        }
-        if let Err(error) = share_with(host, record) {
-            failed.push(format!("site {id}: {error:#}"));
-        }
-    }
-    if left || !failed.is_empty() {
-        will_share(host)?;
-    } else if host.exists(LEFT)? {
-        host.install(LEFT, None)?;
-    }
-    ensure!(failed.is_empty(), "Not changed: {}", failed.join("; "));
-    Ok(())
-}
-
-/// The sites that did not follow in [`share_memory`]. The count of every five minutes comes here.
-pub fn share_left(host: &impl Host) -> Result<()> {
-    if !host.exists(LEFT)? {
-        return Ok(());
-    }
-    let _locks = site_locks(host)?;
-    share_memory(host, None)
-}
-
-/// Writes the pool of a site as it has to be now, and PHP loads it. The caller has the lock of the site.
-pub fn share_with(host: &impl Host, record: &Record) -> Result<()> {
-    let site = record.site.target()?;
-    let pool = registry::render(host, &site)?.php.context("Not a PHP site")?.pool;
-    let live = host.config(&pool.path)?.unwrap_or_default();
-    if live == pool.contents && !record.coming.contains_key(&pool.path) {
-        return Ok(());
-    }
-    ensure!(
-        record.wrote(&pool.path, &live),
-        "Unmanaged or modified file {}",
-        pool.path
-    );
-    // As with a whole site: until the pool is loaded, the record knows both.
-    let mut updated = record.clone();
-    updated.installed.insert(pool.path.clone(), live);
-    updated.coming.insert(pool.path.clone(), pool.contents.clone());
-    updated.save(host)?;
-    crate::system::install_files(host, [(pool.path.as_str(), Some(pool.contents.as_str()))], |_| {
-        reload(host, &site)
-    })?;
-    updated.coming.remove(&pool.path);
-    updated.installed.insert(pool.path, pool.contents);
-    updated.save(host)
 }
 
 /// PHP-FPM reads its pool file again. Requests go on, and a site without a release stays as it is.
