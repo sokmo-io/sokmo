@@ -7,6 +7,11 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**An app that went back to its own database could find its login closed.** This happened when the database
+server closed the login and its answer got lost. Sokmo now opens the login again before the app gets the address
+back. If it cannot, the app stays as it is, and the **Environment** tab says why
+([#849](https://github.com/sokmo-io/sokmo/issues/849)).
+
 **The Diary says what became of an interrupted installation of MySQL or MariaDB.** When another program or
 version was there already, the entry names it and no longer says that Sokmo installed it. A site keeps the reason
 that the server gave, such as a file in the way. The page of two servers names the version that Sokmo found, and a

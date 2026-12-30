@@ -175,9 +175,9 @@ pub struct Site {
     #[default]
     #[serde(skip)]
     pub database_login_open: bool,
-    /// A setup asked for the login of the database on another server, or a removal closes it. Saved before the
-    /// server is asked, and gone when a setup is done or the server said that the login is closed. Until then it can
-    /// be open or closed, and the next setup makes it again.
+    /// A setup asked for the login of the database on another server, or a removal closes it, or a new `DATABASE_URL`
+    /// of an app that never ran. Saved before the server is asked, and gone when a setup is done or the server said
+    /// that the login is closed. Until then it can be open or closed, and the next setup makes it again.
     #[default]
     #[serde(skip)]
     pub database_login_unsure: bool,

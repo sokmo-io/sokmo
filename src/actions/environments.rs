@@ -2,6 +2,7 @@
 //! to `shared/.env` on the server.
 
 mod queue;
+mod way_back;
 mod write;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -39,6 +40,7 @@ use crate::support::writes::{boxed_transaction, once};
 use queue::waits_for_restart;
 pub use queue::{Queue, failed_store, queue};
 pub(super) use queue::{is_blank, queue_in, uses_own_file, writes_to_own_database};
+pub(crate) use way_back::{close_own_login, open_own_login};
 pub(super) use write::{WriteFailure, send};
 
 #[laravel::input]
@@ -357,10 +359,11 @@ pub async fn save_storage(
     save_checked(user, site, changes, Some(storage)).await
 }
 
-/// What the changed lines mean for the site's own database and its tunnel, which ended at `tunnel` before.
-async fn follow_database(site: &mut Site, tunnel: Option<IpAddr>) -> laravel::Result<()> {
+/// What the changed lines mean for the site's own database and its tunnel, which ended at `tunnel` before. `before` is
+/// the site without them.
+async fn follow_database(site: &mut Site, before: &Site, tunnel: Option<IpAddr>) -> laravel::Result<()> {
     // One key alone does not say what the app will read.
-    if !keep_own_database(site).await?
+    if !way_back::keep_or_wait(site, before).await?
         && site.pending_database_url.is_some()
         && (site.setup_status != SetupStatus::Ok || site.database_network.is_none())
     {
@@ -399,7 +402,7 @@ async fn save_checked(
             Box::pin(super::storage::check_for_site(storage)).await?;
         }
         let ready = latest.setup_status == SetupStatus::Ok;
-        let uncertain = latest.database_switch_open;
+        let at_first = latest.clone();
         let mut restart = if changes.is_empty() {
             latest.environment_error.is_none() || latest.environment_restart || switches_database(&latest)
         } else {
@@ -458,8 +461,8 @@ async fn save_checked(
             if !kinds.is_empty() && (ready || latest.current_release_id.is_some()) {
                 Box::pin(remember_lines(&mut latest, &old)).await?;
             }
-            Box::pin(follow_database(&mut latest, tunnel)).await?;
-            restart |= uncertain || switches_database(&latest);
+            Box::pin(follow_database(&mut latest, &at_first, tunnel)).await?;
+            restart |= at_first.database_switch_open || switches_database(&latest);
             let queue = ready
                 && changes
                     .iter()
@@ -840,6 +843,7 @@ async fn keep_own_database(site: &mut Site) -> laravel::Result<bool> {
     if !uses_own_database(site, &environment).await? {
         return Ok(false);
     }
+    let left = site.database_login_open;
     update!(site {
         environment_retired: retired_by(site, &environment),
         environment: environment.as_str(),
@@ -849,6 +853,10 @@ async fn keep_own_database(site: &mut Site) -> laravel::Result<bool> {
         database_login_open: false,
     })
     .await?;
+    if left {
+        // The SSH tunnel leads there again.
+        Box::pin(super::site_keys::placement_changed(site)).await?;
+    }
     Ok(true)
 }
 
@@ -857,9 +865,14 @@ pub(crate) fn switches_database(site: &Site) -> bool {
     site.pending_database_url.is_some() && site.current_release_id.is_some()
 }
 
-/// The environment with the address of another database. Doing it twice changes nothing.
-fn with_database_url(environment: &str, config: &mut Vec<String>, value: &str) -> String {
+/// The environment with another address, and `own_authority` is that of [`databases::own_authority`]. Doing it twice
+/// changes nothing.
+fn with_database_url(environment: &str, config: &mut Vec<String>, value: &str, own_authority: Option<&str>) -> String {
     let changed = with_url(environment, config, value);
+    // The app comes back to its own database, and the line went when it left.
+    if changed != environment && own_authority.is_some_and(|file| value.contains(&format!("ssl-ca={file}"))) {
+        return with_authority_of(value, changed, config);
+    }
     // The other database has another authority, or none. With the same address it is already the right one.
     if changed == environment || !config.iter().any(|key| key == MYSQL_AUTHORITY) {
         return changed;
@@ -887,14 +900,26 @@ fn with_url(environment: &str, config: &mut Vec<String>, value: &str) -> String 
 /// What `.env` holds with the new `DATABASE_URL`.
 pub(crate) fn with_pending_url(site: &Site) -> String {
     let value = site.pending_database_url.as_deref().map_or("", String::as_str);
-    with_database_url(contents(site), &mut site.environment_config_keys.0.clone(), value)
+    let own = databases::own_authority(site);
+    with_database_url(
+        contents(site),
+        &mut site.environment_config_keys.0.clone(),
+        value,
+        own.as_deref(),
+    )
 }
 
 /// `environment` as the server has to have it. An app that may use its new database keeps that address.
 pub(crate) fn on_server(site: &Site, environment: &str) -> String {
     match site.pending_database_url.as_deref() {
         Some(url) if site.database_switch_open => {
-            with_database_url(environment, &mut site.environment_config_keys.0.clone(), url)
+            let own = databases::own_authority(site);
+            with_database_url(
+                environment,
+                &mut site.environment_config_keys.0.clone(),
+                url,
+                own.as_deref(),
+            )
         }
         _ => environment.to_owned(),
     }
@@ -911,7 +936,11 @@ pub(crate) async fn begin_switch(site: &mut Site) -> laravel::Result<()> {
 /// The app uses the new address now, so nothing may write the old one again.
 pub(crate) async fn keep_pending_url(site: &mut Site) -> laravel::Result<()> {
     let value = site.pending_database_url.as_deref().cloned().unwrap_or_default();
-    modify(site, |current, config| Ok(with_database_url(current, config, &value))).await?;
+    let own = databases::own_authority(site);
+    modify(site, |current, config| {
+        Ok(with_database_url(current, config, &value, own.as_deref()))
+    })
+    .await?;
     once(update!(site {
         database_switch_open: false,
         database_login_open: true,
@@ -928,6 +957,13 @@ pub(crate) async fn replace_database_url(remote: &dyn Remote, site: &mut Site) -
             return Ok((latest, None));
         }
         let host = databases::begin_revoke(&mut latest).await?;
+        // Without an app that has another database, the next setup makes the login again when no answer comes.
+        if !latest.database_login_open {
+            update!(latest {
+                database_login_unsure: true
+            })
+            .await?;
+        }
         Ok((latest, Some(host)))
     })
     .await?;
@@ -951,7 +987,8 @@ pub(crate) async fn replace_database_url(remote: &dyn Remote, site: &mut Site) -
                 .as_deref()
                 .ok_or_else(|| laravel::abort(409))?;
             let mut config = latest.environment_config_keys.0.clone();
-            let environment = with_database_url(contents(&latest), &mut config, value);
+            let own = databases::own_authority(&latest);
+            let environment = with_database_url(contents(&latest), &mut config, value, own.as_deref());
             update!(latest {
                 database: "none",
                 database_server_id: None::<u64>,

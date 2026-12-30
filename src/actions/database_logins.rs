@@ -88,6 +88,24 @@ fn login_at(site: &Site, raw: &str, tunnel: Option<IpAddr>) -> Option<AppLogin> 
     parse(raw, site.runtime == Runtime::Php, tunnel, encrypted)
 }
 
+/// The password in the address of the site's own database at `address`, when it has the login that Sokmo made.
+pub(super) fn password_at(raw: &str, php: bool, address: IpAddr, name: &str) -> Option<String> {
+    parse(raw, php, Some(address), false)
+        .filter(|login| login.tunnel && login.user == name && login.database == name)
+        .map(|login| login.password)
+        .filter(|password| super::databases::made_here(password))
+}
+
+/// The last password of that login in the lines that the environment had before, the newest at the end.
+pub(super) fn last_password(retired: &str, php: bool, address: IpAddr, name: &str) -> Option<String> {
+    retired.lines().rev().find_map(|line| {
+        let raw = line
+            .strip_prefix("DATABASE_URL=")
+            .or_else(|| line.strip_prefix("DB_URL="))?;
+        password_at(&environments::unquote(raw), php, address, name)
+    })
+}
+
 /// Why Sokmo cannot put a new password into the addresses of the site's own database. It replaces the old
 /// one, `managed`, as text where it stands before the `@`.
 pub(super) async fn not_writable(site: &Site, managed: Option<&str>) -> laravel::Result<Option<String>> {
@@ -471,6 +489,19 @@ fn program(scheme: &str) -> Option<DatabaseKind> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_newest_of_the_older_addresses_has_the_last_password() {
+        let (first, last) = ("a".repeat(32), "b".repeat(32));
+        let line = |key: &str, password: &str| format!("{key}=\"postgres://shop:{password}@10.0.0.8:5432/shop\"\n");
+        let known = |retired: &str| last_password(retired, true, "10.0.0.8".parse().unwrap(), "shop");
+        let other = "DATABASE_URL=postgres://shop:other@db.example.com:5432/shop\n";
+        for key in ["DATABASE_URL", "DB_URL"] {
+            let retired = [line("DATABASE_URL", &first), line(key, &last), other.to_owned()].concat();
+            assert_eq!(known(&retired), Some(last.clone()), "{key}");
+        }
+        assert_eq!(known(other), None);
+    }
 
     #[test]
     fn a_managed_database_is_reached_through_the_tunnel() {
