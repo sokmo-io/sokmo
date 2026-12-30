@@ -283,9 +283,13 @@ pub struct Certificate {
 /// Whether a site's `.env` turns debug mode on. `None` when the setting is missing or unreadable.
 pub fn debug_mode(environment: &str, runtime: Option<crate::Runtime>) -> Option<bool> {
     let value = crate::look::value(environment, "APP_DEBUG", runtime)?;
+    let value = value.to_ascii_lowercase();
+    if runtime == Some(crate::Runtime::Rust) && matches!(value.as_str(), "off" | "no") {
+        return Some(false);
+    }
     // What `env()` of Laravel makes of the word, and PHP of what is left.
     Some(!matches!(
-        value.trim_matches(['(', ')']).to_ascii_lowercase().as_str(),
+        value.trim_matches(['(', ')']),
         "false" | "empty" | "null" | "0" | ""
     ))
 }

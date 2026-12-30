@@ -432,7 +432,7 @@ pub(crate) fn value(environment: &str, key: &str, runtime: Option<Runtime>) -> O
         Some(Runtime::Rust) => values.next(),
         _ => values.last(),
     }?;
-    expand(environment, at, raw, 0)
+    expand(environment, at, raw, runtime, 0)
 }
 
 fn assignments<'a>(environment: &'a str, key: &str) -> impl Iterator<Item = (usize, &'a str)> {
@@ -447,7 +447,61 @@ fn assignments<'a>(environment: &'a str, key: &str) -> impl Iterator<Item = (usi
     })
 }
 
-fn expand(environment: &str, at: usize, raw: &str, depth: u8) -> Option<String> {
+fn before_comment(raw: &str, runtime: Option<Runtime>) -> &str {
+    let mut hashes = raw.match_indices('#').map(|(at, _)| &raw[..at]);
+    let before = match runtime {
+        Some(Runtime::Php) => hashes.next(),
+        // Go looks back from the end of the line.
+        Some(Runtime::Go) => hashes.rfind(|s| s.ends_with([' ', '\t', '\x0b', '\x0c', '\r', '\u{85}', '\u{a0}'])),
+        Some(Runtime::Rust) => hashes.find(|s| s.ends_with(char::is_whitespace)),
+        None => hashes.find(|s| s.ends_with([' ', '\t'])),
+    };
+    match runtime {
+        // PHP keeps a space that is not ASCII, such as one copied from a web page.
+        Some(Runtime::Php) => before.map_or(raw, |s| s.trim_end_matches(|c: char| c.is_ascii_whitespace())),
+        _ => before.map_or(raw, str::trim_end),
+    }
+}
+
+fn value_parts(raw: &str, runtime: Option<Runtime>) -> (&str, &str) {
+    if !raw.contains('#') {
+        return (raw, "");
+    }
+    if runtime == Some(Runtime::Rust) && raw.starts_with('#') {
+        return ("", "");
+    }
+    let Some(quote @ ('"' | '\'')) = raw.chars().next() else {
+        return (before_comment(raw, runtime), "");
+    };
+    let mut escaped = false;
+    for (at, letter) in raw.char_indices().skip(1) {
+        if letter == quote && !escaped {
+            let (quoted, after) = raw.split_at(at + 1);
+            // Rust keeps a # touching the closing quote as part of the value.
+            if runtime == Some(Runtime::Rust) && after.starts_with('#') {
+                return (quoted, before_comment(after, runtime));
+            }
+            if after.trim_start().starts_with('#') {
+                return (quoted, "");
+            }
+            break;
+        }
+        escaped = letter == '\\' && (runtime == Some(Runtime::Go) || (quote == '"' && !escaped));
+    }
+    (raw, "")
+}
+
+fn expand(environment: &str, at: usize, raw: &str, runtime: Option<Runtime>, depth: u8) -> Option<String> {
+    let (first, suffix) = value_parts(raw, runtime);
+    let fill = |part| expand_part(environment, at, part, runtime, depth);
+    let mut value = fill(first)?;
+    if !suffix.is_empty() {
+        value += &fill(suffix)?;
+    }
+    Some(value)
+}
+
+fn expand_part(environment: &str, at: usize, raw: &str, runtime: Option<Runtime>, depth: u8) -> Option<String> {
     if let Some(plain) = raw.strip_prefix('\'').and_then(|raw| raw.strip_suffix('\'')) {
         return Some(plain.to_owned());
     }
@@ -469,14 +523,21 @@ fn expand(environment: &str, at: usize, raw: &str, depth: u8) -> Option<String> 
             .filter(|_| letter == '$')
             .and_then(|named| named.split_once('}'))
         {
+            let mut found = None;
             if depth < 3 {
                 // Every loader fills in what stands above, and the newest of two lines.
                 let above = environment.lines().take(at).collect::<Vec<_>>().join("\n");
                 let named = |file: &str| {
                     let (line, raw) = assignments(file, name).last()?;
-                    expand(file, line, raw, depth + 1)
+                    expand(file, line, raw, runtime, depth + 1)
                 };
-                text += &named(&above).or_else(|| named(environment)).unwrap_or_default();
+                found = named(&above).or_else(|| named(environment));
+            }
+            match found {
+                Some(value) => text += &value,
+                // PHP leaves a name that it does not find as it stands. The others read nothing.
+                None if runtime == Some(Runtime::Php) => text.extend(["${", name, "}"]),
+                None => {}
             }
             rest = end;
         } else {
@@ -602,6 +663,53 @@ mod tests {
         ] {
             let address = DatabaseAddress::from_environment(file, Some(runtime)).unwrap();
             assert!(address.database == name, "DATABASE_URL");
+        }
+    }
+
+    #[test]
+    fn comments_in_env_follow_the_site_runtime() {
+        let runtimes = [Some(Runtime::Php), Some(Runtime::Go), Some(Runtime::Rust), None];
+        for (line, expected) in [
+            ("X=false # local", ["false"; 4]),
+            ("X=one\t# note", ["one"; 4]),
+            ("X='one # two' # note", ["one # two"; 4]),
+            ("X=\"one # two\" # note", ["one # two"; 4]),
+            ("X=\"a\\\" # b\" # note", ["a\" # b"; 4]),
+            ("X=one#two", ["one", "one#two", "one#two", "one#two"]),
+            ("X=\"one\"#two", ["one", "one", "one#two", "one"]),
+            ("X='one'#two # note", ["one", "one", "one#two", "one"]),
+            ("X=#note", ["", "#note", "", "#note"]),
+            ("X=one # two # three", ["one", "one # two", "one", "one"]),
+        ] {
+            for (runtime, want) in runtimes.into_iter().zip(expected) {
+                assert_eq!(value(line, "X", runtime).as_deref(), Some(want), "{line} {runtime:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn comments_are_removed_before_references_are_filled_in() {
+        let file = "NAME='one # two' # note\nX=\"${NAME}\" # ${NAME}\nY='${NAME}' # note";
+        for runtime in [Some(Runtime::Php), Some(Runtime::Go), Some(Runtime::Rust), None] {
+            assert_eq!(value(file, "X", runtime).as_deref(), Some("one # two"));
+            assert_eq!(value(file, "Y", runtime).as_deref(), Some("${NAME}"));
+        }
+    }
+
+    #[test]
+    fn a_hash_in_the_database_address_follows_the_site_runtime() {
+        let url = "postgres://shop:one#two@db.example.com/shop";
+        for runtime in [Some(Runtime::Php), Some(Runtime::Go), Some(Runtime::Rust), None] {
+            for raw in [format!("\"{url}\""), url.to_owned()] {
+                let file = format!("DATABASE_URL={raw} # main");
+                let address = DatabaseAddress::from_environment(&file, runtime);
+                if runtime == Some(Runtime::Php) && raw == url {
+                    assert!(address.is_none());
+                } else {
+                    let address = address.unwrap();
+                    assert!(address.password == "one#two" && address.database == "shop");
+                }
+            }
         }
     }
 
