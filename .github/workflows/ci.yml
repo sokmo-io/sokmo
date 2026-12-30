@@ -197,6 +197,9 @@ jobs:
             - name: Marks for security releases
               run: bash scripts/test-security-releases.sh
 
+            - name: Publish a release again
+              run: bash scripts/test-publish-release-files.sh
+
             # Each works in a folder of its own, so they can run side by side.
             - parallel:
                   - name: Verify signed installer downloads
