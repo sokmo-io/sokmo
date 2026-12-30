@@ -28,6 +28,17 @@ fn names(pool: &str, slug: &str) -> bool {
     pool.lines().any(|known| known == line)
 }
 
+/// A change of protection or a repair must take effect even while requests run.
+pub fn changes_check(host: &impl Host, record: &Record, php: &sokmo_engine::site::PhpFiles, old: &str) -> Result<bool> {
+    let slug = &record.site.slug;
+    Ok(owes_reload(host, record.site.id)?
+        || names(old, slug) != names(&php.pool.contents, slug)
+        || php
+            .uploads
+            .as_ref()
+            .is_some_and(|file| record.installed.get(&file.path) != Some(&file.contents)))
+}
+
 /// Whether PHP loads the file, as the pool on the disk says it.
 pub fn is_named(host: &impl Host, slug: &str) -> Result<bool> {
     let pool = host.config_lossy(&pool_path(slug))?;
@@ -259,13 +270,13 @@ pub fn remove(host: &impl Host, record: &Record) -> Result<()> {
 /// Every five minutes: repairs the file, lets PHP load it again, and takes away what PHP does not load any more.
 pub fn look_after(host: &impl Host, records: &[Record]) {
     for record in records.iter().filter(|record| record.site.php.is_some()) {
-        if let Err(error) = look_after_one(host, record) {
+        if let Err(error) = look_after_one(host, record, records.len()) {
             eprintln!("The check of uploaded files of site {}: {error:#}", record.site.id);
         }
     }
 }
 
-fn look_after_one(host: &impl Host, known: &Record) -> Result<()> {
+fn look_after_one(host: &impl Host, known: &Record, sites: usize) -> Result<()> {
     let slug = &known.site.slug;
     let path = uploads::file_path(slug);
     let wanted = known.installed.get(&path);
@@ -288,9 +299,14 @@ fn look_after_one(host: &impl Host, known: &Record) -> Result<()> {
         return Ok(());
     }
     if record.installed.contains_key(&path) {
+        // A failed reload can leave PHP using the damaged check even after the pool lost its name.
+        let broken = owes_reload(host, record.site.id)? && !loads(host, slug, &texts(&record));
         repair(host, &record, false)?;
-        if loads(host, slug, &texts(&record)) && (!is_named(host, slug)? || !record.coming.is_empty()) {
-            change::share_with(host, &record)?;
+        if loads(host, slug, &texts(&record))
+            && (!is_named(host, slug)? || !record.coming.is_empty())
+            && !change::share_with(host, &record, sites, !broken && record.coming.is_empty())?
+        {
+            return Ok(());
         }
     }
     reload_owed(host, &record)?;

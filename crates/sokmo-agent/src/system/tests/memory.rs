@@ -200,3 +200,263 @@ fn removing_a_site_waits_for_a_request_on_another_site() -> Result<()> {
     assert!(!host.exists(LEFT)?);
     Ok(())
 }
+
+fn older_pool(host: &Machine, id: u64) -> Result<String> {
+    let mut record = registry::one(host, id)?.unwrap();
+    let path = format!("/etc/systemd/system/app-{id}-web.conf");
+    let current = host.config(&path)?.unwrap();
+    let old = format!("; older agent\n{current}");
+    host.install(&path, Some(&old))?;
+    record.installed.insert(path.clone(), old);
+    record.save(host)?;
+    host.load(|file| file == path);
+    Ok(current)
+}
+
+fn configure(host: &Machine) -> Result<()> {
+    configure_server(host, ProvisionRole::App, Ok((host.records()?, None)));
+    assert!(tuning_errors(host).is_empty(), "{:?}", tuning_errors(host));
+    Ok(())
+}
+
+#[test]
+fn configure_keeps_the_busy_pool_even_through_a_deploy_and_updates_the_idle_site() -> Result<()> {
+    let host = two_sites()?;
+    host.install(CADDY, Some(OLD_CADDY))?;
+    let current = older_pool(&host, 1)?;
+    let second = older_pool(&host, 2)?;
+    let old = host.config(POOL)?.unwrap();
+    let unit = "/etc/systemd/system/app-1-web.service";
+    let new_unit = host.config(unit)?;
+    host.install(unit, None)?;
+    active(&host, FIRST, 1);
+    active(&host, SECOND, 0);
+    host.calls.take();
+    host.status_time.set(Duration::ZERO);
+
+    configure(&host)?;
+    assert!(!reloaded(&host));
+    assert!(host.exists(LEFT)?);
+    assert!(!host.calls.borrow().contains(&format!("write {POOL}")));
+    assert_eq!(host.config(POOL)?.as_ref(), Some(&old));
+    assert_eq!(host.config(unit)?, new_unit);
+    assert!(host.calls.borrow().contains(&SECOND.to_owned()));
+    assert!(
+        host.calls
+            .borrow()
+            .iter()
+            .any(|call| call.ends_with("try-reload-or-restart app-2-web.service"))
+    );
+    assert_eq!(host.config("/etc/systemd/system/app-2-web.conf")?, Some(second));
+    assert!(host.status_time.get() <= crate::usage::STATUS);
+
+    let records = host.records()?;
+    let (record, site, ..) = crate::registered(&host, &records, 1)?;
+    assert_eq!(record.installed[POOL], old);
+    assert!(record.coming.is_empty());
+    crate::change::reload(&host, &site)?;
+    assert_eq!(host.loaded.borrow()[POOL], old);
+    host.calls.take();
+
+    active(&host, FIRST, 0);
+    crate::change::share_left(&host)?;
+    assert!(reloaded(&host));
+    assert_eq!(host.loaded.borrow()[POOL], current);
+    assert_eq!(registry::one(&host, 1)?.unwrap().installed[POOL], current);
+    assert!(!host.exists(LEFT)?);
+    Ok(())
+}
+
+#[test]
+fn php_has_time_to_answer_on_a_server_with_many_sites() -> Result<()> {
+    let host = two_sites()?;
+    let record = registry::one(&host, 1)?.unwrap();
+    let limit = |sites| {
+        host.status_time.take();
+        has_requests(&host, &record, sites);
+        host.status_time.get()
+    };
+    assert!(limit(400) >= Duration::from_millis(25));
+    // `configure` has 120 seconds for everything, also when no site answers.
+    assert!(limit(400) * 400 <= Duration::from_secs(10));
+    assert!(limit(20) * 20 <= crate::usage::STATUS);
+    Ok(())
+}
+
+#[test]
+fn configure_does_not_spend_or_reset_a_try() -> Result<()> {
+    let host = two_sites()?;
+    host.install(CADDY, Some(OLD_CADDY))?;
+    let current = older_pool(&host, 1)?;
+    active(&host, FIRST, 2);
+    for attempt in 1..=3 {
+        configure(&host)?;
+        assert!(!reloaded(&host));
+        crate::change::share_left(&host)?;
+        assert_eq!(reloaded(&host), attempt == 3, "try {attempt}");
+    }
+    assert_eq!(host.loaded.borrow()[POOL], current);
+    assert!(!host.exists(LEFT)?);
+    Ok(())
+}
+
+#[test]
+fn configure_reports_a_note_it_cannot_save_and_keeps_the_old_pool() -> Result<()> {
+    let host = two_sites()?;
+    host.install(CADDY, Some(OLD_CADDY))?;
+    older_pool(&host, 1)?;
+    let old = host.config(POOL)?;
+    active(&host, FIRST, 1);
+    host.reject.set(LEFT);
+    configure_server(&host, ProvisionRole::App, Ok((host.records()?, None)));
+    assert!(tuning_errors(&host).iter().any(|error| error.contains("site 1")));
+    assert!(!reloaded(&host));
+    assert_eq!(host.config(POOL)?, old);
+    host.reject.set("");
+    configure(&host)?;
+    assert!(host.exists(LEFT)?);
+    Ok(())
+}
+
+#[test]
+fn configure_asks_before_an_upgrade_but_repairs_a_busy_site_at_once() -> Result<()> {
+    let host = two_sites()?;
+    host.install(CADDY, Some(OLD_CADDY))?;
+    let current = older_pool(&host, 1)?;
+    configure(&host)?;
+    assert!(host.calls.take().contains(&FIRST.to_owned()), "no status answer");
+    assert_eq!(host.loaded.borrow()[POOL], current);
+
+    active(&host, FIRST, 1);
+    host.install(POOL, None)?;
+    configure(&host)?;
+    assert!(reloaded(&host));
+    assert_eq!(host.loaded.borrow()[POOL], current);
+
+    older_pool(&host, 1)?;
+    host.save(&registry::unloaded(1), b"")?;
+    host.calls.take();
+    configure(&host)?;
+    assert!(reloaded(&host));
+    assert!(!host.exists(&registry::unloaded(1))?);
+
+    older_pool(&host, 1)?;
+    let mut record = registry::one(&host, 1)?.unwrap();
+    record.coming.insert(POOL.into(), current.clone());
+    record.save(&host)?;
+    host.calls.take();
+    configure(&host)?;
+    assert!(reloaded(&host));
+    assert_eq!(host.loaded.borrow()[POOL], current);
+    assert!(!host.exists(LEFT)?);
+    Ok(())
+}
+
+fn protect(host: &Machine) -> Result<()> {
+    use sokmo_engine::protection::{Mode, Protection, Uploads};
+    let protection = Protection {
+        mode: Mode::On,
+        uploads: Some(Uploads {
+            arrive: true,
+            ..Uploads::default()
+        }),
+        ..Protection::default()
+    };
+    crate::protection::apply(host, 1, &protection, &host.records()?, None)
+}
+
+#[test]
+fn adding_the_upload_check_back_waits_but_removing_a_broken_check_cannot() -> Result<()> {
+    let host = two_sites()?;
+    active(&host, FIRST, 1);
+    protect(&host)?;
+    assert!(host.names_check());
+    host.gone.set(true);
+    host.unreadable.set(true);
+    host.stuck.set(CHECK);
+    crate::protection::count(&host)?;
+    assert!(!host.names_check());
+    let without = host.config(POOL)?;
+
+    host.stuck.set("");
+    host.calls.take();
+    crate::protection::count(&host)?;
+    assert!(!reloaded(&host));
+    assert!(host.exists(LEFT)?);
+    assert_eq!(host.config(POOL)?, without);
+    assert!(
+        host.exists(&registry::unloaded(1))?,
+        "only a reload clears the repair marker"
+    );
+    let writes = host.calls.take();
+    let at = |path: &str| writes.iter().position(|call| *call == format!("write {path}")).unwrap();
+    assert!(at(&registry::unloaded(1)) < at(CHECK));
+    for attempt in 1..=3 {
+        host.calls.take();
+        crate::change::share_left(&host)?;
+        crate::protection::count(&host)?;
+        assert_eq!(host.names_check(), attempt == 3, "try {attempt}");
+        let asked = host.calls.borrow().iter().filter(|call| *call == FIRST).count();
+        assert_eq!(asked, usize::from(attempt < 3));
+    }
+    assert!(!host.exists(LEFT)?);
+    assert!(!host.exists(&registry::unloaded(1))?);
+    Ok(())
+}
+
+#[test]
+fn configure_only_waits_with_the_same_upload_check() -> Result<()> {
+    let host = two_sites()?;
+    host.install(CADDY, Some(OLD_CADDY))?;
+    active(&host, FIRST, 1);
+    protect(&host)?;
+    assert!(host.names_check());
+
+    let current = older_pool(&host, 1)?;
+    let mut record = registry::one(&host, 1)?.unwrap();
+    let old_check = format!("{}\n", record.installed[CHECK]);
+    host.install(CHECK, Some(&old_check))?;
+    record.installed.insert(CHECK.into(), old_check);
+    record.save(&host)?;
+    host.calls.take();
+    configure(&host)?;
+    assert!(reloaded(&host));
+    assert_eq!(host.loaded.borrow()[POOL], current);
+    assert!(!host.exists(LEFT)?);
+
+    older_pool(&host, 1)?;
+    host.calls.take();
+    configure(&host)?;
+    assert!(!reloaded(&host));
+    assert!(host.exists(LEFT)?);
+    crate::protection::apply(&host, 1, &Default::default(), &host.records()?, None)?;
+    assert!(!host.names_check());
+    assert!(reloaded(&host));
+    Ok(())
+}
+
+#[test]
+fn a_failed_reload_can_leave_php_using_the_broken_check() -> Result<()> {
+    let host = two_sites()?;
+    protect(&host)?;
+    host.gone.set(true);
+    host.unreadable.set(true);
+    host.stuck.set(CHECK);
+    host.reject.set("try-reload-or-restart");
+    crate::protection::count(&host)?;
+    assert!(host.names_check());
+    assert!(!host.config(POOL)?.unwrap().contains(CHECK));
+    assert!(host.exists(&registry::unloaded(1))?);
+
+    host.reject.set("");
+    host.stuck.set("");
+    // A wait for a new share of memory must not hide this failed reload.
+    host.save(LEFT, br#"{"1":1}"#)?;
+    active(&host, FIRST, 1);
+    host.calls.take();
+    crate::protection::count(&host)?;
+    assert!(reloaded(&host));
+    assert!(host.names_check() && !host.no_answer());
+    assert!(!host.exists(&registry::unloaded(1))?);
+    Ok(())
+}

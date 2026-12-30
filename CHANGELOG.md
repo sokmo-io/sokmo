@@ -2688,6 +2688,9 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 - When the disk fills up while Sokmo changes the files of a site, the old files go back without needing new room.
   Before, the web server could keep a new domain that the panel had already given up
   ([#643](https://github.com/sokmo-io/sokmo/issues/643)).
+- After an agent update, a busy PHP site keeps its old pool until requests finish. The same
+  goes for adding the upload check back. The agent tries every five minutes and reloads on
+  the third try or if PHP cannot answer ([#1244](https://github.com/sokmo-io/sokmo/issues/1244)).
 - With fewer than 60 days left on a public database certificate, the agent asks for renewal.
   It also reports missing or unreadable certificates for PostgreSQL, MySQL and MariaDB, and a new one
   that the program does not use yet. MySQL and MariaDB get back a copy that was lost
