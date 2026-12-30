@@ -11,6 +11,11 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 to restart the site, check it and go back if needed. If time is short, a deploy or rollback stops before
 the switch and the log says which steps took longest ([#778](https://github.com/sokmo-io/sokmo/issues/778)).
 
+**Sokmo warns you when SSH works but the agent has not reported its version for an hour.**
+The warning and the server’s **Access** page show how to reinstall the agent. The daily summary
+lists it under **Needs a look** until the version check succeeds. You hear once when it does
+([#607](https://github.com/sokmo-io/sokmo/issues/607)).
+
 **Sokmo warns you when database checks keep failing.** With agent 0.22.0, you get one warning after
 10 minutes of failed checks. Work on the server can delay that by up to 10 minutes. When a stopped
 database cannot be checked for 10 minutes, its page says so and sites that are down send their own

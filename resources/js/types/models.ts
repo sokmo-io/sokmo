@@ -368,6 +368,7 @@ export interface ServerDetail extends Omit<ServerSummary, 'sites'> {
     os_version?: string;
     /** Why the last automatic agent update failed. */
     agent_update_error?: string | null;
+    agent_repair?: { title: string; reason: string; command: string };
     /** Its agent speaks a newer protocol than this panel, and `agent_update_error` says so. */
     agent_too_new?: boolean;
     /** The oldest sokmo-agent this panel works with. */
