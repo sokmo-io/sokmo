@@ -434,6 +434,110 @@ async fn change_database(app: &Application, owner: &User, site: &Site) -> larave
     support::environment_job(site).await
 }
 
+fn database_write_failures(fallback: &str) -> [(FakeResponse, &str); 4] {
+    [
+        (FakeResponse::exit(1), fallback),
+        (
+            FakeResponse::exit(1).stderr("No space left on device"),
+            "The disk of the server is full. Free some space, then try again.",
+        ),
+        (
+            FakeResponse::exit(1).stderr("Read-only file system"),
+            "The file system of the server is read-only. Make it writable, then try again.",
+        ),
+        (
+            FakeResponse::exit(5),
+            "Another change of shared/.env is still going. Try again in a minute.",
+        ),
+    ]
+}
+
+async fn failed_database_write(
+    app: &Application,
+    address: &'static str,
+    response: FakeResponse,
+    expected: &str,
+) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let site = live_with_remote_database(&team).await?;
+    let channel = create!(Channel {
+        team_id: team.id,
+        kind: ChannelKind::Email,
+        name: "Alerts",
+        target: "alerts@example.com",
+        secrets: (ChannelSecrets::Email {
+            address: "alerts@example.com".into()
+        }),
+        events: vec![EventType::EnvironmentFailed],
+    })
+    .await?;
+    let runner = support::FakeRemote::new()
+        .with_health(FakeHealthChecker::always(500))
+        .install(app);
+    runner.on(
+        move |command| command.key == "site.env" && stdin(command).contains(address),
+        response.stderr(format!("APP_KEY={}", support::SECRET)),
+    );
+    let job = change_database(app, &owner, &site).await?;
+    Box::pin(app.job(job).into_future()).await.assert_succeeded();
+
+    let error = Site::find_or_fail(site.id).await?.environment_error.unwrap();
+    let diary = AuditLog::query()
+        .filter(AuditLog::team_id.eq(team.id) & AuditLog::action.eq("env.update") & AuditLog::result.eq("failed"))
+        .first_or_fail()
+        .await?;
+    let notice = Delivery::query()
+        .filter(Delivery::channel_id.eq(channel.id))
+        .first_or_fail()
+        .await?;
+    support::assert_no_secrets(&json!([error, diary, notice.message]));
+    assert_eq!(error, expected);
+    assert_eq!(diary.meta.unwrap()["reason"], expected);
+    assert_eq!(notice.message.text, expected);
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_unchanged_database_url_says_why_the_write_failed(app: Application) -> laravel::Result<()> {
+    let before = "Could not write shared/.env. The app was not restarted and runs as before.";
+    for (response, reason) in database_write_failures("Check the disk and the file permissions, then retry.") {
+        failed_database_write(
+            &app,
+            NEW_URL,
+            response.stderr(ENV_UNCHANGED),
+            &format!("{before} {reason}"),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_uncertain_database_url_write_says_what_the_app_may_have_read(app: Application) -> laravel::Result<()> {
+    let unsure = "Sokmo could not confirm the write to shared/.env. The app may already have read the new settings.";
+    for (response, reason) in database_write_failures("Retry the change of DATABASE_URL in a few minutes.") {
+        failed_database_write(&app, NEW_URL, response, &format!("{unsure} {reason}")).await?;
+    }
+    Ok(())
+}
+
+#[laravel::test(app = support::single_health_attempt)]
+async fn a_failed_database_url_restore_says_why_the_app_may_be_without_its_database(
+    app: Application,
+) -> laravel::Result<()> {
+    let failed = "With the new DATABASE_URL, /up returned HTTP 500. Sokmo could not put the old DATABASE_URL back, \
+                  so the app may be without its database.";
+    let general = "Check the server and retry.";
+    // These two say "the old one" of the file, which has the new address by now.
+    let lost =
+        [FakeResponse::exit(255), FakeResponse::exit(4).stderr(ENV_NOT_REPLACED)].map(|answer| (answer, general));
+    for (response, reason) in database_write_failures(general).into_iter().chain(lost) {
+        failed_database_write(&app, support::DATABASE_URL, response, &format!("{failed} {reason}")).await?;
+    }
+    Ok(())
+}
+
 async fn can_restart(site: &Site) -> laravel::Result<bool> {
     let turn = laravel::cache::lock(&format!("site:restart:{}", site.id), 4.minutes())?;
     if !turn.acquire().await? {
