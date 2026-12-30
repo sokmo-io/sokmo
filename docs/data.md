@@ -103,6 +103,16 @@ the site’s login, Sokmo asks the database server which personal logins can sti
 
 An owner or admin can remove a login at any time, also before the site setup has run again.
 
+## When you remove or add one database login
+
+On the **Database** tab, choose **Remove** for the person or tool. If Sokmo cannot send the request, that
+attempt changes nothing. If the server reports an error, the login may still work. If its answer is lost,
+the login may still work, be closed or be gone. The Diary says what you asked for and that the server did
+not confirm it. Choose **Remove** again. The name stays on the list until the server confirms removal.
+
+If the server does not answer when you add a login, Sokmo tries to remove it. If the server confirms removal,
+you can add it again. Otherwise the name stays under **Not finished**. Choose **Remove** before adding it again.
+
 ## After a server is removed
 
 The panel forgets the server, its readings and its setup. Nothing on the server itself changes: it goes on running with

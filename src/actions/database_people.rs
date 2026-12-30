@@ -99,16 +99,20 @@ async fn make(
         // An answer that got lost may hide a login that is there. Without its password it is of no use.
         let gone = match error {
             Failure::Before(_) => true,
-            Failure::Server => Box::pin(take_away(turn, remote, &site, &login.username)).await.is_ok(),
+            Failure::Server | Failure::Silent => {
+                Box::pin(take_away(turn, remote, &site, &login.username)).await.is_ok()
+            }
         };
-        diary(user, &site, &login, "site.database_login.add", "failed").await?;
+        let result = if gone { "failed" } else { error.result() };
+        diary(user, &site, &login, "site.database_login.add", result).await?;
         if gone {
             login.delete().await?;
         }
         invalid!(login => match error {
             Failure::Before(reason) => reason,
-            Failure::Server if gone => format!("{SERVER_FAILED} Nothing was added. Try again."),
-            Failure::Server => format!("{SERVER_FAILED} Remove this login and add it again."),
+            Failure::Server | Failure::Silent if gone => "Nothing was added. Try again.".into(),
+            Failure::Server => "The server reported an error. Remove this login and add it again.".into(),
+            Failure::Silent => "The server did not say whether it added the login. Remove this login before trying again.".into(),
         });
     }
     let kept = db::transaction(async |_| {
@@ -214,28 +218,48 @@ async fn close(turn: &cache::Lock, user: &User, remote: &dyn Remote, site: &Site
     })
     .await?;
     let done = Box::pin(take_away(turn, remote, &site, &login.username)).await;
-    let result = if done.is_ok() { "succeeded" } else { "failed" };
+    let result = done.as_ref().err().map_or("succeeded", Failure::result);
     diary(user, &site, &login, "site.database_login.remove", result).await?;
     match done {
         Ok(()) => login.delete().await,
         Err(Failure::Before(reason)) => invalid!(login => reason),
-        Err(Failure::Server) => invalid!(login => format!("{SERVER_FAILED} The login is still there. Try again.")),
+        Err(Failure::Server) => {
+            invalid!(login => "The server reported an error and the login may still work. Try again.")
+        }
+        Err(Failure::Silent) => invalid!(login => "The server did not say whether it removed the login. Try again."),
     }
 }
 
-const SERVER_FAILED: &str = "The server did not finish this.";
 const SWITCHING: &str = "The site changes to another database now. Try again in a minute.";
 
-/// Why nothing came of it. What the server printed is not part of it.
+/// What Sokmo knows about the command, without any of the server's output.
 enum Failure {
     /// It never got as far as the login.
     Before(String),
     Server,
+    Silent,
+}
+
+impl Failure {
+    fn not_sent() -> Self {
+        Self::Before("Sokmo could not send the request. Try again.".into())
+    }
+
+    fn result(&self) -> &'static str {
+        match self {
+            Self::Before(_) | Self::Server => "failed",
+            Self::Silent => "started",
+        }
+    }
 }
 
 impl From<laravel::Error> for Failure {
-    fn from(_: laravel::Error) -> Self {
-        Self::Server
+    fn from(error: laravel::Error) -> Self {
+        if commands::never_ran(&error) {
+            Self::not_sent()
+        } else {
+            Self::Silent
+        }
     }
 }
 
@@ -309,10 +333,11 @@ fn username(database: &str, label: &str, taken: &[String]) -> String {
 /// The server with the database, ready for this work.
 async fn connect(turn: &cache::Lock, remote: &dyn Remote, site: &Site) -> Result<Connection, Failure> {
     let mut server = if site.database_server_id.is_some() {
-        Box::pin(databases::host(site)).await?
+        Box::pin(databases::host(site)).await
     } else {
-        Box::pin(Server::find_or_fail(site.server_id)).await?
-    };
+        Box::pin(Server::find_or_fail(site.server_id)).await
+    }
+    .map_err(|_| Failure::not_sent())?;
     let name = server.name.clone();
     if server.status != ServerStatus::Ready || server.switching_agent {
         return Err(Failure::Before(format!(
@@ -321,14 +346,18 @@ async fn connect(turn: &cache::Lock, remote: &dyn Remote, site: &Site) -> Result
     }
     let Ok(connection) = remote.connect(&server).await else {
         return Err(Failure::Before(format!(
-            "Sokmo cannot reach {name} now. Check its page and try again."
+            "Sokmo cannot reach {name}. Nothing was changed. Check its page and try again."
         )));
     };
     let needs = agent::DATABASE_LOGINS_AGENT;
     let version = Box::pin(super::agent_updates::keep_current_now(&connection, &mut server, needs)).await;
-    let version = version.ok().flatten().filter(|version| *version >= needs);
-    if version.is_none() {
+    let version = version.ok().flatten();
+    if version.is_none_or(|version| version < needs) {
         return Err(Failure::Before(server.newer_agent().unwrap_or_else(|| {
+            // The question for the version is the first thing that goes to the server.
+            if version.is_none() {
+                return format!("{name} did not answer. Nothing was changed. Check its page and try again.");
+            }
             format!(
                 "{name} needs sokmo-agent {}.{}.{} or later for this. Check its page and try again.",
                 needs.0, needs.1, needs.2
@@ -345,8 +374,14 @@ async fn connect(turn: &cache::Lock, remote: &dyn Remote, site: &Site) -> Result
 }
 
 async fn run(connection: &Connection, command: &RemoteCommand) -> Result<(), Failure> {
-    commands::require(connection, command).await?;
-    Ok(())
+    let answer = commands::capture(&*connection.runner, command).await?;
+    if answer.disconnected || answer.timed_out {
+        Err(Failure::Silent)
+    } else if answer.succeeded {
+        Ok(())
+    } else {
+        Err(Failure::Server)
+    }
 }
 
 async fn take_away(turn: &cache::Lock, remote: &dyn Remote, site: &Site, username: &str) -> Result<(), Failure> {
@@ -358,7 +393,7 @@ async fn take_away(turn: &cache::Lock, remote: &dyn Remote, site: &Site, usernam
     } else {
         agent::remove_database_login(site.id, &login)
     };
-    run(&connection, &command.map_err(|_| Failure::Server)?).await
+    run(&connection, &command.map_err(|_| Failure::not_sent())?).await
 }
 
 fn add_command(site: &Site, login: NewDatabaseLogin) -> Result<RemoteCommand, Failure> {
@@ -368,7 +403,7 @@ fn add_command(site: &Site, login: NewDatabaseLogin) -> Result<RemoteCommand, Fa
     } else {
         agent::add_database_login(site.id, &login)
     }
-    .map_err(|_| Failure::Server)
+    .map_err(|_| Failure::not_sent())
 }
 
 async fn diary(user: &User, site: &Site, login: &SiteDatabaseLogin, action: &str, result: &str) -> laravel::Result<()> {
@@ -380,6 +415,42 @@ async fn diary(user: &User, site: &Site, login: &SiteDatabaseLogin, action: &str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sokmo_engine::{FakeResponse, FakeRunner, RunnerError, ServerTarget};
+
+    #[tokio::test]
+    async fn only_an_answer_from_the_server_can_say_that_removal_failed() {
+        let runner = FakeRunner::new();
+        let target = ServerTarget {
+            host: "example.com".into(),
+            port: 22,
+            user: "sokmo".into(),
+            key_path: Default::default(),
+            web_server: Default::default(),
+        };
+        let connection = Connection::new(target, std::sync::Arc::new(runner.clone()));
+        let command = agent::remove_database_login(7, &DatabaseLoginName { name: "shop_jo".into() }).unwrap();
+        runner.on_key(&command.key, FakeResponse::exit(1));
+        assert!(matches!(run(&connection, &command).await, Err(Failure::Server)));
+        for lost in [FakeResponse::exit(255), FakeResponse::exit(124), FakeResponse::killed()] {
+            runner.forget_answers().on_key(&command.key, lost);
+            let failure = run(&connection, &command).await.unwrap_err();
+            assert!(matches!(failure, Failure::Silent));
+            assert_eq!(failure.result(), "started");
+        }
+    }
+
+    #[test]
+    fn a_login_command_held_back_is_different_from_one_that_lost_its_answer() {
+        let refused = RunnerError::Refused("held back".into());
+        assert!(matches!(
+            Failure::from(laravel::Error::from(refused)),
+            Failure::Before(_)
+        ));
+        assert!(matches!(
+            Failure::from(laravel::Error::from(RunnerError::Lost)),
+            Failure::Silent
+        ));
+    }
 
     #[test]
     fn a_login_is_named_after_its_site_and_its_person() {

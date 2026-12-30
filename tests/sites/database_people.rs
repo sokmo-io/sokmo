@@ -232,6 +232,159 @@ async fn a_login_that_failed_halfway_is_taken_back_or_stays_to_be_removed(app: A
 }
 
 #[laravel::test]
+async fn a_lost_removal_answer_keeps_the_row_until_the_server_confirms_a_retry(
+    app: Application,
+) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let site = shop(&team).await?;
+    let row = login(&site, "Jo", "shop_jo").await?;
+    let path = format!("/sites/{}/database/logins/{}", site.public_id, row.public_id);
+    let runner = agent("0.15.0");
+    runner.on_key(
+        "database.login.remove",
+        FakeResponse::exit(255).stderr("private detail"),
+    );
+    install(&app, &runner);
+
+    let answer = app.delete(&path).acting_as(&user).json(json!({})).await;
+    answer.assert_status(422);
+    assert_eq!(
+        answer.json()["errors"]["login"][0],
+        "The server did not say whether it removed the login. Try again."
+    );
+    app.assert_model_exists(&row).await;
+    let asked = format!(
+        "asked to remove the database login of Jo from {}. The server did not confirm it.",
+        site.domain
+    );
+    assert_eq!(diary(&team).await?, [asked.as_str()]);
+    let audit = app.get("/audit").acting_as(&user).await;
+    let page = audit.assert_inertia();
+    let entries = &page.page().props["entries"];
+    assert_eq!(entries[0]["result"], "started");
+    assert_eq!(entries[0]["meta"]["words"], asked);
+    assert!(!entries.to_string().contains("private detail"));
+
+    // The role is gone. The agent has nothing to do and returns success.
+    let retry = agent("0.15.0");
+    install(&app, &retry);
+    app.delete(&path)
+        .acting_as(&user)
+        .await
+        .assert_redirect()
+        .assert_valid(&["login"]);
+    assert_eq!(
+        sent(&retry, "database.login.remove"),
+        sent(&runner, "database.login.remove")
+    );
+    app.assert_model_missing(&row).await;
+    assert_eq!(
+        diary(&team).await?,
+        [asked, format!("removed the database login of Jo from {}.", site.domain)]
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_removal_error_warns_that_access_may_still_work(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let site = shop(&team).await?;
+    let row = login(&site, "Jo", "shop_jo").await?;
+    let runner = agent("0.15.0");
+    runner.on_key("database.login.remove", FakeResponse::exit(1).stderr("private detail"));
+    install(&app, &runner);
+    let answer = app
+        .delete(format!("/sites/{}/database/logins/{}", site.public_id, row.public_id))
+        .acting_as(&user)
+        .json(json!({}))
+        .await;
+    answer.assert_status(422);
+    assert_eq!(
+        answer.json()["errors"]["login"][0],
+        "The server reported an error and the login may still work. Try again."
+    );
+    app.assert_model_exists(&row).await;
+    assert_eq!(AuditLog::query().first_or_fail().await?.result, "failed");
+    assert_eq!(
+        diary(&team).await?,
+        [format!(
+            "couldn’t remove the database login of Jo from {}.",
+            site.domain
+        )]
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_unreachable_server_changes_nothing_on_removal(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let site = shop(&team).await?;
+    let row = login(&site, "Jo", "shop_jo").await?;
+    let path = format!("/sites/{}/database/logins/{}", site.public_id, row.public_id);
+    let runner = FakeRunner::new();
+    runner.on_key("agent.version", FakeResponse::exit(255).stderr("private detail"));
+    install(&app, &runner);
+    let answer = app.delete(&path).acting_as(&user).json(json!({})).await;
+    answer.assert_status(422);
+    assert_eq!(
+        answer.json()["errors"]["login"][0],
+        "web-1 did not answer. Nothing was changed. Check its page and try again."
+    );
+    assert!(sent(&runner, "database.login.remove").is_empty());
+
+    // Its key is missing or not the known one.
+    let runner = support::FakeRemote::new().refusing("private detail").install(&app);
+    let answer = app.delete(&path).acting_as(&user).json(json!({})).await;
+    answer.assert_status(422);
+    assert_eq!(
+        answer.json()["errors"]["login"][0],
+        "Sokmo cannot reach web-1. Nothing was changed. Check its page and try again."
+    );
+    assert!(runner.history().is_empty());
+    app.assert_model_exists(&row).await;
+    assert_eq!(AuditLog::query().first_or_fail().await?.result, "failed");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_lost_add_answer_needs_a_confirmed_cleanup_before_forgetting_the_login(
+    app: Application,
+) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let site = shop(&team).await?;
+    let runner = agent("0.15.0");
+    runner.on_key("database.login.add", FakeResponse::exit(124));
+    install(&app, &runner);
+    let answer = add(&app, &user, &site, "Jo", "read").await;
+    answer.assert_status(422);
+    assert_eq!(answer.json()["errors"]["login"][0], "Nothing was added. Try again.");
+    assert_eq!(sent(&runner, "database.login.remove").len(), 1);
+    assert_eq!(SiteDatabaseLogin::query().count().await?, 0);
+
+    runner.on_key("database.login.remove", FakeResponse::killed());
+    let answer = add(&app, &user, &site, "Jo", "read").await;
+    answer.assert_status(422);
+    assert_eq!(
+        answer.json()["errors"]["login"][0],
+        "The server did not say whether it added the login. Remove this login before trying again."
+    );
+    assert_eq!(sent(&runner, "database.login.remove").len(), 2);
+    assert!(SiteDatabaseLogin::query().first_or_fail().await?.ready_at.is_none());
+    assert_eq!(
+        AuditLog::query().order_by(AuditLog::id).pluck(AuditLog::result).await?,
+        ["failed", "started"]
+    );
+    assert_eq!(
+        diary(&team).await?[1],
+        format!(
+            "asked to make a database login for Jo on {}. The server did not confirm it.",
+            site.domain
+        )
+    );
+    Ok(())
+}
+
+#[laravel::test]
 async fn only_owners_and_admins_of_the_team_change_logins(app: Application) -> laravel::Result<()> {
     let runner = agent("0.15.0");
     install(&app, &runner);
