@@ -898,7 +898,7 @@ fn only_the_word_after_app_debug_counts() {
         ("APP_DEBUG=false\nAPP_DEBUG=true\n", Some(true)),
         ("XAPP_DEBUG=true\n", None),
     ] {
-        assert_eq!(debug_mode(text), on, "{text}");
+        assert_eq!(debug_mode(text, Some(crate::Runtime::Php)), on, "{text}");
     }
 }
 

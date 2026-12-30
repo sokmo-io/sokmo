@@ -50,7 +50,7 @@ pub fn look(host: &impl Host, records: &[Record], id: u64, path: &str, since: i6
             .then(|| postgres(host).ok().flatten())
             .flatten(),
         database: beside(host, record.site.database_kind),
-        login: login(host, &site).ok().flatten(),
+        login: login(host, &site, record.site.runtime).ok().flatten(),
         log_read: error.is_ok(),
         log_cut: matches!(error, Ok((None, true))),
         error: error.ok().and_then(|(error, _)| error),
@@ -213,19 +213,19 @@ fn postgres(host: &impl Host) -> Result<Option<PostgresLook>> {
 }
 
 /// How the app signs in, read as the app's own user, who may read these values anyway.
-pub fn database_address(host: &impl Host, site: &SiteTarget) -> Result<Option<DatabaseAddress>> {
+pub fn database_address(
+    host: &impl Host,
+    site: &SiteTarget,
+    runtime: Option<Runtime>,
+) -> Result<Option<DatabaseAddress>> {
     let file = format!("{}/shared/.env", site.base_dir);
     let read = ["-u", &*site.user, "--", "/usr/bin/head", "-c", "262144", "--", &*file];
-    // The agent cannot tell an app on Rust from one on Go, so the last line counts for both.
-    Ok(DatabaseAddress::from_environment(
-        &host.exec(RUNUSER, &read)?,
-        Runtime::Go,
-    ))
+    Ok(DatabaseAddress::from_environment(&host.exec(RUNUSER, &read)?, runtime))
 }
 
 /// Tries the app's own login, as the app's own user.
-fn login(host: &impl Host, site: &SiteTarget) -> Result<Option<LoginLook>> {
-    let Some(address) = database_address(host, site)? else {
+fn login(host: &impl Host, site: &SiteTarget, runtime: Option<Runtime>) -> Result<Option<LoginLook>> {
+    let Some(address) = database_address(host, site, runtime)? else {
         return Ok(None);
     };
     let as_site = ["-u", &*site.user, "--"];

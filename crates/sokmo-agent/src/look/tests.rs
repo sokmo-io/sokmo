@@ -230,6 +230,48 @@ fn a_site_in_mysql_hears_about_mysql() {
 }
 
 #[test]
+fn the_site_runtime_decides_which_database_gets_the_login() {
+    let file = "DATABASE_URL=postgres://shop@localhost/one\nDATABASE_URL=postgres://shop@localhost/two\n";
+    for (runtime, name) in [(Runtime::Rust, "one"), (Runtime::Go, "two"), (Runtime::Php, "two")] {
+        let mut spec = if runtime == Runtime::Php { php() } else { rust() };
+        spec.runtime = Some(runtime);
+        let server = Server::new().with("head", file);
+        assert_eq!(server.look(spec).login, Some(LoginLook::Ok));
+        let expected = format!("localhost\n5432\n{name}\nshop\n\n\n\n");
+        assert!(server.given.borrow().contains(&expected));
+    }
+}
+
+#[test]
+fn without_a_site_runtime_the_last_database_setting_counts() {
+    let old = serde_json::to_string(&record(crate::tests::spec(1))).unwrap();
+    let record = Record::decode(&old, None).unwrap();
+    let url = "DATABASE_URL=postgres://shop@localhost/one\n";
+    let parts = "DB_CONNECTION=pgsql\nDB_DATABASE=shop\nDB_USERNAME=shop\nDB_HOST=one\nDB_HOST=two";
+    for (file, host, name) in [
+        (
+            format!("{url}DATABASE_URL=postgres://shop@localhost/two\n"),
+            "localhost",
+            "two",
+        ),
+        (
+            format!("DB_URL=\nDB_URL=postgres://shop@localhost/two\n{url}"),
+            "localhost",
+            "two",
+        ),
+        (parts.into(), "two", "shop"),
+        (url.to_owned(), "localhost", "one"),
+        (url.repeat(2), "localhost", "one"),
+        (format!("export\t{url}"), "localhost", "one"),
+    ] {
+        let server = Server::new().with("head", file);
+        assert_eq!(server.look(record.site.clone()).login, Some(LoginLook::Ok));
+        let expected = format!("{host}\n5432\n{name}\nshop\n\n\n\n");
+        assert!(server.given.borrow().contains(&expected));
+    }
+}
+
+#[test]
 fn the_login_goes_to_the_client_and_nowhere_else() {
     let refused = "psql: error: FATAL:  password authentication failed for user \"shop\"";
     let server = Server::new().with("dash", refused);
