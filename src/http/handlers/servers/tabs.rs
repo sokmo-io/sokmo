@@ -7,7 +7,7 @@ use laravel::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use super::setup;
-use crate::actions::database_answers::StoppedDatabase;
+use crate::actions::database_answers::{StoppedDatabase, unchecked_on};
 use crate::actions::server_changes::ServerInstalls;
 use crate::actions::server_removal;
 use crate::actions::updates::ServerUpdates;
@@ -160,6 +160,7 @@ pub(super) async fn updates(server: &Server, open: Open, latest: Option<&Metrics
     let shown = open.is(ServerTab::Updates);
     let mut found = props! {
         stopped => StoppedDatabase::on(id).await?,
+        unchecked_databases => unchecked_on(id).await?,
         composer => inertia::lazy(async move || {
             if !shown {
                 return Ok(None);

@@ -11,6 +11,11 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 to restart the site, check it and go back if needed. If time is short, a deploy or rollback stops before
 the switch and the log says which steps took longest ([#778](https://github.com/sokmo-io/sokmo/issues/778)).
 
+**Sokmo warns you when database checks keep failing.** With agent 0.22.0, you get one warning after
+10 minutes of failed checks. Work on the server can delay that by up to 10 minutes. When a stopped
+database cannot be checked for 10 minutes, its page says so and sites that are down send their own
+alert again ([#612](https://github.com/sokmo-io/sokmo/issues/612)).
+
 **A quiet database server could let its certificate expire.** Sokmo now checks it while sites use
 the public address. If renewal fails, the server's **Updates** shows the end date and the reason
 ([#591](https://github.com/sokmo-io/sokmo/issues/591)).
@@ -2632,6 +2637,10 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 
 - The agent puts back missing PostgreSQL addresses before the next restart, even when all sites
   connect over a private network ([#667](https://github.com/sokmo-io/sokmo/issues/667)).
+- If a connection check fails, the agent still reports a database as down when systemd says it failed
+  or stopped. Otherwise it reports the failed check separately. It refuses to restart a running
+  database on a failed check. After a start it tries failed checks again, and says at once when
+  systemd reports that the start failed ([#612](https://github.com/sokmo-io/sokmo/issues/612)).
 - With fewer than 60 days left on a public database certificate, the agent asks for renewal.
   It also reports missing or unreadable certificates for PostgreSQL, MySQL and MariaDB, and a new one
   that the program does not use yet. MySQL and MariaDB get back a copy that was lost

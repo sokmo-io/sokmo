@@ -14,7 +14,7 @@ import { ServerTabPanel } from '@/components/server/ServerTabPanel';
 import { useOldPlaces } from '@/components/server/useOldPlaces';
 import { useServerPolls } from '@/components/server/useServerPolls';
 import { setupChecklist, setupStop } from '@/lib/serverSetup';
-import { serverAnswer } from '@/lib/serverState';
+import { overviewAnswer } from '@/lib/serverState';
 import type { ServerShowPageProps } from '@/types/pages';
 
 /*
@@ -41,7 +41,7 @@ export default function ServersShow(page: ServerShowPageProps) {
         );
     }
 
-    const answer = serverAnswer(server, sites, page.disk, page.reading, page.stopped);
+    const answer = overviewAnswer(page);
     return (
         <>
             <ServerHeader page={page} answer={answer} onRestart={() => setFix('restart')} />

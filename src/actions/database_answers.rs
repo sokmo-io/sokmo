@@ -6,30 +6,32 @@
 //! hear it sooner, but then every small server keeps an SSH session in its memory for ever.
 //!
 //! A program counts as stopped after as many failed checks as a site. Pages and messages both wait for
-//! that. A check does not count while Sokmo or apt works on the server, nor just after its start. When it
-//! takes connections again, the pages say so at once, and the message waits until that stayed so.
+//! that. Work on the server can excuse failures for up to ten minutes. When the database takes
+//! connections again, the pages say so at once, and the message waits until that stayed so.
 
 use std::collections::{HashMap, HashSet};
 
-use laravel::db;
+use laravel::db::{self, Json};
 use laravel::model::{create, update};
 use laravel::str::Uuid;
 use laravel::task;
 use laravel::time::{Dates, Timestamp, ToSpan};
 use serde::Serialize;
 use sokmo_engine::database::DatabaseKind;
-use sokmo_engine::database_programs::{self, DATABASE_ANSWERS_AGENT, DatabaseAnswer, DatabaseAnswers, DatabaseStart};
+use sokmo_engine::database_programs::{
+    self, CheckFailure, DATABASE_ANSWERS_AGENT, DatabaseAnswer, DatabaseAnswers, DatabaseStart,
+};
 use sokmo_engine::look::UnitState;
 
 use super::database_programs::sites_in;
 use super::log_sources::has_agent;
 use super::server_changes;
-use crate::models::{DatabaseMonitor, Server, ServerStatus, Site, SiteStatus};
+use crate::models::{DatabaseMonitor, MissedChecks, Server, ServerStatus, Site, SiteStatus};
 use crate::notifications::{
-    Answered, NotificationSettings, SiteMonitor, Subject, database_down, database_recovered, notify, notify_with,
-    outage_answered, outage_ended, outage_failed,
+    Answered, NotificationSettings, SiteMonitor, Subject, database_down, database_recovered, database_unchecked,
+    notify, notify_with, outage_answered, outage_ended, outage_failed,
 };
-use crate::services::commands::capture_data;
+use crate::services::commands::{Captured, capture_data};
 use crate::services::remote::{Connection, Remote};
 
 /// How many servers are asked at once.
@@ -39,8 +41,6 @@ const YOUNG_SECONDS: u64 = 3 * 60;
 /// Work on the server excuses a silent program for this long. An apt that waits for an answer holds its
 /// lock for ever.
 const EXCUSED_MINUTES: i64 = 10;
-/// After a longer gap without an answer from the server, the checks before it are no run any more.
-const GAP_MINUTES: i64 = 5;
 /// An older check says nothing about now.
 const FRESH_MINUTES: i64 = 10;
 /// How many sites a page names.
@@ -126,9 +126,28 @@ async fn read(connection: &Connection) -> laravel::Result<DatabaseAnswers> {
 }
 
 async fn record_all(server: &Server, answers: &DatabaseAnswers, used: &[DatabaseKind]) -> laravel::Result<()> {
-    let excused = answers.busy || answers.uptime < YOUNG_SECONDS;
+    let busy = answers.busy || answers.uptime < YOUNG_SECONDS;
     for answer in answers.programs.iter().filter(|answer| used.contains(&answer.kind)) {
-        record(server, answer, excused).await?;
+        record(server, answer, busy).await?;
+    }
+    // Only agents that send this list can account for omitted programs.
+    let Some(unchecked) = &answers.unchecked else {
+        return Ok(());
+    };
+    if server.agent_phase.is_some() {
+        return Ok(());
+    }
+    for &kind in used {
+        if answers.programs.iter().any(|answer| answer.kind == kind) {
+            continue;
+        }
+        let reason = unchecked
+            .iter()
+            .find(|one| one.kind == kind)
+            .map_or(CheckFailure::UnknownProgram, |one| one.reason);
+        if reason != CheckFailure::Installing && server.keeps(kind).await? {
+            missed(server, kind, reason, busy).await?;
+        }
     }
     Ok(())
 }
@@ -137,9 +156,87 @@ fn monitor_of(server_id: u64, kind: DatabaseKind) -> db::Builder<DatabaseMonitor
     DatabaseMonitor::query().filter(DatabaseMonitor::server_id.eq(server_id) & DatabaseMonitor::kind.eq(kind.key()))
 }
 
+async fn locked(server: &Server, kind: DatabaseKind, now: Timestamp) -> laravel::Result<DatabaseMonitor> {
+    if let Some(monitor) = monitor_of(server.id, kind).lock_for_update().first().await? {
+        return Ok(monitor);
+    }
+    create!(DatabaseMonitor {
+        server_id: server.id,
+        kind: kind.key(),
+        failing_since: now,
+        checked_at: now,
+    })
+    .await
+}
+
+fn excused(now: Timestamp, since: Timestamp, busy: bool) -> bool {
+    busy && since > now.minus(EXCUSED_MINUTES.minutes())
+}
+
+async fn missed(server: &Server, kind: DatabaseKind, reason: CheckFailure, busy: bool) -> laravel::Result<()> {
+    db::transaction(async |_| {
+        keep(server).await?;
+        let now = laravel::now().timestamp();
+        let mut monitor = locked(server, kind, now).await?;
+        let down = monitor.down_since.is_some() && monitor.consecutive_failures > 0;
+        let continues = down || monitor.continues(now);
+        let since = if continues { monitor.failing_since } else { now };
+        let previous = monitor.unchecked.as_ref().map(|run| &run.0);
+        let mut run = if excused(now, since, busy) {
+            previous.cloned()
+        } else {
+            Some(MissedChecks::next(previous, monitor.missed_last(), now, reason))
+        };
+        let tell = run.as_ref().is_some_and(|run| run.to_tell(down));
+        if let Some(run) = &mut run {
+            run.told |= tell;
+        }
+        let failures = if continues { monitor.consecutive_failures } else { 0 };
+        update!(monitor {
+            checked_at: now,
+            failing_since: since,
+            consecutive_failures: failures,
+            unchecked: run.map(Json),
+        })
+        .await?;
+        if tell {
+            Box::pin(notify(database_unchecked(server, kind, reason))).await?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[derive(Serialize)]
+pub struct UncheckedDatabase {
+    kind: DatabaseKind,
+    reason: &'static str,
+    advice: &'static str,
+}
+
+pub async fn unchecked_on(server_id: u64) -> laravel::Result<Vec<UncheckedDatabase>> {
+    let oldest = laravel::now().minus(FRESH_MINUTES.minutes()).timestamp();
+    let rows = DatabaseMonitor::query()
+        .filter(DatabaseMonitor::server_id.eq(server_id) & DatabaseMonitor::unchecked.is_not_null())
+        .order_by(DatabaseMonitor::id)
+        .get()
+        .await?;
+    Ok(rows
+        .iter()
+        .filter_map(|monitor| {
+            let run = monitor.unchecked.as_ref()?;
+            (run.reported() && run.last >= oldest && monitor.missed_last()).then(|| UncheckedDatabase {
+                kind: monitor.program(),
+                reason: run.reason.explanation(),
+                advice: run.reason.advice(monitor.program()),
+            })
+        })
+        .collect())
+}
+
 /// Notes one answer. The state and its message are saved together or not at all, so the next check tries
 /// both again.
-async fn record(server: &Server, answer: &DatabaseAnswer, excused: bool) -> laravel::Result<()> {
+async fn record(server: &Server, answer: &DatabaseAnswer, busy: bool) -> laravel::Result<()> {
     let kind = answer.kind;
     if answer.answers {
         if monitor_of(server.id, kind).exists().await? {
@@ -152,25 +249,19 @@ async fn record(server: &Server, answer: &DatabaseAnswer, excused: bool) -> lara
     let threshold = i32::try_from(NotificationSettings::current().down_after_checks.max(1)).unwrap_or(i32::MAX);
     db::transaction(async |_| {
         keep(server).await?;
-        let mut monitor = match monitor_of(server.id, kind).lock_for_update().first().await? {
-            Some(monitor) => monitor,
-            None => {
-                create!(DatabaseMonitor {
-                    server_id: server.id,
-                    kind: kind.key(),
-                    failing_since: now,
-                    checked_at: now,
-                })
-                .await?
-            }
-        };
+        let mut monitor = locked(server, kind, now).await?;
         if monitor.down_since.is_some() {
             return still_silent(server, monitor, unit_state).await;
         }
-        let goes_on = monitor.checked_at >= now.minus(GAP_MINUTES.minutes());
-        let since = if goes_on { monitor.failing_since } else { now };
-        let excused = excused && since > now.minus(EXCUSED_MINUTES.minutes());
-        let failures = match (excused, goes_on) {
+        let goes_on = monitor.continues(now);
+        // Checks that failed themselves are no head start for an outage.
+        let only_missed = monitor.consecutive_failures == 0 && monitor.missed_last();
+        let since = if goes_on && (busy || !only_missed) {
+            monitor.failing_since
+        } else {
+            now
+        };
+        let failures = match (excused(now, since, busy), goes_on) {
             (true, _) => 0,
             (false, true) => monitor.consecutive_failures.saturating_add(1),
             (false, false) => 1,
@@ -239,9 +330,21 @@ async fn back(server: &Server, kind: DatabaseKind, sure: bool) -> laravel::Resul
         let Some(mut monitor) = monitor_of(server.id, kind).lock_for_update().first().await? else {
             return Ok(());
         };
+        let now = laravel::now().timestamp();
+        let warned = monitor.unchecked.as_ref().and_then(|run| run.0.after_answer(now));
         // After a short stumble nobody was told, so its sites keep their count.
         if monitor.down_since.is_none() {
-            monitor_of(server.id, kind).delete().await?;
+            if warned.is_none() {
+                monitor_of(server.id, kind).delete().await?;
+                return Ok(());
+            }
+            update!(monitor {
+                consecutive_failures: 0,
+                failing_since: now,
+                unchecked: warned.map(Json),
+                checked_at: now,
+            })
+            .await?;
             return Ok(());
         }
         let subject = Subject::Database(server, kind);
@@ -252,7 +355,8 @@ async fn back(server: &Server, kind: DatabaseKind, sure: bool) -> laravel::Resul
                 Answered::NotYet => {
                     update!(monitor {
                         consecutive_failures: 0,
-                        checked_at: laravel::now(),
+                        unchecked: warned.map(Json),
+                        checked_at: now,
                     })
                     .await?;
                     return Ok(());
@@ -261,7 +365,23 @@ async fn back(server: &Server, kind: DatabaseKind, sure: bool) -> laravel::Resul
                 Answered::Nothing => None,
             }
         };
-        monitor_of(server.id, kind).delete().await?;
+        match warned {
+            // The same warning does not come twice within ten good minutes.
+            Some(warned) => {
+                update!(monitor_of(server.id, kind) {
+                    consecutive_failures: 0,
+                    down_since: None::<Timestamp>,
+                    unit_state: None::<String>,
+                    failing_since: now,
+                    unchecked: Some(Json(warned)),
+                    checked_at: now,
+                })
+                .await?;
+            }
+            None => {
+                monitor_of(server.id, kind).delete().await?;
+            }
+        }
         // The checks of its sites failed with it. Those that still fail get a fresh run, then their own alert. What began
         // to fail while it took connections has another reason, and keeps its count.
         let answers_since = ended
@@ -302,9 +422,8 @@ async fn keep(server: &Server) -> laravel::Result<()> {
     Ok(())
 }
 
-/// Those of these sites whose own alert waits, because the program with their data does not answer: the
-/// message about the program names them all. While a check of the program does not count, they alert as
-/// always.
+/// Those of these sites whose own alert waits, because the program with their data does not answer: the message
+/// about the program names them all.
 pub async fn explained(sites: &[Site]) -> laravel::Result<HashSet<u64>> {
     let of = |site: &Site| {
         site.uses_program().then(|| {
@@ -323,6 +442,7 @@ pub async fn explained(sites: &[Site]) -> laravel::Result<HashSet<u64>> {
         .get()
         .await?
         .iter()
+        .filter(|monitor| monitor.speaks_for_sites())
         .map(|monitor| (monitor.server_id, monitor.program()))
         .collect();
     Ok(sites
@@ -343,17 +463,20 @@ fn in_trouble() -> db::Builder<DatabaseMonitor> {
     fresh().filter(DatabaseMonitor::consecutive_failures.gt(0) | DatabaseMonitor::down_since.is_not_null())
 }
 
-/// Those that count as stopped, and take no connections now.
+/// Those that count as stopped, and took no connections at the last answer. Leave out what Sokmo
+/// [lost sight of](DatabaseMonitor::lost_sight).
 fn stopped() -> db::Builder<DatabaseMonitor> {
     fresh().filter(DatabaseMonitor::down_since.is_not_null() & DatabaseMonitor::consecutive_failures.gt(0))
 }
 
 /// The programs of this server in trouble, whether they count as stopped yet or not.
 pub async fn silent_on(server_id: u64) -> laravel::Result<Vec<DatabaseMonitor>> {
-    in_trouble()
+    let mut monitors = in_trouble()
         .filter(DatabaseMonitor::server_id.eq(server_id))
         .get()
-        .await
+        .await?;
+    monitors.retain(DatabaseMonitor::speaks_for_sites);
+    Ok(monitors)
 }
 
 /// The programs that count as stopped, by the ID of the server.
@@ -367,7 +490,7 @@ pub async fn stopped_on(servers: &[u64]) -> laravel::Result<HashMap<u64, Vec<Dat
         .order_by(DatabaseMonitor::id)
         .get()
         .await?;
-    for row in rows {
+    for row in rows.into_iter().filter(|row| !row.lost_sight()) {
         found.entry(row.server_id).or_default().push(row);
     }
     Ok(found)
@@ -461,7 +584,8 @@ impl SiteDatabaseStopped {
             .filter(DatabaseMonitor::server_id.eq(server_id) & DatabaseMonitor::kind.eq(site.database_program().key()))
             .with(DatabaseMonitor::server)
             .first()
-            .await?;
+            .await?
+            .filter(|monitor| !monitor.lost_sight());
         Ok(monitor.map(|monitor| Self {
             kind: monitor.program(),
             since: monitor.failing_since,
@@ -477,15 +601,7 @@ pub async fn start(remote: &dyn Remote, server: &Server, kind: DatabaseKind) -> 
     let connection = remote.connect(server).await?;
     let command = database_programs::start(kind);
     let answer = capture_data(&*connection.runner, &command).await?;
-    if !answer.succeeded {
-        return Err(laravel::Error::msg(format!(
-            "{} failed ({}): {}",
-            command.display,
-            answer.exit,
-            answer.last_line()
-        )));
-    }
-    let start: DatabaseStart = serde_json::from_str(&answer.lines.concat())?;
+    let start = start_result(&answer)?;
     if !monitor_of(server.id, kind).exists().await? {
         return Ok(start);
     }
@@ -505,4 +621,51 @@ pub async fn start(remote: &dyn Remote, server: &Server, kind: DatabaseKind) -> 
         .await?;
     }
     Ok(start)
+}
+
+fn start_result(answer: &Captured) -> laravel::Result<DatabaseStart> {
+    if !answer.succeeded {
+        let reason = match answer.code {
+            Some(255) => "The SSH connection was lost or could not be opened.".to_owned(),
+            Some(124) => "The start command timed out.".to_owned(),
+            None => "A signal stopped the SSH command.".to_owned(),
+            Some(code) => [database_programs::RUNNING_UNCHECKED, database_programs::START_UNCHECKED]
+                .into_iter()
+                .find(|reason| answer.last_line().ends_with(reason))
+                .map_or_else(|| format!("The start command exited with code {code}."), str::to_owned),
+        };
+        return Err(laravel::Error::msg(reason));
+    }
+    serde_json::from_str(&answer.lines.concat())
+        .map_err(|_| laravel::Error::msg("The server returned an unreadable start result."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_failed_connection_check_points_to_the_database_log() {
+        let reason = |code: i32, line: &str| {
+            start_result(&Captured {
+                succeeded: code == 0,
+                lines: vec![line.to_owned()],
+                exit: code.to_string(),
+                code: Some(code),
+                disconnected: code == 255,
+                timed_out: code == 124,
+            })
+            .unwrap_err()
+            .to_string()
+        };
+        for check in [database_programs::RUNNING_UNCHECKED, database_programs::START_UNCHECKED] {
+            assert_eq!(reason(1, &format!("Error: {check}")), check);
+            assert!(reason(255, check).contains("SSH"));
+        }
+        for (code, expected) in [(0, "unreadable"), (1, "code 1"), (124, "timed out"), (255, "SSH")] {
+            let message = reason(code, r#"{"answers":"private output"}"#);
+            assert!(message.contains(expected), "{message}");
+            assert!(!message.contains("private") && !message.contains("log"), "{message}");
+        }
+    }
 }

@@ -80,7 +80,7 @@ pub use backup_restore::{
 pub use backup_seal::BackupSeal;
 pub use connect_token::ConnectToken;
 pub use daemon::{Daemon, DaemonKind, DaemonStatus};
-pub use database_monitor::DatabaseMonitor;
+pub use database_monitor::{DatabaseMonitor, MissedChecks};
 pub use deployment::{
     Deployment, DeploymentFactory, DeploymentPolicy, DeploymentStatus, DeploymentStep, OUT_OF_REACH, StepStatus,
     Trigger,

@@ -416,6 +416,30 @@ pub(crate) fn server_down(server: &Server, since: Timestamp, down: &[String]) ->
     }
 }
 
+pub(crate) fn database_unchecked(
+    server: &Server,
+    kind: sokmo_engine::database::DatabaseKind,
+    reason: sokmo_engine::database_programs::CheckFailure,
+) -> Notice {
+    Notice {
+        team_id: server.team_id,
+        event: EventType::DatabaseUnchecked,
+        also: Some(EventType::DatabaseDown),
+        message: Message {
+            title: format!("Sokmo cannot check {} on {}", kind.name(), server.name),
+            text: format!(
+                "{} {} Sokmo keeps checking every minute.",
+                reason.explanation(),
+                reason.advice(kind),
+            ),
+            severity: Severity::Warning,
+            url: Some(panel_url(&format!("/servers/{}", server.public_id))),
+            facts: Vec::new(),
+            picture: None,
+        },
+    }
+}
+
 /// The one alert for a database program that takes no connections. `change` is an update or a restart of
 /// the server that it did not come back from.
 pub(crate) fn database_down(

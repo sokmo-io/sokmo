@@ -41,6 +41,7 @@ export function Overview({
             'reading',
             'disk',
             'stopped',
+            'unchecked_databases',
             'outage',
             'updates',
             'contents',
