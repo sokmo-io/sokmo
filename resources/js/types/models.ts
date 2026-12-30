@@ -1904,6 +1904,7 @@ export interface TestWeek {
 
 /** The weekly restore tests of a site. */
 export interface RestoreTests {
+    unknown_restore?: boolean;
     /** The last restore that had every table, by the schedule or by a person. */
     passed: {
         at: Timestamp;

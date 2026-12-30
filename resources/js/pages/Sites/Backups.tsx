@@ -126,6 +126,11 @@ export function BackupsPanel({
     );
 }
 
+function testBlock(backups: SiteBackups, blocked?: string) {
+    if (backups.tests.unknown_restore) return 'Update Sokmo before starting another restore or test.';
+    return backups.needs_agent ? blocked : undefined;
+}
+
 function LoadedPanel({
     siteId,
     siteName,
@@ -157,11 +162,8 @@ function LoadedPanel({
         : hasKey
           ? undefined
           : 'The backup key must be downloaded first';
-    const restoreBlocked = backups.needs_agent
-        ? blocked
-        : restoreOpen(restore)
-          ? 'Finish the open restore first'
-          : undefined;
+    const testBlocked = testBlock(backups, blocked);
+    const restoreBlocked = testBlocked ?? (restoreOpen(restore) ? 'Finish the open restore first' : undefined);
     const canBackUp = ready && storage.length > 0;
     const { ask, start, sending, asks, dialogs } = useBackupDialogs({
         backups: known,
@@ -245,7 +247,17 @@ function LoadedPanel({
                         siteName={siteName}
                         disk={disk}
                         canManage={can_manage}
+                        retryBlocked={restoreBlocked}
                     />
+                )}
+                {tests.unknown_restore && (
+                    <Banner
+                        tone="warn"
+                        icon="database"
+                        title="This version of Sokmo cannot read an unfinished restore."
+                    >
+                        {restoreBlocked}
+                    </Banner>
                 )}
                 {run?.state === 'making' ? (
                     <FirstCopyCard
@@ -344,7 +356,7 @@ function LoadedPanel({
                                 tests={tests}
                                 planned={on}
                                 canTest={can_start}
-                                blocked={backups.needs_agent ? blocked : undefined}
+                                blocked={testBlocked}
                                 lead={lead === 'test'}
                             />
                         }

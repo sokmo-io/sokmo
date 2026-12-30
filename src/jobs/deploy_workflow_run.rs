@@ -6,7 +6,7 @@ use laravel::time::{Timestamp, ToSpan};
 use serde_json::json;
 
 use crate::actions;
-use crate::actions::deployments::{Build, FoundBuild, NotForThisSite};
+use crate::actions::deployments::{Build, FoundBuild, NotForThisSite, SiteBusy};
 use crate::models::{ActorType, AuditLog, GitHubApp, GitHubDelivery, Site, short_sha};
 use crate::notifications;
 use crate::services::github::{GitHub, GitHubError, RepositoryLost, RunBuild};
@@ -117,7 +117,7 @@ impl DeployWorkflowRun {
         };
         match Box::pin(begun).await {
             Ok(_) => Ok(()),
-            Err(error) if error.is::<actions::deployments::SiteBusy>() => {
+            Err(error) if error.is::<SiteBusy>() => {
                 self.record_once(build, "waiting", "The site is busy.").await?;
                 attempt.release(30.seconds());
                 Ok(())
@@ -150,12 +150,18 @@ impl DeployWorkflowRun {
         // Laravel reports exhausted attempts after a release as a message.
         let reason = if !error.to_string().contains("`tries`") {
             "Sokmo couldn’t start the deploy after repeated errors. Check the GitHub build and try again."
-        } else if actions::restores::switching(&self.site).await? {
-            "The databases of the site changed places for too long, so this push was not deployed. When the Backups \
-             tab says that it is done, press Deploy now."
         } else {
-            "The site stayed busy for too long, or GitHub did not answer, so this push was not deployed. Press Deploy \
-             now to try again."
+            match actions::restores::held_by_switch(&self.site).await? {
+                Some(SiteBusy::Switch | SiteBusy::SwitchUnknown) => {
+                    "The databases of the site changed places for too long, so this push was not deployed. When the \
+                     Backups tab says that it is done, press Deploy now."
+                }
+                Some(reason) => &reason.to_string(),
+                None => {
+                    "The site stayed busy for too long, or GitHub did not answer, so this push was not deployed. \
+                     Press Deploy now to try again."
+                }
+            }
         };
         if self.record_once(build, "failed", reason).await? {
             notifications::deploy_start_failed(&self.site, short_sha(&self.sha), reason).await;

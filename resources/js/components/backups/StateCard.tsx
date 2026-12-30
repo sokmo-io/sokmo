@@ -57,8 +57,8 @@ function Refused({ refusal, canManage }: { refusal: NonNullable<ReturnType<typeo
 
 /** Why Sokmo opens no copy, neither now nor by itself. */
 function noTestWords({ tests, needs_agent }: SiteBackups): string | null {
-    // The restore test below says why.
-    if (tests.refused) return 'Sokmo cannot test the newest one here.';
+    // The banner or the restore test says why.
+    if (tests.unknown_restore || tests.refused) return 'Sokmo cannot test the newest one here.';
     return needs_agent && `Sokmo can test one once ${needs_agent.name} has the Sokmo agent.`;
 }
 
@@ -208,7 +208,7 @@ function wordsOf(safety: Safety, backups: SiteBackups): Words {
                 ) : tests.refused || tests.last ? (
                     // The restore test below says why.
                     'Sokmo could not open it, so nobody knows if it restores.'
-                ) : on && tests.next_at && !backups.needs_agent ? (
+                ) : on && tests.next_at && !noTestWords(backups) ? (
                     <>
                         Sokmo restores it to see that it works <Time at={tests.next_at} mode="near" />.
                     </>
@@ -243,8 +243,8 @@ function wordsOf(safety: Safety, backups: SiteBackups): Words {
 export type Lead = 'none' | 'backup' | 'test' | 'key' | 'schedule' | 'storage' | 'environment';
 
 export function leadOf(safety: Safety, backups: SiteBackups): Lead {
-    const { tests, last_good, can_manage, needs_agent } = backups;
-    const testable = !tests.running && !tests.refused && !needs_agent;
+    const { tests, last_good, can_manage } = backups;
+    const testable = !tests.running && !noTestWords(backups);
     // Without the key no copy can start, and one of another database helps nobody.
     if (safety !== 'other' && safety !== 'key' && refusalOf(backups)) return can_manage ? 'storage' : 'none';
     switch (safety) {

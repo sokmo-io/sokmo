@@ -12,7 +12,9 @@ use sokmo_engine::database::DatabaseKind;
 
 use crate::actions::backup_plans::MISSING_AFTER_DAYS;
 use crate::actions::database_logins::OwnDatabase;
-use crate::models::{BackupEvery, BackupStatus, Provider, RestoreStatus, Runtime, Server, ServerRole};
+use crate::models::{
+    BackupEvery, BackupStatus, Provider, RestorePurpose, RestoreStatus, Runtime, Server, ServerRole, StopCause,
+};
 
 /// How a site's backups are doing, worst first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -199,7 +201,7 @@ struct CoverageRow {
     test_failed: Option<String>,
     first_status: Option<BackupStatus>,
     first_tested: Option<bool>,
-    first_test: Option<RestoreStatus>,
+    first_test: Option<db::Json<serde_json::Value>>,
     first_test_sent: Option<bool>,
     keeper_id: Uuid,
     keeper: String,
@@ -290,7 +292,7 @@ impl SiteCoverage {
                     WHERE site_id BETWEEN sites.id AND sites.id AND purpose <> 'keep' AND status = 'failed'
                     ORDER BY site_id DESC, id DESC LIMIT 1
                 ) END AS test_failed,
-                made.status AS first_status, made.tested AS first_tested, opened.status AS first_test,
+                made.status AS first_status, made.tested AS first_tested, opened.names AS first_test,
                 opened.sent AS first_test_sent, keeper.public_id AS keeper_id, keeper.name AS keeper,
                 keeper.provider AS keeper_provider,
                 sites.environment, sites.runtime, sites.database_kind,
@@ -315,7 +317,8 @@ impl SiteCoverage {
              ) made ON plans.every <> 'off' AND plans.turned_on_at > {first_day}
              LEFT JOIN LATERAL (
                 -- A site has one test at a time, so its own can wait for that of an older copy.
-                SELECT status, job_id IS NOT NULL AND backup_id = made.id AS sent, updated_at FROM backup_restores
+                SELECT jsonb_build_array(status, purpose, stopping) AS names,
+                    job_id IS NOT NULL AND backup_id = made.id AS sent, updated_at FROM backup_restores
                 WHERE site_id = sites.id AND purpose <> 'keep' AND (backup_id = made.id OR finished_at IS NULL)
                 ORDER BY backup_id = made.id DESC NULLS LAST, id DESC LIMIT 1
              ) opened ON made.id IS NOT NULL
@@ -366,6 +369,19 @@ impl From<CoverageRow> for SiteCoverage {
     fn from(row: CoverageRow) -> Self {
         let every = row.every.unwrap_or(BackupEvery::Off);
         let other_database = row.uses_another();
+        let first = row.first_status.and_then(|copy| {
+            let test = row
+                .first_test
+                .map(|names| serde_json::from_value::<(RestoreStatus, RestorePurpose, Option<StopCause>)>(names.0))
+                .transpose()
+                .ok()?;
+            Some(FirstCopy::of(
+                copy,
+                row.first_tested.unwrap_or_default(),
+                test.map(|(status, _, _)| status),
+                row.first_test_sent.unwrap_or_default(),
+            ))
+        });
         Self {
             state: if other_database {
                 Coverage::Problem
@@ -398,16 +414,9 @@ impl From<CoverageRow> for SiteCoverage {
             },
             other_database,
             test_failed: row.test_failed,
-            first: row.first_status.map(|copy| {
-                FirstCopy::of(
-                    copy,
-                    row.first_tested.unwrap_or_default(),
-                    row.first_test,
-                    row.first_test_sent.unwrap_or_default(),
-                )
-            }),
-            first_since: row.turned_on_at.filter(|_| row.first_status.is_some()),
-            first_on: row.first_status.is_some().then_some(CopyServer {
+            first,
+            first_since: row.turned_on_at.filter(|_| first.is_some()),
+            first_on: first.map(|_| CopyServer {
                 id: row.keeper_id,
                 name: row.keeper,
                 provider: row.keeper_provider,

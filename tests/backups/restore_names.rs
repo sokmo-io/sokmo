@@ -1,0 +1,291 @@
+use crate::support::{FakeRemote, backups::site, owner, s3};
+use app::actions::{backup_plans, backups, restore_tests, restores};
+use app::jobs::MoveRestore;
+use app::models::{Backup, BackupEvery, BackupKind, BackupPlan, BackupRestore, BackupStatus, RestoreStatus, Site};
+use app::services::public_http::Resolver;
+use laravel::model::{create, update};
+use laravel::testing::prelude::*;
+use laravel::{db, queue};
+
+async fn queued(site: &Site) -> laravel::Result<u64> {
+    let restore = create!(BackupRestore {
+        team_id: site.team_id,
+        site_id: Some(site.id),
+        server_id: Some(site.server_id),
+        site_name: &site.name,
+        domain: &site.domain,
+        database_name: "shop",
+        restored_name: "shop_restored",
+        actor: "Ada",
+        status: RestoreStatus::Queued,
+        backup_at: laravel::now().timestamp(),
+        backup_bytes: 4_i64,
+    })
+    .await?;
+    Ok(restore.id)
+}
+
+pub(super) async fn unfamiliar_restore(site: &Site) -> laravel::Result<()> {
+    let id = i64::try_from(queued(site).await?)?;
+    db::query!("UPDATE backup_restores SET status = 'new_status' WHERE id = {id}")
+        .update()
+        .await?;
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_unfamiliar_restore_leaves_the_others_in_both_teams_running(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (_, team) = owner().await?;
+    let (_, other) = owner().await?;
+    let id = i64::try_from(queued(&site(&team).await?).await?)?;
+    db::query!("UPDATE backup_restores SET status = 'new_status', site_id = NULL WHERE id = {id}")
+        .update()
+        .await?;
+    let same_team = queued(&site(&team).await?).await?;
+    let other_team = queued(&site(&other).await?).await?;
+
+    restores::move_along().await?;
+
+    queue.assert_pushed_times::<MoveRestore>(2);
+    for expected in [same_team, other_team] {
+        queue.assert_pushed_where::<MoveRestore>(move |job| job.restore_id == expected);
+    }
+    app.assert_database_has(
+        "backup_restores",
+        json!({"id": id, "status": "new_status", "finished_at": null}),
+    )
+    .await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_unfamiliar_restore_holds_the_site_until_it_ends(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, team) = owner().await?;
+    let shop = site(&team).await?;
+    let id = i64::try_from(queued(&shop).await?)?;
+    let storage = s3::connection(&team, "https://storage.example.com").await?;
+    let now = laravel::now().timestamp();
+    let backup = create!(Backup {
+        team_id: team.id,
+        site_id: Some(shop.id),
+        server_id: Some(shop.server_id),
+        storage_connection_id: Some(storage.id),
+        kind: BackupKind::Database,
+        site_name: &shop.name,
+        domain: &shop.domain,
+        database_name: "shop",
+        actor: "Ada",
+        status: BackupStatus::Succeeded,
+        bytes: Some(4_i64),
+        public_key: "age1",
+        started_at: Some(now),
+        finished_at: Some(now),
+    })
+    .await?;
+    let other = site(&team).await?;
+    let waiting = queued(&other).await?;
+    let other_id = i64::try_from(waiting)?;
+    let server = i64::try_from(shop.server_id)?;
+    db::query!("UPDATE backup_restores SET server_id = {server} WHERE id = {other_id}")
+        .update()
+        .await?;
+    for (status, purpose, stopping) in [
+        ("queued", "new_purpose", None),
+        ("switching", "weekly_test", Some("new_cause")),
+        ("new_status", "keep", None),
+    ] {
+        db::query!(
+            "UPDATE backup_restores SET status = {status}, purpose = {purpose}, stopping = {stopping},
+                claimed_at = updated_at WHERE id = {id}"
+        )
+        .update()
+        .await?;
+        app.get(format!("/sites/{}/backups", shop.public_id))
+            .acting_as(&user)
+            .await
+            .assert_inertia()
+            .equals("backups.tests.unknown_restore", true)
+            .equals("backups.restore", json!(null));
+        assert!(restores::current(&shop).await?.is_none());
+        assert!(restores::before_removal(&shop, true).await.is_err());
+        assert!(restores::switching(&shop).await?);
+        assert_eq!(
+            restores::held_by_switch(&shop).await?.unwrap().to_string(),
+            "This version of Sokmo cannot read an unfinished restore of this site. Update Sokmo, then deploy again."
+        );
+        assert!(!restores::wait_for_switch(&shop).await?);
+        app.post(format!("/backups/{}/restore", backup.public_id))
+            .acting_as(&user)
+            .json(json!({}))
+            .await
+            .assert_invalid(&["restore"]);
+        app.post(format!("/sites/{}/restore-tests", shop.public_id))
+            .acting_as(&user)
+            .json(json!({}))
+            .await
+            .assert_invalid(&["test"]);
+        assert!(!restores::advance(&FakeRemote::new(), &Resolver::default(), waiting).await?);
+        app.assert_database_has(
+            "backup_restores",
+            json!({"id": waiting, "status": "queued", "claimed_at": null}),
+        )
+        .await;
+    }
+    db::query!("UPDATE backup_restores SET finished_at = updated_at WHERE id = {id}")
+        .update()
+        .await?;
+    assert!(!restores::switching(&shop).await?);
+    assert!(restores::held_by_switch(&shop).await?.is_none());
+    assert!(restores::wait_for_switch(&shop).await?);
+    restores::request(&user, &backup).await?;
+    restore_tests::start_now(&user, &shop).await?;
+    Ok(())
+}
+
+#[laravel::test(app = s3::local_storage)]
+async fn an_unfamiliar_job_releases_the_server_after_the_limit_but_keeps_its_site(
+    app: Application,
+) -> laravel::Result<()> {
+    let world = crate::support::backups::World::ready(app).await?;
+    let mut other = site(&world.team).await?;
+    update!(other {
+        server_id: world.site.server_id
+    })
+    .await?;
+    let backup = world.request().await?;
+    let test = i64::try_from(queued(&other).await?)?;
+    let now = laravel::now().timestamp();
+    db::query!(
+        "UPDATE backup_restores SET status = 'new_status', job_id = public_id, sent_at = {now} WHERE id = {test}"
+    )
+    .update()
+    .await?;
+
+    world.app.travel(12.hours());
+    assert!(!world.start(&backup).await?.1);
+    world.app.travel(1.hour());
+    assert!(world.start(&backup).await?.1);
+    assert!(restores::switching(&other).await?);
+    Ok(())
+}
+
+async fn scheduled_copy(shop: &Site) -> laravel::Result<(BackupPlan, i64)> {
+    let now = laravel::now().timestamp();
+    let plan = create!(BackupPlan {
+        team_id: shop.team_id,
+        site_id: shop.id,
+        every: BackupEvery::Daily,
+        keep_days: 14,
+        time_zone: "UTC",
+        turned_on_at: Some(now),
+        next_test_at: Some(now),
+    })
+    .await?;
+    let backup = create!(Backup {
+        team_id: shop.team_id,
+        site_id: Some(shop.id),
+        server_id: Some(shop.server_id),
+        kind: BackupKind::Database,
+        site_name: &shop.name,
+        domain: &shop.domain,
+        database_name: "shop",
+        actor: "The schedule",
+        status: BackupStatus::Succeeded,
+        first: true,
+        public_key: "age1",
+        started_at: Some(now),
+        finished_at: Some(now),
+        restore_tested_at: Some(now),
+    })
+    .await?;
+    Ok((plan, i64::try_from(backup.id)?))
+}
+
+#[laravel::test]
+async fn both_backup_pages_open_with_an_unfamiliar_first_test(app: Application) -> laravel::Result<()> {
+    let (user, team) = owner().await?;
+    let shop = site(&team).await?;
+    let (_, copy) = scheduled_copy(&shop).await?;
+    let test = i64::try_from(queued(&shop).await?)?;
+    for (status, purpose, stopping) in [
+        ("queued", "new_purpose", None),
+        ("queued", "weekly_test", Some("new_cause")),
+        ("new_status", "weekly_test", None),
+    ] {
+        db::query!(
+            "UPDATE backup_restores SET purpose = {purpose}, status = {status}, stopping = {stopping},
+                backup_id = {copy}, tables = 9 WHERE id = {test}"
+        )
+        .update()
+        .await?;
+        app.get("/backups")
+            .acting_as(&user)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .equals("sites.0.id", shop.public_id)
+            .missing("sites.0.first");
+    }
+    app.get(format!("/sites/{}/backups", shop.public_id))
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("backups.tests.unknown_restore", true)
+        .equals("backups.tests.running", json!(null))
+        .equals("backups.rows.0.tested_tables", json!(null));
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_unfamiliar_weekly_test_stays_as_it_is_when_the_schedule_stops(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (user, team) = owner().await?;
+    let shop = site(&team).await?;
+    let id = queued(&shop).await?;
+    let test = i64::try_from(id)?;
+    let (plan, copy) = scheduled_copy(&shop).await?;
+    db::query!("UPDATE backup_restores SET status = 'new_status' WHERE id = {test}")
+        .update()
+        .await?;
+    restore_tests::start_due().await?;
+    assert_eq!(BackupPlan::find_or_fail(plan.id).await?.next_test_at, plan.next_test_at);
+    db::query!(
+        "UPDATE backup_restores SET purpose = 'weekly_test', status = 'new_status', backup_id = {copy}
+         WHERE id = {test}"
+    )
+    .update()
+    .await?;
+    backups::go_on(shop.server_id).await?;
+    restores::move_along().await?;
+    queue.assert_not_pushed::<MoveRestore>();
+    assert!(!restores::advance(&FakeRemote::new(), &Resolver::default(), id).await?);
+    restore_tests::after_job(id).await?;
+    db::query!("UPDATE backup_restores SET job_id = public_id WHERE id = {test}")
+        .update()
+        .await?;
+    restore_tests::make_way(&FakeRemote::new(), &[shop.server_id]).await?;
+    app.assert_database_has(
+        "backup_restores",
+        json!({"id": id, "status": "new_status", "stopping": null}),
+    )
+    .await;
+    db::query!("UPDATE backup_restores SET job_id = NULL, status = 'queued', stopping = 'new_cause' WHERE id = {test}")
+        .update()
+        .await?;
+    let off = backup_plans::Choice {
+        every: BackupEvery::Off,
+        keep_days: 14,
+        storage: None,
+        new_sites: None,
+    };
+    backup_plans::configure(&user, vec![shop.public_id], &off, "UTC", &|| Ok(())).await?;
+    app.assert_database_has(
+        "backup_restores",
+        json!({"id": id, "status": "queued", "stopping": "new_cause", "finished_at": null}),
+    )
+    .await;
+    Ok(())
+}
