@@ -242,7 +242,7 @@ async fn unfinished(world: &World) -> laravel::Result<()> {
     };
     create!(OwedNotice {
         team_id,
-        notice: Json(notice)
+        notice: Json(notice.into())
     })
     .await?;
     Ok(())

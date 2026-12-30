@@ -21,7 +21,8 @@ for the backups of a team and for work that runs in the background
 one that was connected last ([#1279](https://github.com/sokmo-io/sokmo/issues/1279)).
 
 **Notifications stays open after an update rolls back.** The older panel shows messages about events it
-does not know and sends those still waiting ([#1276](https://github.com/sokmo-io/sokmo/issues/1276)).
+does not know and sends those still waiting ([#1276](https://github.com/sokmo-io/sokmo/issues/1276)). It also sends
+the ones that no channel had yet ([#1280](https://github.com/sokmo-io/sokmo/issues/1280)).
 
 **A value such as `'#a="'` could stop a PHP app from reading its `.env`.** Save or paste the key again to repair it.
 This also works when switching databases. Pasted text such as `it's ${NAME}` stays literal when you save it

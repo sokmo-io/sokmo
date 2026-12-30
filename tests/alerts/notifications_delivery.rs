@@ -5,10 +5,12 @@ use crate::support;
 
 use std::net::IpAddr;
 
+use app::models::OwedNotice;
 use app::notifications::{
     AlertEmail, Channel, ChannelKind, ChannelSecrets, DeliverNotification, Delivery, DeliveryStatus, EventType, Fact,
     Message, NO_MAIL_SERVER, Severity, is_public_ip,
 };
+use laravel::db::Json;
 use laravel::http::client;
 use laravel::mail;
 use laravel::model::{create, update};
@@ -470,6 +472,50 @@ async fn a_newer_event_that_missed_the_queue_uses_its_own_severity_in_email(app:
         sent.subject() == delivery.title && sent.html().is_some_and(|html| html.contains("Problem,"))
     });
     assert_eq!(Delivery::find_or_fail(id).await?.status, DeliveryStatus::Sent);
+    Ok(())
+}
+
+/// The panel went back to the version before, which does not know the event.
+#[laravel::test(app = with_mailer)]
+async fn an_owed_message_of_a_newer_panel_reaches_the_channels_that_chose_it(_app: Application) -> laravel::Result<()> {
+    let mail = mail::fake();
+    let channel = email_channel().await?;
+    let (id, team_id) = (channel.id, channel.team_id);
+    let other = create!(Channel {
+        team_id,
+        name: "Everything else",
+        target: "",
+        kind: ChannelKind::Email,
+        secrets: channel.secrets.clone(),
+        events: channel.events.clone(),
+    })
+    .await?;
+    laravel::db::query!(r#"UPDATE notification_channels SET events = '["from_a_newer_panel"]' WHERE id = {id}"#)
+        .statement()
+        .await?;
+    let notice = serde_json::json!({
+        "team_id": team_id,
+        "event": "from_a_newer_panel",
+        "also": "another_one",
+        "message": message(),
+    });
+    create!(OwedNotice {
+        team_id,
+        notice: Json(serde_json::from_value(notice)?),
+    })
+    .await?;
+
+    app::actions::recovery::recover_lost_runs().await?;
+
+    mail.assert_sent_times::<AlertEmail>(1);
+    let deliveries = Delivery::query().get().await?;
+    let [delivery] = &deliveries[..] else {
+        panic!("one delivery, not {}", deliveries.len());
+    };
+    assert_ne!(delivery.channel_id, other.id);
+    assert_eq!(delivery.status, DeliveryStatus::Sent);
+    assert!(delivery.event.known().is_none());
+    assert_eq!(OwedNotice::query().count().await?, 0);
     Ok(())
 }
 

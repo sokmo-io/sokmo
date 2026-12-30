@@ -11,7 +11,7 @@ use crate::notifications::{Notice, notify};
 pub(crate) async fn owe(notice: Notice) -> laravel::Result<()> {
     create!(OwedNotice {
         team_id: notice.team_id,
-        notice: Json(notice),
+        notice: Json(notice.into()),
     })
     .await?;
     Ok(())
