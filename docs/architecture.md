@@ -438,6 +438,12 @@ When the GitHub App may not read that number any more, `sites.repository_lost_at
 
 ## Deploy steps
 
+**What a step runs.** In [the engine](../crates/sokmo-engine/src/deploy/steps.rs), each command belongs
+to the step that reports it. The panel gets the steps in order with only the text safe to show.
+The engine uses the same switch, restart and scheduler commands to work out how much time to reserve.
+The health check asks the site for a response. The engine builds the rollback command once the
+switch tells it which release was live.
+
 **When a release went live.** Overview, the rollback window, the last hour of answer times, the site log and
 the deploy page use `Deployment::live_at`. For PHP this is the end of the switch. For Rust and Go it is the end
 of the restart. Older deploys without that step time use the end of the deploy. A deploy’s start time stays separate.
@@ -569,6 +575,13 @@ A page grew too large when it decided things that have nothing to do with each o
 
 The limits of `scripts/check-size.mjs` and `scripts/check-ways.mjs` are a warning, not a goal. Two parts that always change together are one part, and a
 list of types or a table of rules may be long.
+
+### Command palette
+
+`paletteCommands` prepares the pages, sites, servers and actions when the palette opens. As someone types,
+`lib/paletteResults.ts` chooses which rows their permissions allow, ranks the matches and limits each group.
+It also chooses when to ask for a site or server. `CommandPalette` shows the rows, handles the keys and runs
+the chosen command.
 
 ### Live logs
 

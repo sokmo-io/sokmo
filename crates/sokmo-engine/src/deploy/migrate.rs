@@ -1,7 +1,7 @@
-use super::{AGENT_WAITS, Duration, ReleaseTask, Scripts, lock_releases};
+use super::{AGENT_WAITS, CommandStep, Duration, ReleaseTask, Scripts, lock_releases};
 
-use crate::step::{self, NEXT_COMMAND, Observer, PlannedStep, StepEvent, StepRun};
-use crate::{RemoteCommand, Runner};
+use crate::Runner;
+use crate::step::{self, NEXT_COMMAND, Observer, StepEvent, StepRun};
 
 // Only the enclosing script chooses these codes. App output cannot name a different command.
 struct Command {
@@ -45,9 +45,9 @@ impl Scripts {
         &self,
         runner: &(impl Runner + ?Sized),
         observer: &mut (impl Observer + ?Sized),
-        step: &PlannedStep,
-        command: &RemoteCommand,
+        preparation: &CommandStep,
     ) -> StepRun {
+        let CommandStep { planned: step, command } = preparation;
         if self.site.php.is_none() || step.key != super::keys::MIGRATE {
             return step::run_command_step(runner, observer, step, command).await;
         }

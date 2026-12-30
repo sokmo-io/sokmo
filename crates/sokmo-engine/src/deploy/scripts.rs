@@ -158,15 +158,6 @@ impl Scripts {
         }
     }
 
-    pub(super) fn health_step(&self, before: &[PlannedStep]) -> PlannedStep {
-        PlannedStep {
-            position: next(before),
-            key: keys::HEALTH_CHECK,
-            label: "Check the site is up",
-            command: format!("GET {}", self.site.health_url()),
-        }
-    }
-
     /// A whole script that runs `body` as the app user.
     pub(super) fn as_app(&self, body: String) -> String {
         format!("set -eu\nexec {} -c {}\n", self.app_prefix(), quote(&body))
@@ -449,7 +440,7 @@ done
         self.command("prune", self.as_app(body), display, self.prune_timeout())
     }
 
-    pub(super) fn switch_command(&self, folder: &str) -> RemoteCommand {
+    pub(super) fn switch_step(&self, position: &mut u8, folder: &str, kept: bool) -> Change {
         let body = format!(
             r#"{header}{PRUNE_NOT_LIVE}{lock}linked "$folder" || fail "Release $folder was not downloaded completely, so current stays where it is."
 {links}previous=''
@@ -477,36 +468,73 @@ prune_not_live "$previous"
             lock = lock_releases(SWITCH_WAITS),
             links = self.links_stay_inside(),
         );
-        self.command(
+        let label = if kept {
+            "Switch to the chosen release"
+        } else {
+            "Switch to the new release"
+        };
+        let mut step = self.step(
+            position,
             keys::SWITCH,
+            label,
             self.as_app(body),
             format!("ln -sfn releases/{folder} current.sokmo-new && mv -T current.sokmo-new current"),
             self.command_timeout,
-        )
+        );
+        if kept && !self.tries && self.site.php.is_some() {
+            step.command = self.prepared_again(folder, step.command);
+            let mark = self.app_line(&format!("{}: > {GOING_BACK}\n", self.header(folder)));
+            step.command.script = format!("set -eu\n{mark}\n{}", step.command.script);
+        }
+        Change::Switch(step)
     }
 
     /// What somebody wrote travels on standard input, so no process list has it.
-    pub(super) fn own_command(&self, key: &str, folder: &str, own: &str) -> Result<RemoteCommand, PlanError> {
+    pub(super) fn own_step(
+        &self,
+        position: &mut u8,
+        key: &'static str,
+        label: &'static str,
+        folder: &str,
+        own: &str,
+    ) -> Result<CommandStep, PlanError> {
         if self.site.php.is_none() || !self.agent || !crate::build::is_command(own) {
             return Err(ValidationError::Job.into());
         }
-        let mut command = self.command(
+        let mut step = self.step(
+            position,
             key,
+            label,
             format!("{HELPER} site command {} {folder}", self.site.id),
             "your own command".into(),
             OWN_COMMAND_TIMEOUT,
         );
-        command.stdin = Some(own.as_bytes().to_vec());
-        Ok(command)
+        step.command.stdin = Some(own.as_bytes().to_vec());
+        Ok(step)
     }
 
-    pub(super) fn try_command(&self, folder: &str) -> Result<RemoteCommand, PlanError> {
-        Ok(self.command(
+    pub(super) fn trial_step(&self, position: &mut u8, folder: &str, kept: bool) -> Result<CommandStep, PlanError> {
+        let label = if kept {
+            "Try the chosen release"
+        } else {
+            "Try the new release"
+        };
+        let mut display = format!("GET {} from releases/{folder} on this server", self.site.health_path);
+        if kept && let Some(version) = self.site.php {
+            display = format!("{}; {display}", ReleaseTask::Optimize.display(version));
+        }
+        let mut step = self.step(
+            position,
             keys::TRY_RELEASE,
+            label,
             trial::command(self.site.id, folder, &self.site.health_path)?,
-            format!("GET {} from releases/{folder} on this server", self.site.health_path),
+            display,
             trial::LONGEST,
-        ))
+        );
+        if kept {
+            step.command = self.prepared_again(folder, step.command);
+        }
+        Ok(step)
     }
 
     /// Whether the release of a failed trial is the one that serves. Any other gets the mark when it is `bad`.
@@ -536,28 +564,6 @@ echo "sokmo:tried=other"
         } else {
             ""
         }
-    }
-
-    /// Going back to a kept release. For PHP it is prepared again first: the server can have another
-    /// PHP by now, and its cached configuration holds an old environment.
-    pub(super) fn rollback_switch_command(&self, folder: &str) -> RemoteCommand {
-        let command = self.switch_command(folder);
-        if self.site.php.is_none() {
-            return command;
-        }
-        let mut command = self.prepared_again(folder, command);
-        let mark = self.app_line(&format!("{}: > {GOING_BACK}\n", self.header(folder)));
-        command.script = format!("set -eu\n{mark}\n{}", command.script);
-        command
-    }
-
-    /// The same for a release that is tried first, so that the trial sees the caches it will have.
-    pub(super) fn rollback_try_command(&self, folder: &str) -> Result<RemoteCommand, PlanError> {
-        let mut command = self.prepared_again(folder, self.try_command(folder)?);
-        if let Some(version) = self.site.php {
-            command.display = format!("{}; {}", ReleaseTask::Optimize.display(version), command.display);
-        }
-        Ok(command)
     }
 
     /// Checks and caches a kept PHP release before `command`.
@@ -652,13 +658,14 @@ echo "sokmo:tried=other"
         lines
     }
 
-    pub(super) fn restart_command(&self, reload: bool) -> RemoteCommand {
+    pub(super) fn restart_step(&self, position: &mut u8, reload: bool) -> Change {
+        let label = "Restart the app and workers";
         let timeout = self.command_timeout.max(crate::site::UNIT_RESTART_TIMEOUT);
         if self.site.php.is_some() {
             let web = if reload { "reload web" } else { "start web" };
             let display = format!("{}; {}", self.unit("restart workers"), self.unit(web));
             let script = format!("set -eu\n{}", self.php_restart_lines(reload));
-            return self.command(keys::RESTART, script, display, timeout);
+            return Change::Restart(self.step(position, keys::RESTART, label, script, display, timeout));
         }
         let mut display = String::new();
         if self.site.runtime == Runtime::Go {
@@ -666,7 +673,7 @@ echo "sokmo:tried=other"
         }
         display.push_str(&self.restart_units());
         let script = format!("set -eu\n{}", self.restart_lines());
-        self.command(keys::RESTART, script, display, timeout)
+        Change::Restart(self.step(position, keys::RESTART, label, script, display, timeout))
     }
 
     /// `schedule:interrupt` only writes a signal to the cache for a `schedule:run` that repeats
@@ -688,7 +695,7 @@ echo "sokmo:tried=other"
         )
     }
 
-    pub(super) fn interrupt_command(&self) -> RemoteCommand {
+    pub(super) fn interrupt_step(&self, position: &mut u8) -> Change {
         let (script, display) = match self.site.php {
             Some(version) => (
                 format!("set -eu\n{}", self.php_interrupt_line()),
@@ -699,12 +706,14 @@ echo "sokmo:tried=other"
                 format!("./{} schedule:interrupt", self.site.binary_name),
             ),
         };
-        self.command(
+        Change::Interrupt(self.step(
+            position,
             keys::SCHEDULE_INTERRUPT,
+            "Interrupt the scheduler",
             script,
             display,
             self.command_timeout + self.time_of(ReleaseTask::Interrupt),
-        )
+        ))
     }
 
     pub(super) fn rollback(&self, previous: &str, failed: &str) -> String {

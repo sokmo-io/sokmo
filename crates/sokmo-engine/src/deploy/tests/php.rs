@@ -143,7 +143,7 @@ fn the_steps_are_those_of_every_other_site() {
         php.steps()[2].command,
         "php8.5 artisan migrate --force; php8.5 artisan optimize; php8.5 artisan storage:link --force"
     );
-    for command in &php.commands {
+    for command in php.commands().map(|step| &step.command) {
         assert!(!command.script.contains("example-app\" "), "{}", command.script);
         let changes = command.script.replace("systemctl is-active", "");
         assert!(!changes.contains("systemctl"), "{}", command.script);
@@ -491,7 +491,7 @@ async fn nobody_reads_the_live_release_while_a_rollback_waits_for_the_agent() {
             .success()
     };
     let plan = RollbackPlan::new(&server("sokmo"), lab.site(Runtime::Php), &sha(1), fast()).unwrap();
-    let switch = plan.commands[0].clone();
+    let switch = plan.command(keys::SWITCH).clone();
     assert!(
         switch.timeout + Duration::from_secs(10) < Duration::from_secs(15 * 60),
         "the mark lasts as long"
@@ -650,7 +650,7 @@ async fn the_apps_output_cannot_pass_for_the_engines_own_lines() {
     let lab = lab("php-control");
     assert!(succeeded(&lab.deploy_php(1, 200).await.0));
     let plan = RollbackPlan::new(&server("sokmo"), lab.site(Runtime::Php), &sha(1), fast()).unwrap();
-    let mut running = lab.runner().run(&plan.commands[0]).await.unwrap();
+    let mut running = lab.runner().run(plan.command(keys::SWITCH)).await.unwrap();
     let mut first = None;
     while let Some(line) = running.next_line().await {
         if line.stream == crate::runner::OutputStream::Stdout && line.text.starts_with("sokmo:switched_at=") {
@@ -770,7 +770,7 @@ async fn a_rollback_after_a_change_of_version_stays_on_the_new_one() {
         [format!("{} check", sha(1)), format!("{} optimize", sha(1))]
     );
     // No request of a rollback names a version, so it can never bring the old one back.
-    for command in &plan.commands {
+    for command in plan.commands() {
         assert!(
             !command.script.contains("8.6") && !command.script.contains("8.5"),
             "{}",

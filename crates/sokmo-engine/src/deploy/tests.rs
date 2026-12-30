@@ -12,6 +12,7 @@ mod deadline;
 mod download;
 mod health;
 mod php;
+mod sequence;
 mod trial;
 
 const NEW: &str = "1111111aaaaaaa";
@@ -61,6 +62,18 @@ fn release(sha: &str) -> Release {
 
 fn plan(runtime: Runtime) -> DeployPlan {
     DeployPlan::new(&server("ubuntu"), site(runtime), release(NEW), DeployOptions::default()).unwrap()
+}
+
+impl RollbackPlan {
+    fn commands(&self) -> impl Iterator<Item = &RemoteCommand> {
+        self.live.commands().map(|step| &step.command)
+    }
+
+    fn command(&self, key: &str) -> &RemoteCommand {
+        self.commands()
+            .find(|command| command.key == format!("deploy.{key}"))
+            .unwrap()
+    }
 }
 
 /// A fake server where the switch replaces `OLD`.
@@ -1598,16 +1611,12 @@ fn the_check_and_the_caching_of_a_php_release_have_the_time_that_the_agent_gives
 
     let chosen = |runtime| {
         let plan = RollbackPlan::new(&server("sokmo"), site(runtime), OLD, options()).unwrap();
-        plan.commands[0].timeout
+        plan.command(keys::SWITCH).timeout
     };
     assert_eq!(chosen(Runtime::Php), chosen(Runtime::Rust) + seconds(300 + 300));
     let interrupt = |runtime| {
         let plan = RollbackPlan::new(&server("sokmo"), site(runtime), OLD, options()).unwrap();
-        let command = plan
-            .commands
-            .iter()
-            .find(|command| command.key == "deploy.schedule_interrupt");
-        command.unwrap().timeout
+        plan.command(keys::SCHEDULE_INTERRUPT).timeout
     };
     assert_eq!(interrupt(Runtime::Php), interrupt(Runtime::Rust) + seconds(300));
 }
@@ -2200,7 +2209,7 @@ async fn real_scripts_go_back_only_after_a_switch_without_a_connection() {
     let manual = RollbackPlan::new(&server("ubuntu"), lab.site(Runtime::Rust), &sha(1), fast()).unwrap();
     for back in [
         plan(2).rollback_command(&sha(1)).unwrap(),
-        manual.commands[0].clone(),
+        manual.command(keys::SWITCH).clone(),
         plan(2).command(keys::SWITCH).unwrap().clone(),
     ] {
         let (slow, begun) = (lab.root.join("slow-switch"), lab.root.join("begun"));
