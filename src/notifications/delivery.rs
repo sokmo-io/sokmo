@@ -6,7 +6,7 @@ use laravel::queue::{Attempt, Queueable, job};
 use laravel::time::{Span, Timestamp};
 use serde::{Deserialize, Serialize};
 
-use crate::notifications::{Channel, EventType, Message, NotificationSettings, transport};
+use crate::notifications::{Channel, EventName, Message, NotificationSettings, transport};
 use crate::support::writes::once;
 
 /// How many times a delivery is tried before it counts as failed.
@@ -28,7 +28,7 @@ pub struct Delivery {
     pub id: u64,
     pub team_id: u64,
     pub channel_id: u64,
-    pub event: EventType,
+    pub event: EventName,
     pub title: String,
     pub message: Json<Message>,
     #[default]
@@ -43,6 +43,13 @@ pub struct Delivery {
 
     #[belongs_to]
     pub channel: BelongsTo<Channel>,
+}
+
+impl Delivery {
+    pub(super) fn held_by(&self, channel: &Channel, now: Timestamp) -> bool {
+        // An older panel cannot tell whether a new alert can safely wait.
+        self.event.known().is_some_and(|event| channel.holds(event, now))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Enum)]
@@ -90,7 +97,7 @@ impl DeliverNotification {
         };
         let unreachable = transport::unreachable(&channel);
         // Asked here, not when the message is written, so a late job or a retry respects it too.
-        if unreachable.is_none() && channel.holds(delivery.event, laravel::now().timestamp()) {
+        if unreachable.is_none() && delivery.held_by(&channel, laravel::now().timestamp()) {
             update!(delivery {
                 status: DeliveryStatus::Held,
                 attempts: 0,

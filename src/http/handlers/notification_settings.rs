@@ -12,7 +12,7 @@ use crate::actions::panel_updates;
 use crate::http::outages::OutageRow;
 use crate::models::User;
 use crate::notifications::{
-    Channel, ChannelKind, ChannelPolicy, Delivery, DeliveryStatus, EventType, MinSeverity, PanelHeartbeat,
+    Channel, ChannelKind, ChannelPolicy, Delivery, DeliveryStatus, EventName, EventType, MinSeverity, PanelHeartbeat,
 };
 use crate::support::mail::mail_is_set_up;
 
@@ -44,7 +44,7 @@ struct ChannelRow {
 #[derive(Serialize)]
 struct LastDelivery {
     id: u64,
-    event: EventType,
+    event: EventName,
     status: DeliveryStatus,
     attempts: i16,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -60,7 +60,7 @@ struct DeliveryRow {
     channel_id: u64,
     channel_name: String,
     channel_type: ChannelKind,
-    event: EventType,
+    event: EventName,
     title: String,
     status: DeliveryStatus,
     attempts: i16,
@@ -118,32 +118,13 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<P
         .get()
         .await?;
 
-    let deliveries: Vec<DeliveryRow> = deliveries
-        .into_iter()
-        .filter_map(|delivery| {
-            let channel = channels.iter().find(|channel| channel.id == delivery.channel_id)?;
-            Some(DeliveryRow {
-                id: delivery.id,
-                channel_id: channel.id,
-                channel_name: channel.name.clone(),
-                channel_type: channel.kind,
-                event: delivery.event,
-                title: delivery.title,
-                status: delivery.status,
-                attempts: delivery.attempts,
-                response_code: delivery.response_code,
-                error: delivery.error,
-                sent_at: delivery.sent_at,
-                created_at: delivery.created_at,
-            })
-        })
-        .collect();
+    let deliveries = delivery_rows(deliveries, &channels);
     let channels: Vec<ChannelRow> = channels
         .into_iter()
         .map(|channel| ChannelRow {
             last_delivery: channel.latest_delivery.as_ref().map(|delivery| LastDelivery {
                 id: delivery.id,
-                event: delivery.event,
+                event: delivery.event.clone(),
                 status: delivery.status,
                 attempts: delivery.attempts,
                 response_code: delivery.response_code,
@@ -213,6 +194,29 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<P
             mail_ready => mail_is_set_up(),
         },
     ))
+}
+
+fn delivery_rows(deliveries: Vec<Delivery>, channels: &[Channel]) -> Vec<DeliveryRow> {
+    deliveries
+        .into_iter()
+        .filter_map(|delivery| {
+            let channel = channels.iter().find(|channel| channel.id == delivery.channel_id)?;
+            Some(DeliveryRow {
+                id: delivery.id,
+                channel_id: channel.id,
+                channel_name: channel.name.clone(),
+                channel_type: channel.kind,
+                event: delivery.event,
+                title: delivery.title,
+                status: delivery.status,
+                attempts: delivery.attempts,
+                response_code: delivery.response_code,
+                error: delivery.error,
+                sent_at: delivery.sent_at,
+                created_at: delivery.created_at,
+            })
+        })
+        .collect()
 }
 
 fn hour_and_minute(time: Time) -> String {

@@ -43,7 +43,7 @@ async fn release(channel_id: u64) -> laravel::Result<()> {
             .order_by(Delivery::id)
             .get()
             .await?;
-        free.retain(|delivery| !channel.holds(delivery.event, now));
+        free.retain(|delivery| !delivery.held_by(&channel, now));
 
         if free.len() > 1 {
             let ids: Vec<u64> = free.iter().map(|delivery| delivery.id).collect();

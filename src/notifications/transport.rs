@@ -184,7 +184,7 @@ async fn guarded_post(raw: &str, settings: &NotificationSettings) -> Result<Pend
 }
 
 fn event_name(delivery: &Delivery) -> String {
-    serde_json::to_value(delivery.event)
+    serde_json::to_value(&delivery.event)
         .ok()
         .and_then(|value| value.as_str().map(str::to_owned))
         .unwrap_or_default()

@@ -1199,7 +1199,8 @@ async fn two_waiting_sites() -> laravel::Result<(Site, Site)> {
 }
 
 async fn messages() -> laravel::Result<Vec<EventType>> {
-    Delivery::query().order_by(Delivery::id).pluck(Delivery::event).await
+    let names = Delivery::query().order_by(Delivery::id).pluck(Delivery::event).await?;
+    Ok(names.iter().map(|name| name.known().unwrap()).collect())
 }
 
 /// The reasons that the two sites show, after checking that nothing waits on them any more.

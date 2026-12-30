@@ -181,7 +181,7 @@ async fn a_signed_mark_is_urgent_until_the_update_is_there(app: Application) -> 
     let sent = messages().await?;
     assert_eq!(sent.len(), 1);
     assert_eq!(
-        (sent[0].channel_id, sent[0].event),
+        (sent[0].channel_id, sent[0].event.known().unwrap()),
         (channel.id, EventType::PanelSecurity)
     );
     let message = serde_json::to_string(&sent[0].message)?;

@@ -42,7 +42,11 @@ async fn sent(channel: &Channel) -> laravel::Result<Vec<Delivery>> {
 }
 
 async fn events(channel: &Channel) -> laravel::Result<Vec<EventType>> {
-    Ok(sent(channel).await?.iter().map(|delivery| delivery.event).collect())
+    Ok(sent(channel)
+        .await?
+        .iter()
+        .map(|delivery| delivery.event.known().unwrap())
+        .collect())
 }
 
 /// Minutes of the panel's work on a site that answers `status`: a check, then the escalation.

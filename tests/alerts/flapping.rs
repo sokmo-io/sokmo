@@ -43,7 +43,11 @@ async fn channel(team: &Team, events: Vec<EventType>) -> laravel::Result<Channel
 }
 
 async fn events(channel: &Channel) -> laravel::Result<Vec<EventType>> {
-    Ok(sent(channel).await?.into_iter().map(|sent| sent.event).collect())
+    Ok(sent(channel)
+        .await?
+        .into_iter()
+        .map(|sent| sent.event.known().unwrap())
+        .collect())
 }
 
 async fn sent(channel: &Channel) -> laravel::Result<Vec<Delivery>> {

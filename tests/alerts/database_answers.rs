@@ -140,7 +140,12 @@ impl Shop {
     }
 
     async fn events(&self) -> laravel::Result<Vec<EventType>> {
-        Ok(self.sent().await?.into_iter().map(|sent| sent.event).collect())
+        Ok(self
+            .sent()
+            .await?
+            .into_iter()
+            .map(|sent| sent.event.known().unwrap())
+            .collect())
     }
 
     async fn page(&self, app: &Application, path: String) -> Value {
