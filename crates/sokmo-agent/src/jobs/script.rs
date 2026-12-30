@@ -158,10 +158,11 @@ impl<W: Write> Script<W> {
         let test = self.what_for == Use::Try;
         if self.block != Block::Outside {
             if new {
-                self.event = test && line.starts_with(b"/*!50106 CREATE");
+                let drops = line.starts_with(b"/*!50106 DROP EVENT ");
+                self.event = test && (drops || line.starts_with(b"/*!50106 CREATE"));
                 if line == b"DELIMITER ;" {
                     self.block = Block::Outside;
-                } else if line.starts_with(b"/*!50106 DROP EVENT ") {
+                } else if drops {
                     // `mysqldump` writes all events into one block.
                     self.block = Block::Header;
                 } else if !test
@@ -452,6 +453,11 @@ DELIMITER ;
         };
         let dump = format!("{}{}{}DELIMITER ;\n", event("a", ""), event("b", ";"), event("c", ";"));
         check_at_every_cut(&dump, &dump.replace("DEFINER=`shop`@`%`", ""));
+
+        // The account of a test may touch no event.
+        let tried = through(Script::try_out, &dump).0;
+        assert!(!tried.contains(" EVENT "), "{tried}");
+        assert_eq!(tried.matches("SET time_zone").count(), 6);
     }
 
     #[test]
