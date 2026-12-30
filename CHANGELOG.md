@@ -2647,6 +2647,8 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 - After a switch to restored data, the agent could keep closing the site's new connections for up
   to seven seconds. It now stops as soon as the databases change names
   ([#553](https://github.com/sokmo-io/sokmo/issues/553)).
+- When you add or remove a PHP site, Sokmo waits for requests on other sites before reloading them.
+  It reloads on the third try or if PHP cannot report its status ([#887](https://github.com/sokmo-io/sokmo/issues/887)).
 - The agent puts back missing PostgreSQL addresses before the next restart, even when all sites
   connect over a private network ([#667](https://github.com/sokmo-io/sokmo/issues/667)).
 - If a connection check fails, the agent still reports a database as down when systemd says it failed

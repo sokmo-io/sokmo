@@ -1,6 +1,6 @@
 {
     "lines": {
-        "crates/sokmo-agent/src/change.rs": 1300,
+        "crates/sokmo-agent/src/change.rs": 1200,
         "crates/sokmo-agent/src/main.rs": 1900,
         "crates/sokmo-agent/src/main.rs > apply": 140,
         "crates/sokmo-agent/src/main.rs > main": 370,
