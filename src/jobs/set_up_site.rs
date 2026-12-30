@@ -76,6 +76,7 @@ pub(crate) async fn give_up_waiting(site: &mut Site, reason: &str) -> laravel::R
         setup_status: SetupStatus::Failed,
         setup_waiting_at: None::<laravel::time::Timestamp>,
         setup_error: Some(reason),
+        setup_error_code: None::<String>,
     })
     .await?;
     create!(AuditLog {
@@ -150,6 +151,7 @@ async fn claim(server_id: u64, site_id: u64) -> laravel::Result<Claim> {
             setup_held: false,
             setup_started_at: laravel::now(),
             setup_error: None::<String>,
+            setup_error_code: None::<String>,
         })
         .await?;
 
@@ -227,6 +229,23 @@ async fn set_up_with_a_name(remote: &dyn Remote, site: &mut Site) -> laravel::Re
     result
 }
 
+fn failure_code(error: &laravel::Error, kind: DatabaseKind) -> Option<&'static str> {
+    if kind == DatabaseKind::Postgresql && error.is::<databases::WaitsForRestart>() {
+        Some(databases::POSTGRES_RESTART)
+    } else if error.is::<database_programs::InstallationFailed>() {
+        Some(database_programs::DATABASE_INSTALL)
+    } else if error.is::<databases::DatabaseHostKey>() {
+        Some("database_host_key")
+    } else if matches!(
+        error.downcast_ref(),
+        Some(sokmo_engine::RunnerError::HostKeyMismatch { .. })
+    ) {
+        Some("app_host_key")
+    } else {
+        None
+    }
+}
+
 /// Closes what a failed setup opened, and saves how it ended.
 async fn end(remote: &dyn Remote, site_id: u64, result: laravel::Result<()>) -> laravel::Result<Box<Site>> {
     let mut site = Site::find_or_fail(site_id).await?;
@@ -246,6 +265,10 @@ async fn end(remote: &dyn Remote, site_id: u64, result: laravel::Result<()>) -> 
     }
 
     let removal_begun = result.as_ref().is_err_and(|error| error.is::<RemovalBegun>());
+    let setup_error_code = result
+        .as_ref()
+        .err()
+        .and_then(|error| failure_code(error, site.database_program()));
     let reason = result
         .err()
         .map(|error| Redactor::for_site(&site).redact(&error.to_string()));
@@ -266,6 +289,7 @@ async fn end(remote: &dyn Remote, site_id: u64, result: laravel::Result<()>) -> 
             horizon_there: site.horizon || (site.horizon_there && reason.is_some()),
             setup_started_at: None::<laravel::time::Timestamp>,
             setup_error: reason.clone(),
+            setup_error_code,
             removal_begun: removal_begun.then_some(true).or(site.removal_begun),
             // A panel that went back to an older database does not know of the removal.
             removal_error: site
@@ -308,7 +332,7 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
     }
 
     if let Standing::Missing(reason) = database_programs::standing(site).await? {
-        return Err(laravel::Error::msg(reason));
+        return Err(reason);
     }
 
     let target = site.target()?;

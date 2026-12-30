@@ -207,12 +207,17 @@ async fn update_sites(
         let waiting = if first {
             Site::setup_status.eq(SetupStatus::Pending)
         } else {
-            Site::setup_status.eq(SetupStatus::Failed) & Site::setup_error.eq(told.unwrap_or_default())
+            // A site that a restore holds joins no new try, so only the sentence says that it was this one.
+            let coded = Site::setup_error_code.eq(super::DATABASE_INSTALL);
+            let told = Site::setup_error.eq(told.unwrap_or_default());
+            Site::setup_status.eq(SetupStatus::Failed)
+                & ((coded.clone() & Site::setup_held.eq(false)) | ((Site::setup_error_code.is_null() | coded) & told))
         };
         for mut site in locked(sites_in(row.server_id, added.program()).filter(waiting)).await? {
             update!(site {
                 setup_status: SetupStatus::Failed,
                 setup_error: Some(failed),
+                setup_error_code: Some(super::DATABASE_INSTALL),
             })
             .await?;
             if first {
@@ -228,6 +233,7 @@ async fn update_sites(
             update!(site {
                 setup_status: SetupStatus::Pending,
                 setup_error: None::<String>,
+                setup_error_code: None::<String>,
             })
             .await?;
             // It is sent once this is committed.

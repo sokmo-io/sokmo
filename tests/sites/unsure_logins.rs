@@ -357,7 +357,12 @@ async fn a_login_that_waits_for_a_restart_is_made_after_it(app: Application) -> 
         "database.grant",
         FakeResponse::exit(1).stderr("Error: Restart PostgreSQL to use it"),
     );
-    let failed = shop.set_up(&app).await?;
+    let mut failed = shop.set_up(&app).await?;
+    assert_eq!(failed.setup_error_code.as_deref(), Some("postgres_restart"));
+    update!(failed {
+        setup_error: "The address changed."
+    })
+    .await?;
     let host = shop.host_on_page(&app).await;
     assert_eq!(host["restart_required"], true, "{:?}", failed.setup_error);
     assert_eq!(host["may_be_open"], true);
@@ -369,6 +374,7 @@ async fn a_login_that_waits_for_a_restart_is_made_after_it(app: Application) -> 
     let login = database_server(&runner);
     let site = shop.set_up(&app).await?;
     assert_eq!(site.setup_status, SetupStatus::Ok, "{:?}", site.setup_error);
+    assert_eq!((site.setup_error, site.setup_error_code), (None, None));
     assert!(can_sign_in(&login));
     Ok(())
 }

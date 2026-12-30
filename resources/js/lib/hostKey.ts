@@ -7,12 +7,16 @@ export function isHostKeyMismatch(text: string | null | undefined): boolean {
     return typeof text === 'string' && /SECURITY: the SSH host key/i.test(text);
 }
 
-/** The server that this error is about: that of the site, unless the error names the one of its database. */
+/** Only older setups need the message to identify the server whose key changed. */
 export function hostKeyServer(
+    code: string | undefined,
     text: string | null | undefined,
     server: { id?: string; name?: string },
     database?: { id: string; name: string } | null,
-): { id?: string; name?: string } {
+): { id?: string; name?: string } | undefined {
+    if (code === 'database_host_key') return database ?? server;
+    if (code === 'app_host_key') return server;
+    if (code != null || !isHostKeyMismatch(text)) return undefined;
     return database && text?.startsWith(`Could not connect to ${database.name}. `) ? database : server;
 }
 

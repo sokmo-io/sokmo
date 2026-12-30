@@ -122,6 +122,8 @@ pub struct SiteDetail {
     pub set_up: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub setup_error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub setup_error_code: Option<String>,
     /// Saved changes wait for a deploy or other work on the site to end.
     pub setup_waiting: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -283,6 +285,7 @@ impl From<&Site> for SiteDetail {
             setup_status: site.setup_status,
             set_up: crate::actions::deployments::check_set_up(site).is_ok(),
             setup_error: site.setup_error.clone(),
+            setup_error_code: site.setup_error_code.clone(),
             setup_waiting: site.setup_waiting_at.is_some(),
             environment_status: site.environment_status(),
             environment_claimed: site.environment_claimed,

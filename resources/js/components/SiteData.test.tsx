@@ -472,6 +472,29 @@ it.each([
     expect(document.querySelector('a[href$="#host-key"]')?.getAttribute('href')).toBe(href);
 });
 
+it.each([
+    ['database_host_key', '/servers/db#host-key'],
+    ['app_host_key', '/servers/web#host-key'],
+    ['newer', undefined],
+])('uses the setup code %s even when the sentence names another server', (code, href) => {
+    const setup_error =
+        code === 'database_host_key'
+            ? 'The key changed.'
+            : 'Could not connect to db-east. SECURITY: the SSH host key changed.';
+    const site = {
+        ...props.site,
+        server_id: 'web',
+        server_name: 'web-east',
+        setup_status: 'failed' as const,
+        setup_error,
+        setup_error_code: code,
+    };
+    const database = { id: 'db', name: 'db-east', database: 'store', network: null, restart_required: false };
+    act(() => root.render(<Show {...props} site={site} can_manage database_host={database} />));
+    expect(document.body.textContent).toContain(setup_error);
+    expect(document.querySelector('a[href$="#host-key"]')?.getAttribute('href')).toBe(href);
+});
+
 it('shows a stopped scheduler with its last run and opens its log', () => {
     history.replaceState(null, '', '/sites/shop');
     mock.request.mockReturnValue(new Promise(() => {}));

@@ -117,6 +117,7 @@ impl ChangeMainDomain {
                 setup_held: false,
                 setup_started_at: laravel::now(),
                 setup_error: None::<String>,
+                setup_error_code: None::<String>,
             })
             .await?;
             Ok(Claim::Taken(Box::new((change, site))))
@@ -159,6 +160,7 @@ impl ChangeMainDomain {
             update!(site {
                 setup_status,
                 setup_error,
+                setup_error_code: None::<String>,
                 setup_started_at: None::<Timestamp>,
             })
             .await?;

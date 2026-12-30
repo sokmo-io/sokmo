@@ -130,6 +130,7 @@ async fn site_status_says_that_a_failed_setup_may_have_left_the_database_open(ap
         database_login_unsure: true,
         setup_status: SetupStatus::Failed,
         setup_error: "The disk is full",
+        setup_error_code: "newer",
     })
     .await?;
     let token = AccessToken::issue(&user, "status", TokenScope::Read).await?;
@@ -141,6 +142,7 @@ async fn site_status_says_that_a_failed_setup_may_have_left_the_database_open(ap
     .await
     .json()["result"]["structuredContent"]
         .clone();
+    assert_eq!(status["setup"]["state"], "failed");
     assert_eq!(
         status["setup"]["error"],
         "The disk is full. The database on db-east may still be open to this site. Retry the setup, or remove the \

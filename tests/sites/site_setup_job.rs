@@ -2711,6 +2711,7 @@ async fn mysql_waits_for_a_person_to_restart_it(app: Application) -> laravel::Re
     let site = Site::find_or_fail(site.id).await?;
     let error = site.setup_error.unwrap_or_default();
     assert!(error.contains(&format!("Restart MySQL on {}", db.name)), "{error}");
+    assert_eq!(site.setup_error_code, None);
     assert!(ServerDatabase::on(db.id).await?.unwrap().restart_pending);
     assert!(!Server::find_or_fail(db.id).await?.postgres_restart_pending);
     assert!(!runner.keys().contains(&"database.revoke".to_owned()));
@@ -2806,7 +2807,13 @@ async fn a_setup_waits_for_an_environment_update_but_not_for_a_removal(app: Appl
 #[laravel::test]
 async fn a_setup_that_never_got_its_turn_fails_with_a_reason(app: Application) -> laravel::Result<()> {
     support::FakeRemote::new().install(&app);
-    let (site, _) = change_behind_a_deploy(&app).await?;
+    let (mut site, _) = change_behind_a_deploy(&app).await?;
+    update!(site {
+        setup_status: SetupStatus::Failed,
+        setup_error: "The address changed.",
+        setup_error_code: "postgres_restart",
+    })
+    .await?;
     // One failure is the end, as before. Only waiting takes more tries.
     assert_eq!(SetUpSite::options().max_errors, Some(1));
 
@@ -2816,6 +2823,7 @@ async fn a_setup_that_never_got_its_turn_fails_with_a_reason(app: Application) -
     app.travel_to(laravel::now().plus(4.hours()));
     app::actions::recovery::recover_lost_runs().await?;
     let failed = Site::find_or_fail(site.id).await?;
+    assert_eq!(failed.setup_error_code, None);
     assert_eq!(
         (failed.setup_status, failed.setup_waiting_at),
         (SetupStatus::Failed, None)
@@ -3287,6 +3295,19 @@ async fn a_database_of_a_setup_that_failed_is_remembered(app: Application) -> la
 }
 
 #[laravel::test]
+async fn a_setup_identifies_a_changed_host_key_on_the_app_server(app: Application) -> laravel::Result<()> {
+    let site = Site::factory().create().await?;
+    let mut remote = support::FakeRemote::new();
+    remote.rebuilt = Some(site.server_id);
+    remote.install(&app);
+    app.job(SetUpSite { site: site.clone() }).await.assert_succeeded();
+    let failed = Site::find_or_fail(site.id).await?;
+    assert_eq!(failed.setup_error_code.as_deref(), Some("app_host_key"));
+    assert!(failed.setup_error.unwrap().contains("SECURITY: the SSH host key"));
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_database_server_with_another_host_key_is_named(app: Application) -> laravel::Result<()> {
     let _queue = laravel::queue::fake();
     let (owner, team) = support::owner().await?;
@@ -3324,6 +3345,7 @@ async fn a_database_server_with_another_host_key_is_named(app: Application) -> l
         let failed = Site::find_or_fail(site.id).await?;
         let error = failed.setup_error.unwrap_or_default();
         assert!(error.starts_with(&why), "{placed}: {error}");
+        assert_eq!(failed.setup_error_code.as_deref(), Some("database_host_key"));
         // Nothing ran there, so nothing was opened.
         assert!(!failed.database_login_unsure, "{placed}");
     }

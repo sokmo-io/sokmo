@@ -194,6 +194,9 @@ pub struct Site {
     /// them clears it: a setup that already runs has not read them.
     pub setup_waiting_at: Option<Timestamp>,
     pub setup_error: Option<String>,
+    /// A newer panel can leave a code this one does not know.
+    #[serde(skip)]
+    pub setup_error_code: Option<String>,
     /// When Sokmo last went back to an older copy of itself. What it knew before that can be old.
     #[serde(skip)]
     pub restored_at: Option<Timestamp>,
