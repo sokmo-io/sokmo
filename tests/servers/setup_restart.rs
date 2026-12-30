@@ -246,3 +246,20 @@ async fn a_machine_rebuilt_since_the_restart_gets_its_packages(app: Application)
     );
     Ok(())
 }
+
+#[laravel::test]
+async fn packages_wait_after_a_failed_access_check_on_a_rebuilt_machine(app: Application) -> laravel::Result<()> {
+    let (server, user, runner) = restarting(&app).await?;
+    runner.on_key("provision.boot", FakeResponse::exit(255));
+    app.job(ProvisionServer::new(server.clone())).await.assert_succeeded();
+    let runner = remote(&app);
+    runner.on_key("provision.boot", boot("other", "-"));
+    runner.on_key("provision.connect", FakeResponse::exit(1));
+    let mut server = Server::find_or_fail(server.id).await?;
+    update!(server { console_access: false }).await?;
+    retry(&app, &server).await?;
+    assert_eq!(runner.keys(), ["provision.boot", "provision.connect"]);
+    assert_eq!(packages(&server).await?.status, StepStatus::Pending);
+    assert_eq!(shown(&app, &user, &server).await["status"], "pending");
+    Ok(())
+}
