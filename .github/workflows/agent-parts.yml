@@ -12,6 +12,11 @@ on:
     release:
         types: [published]
 
+# Two runs for one release would mix their files.
+concurrency:
+    group: agent-parts-${{ github.event.release.tag_name }}
+    cancel-in-progress: false
+
 permissions:
     contents: read
 
@@ -73,6 +78,14 @@ jobs:
         env:
             TAG: ${{ github.event.release.tag_name }}
         steps:
+            - uses: actions/checkout@v7
+              with:
+                  persist-credentials: false
+                  sparse-checkout: |
+                      ops
+                      scripts
+                  path: source
+
             - uses: actions/download-artifact@v8
               with:
                   name: parts
@@ -102,7 +115,4 @@ jobs:
             - name: Add the files
               env:
                   GH_TOKEN: ${{ github.token }}
-              run: |
-                  gh release upload "$TAG" dist/sokmo-agent.cdx.json dist/sokmo-agent-licences.txt \
-                      dist/SHA256SUMS dist/SHA256SUMS.sig \
-                      --repo "$GITHUB_REPOSITORY" --clobber
+              run: bash source/scripts/publish-release-files.sh agent

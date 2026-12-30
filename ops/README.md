@@ -553,6 +553,14 @@ The installer expects each GitHub release of Sokmo to carry:
 
 `.github/workflows/release.yml` builds and publishes all four files when a `v*` tag that matches `Cargo.toml`'s version is pushed. A tag with a hyphen (`v0.2.0-rc.1`) becomes a prerelease, which the installer skips unless it is named with `--version`. The workflow marks the highest panel version as "Latest" on GitHub. Agent releases are published by hand, with `gh release create --latest=false`. `.github/workflows/agent-parts.yml` then adds the agent's list of parts and its signed checksum.
 
+**Running a release again** never replaces public files. [The publish script](../scripts/publish-release-files.sh) uploads only to a draft, and to a public agent release that has no list yet. For a public release it compares what it built with what is there. The same files: the run ends green. A missing or different file: it ends red and changes nothing. The public release still works. Make a new version only if you want to publish other files. Releases up to `v0.2.0-rc.13` and `agent-v0.21.0` were built before this rule, and running their workflows again would still replace files.
+
+What may differ between two builds of one release: the serial number and the time in the list of parts, with its line in `SHA256SUMS`, and the signature, which holds the time of signing. The public signature must still be valid for the public checksums. The archive has to be the same byte for byte, so "Re-run all jobs" can end red when the compiler, Node.js or GitHub's build machine has changed since. "Re-run failed jobs" uses the archive that is already built, for up to 7 days.
+
+If adding the files of an agent stops halfway, the next run asks you to delete the files that are there. Then it adds all four.
+
+GitHub can also [lock the files of public releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases). It is off. Before turning it on, agent releases must stay a draft until `agent-parts.yml` has added its files.
+
 Before an agent is published, the last released panel must be able to read its answers: `scripts/check-panel-reads-agent.sh <panel tag> crates/sokmo-engine/tests/agent-answers/<agent version>`. Run it from the first panel release on; there is none yet. What it prints as `NOT UNDERSTOOD`, also a job with an end that this panel does not know, needs [a new command](../docs/architecture.md#what-an-answer-of-the-agent-may-change). The other way needs no step: CI reads the kept answers of the older agents with every change of the panel.
 
 An installed updater has no terminal. It starts the next release's `ops/install.sh` with `--verified <folder> --version <tag> --domain <host> --email <addr>` and the installer's lock on file descriptor 9, and records the lines that the steps print. Keep these options, `status.json` and `/var/lib/sokmo-installer/settings` working in every release, or older panels cannot update.

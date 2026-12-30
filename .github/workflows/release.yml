@@ -226,30 +226,9 @@ jobs:
                   gpgv --keyring "$GNUPGHOME/release.gpg" SHA256SUMS.sig SHA256SUMS
 
             # Created as a draft with all four files, then published, so `releases/latest` never
-            # points at a release whose files are still uploading. Rerunning the job replaces them.
+            # points at a release whose files are still uploading. Public files are only checked.
             - name: Publish
               env:
                   GH_TOKEN: ${{ github.token }}
                   TAG: ${{ github.ref_name }}
-              run: |
-                  flags=()
-                  security=$(bash source/scripts/security-releases.sh notes "$TAG")
-                  case "$TAG" in *-*) flags+=(--prerelease) ;; esac
-                  if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-                      gh release upload "$TAG" dist/sokmo-linux-x86_64.tar.gz \
-                          dist/sokmo-linux-x86_64.cdx.json dist/SHA256SUMS dist/SHA256SUMS.sig \
-                          --repo "$GITHUB_REPOSITORY" --clobber
-                  else
-                      gh release create "$TAG" dist/sokmo-linux-x86_64.tar.gz \
-                          dist/sokmo-linux-x86_64.cdx.json dist/SHA256SUMS dist/SHA256SUMS.sig \
-                          --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "Sokmo $TAG" \
-                          --generate-notes --notes "$security" "${flags[@]}"
-                  fi
-                  # "Latest" is the highest panel version: not a prerelease, an older patch or the agent.
-                  newest=$({ echo "$TAG"; gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 \
-                      --exclude-drafts --exclude-pre-releases --json tagName --jq '.[].tagName'; } |
-                      grep -xE 'v[0-9]+\.[0-9]+\.[0-9]+' | sort -V | tail -n 1)
-                  latest=false
-                  if [ "$TAG" = "$newest" ]; then latest=true; fi
-                  # Also finishes a draft left by an earlier run that stopped halfway.
-                  gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest="$latest"
+              run: bash source/scripts/publish-release-files.sh panel
