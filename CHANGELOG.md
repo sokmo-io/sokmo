@@ -7,6 +7,11 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**A dollar sign, quote or backslash in an Environment value could cut it short or stop the app from starting.**
+Sokmo now writes typed and pasted values the same way. Save an affected key again to repair its line. If you put a `\`
+before a `$` yourself, leave it out when you type a new value
+([#660](https://github.com/sokmo-io/sokmo/issues/660), [#1253](https://github.com/sokmo-io/sokmo/issues/1253)).
+
 **A late answer could make Sokmo say a site or database was back too soon.** Checks now count
 in the order Sokmo asked for them. After a pause in the checks, the message no longer gives a wrong
 length, and the daily summary no longer repeats the same recovery
@@ -48,10 +53,6 @@ only to the site's own database server, and **Copy connection** gives the login 
 address on the Environment tab, the tunnel follows. If the app does not use the address of its Sokmo database, the
 Database tab says so, and you can still remove the logins of people. After the update, Sokmo sends the right address to
 the servers by itself ([#660](https://github.com/sokmo-io/sokmo/issues/660)).
-
-**A value that begins with a quote could reach the app cut short.** With `'one'two`, an app could read less than you
-entered, or refuse the whole `.env`. Sokmo now writes such a value so that the app reads all of it. Save the value again
-to repair one that is there already ([#660](https://github.com/sokmo-io/sokmo/issues/660)).
 
 **A quiet database server could let its certificate expire.** Sokmo now checks it while sites use
 the public address. If renewal fails, the server's **Updates** shows the end date and the reason

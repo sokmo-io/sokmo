@@ -32,7 +32,7 @@ use crate::models::{
 use crate::services::commands;
 use crate::services::remote::{Connection, Remote};
 use crate::support::app_key::{self, Given};
-use crate::support::dotenv::{Names, Reading};
+use crate::support::dotenv::{self, Names, Reading};
 use crate::support::redact::worth_hiding;
 use crate::support::writes::{boxed_transaction, once};
 
@@ -261,7 +261,7 @@ pub(super) fn last_value(environment: &str, key: &str) -> Option<Option<String>>
     if value.trim_matches('"') == PHP_DATABASE_URL.trim_matches('"') {
         value = last_line(environment, "DATABASE_URL")?;
     }
-    let known = value.starts_with('\'') || !value.contains("${");
+    let known = !has_reference(value, true);
     Some(known.then(|| Reading::of(value, |_| None, Names::InBraces).literal))
 }
 
@@ -279,7 +279,7 @@ fn read_config(environment: &str, config: &[String], key: &str) -> Option<String
         .lines()
         .find(|line| environment_key(line) == Some(key))
         .and_then(|line| line.split_once('='))
-        .map(|(_, raw)| unquote(raw))
+        .map(|(_, raw)| dotenv::shown(raw))
 }
 
 pub(crate) fn unquote(raw: &str) -> String {
@@ -666,7 +666,7 @@ impl UpdateEnvironment {
 
     async fn store(&self, site: &mut Site) -> laravel::Result<bool> {
         let mut config = site.environment_config_keys.0.clone();
-        let environment = self.apply(contents(site), &mut config)?;
+        let environment = self.apply(contents(site), &mut config, site.runtime)?;
         let changed = environment != contents(site);
         if self.key == APP_KEY && (self.remove || self.replacement().is_some()) {
             update!(site {
@@ -730,7 +730,7 @@ impl UpdateEnvironment {
         Some(written.cloned().unwrap_or_else(|| quote(value)))
     }
 
-    fn apply(&self, current: &str, config: &mut Vec<String>) -> laravel::Result<String> {
+    fn apply(&self, current: &str, config: &mut Vec<String>, runtime: Runtime) -> laravel::Result<String> {
         let key = self.key.as_str();
         let exists = current.lines().any(|line| environment_key(line) == Some(key));
         let readable = config.contains(&self.key);
@@ -756,7 +756,31 @@ impl UpdateEnvironment {
         if kind == EnvType::Config {
             config.push(self.key.clone());
         }
-        Ok(with_line(current, key, &written))
+        let Some(line) = self.for_app(current, value, written, runtime) else {
+            invalid!(value => format!("{key} ends in a backslash or a double quote, and Laravel for Go can’t read that. Use a value with another last character."));
+        };
+        Ok(with_line(current, key, &line))
+    }
+
+    /// What stands after the `=` in the end. `None` when Laravel for Go cannot read the value.
+    fn for_app(&self, current: &str, value: &str, written: String, runtime: Runtime) -> Option<String> {
+        let key = self.key.as_str();
+        let above = |name: &str| {
+            let keys = current.lines().map(environment_key);
+            keys.take_while(|found| *found != Some(key))
+                .any(|found| found == Some(name))
+        };
+        // Somebody saved a line from before as it was, so the app gets what it got.
+        let same = self.written.is_none() && last_line(current, key) == Some(value);
+        if same && dotenv::is_for_loader(value, runtime, above) {
+            return Some(value.to_owned());
+        }
+        if runtime != Runtime::Go {
+            return Some(written);
+        }
+        let line = dotenv::for_go(value, written.clone())?;
+        // `with_url` writes this one again later, always in the usual form.
+        (key != "DATABASE_URL" || line == written).then_some(line)
     }
 }
 
@@ -1205,8 +1229,7 @@ pub(super) fn whole_line(site: &Site, key: &str) -> Result<Option<String>, &'sta
 /// Whether a loader of `.env` puts another value into this one. Laravel for PHP does it only for `${NAME}`, the others
 /// also for `$NAME`.
 fn has_reference(raw: &str, php: bool) -> bool {
-    let single = raw.strip_prefix('\'').and_then(|value| value.strip_suffix('\''));
-    if single.is_some_and(|value| !value.contains('\'')) {
+    if dotenv::single_quoted(raw).is_some() {
         return false;
     }
     let mut letters = raw.chars().peekable();
@@ -1725,17 +1748,13 @@ pub fn without_key(environment: &str, key: &str) -> String {
     }
 }
 
-/// Quotes a value that a loader of `.env` would not read whole.
+/// A pair of single quotes asks the loader to take the inside literally. Double quotes are part of the input.
 fn quote(value: &str) -> String {
-    // In front, these begin a quoted part that ends before the value does. One pair around all of it stays.
-    let cut = match value.strip_prefix('\'') {
-        Some(rest) => rest.find('\'').is_none_or(|end| end + 1 < rest.len()),
-        None => value.starts_with('`'),
-    };
-    if cut || value.contains([' ', '#', '"']) {
-        format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
-    } else {
-        value.to_owned()
+    match dotenv::single_quoted(value) {
+        // The loaders of Rust and Go take its last quote for an escaped one.
+        Some(inside) if inside.ends_with('\\') => dotenv::written(inside, false),
+        Some(_) => value.to_owned(),
+        None => dotenv::written(value, true),
     }
 }
 
@@ -1858,22 +1877,174 @@ mod tests {
             written: None,
         };
         let legacy = "COLOR=private\n";
-        assert!(change.apply(legacy, &mut config).is_err());
+        assert!(change.apply(legacy, &mut config, Runtime::Rust).is_err());
         assert!(config.is_empty());
         change.kind = None;
         change.value = Some("new-private".into());
-        let replaced = change.apply(legacy, &mut config)?;
+        let replaced = change.apply(legacy, &mut config, Runtime::Rust)?;
         assert!(config.is_empty());
         change.kind = Some("config".into());
         change.value = Some("green".into());
-        let public = change.apply(&replaced, &mut config)?;
+        let public = change.apply(&replaced, &mut config, Runtime::Rust)?;
         assert_eq!(public, "COLOR=green\n");
         assert_eq!(config, ["COLOR"]);
         change.kind = Some("secret".into());
         change.value = None;
-        assert_eq!(change.apply(&public, &mut config)?, public);
+        assert_eq!(change.apply(&public, &mut config, Runtime::Rust)?, public);
         assert!(config.is_empty());
         Ok(())
+    }
+
+    fn change(key: &str, value: &str) -> UpdateEnvironment {
+        UpdateEnvironment {
+            key: key.into(),
+            value: Some(value.into()),
+            kind: None,
+            remove: false,
+            restart: false,
+            replace_app_key: None,
+            written: None,
+        }
+    }
+
+    fn typed(value: &str, current: &str, runtime: Runtime) -> laravel::Result<String> {
+        change("TITLE", value).apply(current, &mut vec!["TITLE".into()], runtime)
+    }
+
+    #[test]
+    fn a_line_written_for_the_loader_stays_until_its_text_changes() -> laravel::Result<()> {
+        for line in [r"pa\$word", "$NAME/x"] {
+            let file = format!("NAME=Shop\nTITLE={line}\n");
+            let shown = read_config(&file, &["TITLE".into()], "TITLE").unwrap();
+            assert_eq!(typed(&shown, &file, Runtime::Rust)?, file);
+            assert_eq!(typed(&shown, &file, Runtime::Go)?, file);
+            assert_ne!(typed(&shown, &file, Runtime::Php)?, file);
+            assert_ne!(typed(&shown, "NAME=Shop\n", Runtime::Rust)?, file);
+        }
+        // The key that it names is not above, so the app got nothing for it.
+        assert_eq!(
+            typed("$NAME", "TITLE=$NAME\nNAME=Shop\n", Runtime::Rust)?,
+            "TITLE=\"\\$NAME\"\nNAME=Shop\n"
+        );
+        assert_eq!(
+            typed("pa$word", "TITLE=pa$word\n", Runtime::Rust)?,
+            "TITLE=\"pa\\$word\"\n"
+        );
+        // The browser says that this `\` of a pasted value is part of it.
+        let written = r#""pa\\\$word""#;
+        let pasted = UpdateEnvironment {
+            written: Some(written.into()),
+            ..change("TITLE", r"pa\$word")
+        };
+        let saved = pasted.apply("TITLE=pa\\$word\n", &mut Vec::new(), Runtime::Rust)?;
+        assert_eq!(saved, format!("TITLE={written}\n"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_value_that_laravel_for_go_cannot_read_is_not_saved() -> laravel::Result<()> {
+        assert_eq!(typed(r"a\", r"TITLE=a\", Runtime::Go)?, "TITLE=a\\\n");
+        assert_eq!(typed(r"a\", "", Runtime::Rust)?, "TITLE=\"a\\\\\"\n");
+        for value in [r"pa$x\", r"'a\'"] {
+            assert!(typed(value, "", Runtime::Go).is_err());
+            assert!(typed(value, "", Runtime::Rust).is_ok());
+        }
+        let address = |url| change("DATABASE_URL", url).apply("", &mut Vec::new(), Runtime::Go);
+        assert!(address(r"postgres://shop@db.example.com/shop?x=a\").is_err());
+        assert!(address("postgres://shop:a$b@db.example.com/shop").is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn typed_values_reach_the_app_and_the_config_field_whole() {
+        let mut failed = Vec::new();
+        for (case, value) in [
+            "pa$word",
+            "a$",
+            "it's",
+            r"a\b",
+            "my pa$s",
+            "$$",
+            "$5",
+            "${",
+            "${bad-name}",
+            "${5}",
+            "#a",
+            "a\tb",
+            "`tick`",
+            "'part'tail",
+            "a # b",
+            r"a\n",
+            r"a\",
+            r#"a"b"#,
+            r#""quoted""#,
+            " a ",
+            r"\$word",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let file = with_key("OTHER=kept\n", "TITLE", value);
+            let written = last_line(&file, "TITLE").unwrap();
+            let parsed = dotenvy::from_read_iter(file.as_bytes()).collect::<Result<Vec<_>, _>>();
+            if !parsed.is_ok_and(|pairs| pairs.len() == 2 && pairs[1].1 == value) {
+                failed.push(case);
+            }
+            assert_eq!(read_config(&file, &["TITLE".into()], "TITLE").as_deref(), Some(value));
+            assert_eq!(Reading::of(written, |_| None, Names::Both).literal, value);
+            assert_eq!(with_key(&file, "TITLE", value), file);
+        }
+        assert!(failed.is_empty(), "dotenvy failed cases {failed:?}");
+    }
+
+    #[test]
+    fn typed_references_expand_only_outside_single_quotes() {
+        let file = "SOKMO_TEST_TITLE=Shop\n";
+        for (value, expected) in [
+            ("${SOKMO_TEST_TITLE}", "Shop"),
+            ("${SOKMO_TEST_TITLE} for $5", "Shop for $5"),
+            ("'${SOKMO_TEST_TITLE} # $5'", "${SOKMO_TEST_TITLE} # $5"),
+            (r"'${SOKMO_TEST_TITLE}\'", r"${SOKMO_TEST_TITLE}\"),
+        ] {
+            let file = with_key(file, "TITLE", value);
+            let parsed = dotenvy::from_read_iter(file.as_bytes()).collect::<Result<Vec<_>, _>>();
+            assert!(parsed.is_ok_and(|pairs| pairs.len() == 2 && pairs[1].1 == expected));
+            assert_eq!(read_config(&file, &["TITLE".into()], "TITLE").as_deref(), Some(value));
+            assert_eq!(
+                crate::support::dotenv::read(&file)["TITLE"].value.as_deref(),
+                Some(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn typed_database_logins_and_app_keys_keep_their_form() {
+        let url = databases::socket_url("shop", "example");
+        let mut file = "OLD=don't\n# keep this\n".to_owned();
+        for (key, value) in [
+            ("DATABASE_URL", url.as_str()),
+            ("DB_PASSWORD", "sample123"),
+            ("APP_KEY", "base64:example+/="),
+            ("APP_URL", "https://example.com/?a=1&b=2"),
+            ("REDIS_HOST", "/run/redis/redis.sock"),
+        ] {
+            let next = with_key(&file, key, value);
+            assert_eq!(next, format!("{file}{key}={value}\n"));
+            file = next;
+        }
+        assert_eq!(app_key(&file), app_key("APP_KEY='base64:example+/='\n"));
+        assert_eq!(app_key(&file), app_key("APP_KEY=\"base64:example+/=\"\n"));
+        let password = r"example$part's\end";
+        let file = with_key(&file, "DB_PASSWORD", password);
+        assert!(file.starts_with("OLD=don't\n# keep this\n"));
+        assert_eq!(with_key(&file, "DB_PASSWORD", password), file);
+        let repaired = with_key(&file, "OLD", "don't");
+        let parsed = dotenvy::from_read_iter(repaired.as_bytes()).collect::<Result<Vec<_>, _>>();
+        assert!(parsed.is_ok_and(|pairs| {
+            pairs
+                .iter()
+                .any(|(key, value)| key == "DB_PASSWORD" && value == password)
+        }));
     }
 
     #[test]

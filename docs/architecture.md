@@ -43,6 +43,12 @@ Before saving a site change, the agent writes the owner to `<id>.restart` beside
 
 **Saving the environment.** Web and worker restarts share a turn with environment saves, main domain changes and setup of sites that may be running. Each turn lasts eight minutes. Before another write, apply or restart, domain changes and setup renew the turn or wait for a new one. A lost write holds the turn for 90 seconds. A lost restart leaves it to expire. A failed domain change still tries to restore the old configuration.
 
+Type a value on the **Environment** tab as it is, without quotes around it and without a `\` in front of anything. Only a name in `${…}` is filled in: `${APP_NAME}` becomes the value of `APP_NAME`. To keep even that as it is, put single quotes around the whole value. Double quotes become part of it. When you paste a `.env`, the browser takes the quotes off first.
+
+Sokmo writes typed and pasted values with the same rules: bare when that is safe, else in double quotes. A line from before stays as it is until somebody saves its key. If the app could not read it, save the key again. If somebody wrote it for the loader, such as `pa\$word`, saving it unchanged keeps it. To change it, type the value without the `\`.
+
+Laravel for Go cannot read a value in double quotes that ends in `\` or `"`. For a Go app, Sokmo writes such a value bare or in single quotes. If neither works, it does not save the value and says why.
+
 Before writing `DATABASE_URL` for a live site leaving its managed database, Sokmo marks the change open. A scheduled command can read the new address at once. A failed write closes the change only with proof the file stayed unchanged. If the first health check fails, Sokmo renews the turn or waits for a new one before restoring the old address. If the reply to a restart is lost, `DATABASE_URL` stays in the pending changes for a retry on the Environment tab. After the way back, a setup in between writes the old address, which is the one on the server. Closing it removes `DATABASE_URL` from the pending changes in the same update.
 
 If either write fails, the Environment tab, the Diary and the alert say what the app may be using. If the first write is uncertain, the app may already have read the new settings. If Sokmo cannot put the old address back, the app may be without its database. For a full disk, a read-only file system or another write in progress, the message gives the reason and what to do. It never includes the server’s output, which can contain secrets.
