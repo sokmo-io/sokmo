@@ -365,7 +365,11 @@ fn add(host: &impl Host, php: &Php<'_, impl Host>, program: &Program, wanted: &I
         host.exec("/usr/bin/install", &["-d", "-m", "0755", folder])?;
     }
     let addresses = listen::addresses(host, program)?;
-    drop_in(host, program, &addresses)?;
+    {
+        // The reload shares its mark with configure. Let go before apt can run configure itself.
+        let _lock = host::configure_lock(host)?;
+        drop_in(host, program, &addresses)?;
+    }
     mysql_config::write(host, program, &settings(host, program)?, &addresses)?;
     if begun {
         // An empty folder makes the package begin again.

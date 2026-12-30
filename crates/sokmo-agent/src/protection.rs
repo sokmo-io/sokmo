@@ -278,13 +278,17 @@ fn finish(host: &impl Host, web_server: WebServer, sites: &Sites) {
             host.forget_refused(&host.refused(web_server)?)?;
             host.install(LOGGED, None)?;
         }
-        if !host.exists(MOUNT_PATH)? {
+        let installed = host.exists(MOUNT_PATH)?;
+        let Some(pending) = system::loading::begin(host, "/var/lib/sokmo/refused-mount-removing", installed)? else {
             return Ok(());
+        };
+        if installed {
+            host.exec(SYSTEMCTL, &["disable", "--now", MOUNT_NAME])?;
+            host.install(MOUNT_PATH, None)?;
         }
-        host.exec(SYSTEMCTL, &["disable", "--now", MOUNT_NAME])?;
-        host.install(MOUNT_PATH, None)?;
         host.exec(SYSTEMCTL, &["daemon-reload"])?;
-        host.link(FOLDER, &BTreeMap::new())
+        host.link(FOLDER, &BTreeMap::new())?;
+        pending.finish(host)
     });
     if let Err(error) = done {
         eprintln!("Cannot renew what the protected sites share: {error:#}");

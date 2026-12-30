@@ -9,33 +9,43 @@ write /var/lib/sokmo/role.json
 write /var/lib/sokmo/tuning.json
 write /etc/sysctl.d/60-sokmo-swap.conf
 write /etc/needrestart/conf.d/50-sokmo.conf
+write /var/lib/sokmo/journald-loading
 write /etc/systemd/journald.conf.d/60-sokmo.conf
 /usr/bin/systemctl restart systemd-journald.service
+write /var/lib/sokmo/journald-loading
+write /var/lib/sokmo/sokmo-updates.timer-loading
 write /etc/systemd/system/sokmo-updates.service
 write /etc/systemd/system/sokmo-updates.timer
 write /etc/apt/apt.conf.d/55sokmo-updates
 /usr/bin/systemctl daemon-reload
 /usr/bin/systemctl reenable sokmo-updates.timer
 /usr/bin/systemctl restart sokmo-updates.timer
+write /var/lib/sokmo/sokmo-updates.timer-loading
 /usr/bin/systemctl --no-block start sokmo-updates.service
+write /var/lib/sokmo/sokmo-changes.timer-loading
 write /etc/systemd/system/sokmo-changes.service
 write /etc/systemd/system/sokmo-changes.timer
 /usr/bin/systemctl daemon-reload
 /usr/bin/systemctl reenable sokmo-changes.timer
 /usr/bin/systemctl restart sokmo-changes.timer
+write /var/lib/sokmo/sokmo-changes.timer-loading
 write /etc/systemd/system/sokmo-php-repair.service
 /usr/bin/systemctl daemon-reload
 /usr/bin/systemctl enable sokmo-php-repair.service
+write /var/lib/sokmo/sokmo-php-usage.timer-loading
 write /etc/systemd/system/sokmo-php-usage.service
 write /etc/systemd/system/sokmo-php-usage.timer
 /usr/bin/systemctl daemon-reload
 /usr/bin/systemctl reenable sokmo-php-usage.timer
 /usr/bin/systemctl restart sokmo-php-usage.timer
+write /var/lib/sokmo/sokmo-php-usage.timer-loading
+write /var/lib/sokmo/sokmo-php-extensions.timer-loading
 write /etc/systemd/system/sokmo-php-extensions.service
 write /etc/systemd/system/sokmo-php-extensions.timer
 /usr/bin/systemctl daemon-reload
 /usr/bin/systemctl reenable sokmo-php-extensions.timer
 /usr/bin/systemctl restart sokmo-php-extensions.timer
+write /var/lib/sokmo/sokmo-php-extensions.timer-loading
 write /var/lib/sokmo/web-server-loading
 write /etc/caddy/Caddyfile
 /usr/bin/caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
@@ -45,8 +55,10 @@ write /var/lib/sokmo/systemd-loading
 write /etc/systemd/system/caddy.service.d/50-sokmo-restart.conf
 /usr/bin/systemctl daemon-reload
 write /var/lib/sokmo/systemd-loading
+write /var/lib/sokmo/systemd-loading
 write /etc/systemd/system/sokmo-sites.slice
 /usr/bin/systemctl daemon-reload
+write /var/lib/sokmo/systemd-loading
 write /var/lib/sokmo/sites/1.json
 write /etc/systemd/system/app-1-web.service
 write /etc/systemd/system/app-1-worker@.service
@@ -77,20 +89,26 @@ write /etc/systemd/system/postgresql@.service.d/50-sokmo.conf
 /usr/bin/systemctl daemon-reload
 write /var/lib/sokmo/systemd-loading
 write /etc/needrestart/conf.d/50-sokmo.conf
+write /var/lib/sokmo/journald-loading
 write /etc/systemd/journald.conf.d/60-sokmo.conf
 /usr/bin/systemctl restart systemd-journald.service
+write /var/lib/sokmo/journald-loading
+write /var/lib/sokmo/sokmo-updates.timer-loading
 write /etc/systemd/system/sokmo-updates.service
 write /etc/systemd/system/sokmo-updates.timer
 write /etc/apt/apt.conf.d/55sokmo-updates
 /usr/bin/systemctl daemon-reload
 /usr/bin/systemctl reenable sokmo-updates.timer
 /usr/bin/systemctl restart sokmo-updates.timer
+write /var/lib/sokmo/sokmo-updates.timer-loading
 /usr/bin/systemctl --no-block start sokmo-updates.service
+write /var/lib/sokmo/sokmo-changes.timer-loading
 write /etc/systemd/system/sokmo-changes.service
 write /etc/systemd/system/sokmo-changes.timer
 /usr/bin/systemctl daemon-reload
 /usr/bin/systemctl reenable sokmo-changes.timer
 /usr/bin/systemctl restart sokmo-changes.timer
+write /var/lib/sokmo/sokmo-changes.timer-loading
 write /var/lib/sokmo/tuning.json
 === a site on a port: set up
 write /var/lib/sokmo/sites/1.creating
