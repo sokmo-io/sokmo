@@ -297,6 +297,50 @@ fn a_backup_comes_back_with_every_row() {
     assert_eq!(fixture.left(), untouched());
 }
 
+/// A server with `ANSI_QUOTES` writes the account in double quotes, and a role of MariaDB has no host.
+#[test]
+#[ignore = "needs a real MySQL or MariaDB"]
+fn accounts_in_double_quotes_and_roles_stay_out_of_a_backup() {
+    let fixture = Fixture::new();
+    fixture.sql(&format!(
+        r#"USE {SHOP};
+           SET SESSION sql_mode = 'ANSI_QUOTES';
+           CREATE TRIGGER "ansi_counts" BEFORE INSERT ON "orders" FOR EACH ROW SET @seen = 1;
+           CREATE FUNCTION "ansi_one"() RETURNS INT DETERMINISTIC RETURN 1;
+           CREATE PROCEDURE "ansi_hello"() SELECT 1;
+           CREATE EVENT "ansi_tick" ON SCHEDULE EVERY 1 DAY STARTS '2036-01-01 00:00:00' DO SET @seen = 1;
+           CREATE VIEW "ansi_rich" AS SELECT "id" FROM "accounts";"#
+    ));
+    let of_a_role = fixture.site.kind == DatabaseKind::Mariadb;
+    if of_a_role {
+        fixture.sql(&format!(
+            "USE {SHOP};
+             CREATE OR REPLACE ROLE sokmo_test_role;
+             GRANT ALL ON {SHOP}.* TO sokmo_test_role;
+             CREATE DEFINER = sokmo_test_role TRIGGER role_counts BEFORE DELETE ON orders FOR EACH ROW SET @seen = 1;
+             CREATE DEFINER = sokmo_test_role FUNCTION role_one() RETURNS INT DETERMINISTIC RETURN 1;
+             CREATE DEFINER = sokmo_test_role PROCEDURE role_hello() SELECT 1;
+             CREATE DEFINER = sokmo_test_role EVENT role_tick ON SCHEDULE EVERY 1 DAY STARTS '2036-01-01 00:00:00' DO SET @seen = 1;
+             CREATE DEFINER = sokmo_test_role VIEW role_rich AS SELECT id FROM accounts;"
+        ));
+    }
+    let live = fixture.contents(SHOP);
+    let dump = fixture.back_up();
+    if of_a_role {
+        // The restore must work where the role is not known.
+        fixture.sql("DROP ROLE sokmo_test_role;");
+    }
+    let text = text(&dump);
+    let named: Vec<_> = text.lines().filter(|line| line.contains("DEFINER=")).collect();
+    assert_eq!(named, [""; 0]);
+    assert!(text.contains("ansi_tick") && text.contains("role_tick") == of_a_role);
+
+    let (problem, _, copy) = fixture.read(&dump);
+    assert_eq!(problem, None);
+    assert_eq!(copy, Some(live));
+    assert_eq!(fixture.left(), untouched());
+}
+
 #[test]
 #[ignore = "needs a real MySQL or MariaDB"]
 fn a_backup_that_reaches_for_another_database_is_refused() {

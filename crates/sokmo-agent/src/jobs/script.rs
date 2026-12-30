@@ -11,17 +11,29 @@ use sokmo_engine::database::DatabaseKind;
 /// Longer than anything that this looks for. The rest of a line passes without being held.
 const START: usize = 1024;
 
-/// How a statement in a block begins that names an account. A line of a body can have such words further on.
-const NAMES_ACCOUNT: [&[u8]; 4] = [
-    b"CREATE DEFINER=",
-    b"/*!50003 CREATE*/ /*!50017 DEFINER=",
+/// Where a block's CREATE can name an account.
+const CREATE: [&[u8]; 4] = [
+    b"CREATE ",
+    b"/*!50003 CREATE*/ /*!50017 ",
     // `mysqldump` writes a trigger like this when `SHOW CREATE TRIGGER` fails.
-    b"/*!50003 CREATE */ /*!50017 DEFINER=",
-    b"/*!50106 CREATE*/ /*!50117 DEFINER=",
+    b"/*!50003 CREATE */ /*!50017 ",
+    b"/*!50106 CREATE*/ /*!50117 ",
 ];
 
-/// The same for a view, which has no block.
-const VIEW_NAMES_ACCOUNT: &[u8] = b"/*!50013 DEFINER=";
+/// The same for a view, which has no block. `mariadb-dump` leaves the view of a role on one line.
+const VIEW: [&[u8]; 4] = [
+    b"/*!50013 ",
+    b"/*!50001 CREATE ALGORITHM=UNDEFINED ",
+    b"/*!50001 CREATE ALGORITHM=MERGE ",
+    b"/*!50001 CREATE ALGORITHM=TEMPTABLE ",
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Block {
+    Outside,
+    Header,
+    Body,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Use {
@@ -44,8 +56,7 @@ pub struct Script<W> {
     rest: Rest,
     /// The last two bytes of this line, or of the last one that had any.
     tail: [u8; 2],
-    /// Between the two `DELIMITER` lines.
-    block: bool,
+    block: Block,
     /// In an event, which a test leaves out.
     event: bool,
     whole: bool,
@@ -72,7 +83,7 @@ impl<W: Write> Script<W> {
             start: Vec::new(),
             rest: Rest::Unknown,
             tail: [0; 2],
-            block: false,
+            block: Block::Outside,
             event: false,
             whole: false,
             tables: 0,
@@ -82,7 +93,7 @@ impl<W: Write> Script<W> {
     /// Whether the last line is the one that a dump ends with.
     pub fn whole(&self) -> bool {
         let last = self.rest == Rest::Unknown && is_end(&self.start);
-        !self.block && (last || (self.whole && self.start.is_empty()))
+        self.block == Block::Outside && (last || (self.whole && self.start.is_empty()))
     }
 
     /// How many tables it made so far.
@@ -145,23 +156,32 @@ impl<W: Write> Script<W> {
             self.tail = [0; 2];
         }
         let test = self.what_for == Use::Try;
-        if self.block {
+        if self.block != Block::Outside {
             if new {
-                self.event = test && line.starts_with(b"/*!50106 CREATE");
+                let drops = line.starts_with(b"/*!50106 DROP EVENT ");
+                self.event = test && (drops || line.starts_with(b"/*!50106 CREATE"));
                 if line == b"DELIMITER ;" {
-                    self.block = false;
-                } else if !test && let Some(start) = NAMES_ACCOUNT.iter().find(|start| line.starts_with(start)) {
+                    self.block = Block::Outside;
+                } else if drops {
+                    // `mysqldump` writes all events into one block.
+                    self.block = Block::Header;
+                } else if !test
+                    && self.block == Block::Header
+                    && let Some(start) = CREATE.iter().find(|start| line.starts_with(start))
+                {
+                    // What follows is the body, and a line of a string in it can end in ;; too.
+                    self.block = Block::Body;
                     without_account(&mut line, start.len());
                 }
             }
         } else if line == b"DELIMITER ;;" {
-            self.block = true;
+            self.block = Block::Header;
             self.event = false;
         } else if test {
             self.event = line.starts_with(b"/*!50106 DROP EVENT ");
             self.tables += usize::from(line.starts_with(b"CREATE TABLE "));
-        } else if line.starts_with(VIEW_NAMES_ACCOUNT) {
-            without_account(&mut line, VIEW_NAMES_ACCOUNT.len());
+        } else if let Some(start) = VIEW.iter().find(|start| line.starts_with(start)) {
+            without_account(&mut line, start.len());
         } else if line.starts_with(b"ALTER DATABASE `") {
             without_database(&mut line);
         }
@@ -190,33 +210,40 @@ fn is_end(line: &[u8]) -> bool {
     line.starts_with(b"-- Dump completed")
 }
 
-/// The length of a name between backquotes, where one in the name is written twice.
+/// The length of a quoted name. Its own quote is written twice inside it.
 fn quoted(text: &[u8]) -> Option<usize> {
-    let mut at = usize::from(text.first() == Some(&b'`'));
-    if at == 0 {
+    let quote = text.first()?;
+    if !matches!(quote, b'`' | b'"') {
         return None;
     }
+    let mut at = 1;
     loop {
-        at += text.get(at..)?.iter().position(|byte| *byte == b'`')? + 1;
-        if text.get(at) != Some(&b'`') {
+        at += text.get(at..)?.iter().position(|byte| byte == quote)? + 1;
+        if text.get(at) != Some(quote) {
             return Some(at);
         }
         at += 1;
     }
 }
 
-/// Takes ``DEFINER=`shop`@`127.0.0.1` `` out of a statement. The account begins at `at`, after the `=`.
+/// At this point in a statement only an account or a MariaDB role can follow `DEFINER=`,
+/// even when double quotes elsewhere in the dump mean a string.
 fn without_account(line: &mut Vec<u8>, at: usize) {
-    const WORD: usize = b"DEFINER=".len();
-    let account = &line[at..];
-    let end = quoted(account)
-        .filter(|user| account.get(*user) == Some(&b'@'))
-        .and_then(|user| {
-            let host = quoted(account.get(user + 1..)?)?;
-            Some(at + user + 1 + host)
-        });
-    if let Some(end) = end {
-        line.drain(at - WORD..end);
+    const WORD: &[u8] = b"DEFINER=";
+    let Some(account) = line[at..].strip_prefix(WORD) else {
+        return;
+    };
+    let Some(mut end) = quoted(account) else {
+        return;
+    };
+    if let Some(host) = account[end..].strip_prefix(b"@") {
+        let Some(length) = quoted(host) else {
+            return;
+        };
+        end += 1 + length;
+    }
+    if matches!(&account[end..], [b' ', ..] | [b'*', b'/', ..]) {
+        line.drain(at..at + WORD.len() + end);
     }
 }
 
@@ -351,9 +378,8 @@ DELIMITER ;
 
     /// As `client/mysqldump.cc` of MySQL 8.4.13 and 9.7.4 and of MariaDB 11.8.10 and 12.3.4 writes them
     /// around what the server says.
-    #[test]
-    fn every_kind_of_statement_loses_its_account() {
-        for statement in [
+    fn statements() -> [&'static str; 8] {
+        [
             "/*!50003 CREATE*/ /*!50017 DEFINER=`shop`@`%`*/ /*!50003 TRIGGER `a` BEFORE INSERT ON `b` FOR EACH ROW set @a = 1 */;;",
             // MySQL's, when the server does not say how the trigger was made.
             "/*!50003 SET SESSION SQL_MODE=\"\" */;;\n/*!50003 CREATE */ /*!50017 DEFINER=`shop`@`%` */ /*!50003 TRIGGER `a` BEFORE INSERT ON `b` FOR EACH ROW set @a = 1 */;;",
@@ -364,12 +390,101 @@ DELIMITER ;
             "/*!50003 CREATE*/ /*!50017 DEFINER=`shop`@`%`*/ /*!50003 trigger a before insert on b for each row set @a = 1 \n*/;;",
             "/*!50106 CREATE*/ /*!50117 DEFINER=`shop`@`%`*/ /*!50106 EVENT `a` ON SCHEDULE EVERY 1 DAY DO set @a = 1 \n*/ ;;",
             "CREATE DEFINER=`shop`@`%` AGGREGATE FUNCTION `a`(x int) RETURNS int\nreturn 1\n;;",
-        ] {
+        ]
+    }
+
+    #[test]
+    fn every_kind_of_statement_loses_its_account() {
+        for statement in statements() {
             let dump = format!("DELIMITER ;;\n{statement}\nDELIMITER ;\n");
             let expected = dump.replace("DEFINER=`shop`@`%`", "");
             assert_ne!(dump, expected);
             assert_eq!(through(Script::keep, &dump).0, expected);
         }
+    }
+
+    fn check_at_every_cut(dump: &str, expected: &str) {
+        for cut in 0..=dump.len() {
+            let mut script = Script::keep(Vec::new());
+            let (first, last) = dump.as_bytes().split_at(cut);
+            script.write_all(first).unwrap();
+            script.write_all(last).unwrap();
+            script.finish().unwrap();
+            assert_eq!(String::from_utf8(script.out).unwrap(), expected, "cut at {cut}");
+        }
+    }
+
+    fn check_definer(name: &str) {
+        let check = |dump: &str| {
+            let input = dump.replace("`shop`@`%`", name);
+            check_at_every_cut(&input, &dump.replace("DEFINER=`shop`@`%`", ""));
+        };
+        for statement in statements() {
+            check(&format!("DELIMITER ;;\n{statement}\nDELIMITER ;\n"));
+        }
+        check("/*!50013 DEFINER=`shop`@`%` SQL SECURITY DEFINER */\n");
+    }
+
+    #[test]
+    fn every_kind_of_statement_loses_its_double_quoted_account() {
+        check_definer(r#""sh""öp`"@"例""房""#);
+    }
+
+    #[test]
+    fn every_kind_of_statement_loses_its_mariadb_role() {
+        check_definer("`report``ing`");
+        check_definer(r#""報""告""#);
+        for algorithm in ["UNDEFINED", "MERGE", "TEMPTABLE"] {
+            let dump = format!(
+                "/*!50001 CREATE ALGORITHM={algorithm} DEFINER=`reporting` SQL SECURITY DEFINER VIEW `a` AS select 1 AS `1` */;\n"
+            );
+            check_at_every_cut(&dump, &dump.replace("DEFINER=`reporting`", ""));
+        }
+    }
+
+    #[test]
+    fn every_event_in_one_block_loses_its_account() {
+        let event = |name: &str, end: &str| {
+            format!(
+                "/*!50106 DROP EVENT IF EXISTS `{name}` */;{end}\nDELIMITER ;;\n/*!50003 SET time_zone = 'SYSTEM' */ ;;\n\
+                 /*!50106 CREATE*/ /*!50117 DEFINER=`shop`@`%`*/ /*!50106 EVENT `{name}` ON SCHEDULE EVERY 1 DAY DO set @a = 1 */ ;;\n\
+                 /*!50003 SET time_zone = @saved_time_zone */ ;;\n"
+            )
+        };
+        let dump = format!("{}{}{}DELIMITER ;\n", event("a", ""), event("b", ";"), event("c", ";"));
+        check_at_every_cut(&dump, &dump.replace("DEFINER=`shop`@`%`", ""));
+
+        // The account of a test may touch no event.
+        let tried = through(Script::try_out, &dump).0;
+        assert!(!tried.contains(" EVENT "), "{tried}");
+        assert_eq!(tried.matches("SET time_zone").count(), 6);
+    }
+
+    #[test]
+    fn something_else_after_definer_stays() {
+        for name in ["`a`x", "`a`@b"] {
+            let dump = format!("DELIMITER ;;\nCREATE DEFINER={name} PROCEDURE p() SELECT 1 ;;\nDELIMITER ;\n");
+            check_at_every_cut(&dump, &dump);
+        }
+    }
+
+    #[test]
+    fn only_the_definer_of_the_routine_goes() {
+        let dump = r#"INSERT INTO notes VALUES ("CREATE DEFINER=`reporting` PROCEDURE p()",'DEFINER="a"@"b"');
+-- CREATE DEFINER="a"@"b" FUNCTION f()
+/* CREATE DEFINER=`reporting` PROCEDURE p() */
+/*!50003 SET sql_mode = 'ANSI_QUOTES' */ ;
+DELIMITER ;;
+CREATE DEFINER="a"@"b" PROCEDURE p()
+BEGIN
+  SET @note = 'a line ending in ;;
+CREATE DEFINER=`reporting` PROCEDURE p()
+and another line';
+  SET @note = 'CREATE DEFINER="a"@"b" PROCEDURE p()';
+END ;;
+DELIMITER ;
+"#;
+        check_at_every_cut(dump, &dump.replace("\nCREATE DEFINER=\"a\"@\"b\"", "\nCREATE "));
     }
 
     #[test]

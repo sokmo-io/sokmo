@@ -2663,6 +2663,11 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
   the app restarts, the agent finishes the restart on its own ([#886](https://github.com/sokmo-io/sokmo/issues/886)).
 - The agent puts back missing PostgreSQL addresses before the next restart, even when all sites
   connect over a private network ([#667](https://github.com/sokmo-io/sokmo/issues/667)).
+- MySQL and MariaDB backups now leave out account names in double quotes and MariaDB roles.
+  A restore could fail if the new server lacked that account or role
+  ([#1238](https://github.com/sokmo-io/sokmo/issues/1238)).
+- The restore test of a MySQL backup no longer fails when the database has two or more events
+  ([#1248](https://github.com/sokmo-io/sokmo/issues/1248)).
 - If a connection check fails, the agent still reports a database as down when systemd says it failed
   or stopped. Otherwise it reports the failed check separately. It refuses to restart a running
   database on a failed check. After a start it tries failed checks again, and says at once when
