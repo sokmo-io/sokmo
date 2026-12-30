@@ -69,7 +69,7 @@ a Redis, and the PHP settings page counts it.
 
 **When it is full**, Redis first drops what has an end time: saved answers, locks, and sign-ins if you keep them there. Jobs and
 data without an end time stay. If nothing can go, Redis refuses new jobs and new data, and your app sees an error. The page turns
-amber from 80%, so look at it from time to time: Sokmo sends no alert for this yet.
+amber from 80%, and Sokmo sends one message: [Redis nearly full](notifications.md#when-redis-is-nearly-full).
 
 ## When the server does not answer
 
