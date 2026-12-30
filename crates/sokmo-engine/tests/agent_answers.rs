@@ -308,3 +308,27 @@ fn a_pending_restore_explains_the_refusal_and_a_future_reason_stays_readable() {
         }
     }
 }
+
+#[test]
+fn an_omission_from_a_published_database_answer_has_no_new_meaning() {
+    let mut old: Value = serde_json::from_str(include_str!("agent-answers/0.21.0/database-answers.json")).unwrap();
+    old["programs"].as_array_mut().unwrap().pop();
+    let old_read = serde_json::to_value(read::<DatabaseAnswers>(&old)).unwrap();
+    assert!(old_read["unchecked"].is_null());
+    old["unchecked"] = json!([]);
+    let new_read = serde_json::to_value(read::<DatabaseAnswers>(&old)).unwrap();
+    assert_eq!(new_read["unchecked"], json!([]));
+    assert_eq!(old_read["programs"], new_read["programs"]);
+}
+
+#[test]
+fn a_database_check_only_carries_known_reasons() {
+    let answer = json!({"uptime":400,"programs":[],"unchecked":[
+        {"kind":"mysql","reason":"missing"},
+        {"kind":"postgresql","reason":"private details"}
+    ]});
+    let wire = serde_json::to_value(read::<DatabaseAnswers>(&answer)).unwrap();
+    assert_eq!(wire["programs"], json!([]));
+    assert_eq!(wire["unchecked"][0], answer["unchecked"][0]);
+    assert!(!wire.to_string().contains("private details"));
+}

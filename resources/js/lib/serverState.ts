@@ -9,7 +9,7 @@ import type {
     SiteUnit,
 } from '@/types/models';
 
-import type { StoppedDatabase } from '@/types/pages';
+import type { ServerShowPageProps, StoppedDatabase } from '@/types/pages';
 
 import { formatDate, formatList, formatNumber, formatPercent, plural, pluralWord } from './format';
 import { siteCellState, type SiteCellState } from './siteState';
@@ -249,3 +249,21 @@ export function serverAnswer(
     const days = Math.floor((reading.uptime_seconds ?? 0) / DAY);
     return say('Works', days > 0 ? `Works well, for ${plural(days, 'day')} without a restart` : 'Works well');
 }
+
+/** A failed check never takes the place of a known problem. */
+export function overviewAnswer(page: ServerShowPageProps): ServerAnswer {
+    const { server, sites, disk, reading, stopped, unchecked_databases: missed = [] } = page;
+    const answer = serverAnswer(server, sites, disk, reading, stopped);
+    if (answer.trouble || !missed.length) return answer;
+    return {
+        ...answer,
+        look: { label: 'Database check failed', tone: 'warn', icon: 'badge-rolledback' },
+        sentence: checkTitle(
+            missed.map(({ kind }) => kind),
+            server.name,
+        ),
+    };
+}
+
+export const checkTitle = (kinds: StoppedDatabase['kind'][], server: string) =>
+    `Sokmo cannot check ${formatList(kinds.map((kind) => partName(kind)))} on ${server}`;

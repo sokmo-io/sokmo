@@ -17,6 +17,7 @@ struct Server {
     versions: Vec<&'static str>,
     /// How often each is silent before it answers.
     silent: Cell<u32>,
+    exit: Result<Option<i32>, &'static str>,
     unit: Cell<&'static str>,
     journal: &'static str,
     calls: RefCell<Vec<String>>,
@@ -31,6 +32,7 @@ impl Server {
             unfinished: false,
             versions: vec!["18"],
             silent: Cell::new(0),
+            exit: Ok(Some(1)),
             unit: Cell::new(RUNNING),
             journal: "",
             calls: RefCell::default(),
@@ -81,14 +83,14 @@ impl Host for Server {
         })
     }
 
-    fn outcome(&self, program: &str, args: &[&str]) -> Result<(bool, String)> {
+    fn work(&self, program: &str, args: &[&str], _: &[u8], _: crate::listen::Hear) -> Result<Option<i32>> {
         self.calls.borrow_mut().push(format!("{program} {}", args.join(" ")));
-        if program == SYSTEMCTL {
-            return Ok((false, "Unit is not loaded".into()));
-        }
         let left = self.silent.get();
         self.silent.set(left.saturating_sub(1));
-        Ok((left == 0, "connect to server failed".into()))
+        if left == 0 {
+            return Ok(Some(0));
+        }
+        self.exit.map_err(anyhow::Error::msg)
     }
 
     fn run(&self, program: &str, args: &[&str], _: &[u8], _: &[i32]) -> Result<String> {
@@ -140,7 +142,7 @@ fn a_program_that_answers_costs_one_small_command() {
     );
     assert_eq!(
         serde_json::to_string(&said).unwrap(),
-        r#"{"uptime":86400,"busy":false,"programs":[{"kind":"postgresql","answers":true},{"kind":"mysql","answers":true}]}"#
+        r#"{"uptime":86400,"busy":false,"programs":[{"kind":"postgresql","answers":true},{"kind":"mysql","answers":true}],"unchecked":[]}"#
     );
 }
 
@@ -281,4 +283,178 @@ fn only_a_program_of_this_server_can_be_started() {
         assert!(error.contains("is not on this server"), "{error}");
     }
     assert!(server.calls.borrow().is_empty());
+}
+
+#[test]
+fn only_a_check_that_got_an_answer_or_waited_for_one_speaks_for_the_database() {
+    let cases = [
+        (Ok(Some(0)), "yes"),
+        (Ok(Some(1)), "silent"),
+        (Ok(Some(2)), "silent"),
+        (Ok(Some(3)), "invalid"),
+        (Ok(Some(124)), "silent"),
+        (Ok(Some(125)), "failed"),
+        (Ok(Some(126)), "failed"),
+        (Ok(Some(127)), "missing"),
+        (Ok(None), "interrupted"),
+        (Err("private details"), "failed"),
+    ];
+    let results = cases.map(|(exit, _)| {
+        let mut server = Server::new("database", false).silent(1, RUNNING);
+        server.exit = exit;
+        let said = serde_json::to_value(read(&server).unwrap()).unwrap();
+        match said["programs"][0]["answers"].as_bool() {
+            Some(true) => "yes".to_owned(),
+            Some(false) => "silent".to_owned(),
+            None => said["unchecked"][0]["reason"].as_str().unwrap_or("absent").to_owned(),
+        }
+    });
+    assert_eq!(results, cases.map(|(_, expected)| expected));
+}
+
+#[test]
+fn a_missing_mysql_check_never_restarts_a_running_server() {
+    let mut server = Server::new("app", true).silent(2, RUNNING);
+    server.exit = Ok(Some(127));
+    let wire = serde_json::to_value(read(&server).unwrap()).unwrap();
+    assert_eq!(wire["programs"], serde_json::json!([]));
+    assert_eq!(
+        wire["unchecked"],
+        serde_json::json!([{"kind":"mysql","reason":"missing"}])
+    );
+    let result = start_within(&server, DatabaseKind::Mysql, Duration::ZERO);
+    assert_eq!(server.called("--no-block"), 0);
+    let reason = result.unwrap_err().to_string();
+    assert!(
+        reason.contains("running")
+            && reason.contains("check")
+            && reason.contains("Check the database installation on the server."),
+        "{reason}"
+    );
+}
+
+/// systemd says how the start went when nothing can ask the program itself.
+#[test]
+fn even_without_the_check_a_stopped_program_can_start() {
+    let begin = |unit| {
+        let mut server = Server::new("app", true).silent(u32::MAX, unit);
+        server.exit = Ok(Some(127));
+        let began = Instant::now();
+        let result = start_within(&server, DatabaseKind::Mysql, Duration::from_millis(200));
+        assert_eq!(server.called("--no-block"), 1);
+        (result, began.elapsed())
+    };
+    let (failed, took) = begin(FAILED);
+    let failed = failed.unwrap();
+    assert!(!failed.answers && !failed.starting);
+    assert!(
+        took < Duration::from_millis(200),
+        "a start that failed needs no more time"
+    );
+    let (unclear, _) = begin(ACTIVATING);
+    assert!(
+        unclear
+            .unwrap_err()
+            .to_string()
+            .contains("could not check whether it started")
+    );
+}
+
+#[test]
+fn one_missing_check_leaves_the_other_program_in_the_old_list() {
+    let mut server = Server::new("app_database", true).silent(1, RUNNING);
+    server.exit = Ok(Some(127));
+    let said = read(&server).unwrap();
+    assert_eq!(said.programs.len(), 1);
+    assert!(said.programs[0].answers);
+    assert_eq!(said.programs[0].kind, DatabaseKind::Mysql);
+    let wire = serde_json::to_value(&said).unwrap();
+    assert_eq!(
+        wire["unchecked"],
+        serde_json::json!([{"kind":"postgresql","reason":"missing"}])
+    );
+    keep("database-answers.unchecked", &said);
+    server.exit = Ok(Some(1));
+    server.silent.set(2);
+    assert!(read(&server).unwrap().programs.iter().all(|one| !one.answers));
+}
+
+#[test]
+fn a_missing_cluster_is_reported_even_while_mysql_answers() {
+    let mut server = Server::new("database", true);
+    server.versions.clear();
+    let said = serde_json::to_value(read(&server).unwrap()).unwrap();
+    assert_eq!(said["programs"][0]["kind"], "mysql");
+    assert_eq!(
+        said["unchecked"],
+        serde_json::json!([{"kind":"postgresql","reason":"unknown_program"}])
+    );
+}
+
+#[test]
+fn a_failed_check_during_work_says_so_without_copying_the_error() {
+    let mut server = Server::new("app", true).silent(1, RUNNING);
+    server.exit = Err("private details");
+    let _held = host::site_locks(&server).unwrap();
+    let said = read(&server).unwrap();
+    assert!(said.busy);
+    let wire = serde_json::to_value(said).unwrap();
+    assert_eq!(
+        wire["unchecked"],
+        serde_json::json!([{"kind":"mysql","reason":"failed"}])
+    );
+}
+
+#[test]
+fn mysql_ping_and_its_timeout_still_allow_a_restart_but_a_broken_check_does_not() {
+    for exit in [1, 124, 126, 127] {
+        let mut server = Server::new("app", true).silent(1, RUNNING);
+        server.exit = Ok(Some(exit));
+        let result = start_within(&server, DatabaseKind::Mysql, Duration::ZERO);
+        assert_eq!(server.called("--no-block restart"), usize::from(exit < 126), "{exit}");
+        assert_eq!(result.is_ok(), exit < 126);
+    }
+}
+
+#[test]
+fn an_unfinished_installation_explains_why_a_program_is_absent() {
+    let mut server = Server::new("app", true);
+    server.unfinished = true;
+    let wire = serde_json::to_value(read(&server).unwrap()).unwrap();
+    assert_eq!(
+        wire["unchecked"],
+        serde_json::json!([{"kind":"mysql","reason":"installing"}])
+    );
+}
+
+#[test]
+fn a_missing_check_cannot_hide_a_failed_or_stopped_unit_from_an_older_panel() {
+    for (unit, state) in [(FAILED, "failed"), ("ActiveState=inactive\n", "stopped")] {
+        let mut server = Server::new("app", true).silent(1, unit);
+        server.exit = Ok(Some(127));
+        let wire = serde_json::to_value(read(&server).unwrap()).unwrap();
+        assert_eq!(wire["programs"][0]["kind"], "mysql");
+        assert_eq!(wire["programs"][0]["answers"], false);
+        assert_eq!(wire["programs"][0]["state"], state);
+        assert_eq!(wire["unchecked"], serde_json::json!([]));
+    }
+}
+
+#[test]
+fn an_unreadable_sokmo_lock_counts_as_work() {
+    for name in ["sokmo-agent.lock", "sokmo-configure.lock"] {
+        let server = Server::new("app", true).silent(1, FAILED);
+        std::fs::create_dir(server.lock_dir().join(name)).unwrap();
+        assert!(read(&server).unwrap().busy);
+    }
+}
+
+#[test]
+fn a_start_waits_past_one_interrupted_check() {
+    let mut server = Server::new("app", true).silent(2, ACTIVATING);
+    server.exit = Ok(None);
+    let said = start_within(&server, DatabaseKind::Mysql, Duration::from_secs(5)).unwrap();
+    assert!(said.answers);
+    assert_eq!(server.called("--no-block start"), 1);
+    assert_eq!(server.called("mysqladmin"), 3);
 }

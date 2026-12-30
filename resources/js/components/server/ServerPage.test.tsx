@@ -911,3 +911,61 @@ it('says once in a list that something waits for a restart', () => {
     expect(foot(true)).toContain('>needs a restart<');
     expect(foot(true)).not.toContain('programs need a restart');
 });
+
+it('shows a failed database check without offering to restart that program', () => {
+    const unchecked_databases = [
+        {
+            kind: 'mysql' as const,
+            reason: 'The program that checks connections is missing.',
+            advice: 'Repair the database installation on the server.',
+        },
+    ];
+    const stopped = [{ kind: 'postgresql' as const, since: at, runs: false, sites: [], used_by: 1, down: 0 }];
+    for (const count of [1, 10, 400]) {
+        const box = page('overview', count, { unchecked_databases, stopped });
+        const card = box.querySelector('[aria-labelledby="answer-title"]')!;
+        expect(card.textContent).toContain('Sokmo cannot check MySQL on web');
+        expect(card.textContent).toContain(unchecked_databases[0].reason);
+        expect(card.textContent).toContain('Repair');
+        expect(card.textContent).toContain('Start PostgreSQL');
+        expect(card.textContent).not.toContain('Restart MySQL');
+    }
+    const alone = page('overview', 0, { unchecked_databases });
+    expect(alone.querySelector('#answer-title')?.textContent).toBe('Sokmo cannot check MySQL on web');
+});
+
+it('shows the failed database check in the server menu too', () => {
+    const advice = 'Look in the server journal for the signal that stopped the check.';
+    const data = props('overview', 0, {
+        reading: { at },
+        unchecked_databases: [{ kind: 'mysql', reason: 'The check was interrupted.', advice }],
+    });
+    const menu = renderToStaticMarkup(<ServerPlace page={data} back={null} />);
+    expect(menu).toContain('Database check failed');
+    expect(menu).not.toContain('>Works<');
+    const card = page('overview', 0, data).querySelector('[aria-labelledby="answer-title"]')!;
+    expect(card.textContent).toContain(advice);
+    expect(card.textContent).not.toContain('Repair the database installation');
+});
+
+it('keeps the outage and Start action when the same database check fails', () => {
+    const data = {
+        stopped: [{ kind: 'mysql' as const, since: at, runs: false, sites: [], used_by: 1, down: 0 }],
+        unchecked_databases: [
+            {
+                kind: 'mysql' as const,
+                reason: 'The connection check could not run.',
+                advice: 'Check that mysqladmin can run on the server.',
+            },
+        ],
+    };
+    for (const count of [1, 10, 400]) {
+        const box = page('overview', count, data);
+        expect(box.querySelector('#answer-title')?.textContent).toContain('MySQL does not run');
+        const card = box.querySelector('[aria-labelledby="answer-title"]')!;
+        expect(card.textContent).toContain('Start MySQL');
+        expect(card.textContent).toContain(data.unchecked_databases[0].advice);
+        const menu = renderToStaticMarkup(<ServerPlace page={props('overview', count, data)} back={null} />);
+        expect(menu).toContain('MySQL stopped');
+    }
+});

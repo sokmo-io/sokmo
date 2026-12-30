@@ -83,13 +83,33 @@ the sites that use it. "Database working again" ends it. Channels that hear "Sit
 
 - A site can be up at that moment, because `/up` often needs no data. Its page then says both.
 - A site that is down at the same time sends no message of its own. It is in the one about the database. If it is still down when
-  the database is back, its own checks begin again.
+  the database is back, its own checks begin again. If Sokmo cannot check the stopped database for 10 minutes, the site sends its own.
 - Nothing counts while Sokmo or apt works on the server (for at most 10 minutes), or in the first 3 minutes after its start.
 - A database that no site uses sends nothing. The **Databases** page of the server shows that it is stopped.
 
 The page of the server has **Start MySQL**, or the name of the program that stopped. When that does not help, it shows the last
 lines of the log. It needs agent 0.15.0, and 0.17.0 for MariaDB;
 a server with an older one is not asked.
+
+### When Sokmo cannot check a database
+
+With agent 0.22.0 or later, channels that watch **Database stopped** get a **Database check failed** warning
+when checks keep failing for 10 minutes. Work on the server can delay the start of those 10 minutes by up to
+10 minutes. A gap of more than 5 minutes starts the count again. Sokmo keeps checking every minute and warns
+once. It can warn again after the database has accepted connections for 10 minutes.
+
+After a **Database stopped** message, the warning means that Sokmo no longer knows whether the database is still
+stopped. The page of the server then shows the failed check, and no "Still down" message goes out until the database
+is silent again.
+
+The server page says why the check failed and what to do. For example, if a check was interrupted, look in
+the server journal for the signal that stopped it. If the MySQL check could not run, check that mysqladmin
+can run on the server.
+
+A failed check neither adds to nor clears the count of unanswered connection attempts. If systemd says the
+program failed or stopped, that counts as an unanswered attempt. A reported outage ends only when the
+database accepts connections again. **Restart** checks
+again first and leaves a running program alone if the check fails. You can still start a stopped program.
 
 ## Quiet hours
 

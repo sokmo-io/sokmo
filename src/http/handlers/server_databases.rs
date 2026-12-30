@@ -30,6 +30,7 @@ pub mod starts {
     use laravel::validation::invalid;
     use serde_json::json;
     use sokmo_engine::database::DatabaseKind;
+    use sokmo_engine::database_programs::{RUNNING_UNCHECKED, START_UNCHECKED};
 
     use super::*;
     use crate::actions::database_answers;
@@ -75,7 +76,17 @@ pub mod starts {
         )
         .await?;
         match result {
-            Err(error) => invalid!(program => format!("Could not start {name}. {error}")),
+            Err(error) => {
+                let message = match error.to_string().as_str() {
+                    RUNNING_UNCHECKED => format!("Sokmo did not restart {name}. {RUNNING_UNCHECKED}"),
+                    START_UNCHECKED => format!("Sokmo asked the server to start {name}. {START_UNCHECKED}"),
+                    reason => format!(
+                        "Sokmo could not confirm the start of {name}. {}. Try again.",
+                        reason.trim_end_matches('.')
+                    ),
+                };
+                invalid!(program => message);
+            }
             Ok(start) if start.answers => {
                 inertia::flash("success", format!("{name} takes connections again."))?;
             }

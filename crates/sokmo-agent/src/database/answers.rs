@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, ensure};
 use sokmo_engine::agent::ServerLog;
 use sokmo_engine::database::{DatabaseKind, POSTGRES_VERSIONS};
-use sokmo_engine::database_programs::{DatabaseAnswer, DatabaseAnswers, DatabaseStart};
+use sokmo_engine::database_programs::{
+    CheckFailure, DatabaseAnswer, DatabaseAnswers, DatabaseStart, RUNNING_UNCHECKED, START_UNCHECKED, UncheckedDatabase,
+};
 use sokmo_engine::look::{UnitLook, UnitState};
 
 use super::{Program, ready};
@@ -95,9 +97,36 @@ impl Asked {
         }
     }
 
-    fn answers(&self, host: &impl Host) -> Result<bool> {
+    fn answers(&self, host: &impl Host) -> Result<bool, CheckFailure> {
         let args: Vec<&str> = self.question.iter().map(String::as_str).collect();
-        Ok(host.outcome(TIMEOUT, &args)?.0)
+        match host.work(TIMEOUT, &args, &[], &|_| {}) {
+            Ok(Some(0)) => Ok(true),
+            Ok(Some(3)) if self.kind == DatabaseKind::Postgresql => Err(CheckFailure::Invalid),
+            Ok(Some(127)) => Err(CheckFailure::Missing),
+            Ok(Some(125 | 126)) | Err(_) => Err(CheckFailure::Failed),
+            Ok(None) => Err(CheckFailure::Interrupted),
+            // 1 (both), 2 (PostgreSQL), and 124 (timeout). An ambiguous exit must not hide an outage.
+            Ok(Some(_)) => Ok(false),
+        }
+    }
+
+    fn report(&self, host: &impl Host) -> Result<DatabaseAnswer, CheckFailure> {
+        let check = self.answers(host);
+        let unit = if check == Ok(true) {
+            None
+        } else {
+            self.unit(host).ok().flatten()
+        };
+        let answers = match unit.map(|unit| unit.state) {
+            Some(UnitState::Failed | UnitState::Stopped) => false,
+            _ => check?,
+        };
+        Ok(DatabaseAnswer {
+            kind: self.kind,
+            answers,
+            state: unit.map(|unit| unit.state),
+            since: unit.and_then(|unit| unit.since),
+        })
     }
 
     fn shown(&self, host: &impl Host) -> Result<String> {
@@ -147,37 +176,50 @@ pub fn read(host: &impl Host) -> Result<DatabaseAnswers> {
 fn read_beside(host: &impl Host, dpkg: &Path) -> Result<DatabaseAnswers> {
     let uptime = host.config("/proc/uptime")?.context("Missing /proc/uptime")?;
     let uptime = uptime.split('.').next().context("Invalid /proc/uptime")?.parse()?;
-    let mut asked = Vec::new();
-    if system::role(host).is_ok_and(|role| role.needs("postgresql")) {
-        asked.push(Asked::postgresql(host));
-    }
-    if let Some(installed) = ready(host).ok().flatten() {
-        asked.push(Asked::other(installed.kind));
-    }
     let mut programs = Vec::new();
-    for asked in asked.into_iter().filter_map(Result::ok) {
-        let Ok(answers) = asked.answers(host) else { continue };
-        let unit = if answers { None } else { asked.unit(host).ok().flatten() };
-        programs.push(DatabaseAnswer {
-            kind: asked.kind,
-            answers,
-            state: unit.map(|unit| unit.state),
-            since: unit.and_then(|unit| unit.since),
-        });
+    let mut unchecked = Vec::new();
+    let mut ask = |kind, question: Result<Asked, CheckFailure>| match question.and_then(|asked| asked.report(host)) {
+        Ok(answer) => programs.push(answer),
+        Err(reason) => unchecked.push(UncheckedDatabase { kind, reason }),
+    };
+    let postgres = DatabaseKind::Postgresql;
+    match system::role(host) {
+        Ok(role) if !role.needs("postgresql") => {}
+        Ok(_) => ask(
+            postgres,
+            Asked::postgresql(host).map_err(|_| CheckFailure::UnknownProgram),
+        ),
+        Err(_) => ask(postgres, Err(CheckFailure::UnknownProgram)),
+    }
+    let installed = ready(host);
+    match &installed {
+        Ok(Some(one)) => ask(
+            one.kind,
+            Asked::other(one.kind).map_err(|_| CheckFailure::UnknownProgram),
+        ),
+        Ok(None) => {
+            if let Ok(Some(one)) = super::state(host) {
+                ask(one.kind, Err(CheckFailure::Installing));
+            }
+        }
+        // Only the panel knows which program the sites use when the installation record is unreadable.
+        Err(_) => {}
     }
     // Looked at last: work that began while a program was asked can be why it was silent.
-    let busy = programs.iter().any(|program| !program.answers) && at_work(host, dpkg);
+    let incomplete = installed.is_err() || programs.is_empty() || !unchecked.is_empty();
+    let busy = (incomplete || programs.iter().any(|program| !program.answers)) && at_work(host, dpkg);
     Ok(DatabaseAnswers {
         uptime,
         busy,
         programs: programs.into(),
+        unchecked: Some(unchecked.into()),
     })
 }
 
-/// Whether Sokmo or apt works on this server now, so that a program can be away on purpose. A dpkg lock that
+/// Whether Sokmo or apt works on this server now, so that a program can be away on purpose. A lock that
 /// cannot be read counts as work: the panel excuses a silent program for a few minutes only.
 fn at_work(host: &impl Host, dpkg: &Path) -> bool {
-    let held = |name: &str| matches!(host::try_lock(host.lock_dir().join(name)), Ok(None));
+    let held = |name: &str| !matches!(host::try_lock(host.lock_dir().join(name)), Ok(Some(_)));
     held("sokmo-agent.lock") || held("sokmo-configure.lock") || dpkg_is_busy(dpkg).unwrap_or(true)
 }
 
@@ -201,7 +243,8 @@ pub(super) fn start_within(host: &impl Host, kind: DatabaseKind, patience: Durat
         log: Vec::new(),
     };
     // It can be back since the page was loaded.
-    if asked.answers(host)? {
+    let check = asked.answers(host);
+    if check == Ok(true) {
         return Ok(started);
     }
     let since = updates::now()?;
@@ -209,6 +252,7 @@ pub(super) fn start_within(host: &impl Host, kind: DatabaseKind, patience: Durat
     clear_tries(host, &asked.unit)?;
     let shown = asked.shown(host)?;
     let runs = look::unit(&shown).is_some_and(|unit| unit.state == UnitState::Running);
+    ensure!(!runs || check.is_ok(), RUNNING_UNCHECKED);
     // Between two tries a start would wait for the next one: systemd 255 of Ubuntu 24.04 does that.
     let verb = if runs || between_tries(&shown) {
         "restart"
@@ -221,14 +265,20 @@ pub(super) fn start_within(host: &impl Host, kind: DatabaseKind, patience: Durat
     let (mut state, mut failed);
     loop {
         std::thread::sleep(host.session_poll_interval());
-        if asked.answers(host)? {
+        let check = asked.answers(host);
+        if check == Ok(true) {
             return Ok(started);
         }
+        // systemd knows of a start that failed, also when nothing can ask the program itself.
         let shown = asked.shown(host)?;
         state = look::unit(&shown).map(|unit| unit.state);
         failed = matches!(state, Some(UnitState::Failed | UnitState::Stopped)) || between_tries(&shown);
         let over = failed && !queued(host, &asked.unit)?;
-        if over || Instant::now() >= give_up {
+        if over {
+            break;
+        }
+        if Instant::now() >= give_up {
+            ensure!(check.is_ok(), START_UNCHECKED);
             break;
         }
     }

@@ -17,7 +17,7 @@ import { formatBytes, formatLatency, formatList, formatNumber, formatPercent, pl
 import { tabHref } from '@/lib/serverParts';
 import { siteTabHref } from '@/lib/siteParts';
 import { partsAreOld, restartsNeeded } from '@/lib/serverRestarts';
-import type { ServerAnswer, ServerTrouble } from '@/lib/serverState';
+import { checkTitle, type ServerAnswer, type ServerTrouble } from '@/lib/serverState';
 import { siteCellState } from '@/lib/siteState';
 import { tidyNote } from '@/lib/status';
 import type { SiteUnit } from '@/types/models';
@@ -164,7 +164,6 @@ export function Answer({
     } = page;
     const { deploy: canReact } = usePermissions();
     const { trouble, sites: about } = answer;
-    const guide = trouble && guideFor[trouble];
     const latest = metrics?.latest;
     const down = sites.filter((site) => site.status === 'down').length;
     const waiting = sites.filter((site) => site.status === 'waiting').length;
@@ -389,6 +388,36 @@ export function Answer({
     }
 
     return (
+        <AnswerCard
+            answer={answer}
+            page={page}
+            detail={detail}
+            actions={actions}
+            failed={starting.failed}
+            restart={trouble && trouble !== 'silent' && restart.server && restartLine('It also needs a')}
+        />
+    );
+}
+
+function AnswerCard({
+    answer,
+    page,
+    detail,
+    actions,
+    failed,
+    restart,
+}: {
+    answer: ServerAnswer;
+    page: ServerShowPageProps;
+    detail: ReactNode;
+    actions: ReactNode;
+    failed: ReturnType<typeof useStartDatabase>['failed'];
+    restart: ReactNode;
+}) {
+    const { server, outage, stopped = [] } = page;
+    const { trouble } = answer;
+    const guide = trouble && guideFor[trouble];
+    return (
         <Card
             as="section"
             aria-labelledby="answer-title"
@@ -410,21 +439,37 @@ export function Answer({
                             stays. <WentDown outage={outage} /> <Who outage={outage} />
                         </span>
                     )}
+                    <MissedChecks page={page} named={Boolean(trouble)} />
                     {detail}
-                    {trouble && trouble !== 'silent' && restart.server && (
-                        <span className="mt-1 block">{restartLine('It also needs a')}</span>
-                    )}
+                    {restart && <span className="mt-1 block">{restart}</span>}
                 </p>
                 {guide && <GuideLink to={guide} className="mt-1.5 ml-6" />}
             </div>
             {actions && (
                 <ActionBar className={cn('sm:w-auto', stopped.length > 1 && 'flex-wrap!')}>{actions}</ActionBar>
             )}
-            {trouble === 'database' && starting.failed && (
+            {trouble === 'database' && failed && (
                 <div className="min-w-0 basis-full sm:pl-6">
-                    <StartFailed server={server.id} failed={starting.failed} />
+                    <StartFailed server={server.id} failed={failed} />
                 </div>
             )}
         </Card>
+    );
+}
+
+function MissedChecks({ page, named }: { page: ServerShowPageProps; named: boolean }) {
+    const missed = page.unchecked_databases ?? [];
+    if (!missed.length) return null;
+    return (
+        <span className="block text-fg-2">
+            {missed.map(({ kind, reason, advice }) => (
+                <span className="block" key={kind}>
+                    {named && `${checkTitle([kind], page.server.name)}. `}
+                    {!named && missed.length > 1 && `${partName(kind)}. `}
+                    {reason} {advice}
+                </span>
+            ))}
+            Sokmo keeps checking every minute.
+        </span>
     );
 }
