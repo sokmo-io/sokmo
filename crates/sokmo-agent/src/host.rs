@@ -121,6 +121,22 @@ pub trait Host {
         }
     }
 
+    /// Copies a file beside itself before it changes. Going back is then a rename, and a rename needs no room on a
+    /// full disk. Only the real disk does this. Without a copy, the old text is written again.
+    fn keep(&self, _path: &str) -> Result<()> {
+        Ok(())
+    }
+
+    /// Puts the copy back when it has this text, and says whether it did.
+    fn put_back(&self, _path: &str, _old: &str) -> Result<bool> {
+        Ok(false)
+    }
+
+    /// Removes the copy.
+    fn forget(&self, _path: &str) -> Result<()> {
+        Ok(())
+    }
+
     /// The same for a file that is no text.
     fn install_data(&self, path: &str, data: &[u8]) -> Result<()> {
         replace(path, data, 0o644)
@@ -484,6 +500,18 @@ fn client_failure(args: &[&str], code: Option<i32>, stderr: &str) -> Option<Erro
 }
 
 impl Host for System {
+    fn keep(&self, path: &str) -> Result<()> {
+        keep(path)
+    }
+
+    fn put_back(&self, path: &str, old: &str) -> Result<bool> {
+        put_back(path, old)
+    }
+
+    fn forget(&self, path: &str) -> Result<()> {
+        remove(&kept(path)?)
+    }
+
     fn entries(&self) -> Result<Vec<(String, Result<Record>)>> {
         if self.exists(registry::DIR)? {
             registry::entries(registry::DIR.as_ref(), read)
@@ -600,6 +628,34 @@ fn unfinished(path: &Path) -> Result<String> {
     Ok(format!(".tmp-{name}~"))
 }
 
+const COPY: &str = "before";
+
+/// The copy of a file while it changes. The next change of the file replaces one that a killed agent left. Caddy,
+/// nginx, sshd and systemd read their folders by the ending of a name, and none has this one.
+fn kept(path: &str) -> Result<String> {
+    let name = unfinished(Path::new(path))?;
+    let kept = Path::new(path).with_file_name(format!("{name}{COPY}"));
+    Ok(kept.to_str().context("Invalid path")?.to_owned())
+}
+
+fn keep(path: &str) -> Result<()> {
+    let (kept, now) = (kept(path)?, fs::metadata(path)?);
+    replace(&kept, &fs::read(path)?, now.mode() & 0o7777)?;
+    // A person may have given it to the group of the program that reads it.
+    std::os::unix::fs::chown(&kept, None, Some(now.gid()))?;
+    Ok(())
+}
+
+fn put_back(path: &str, old: &str) -> Result<bool> {
+    let kept = kept(path)?;
+    if metadata(&kept)?.is_none() || fs::read(&kept)? != old.as_bytes() {
+        return Ok(false);
+    }
+    fs::rename(kept, path)?;
+    File::open(Path::new(path).parent().context("missing parent")?)?.sync_all()?;
+    Ok(true)
+}
+
 /// Removes what a killed agent left while it wrote this file.
 fn clear(path: &Path, age: Duration) -> Result<()> {
     let Some(dir) = path.parent().filter(|dir| dir.is_dir()) else {
@@ -613,6 +669,9 @@ fn clear(path: &Path, age: Duration) -> Result<()> {
         }
         // Another agent may just have finished it.
         let Ok(about) = entry.metadata() else { continue };
+        // The copy of a change that still runs stays, also when the change takes the file away.
+        let copy = entry.file_name().to_str() == Some(&format!("{prefix}{COPY}"));
+        let age = if copy { registry::UNFINISHED } else { age };
         if about.is_file() && about.modified()?.elapsed().unwrap_or_default() >= age {
             let _ = fs::remove_file(entry.path());
         }
@@ -1043,6 +1102,42 @@ mod tests {
         fs::write(&left, "half").unwrap();
         remove(path.to_str().unwrap()).unwrap();
         assert_eq!(names(), [".tmp-shop.service.d~a1b2c3"]);
+    }
+
+    #[test]
+    fn the_copy_of_a_file_goes_back_with_its_mode_and_only_when_it_is_the_right_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("shop.caddy");
+        let path = file.to_str().unwrap();
+        let count = || fs::read_dir(dir.path()).unwrap().count();
+        replace(path, b"old", 0o600).unwrap();
+        keep(path).unwrap();
+        replace(path, b"new", 0o644).unwrap();
+        assert!(!put_back(path, "other").unwrap());
+        assert_eq!(fs::read(path).unwrap(), b"new");
+        assert!(put_back(path, "old").unwrap());
+        assert_eq!(fs::read(path).unwrap(), b"old");
+        assert_eq!(fs::metadata(path).unwrap().mode() & 0o7777, 0o600);
+        assert_eq!(count(), 1);
+        assert!(!put_back(path, "old").unwrap(), "it is there only once");
+
+        // The change can also take the file away. The agent asks for all of this through its host.
+        System.keep(path).unwrap();
+        remove(path).unwrap();
+        assert!(System.put_back(path, "old").unwrap());
+        System.keep(path).unwrap();
+        assert_eq!(count(), 2);
+        System.forget(path).unwrap();
+        assert_eq!(count(), 1);
+
+        // A killed agent left this one.
+        keep(path).unwrap();
+        assert!(!kept(path).unwrap().ends_with(".caddy"));
+        let old = std::time::SystemTime::now() - registry::UNFINISHED * 2;
+        let left = File::options().write(true).open(kept(path).unwrap()).unwrap();
+        left.set_modified(old).unwrap();
+        replace(path, b"next", 0o644).unwrap();
+        assert_eq!(count(), 1);
     }
 
     /// Checks no owner, because a test does not run as root.

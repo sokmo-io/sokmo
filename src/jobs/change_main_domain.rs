@@ -246,7 +246,7 @@ async fn change_over(remote: &dyn Remote, options: &DeployOptions, change: &Site
         Ok(()) => visit(&*remote.health(), options, &after.site).await,
         failed => failed,
     };
-    let outcome = match tried {
+    let outcome = match tried.map_err(|reason| sentence(&reason)) {
         Ok(()) => Outcome::Changed,
         Err(reason) => match Box::pin(put(&connection, &before, change.app_url, &mut turn)).await {
             Ok(()) => Outcome::Kept(format!("{reason} {} is still the main domain.", site.domain)),
@@ -257,6 +257,13 @@ async fn change_over(remote: &dyn Remote, options: &DeployOptions, change: &Site
     };
     turn.give_back().await;
     outcome
+}
+
+/// The last line of a program can end without a full stop, and another sentence follows here.
+fn sentence(reason: &str) -> String {
+    let reason = reason.trim_end();
+    let stop = if reason.ends_with(['.', '!', '?']) { "" } else { "." };
+    format!("{reason}{stop}")
 }
 
 /// What the server gets.
