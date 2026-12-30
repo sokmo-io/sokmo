@@ -77,7 +77,6 @@
         "src/mcp/new_sites.rs > fill_in": 170,
         "src/notifications/digest.rs > day": 200,
         "src/notifications/digest.rs > digest": 140,
-        "src/notifications/monitor.rs > record": 120,
         "src/routes/web.rs > routes": 550
     },
     "ways": {
@@ -232,7 +231,6 @@
         "src/http/handlers/site_backups.rs > load": 30,
         "src/jobs/provision_server.rs > handle": 35,
         "src/jobs/server_upkeep.rs > handle": 75,
-        "src/notifications/digest.rs > day": 30,
-        "src/notifications/monitor.rs > record": 30
+        "src/notifications/digest.rs > day": 30
     }
 }

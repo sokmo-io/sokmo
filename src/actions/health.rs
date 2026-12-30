@@ -24,6 +24,18 @@ use crate::support::writes::once;
 
 pub(crate) type Answer = Result<HealthResponse, HealthError>;
 
+/// An answer, and when it was asked for. It can come late, and a newer one before it.
+pub(crate) struct Checked {
+    asked: Timestamp,
+    pub result: Answer,
+}
+
+async fn ask(health: &dyn HealthChecker, url: &str) -> Checked {
+    let asked = laravel::now().timestamp();
+    let result = health.check(url).await;
+    Checked { asked, result }
+}
+
 /// How many sites are checked at once. A site that says nothing costs 10 seconds, so 400 of them take 40.
 /// 100 open requests need about 10 MiB and 100 connections.
 const CONCURRENCY: usize = 100;
@@ -31,7 +43,7 @@ const CONCURRENCY: usize = 100;
 /// Checks each deployed site that is up or down (not one that is deploying or waiting for its
 /// first deploy), stores the result, keeps only the last [`PULSE_LENGTH`] checks per site, and
 /// marks the site up on a `200` and down otherwise. A run of failed checks long enough to count
-/// as an incident alerts the team once, and the first `200` after it says the site is back.
+/// as an incident alerts the team once. Three good checks in a row confirm that it is back.
 pub async fn check_all(health: &dyn HealthChecker) -> laravel::Result<()> {
     let round = Round {
         online: true,
@@ -60,12 +72,12 @@ pub async fn check_all_while_online(remote: &dyn Remote) -> laravel::Result<()> 
 #[derive(Default)]
 struct Round {
     online: bool,
-    held: Vec<(Site, Answer, Option<Told>)>,
+    held: Vec<(Site, Checked, Option<Told>)>,
 }
 
 impl Round {
-    async fn take(&mut self, site: Site, answer: Answer, way: Option<Told>) {
-        self.online |= answer.is_ok();
+    async fn take(&mut self, site: Site, answer: Checked, way: Option<Told>) {
+        self.online |= answer.result.is_ok();
         if !self.online {
             self.held.push((site, answer, way));
             return;
@@ -78,7 +90,7 @@ impl Round {
 }
 
 /// Saves each answer as soon as it is there, and returns the failures of a round without any answer.
-async fn ask_all(health: &dyn HealthChecker, round: Round) -> laravel::Result<Vec<(Site, Answer, Option<Told>)>> {
+async fn ask_all(health: &dyn HealthChecker, round: Round) -> laravel::Result<Vec<(Site, Checked, Option<Told>)>> {
     // Between its old and its new main domain a site has no address to judge it by.
     let moving = SiteDomainChange::query()
         .filter(SiteDomainChange::state.eq(DomainChangeState::Running))
@@ -94,9 +106,9 @@ async fn ask_all(health: &dyn HealthChecker, round: Round) -> laravel::Result<Ve
     let round = Mutex::new(round);
     task::map(sites, CONCURRENCY, async |site| {
         let url = format!("https://{}{}", site.domain, site.health_path);
-        let answer = health.check(&url).await;
+        let answer = ask(health, &url).await;
         // Before its turn: a look can take seconds, and many sites can fail at once.
-        let way = way_for_the_alert(&site, &answer).await;
+        let way = way_for_the_alert(&site, &answer.result).await;
         round.lock().await.take(site, answer, way).await;
         Ok::<_, laravel::Error>(())
     })
@@ -127,7 +139,7 @@ async fn way_for_the_alert(site: &Site, answer: &Answer) -> Option<Told> {
     }
 }
 
-async fn save(site: &Site, answer: Answer, way: Option<&Told>) {
+async fn save(site: &Site, answer: Checked, way: Option<&Told>) {
     if let Err(error) = record_answer(site, answer, way).await {
         tracing::warn!(site_id = site.id, %error, "could not record health check");
     }
@@ -238,23 +250,23 @@ impl Unchecked {
 }
 
 pub(crate) async fn check_once(site: &Site, health: &dyn HealthChecker) -> laravel::Result<i32> {
-    let answer = health.check(&site.target()?.health_url()).await;
+    let answer = ask(health, &site.target()?.health_url()).await;
     record_one(site, answer).await
 }
 
 /// Records an answer that came outside a round of checks. It can be the one that tells the team.
-pub(crate) async fn record_one(site: &Site, answer: Answer) -> laravel::Result<i32> {
-    let way = way_for_the_alert(site, &answer).await;
+pub(crate) async fn record_one(site: &Site, answer: Checked) -> laravel::Result<i32> {
+    let way = way_for_the_alert(site, &answer.result).await;
     record_answer(site, answer, way.as_ref()).await
 }
 
 /// The first 200 after a restart, or the last answer when the time is over. Nothing is recorded.
-pub(crate) async fn wait_for_app(target: &SiteTarget, health: &dyn HealthChecker, options: &DeployOptions) -> Answer {
+pub(crate) async fn wait_for_app(target: &SiteTarget, health: &dyn HealthChecker, options: &DeployOptions) -> Checked {
     let url = target.health_url();
     let started = std::time::Instant::now();
     loop {
-        let answer = health.check(&url).await;
-        let up = answer.as_ref().is_ok_and(|answer| answer.is_up());
+        let answer = ask(health, &url).await;
+        let up = answer.result.as_ref().is_ok_and(|answer| answer.is_up());
         if up || started.elapsed() >= options.health_timeout {
             return answer;
         }
@@ -263,7 +275,8 @@ pub(crate) async fn wait_for_app(target: &SiteTarget, health: &dyn HealthChecker
 }
 
 /// `way` is for the alert, should this answer send one.
-async fn record_answer(site: &Site, answer: Answer, way: Option<&Told>) -> laravel::Result<i32> {
+async fn record_answer(site: &Site, check: Checked, way: Option<&Told>) -> laravel::Result<i32> {
+    let Checked { asked, result: answer } = check;
     let (status_code, response_ms) = match &answer {
         Ok(response) => (
             i32::from(response.status),
@@ -273,7 +286,7 @@ async fn record_answer(site: &Site, answer: Answer, way: Option<&Told>) -> larav
         Err(_) => (0, None),
     };
 
-    record(site.id, status_code, response_ms).await?;
+    record(site.id, status_code, response_ms, asked).await?;
 
     let status = if status_code == 200 {
         SiteStatus::Up
@@ -301,7 +314,7 @@ async fn record_answer(site: &Site, answer: Answer, way: Option<&Told>) -> larav
             .await?
     {
         incidents::observe(site.id, status_code).await;
-        notifications::observe_way(site, status_code, way).await;
+        notifications::observe_way(site, status_code, way, asked).await;
     }
 
     prune(site.id).await?;
@@ -321,9 +334,13 @@ async fn visitors_came(site_id: u64) -> laravel::Result<()> {
 
 /// Keeps the pulse, the calendar and the hours in step: one statement, so a restart leaves all of them or none.
 /// It adds to counters, so it must not be sent twice.
-async fn record(site_id: u64, status_code: i32, response_ms: Option<i32>) -> laravel::Result<()> {
+async fn record(
+    site_id: u64,
+    status_code: i32,
+    response_ms: Option<i32>,
+    checked_at: Timestamp,
+) -> laravel::Result<()> {
     let site_id = i64::try_from(site_id)?;
-    let checked_at = laravel::now().timestamp();
     let query = db::query!(
         "WITH recorded AS (
             INSERT INTO health_checks (site_id, status_code, response_ms, checked_at)

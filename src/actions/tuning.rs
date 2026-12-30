@@ -955,7 +955,11 @@ impl Run {
             Asks::Public => {}
             Asks::Nobody => return Seen::Unknown,
         }
-        if is_up(health::wait_for_app(&place.target, &*remote.health(), options).await) {
+        if is_up(
+            health::wait_for_app(&place.target, &*remote.health(), options)
+                .await
+                .result,
+        ) {
             Seen::Up
         } else {
             Seen::Down("")
