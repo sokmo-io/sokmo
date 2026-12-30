@@ -160,8 +160,8 @@ function GoesBack({ page, site }: { page: SiteRedis; site: RedisSite }) {
                 {site.name} restarts for a moment.
                 {page.places.sessions && ' Everybody who is signed in has to sign in once more.'}
             </p>
-            {page.places.queue && page.unwatched !== null && (
-                <p className="text-attention-fg">{unwatchedWords(page.unwatched, site)}</p>
+            {page.places.queue && (page.queue_blocked || page.unwatched !== null) && (
+                <p className="text-attention-fg">{page.queue_blocked ?? unwatchedWords(page.unwatched ?? '', site)}</p>
             )}
         </>
     );

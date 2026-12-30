@@ -55,6 +55,8 @@ export interface SiteRedis {
     unwatched: string | null;
     /** The settings name a connection of the app for a queue in Redis, so it cannot move there. */
     queue_elsewhere: boolean;
+    /** Why the queue cannot move now, in words for the person. */
+    queue_blocked: string | null;
     shares_user_with: string[];
     /** Where it listens on the server. */
     socket: string;

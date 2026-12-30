@@ -7,7 +7,7 @@
 use serde::Serialize;
 use sokmo_engine::redis;
 
-use super::super::environments::{is_blank, value_in};
+use super::super::environments::{is_blank, raw_value, value_in};
 use super::lines::written;
 use super::link::Link;
 use crate::models::{RedisPlaces, Runtime, Why};
@@ -269,7 +269,33 @@ impl App<'_> {
     /// The same in words, with the one place that has a reason of its own.
     pub(super) fn cannot_have(&self, places: RedisPlaces) -> Option<&'static str> {
         let unfit = self.unfit(places).map(Unfit::message);
-        unfit.or_else(|| self.queue_elsewhere().filter(|_| places.queue))
+        unfit
+            .or_else(|| self.queue_elsewhere().filter(|_| places.queue))
+            .or_else(|| self.queue_blocked(places.queue))
+    }
+
+    /// Why the name of the queue cannot go along to the other place. A name that is there already wins.
+    pub fn queue_blocked(&self, to_redis: bool) -> Option<&'static str> {
+        let (from, to, words) = if to_redis {
+            (
+                NAME_DATABASE,
+                NAME_REDIS,
+                "DB_QUEUE has a $ in its line, so Sokmo cannot tell the name of your queue. Enter the plain name on the \
+                 Environment page first.",
+            )
+        } else {
+            (
+                NAME_REDIS,
+                NAME_DATABASE,
+                "REDIS_QUEUE has a $ in its line, so Sokmo cannot tell the name of your queue. Enter the plain name on \
+                 the Environment page first.",
+            )
+        };
+        // Without a queue in the database there is no name to take back.
+        let goes = self.places().queue != to_redis && (to_redis || self.usual_value(QUEUE) == Some("database"));
+        // What a $ means depends on the loader, the quotes and the lines around it. No usual name has one.
+        let unsure = || raw_value(self.environment, from, self.runtime).is_some_and(|raw| raw.contains('$'));
+        (goes && !self.is_set(to) && unsure()).then_some(words)
     }
 
     fn change(&self, key: &'static str, new: Option<String>, why: Option<Why>) -> Setting {

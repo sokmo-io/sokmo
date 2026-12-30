@@ -104,7 +104,11 @@ export const chosenBefore = (page: SiteRedis, change?: RedisChange | null) =>
  */
 export function placesOnAdd(page: SiteRedis, change?: RedisChange | null, now?: RedisNow | null): RedisPlaces {
     const chosen = chosenBefore(page, change) ?? { cache: true, queue: false, sessions: false };
-    const moves = !page.queue_elsewhere && page.unwatched === null && (!now || now.waiting.state === 'none');
+    const moves =
+        !page.queue_elsewhere &&
+        !page.queue_blocked &&
+        page.unwatched === null &&
+        (!now || now.waiting.state === 'none');
     return {
         cache: page.places.cache || chosen.cache,
         queue: page.places.queue || (chosen.queue && moves),

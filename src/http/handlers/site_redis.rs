@@ -157,6 +157,7 @@ pub struct SiteRedisPage {
     unwatched: Option<String>,
     /// The settings name a connection of the app for a queue in Redis, so it cannot move there.
     queue_elsewhere: bool,
+    queue_blocked: Option<&'static str>,
     /// Other sites with the same Linux user. They can open its socket too.
     shares_user_with: Vec<String>,
     /// Where it listens on the server.
@@ -262,6 +263,7 @@ impl SiteRedisPage {
             horizon: needs.horizon == Some(true),
             unwatched: app.unwatched(!places.queue, &site.queues),
             queue_elsewhere: app.queue_elsewhere().is_some(),
+            queue_blocked: app.queue_blocked(!places.queue),
             socket: redis::socket(&site.slug),
             shares_user_with: neighbours
                 .into_iter()

@@ -236,7 +236,8 @@ pub(super) async fn begin(remote: &dyn Remote, change: &SiteRedisChange) -> lara
             return Ok(Turn::Wait(Some(reason)));
         }
         let app = App::of(&site, AppNeeds::of(&site).await?);
-        let queue_stays = app.queue_elsewhere().map(str::to_owned).or(queue_stays);
+        let stays = app.queue_elsewhere().or_else(|| app.queue_blocked(true));
+        let queue_stays = stays.map(str::to_owned).or(queue_stays);
         let mut places = kept(&app, *change.places);
         let mut notes: Vec<(RedisNote, String)> = Vec::new();
         if places.queue

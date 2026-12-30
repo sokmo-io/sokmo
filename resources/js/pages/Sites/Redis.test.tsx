@@ -64,6 +64,7 @@ const none: SiteRedis = {
     horizon: false,
     unwatched: null,
     queue_elsewhere: false,
+    queue_blocked: null,
     shares_user_with: [],
     socket: '/run/shop-redis/redis.sock',
 };
@@ -492,4 +493,33 @@ it('says that older answers can come back with the cache', () => {
     expect(document.querySelector('dialog[open]')!.textContent).toContain('older saved answers can come back');
     press('Move to MySQL');
     expect(router.put.mock.calls[0][1]).toEqual({ redis: 7, cache: false, replaces: [] });
+});
+
+const queueReason =
+    'DB_QUEUE has a $ in its line, so Sokmo cannot tell the name of your queue. Enter the plain name on the Environment page first.';
+
+it('shows why a queue name cannot move before offering a confirmation', () => {
+    show({ ...works, queue_blocked: queueReason });
+    expect(text()).toContain(queueReason);
+    expect(buttons('Move to Redis')).toHaveLength(0);
+    expect(text()).not.toContain('the workers look for them there');
+    show({ ...none, queue_blocked: queueReason });
+    expect(text()).toContain(queueReason);
+    expect(text()).not.toContain('You can move the queue to Redis later');
+});
+
+it('withdraws the promise to find jobs when the queue name changes while the dialog is open', () => {
+    show(works);
+    press('Move to Redis');
+    show({ ...works, queue_blocked: queueReason });
+    expect(text()).toContain(queueReason);
+    expect(text()).not.toContain('the workers look for them there');
+    expect(buttons('Move to Redis').some((button) => !button.disabled)).toBe(false);
+});
+
+it('finishes setup without moving a queue whose name is uncertain', () => {
+    const chosen = change({ state: 'failed', places: { cache: true, queue: true, sessions: false } });
+    show({ ...half, queue_blocked: queueReason }, { now: now({ status: down }), change: chosen });
+    press('Finish setup');
+    expect(router.post.mock.calls[0][1]).toEqual({ redis: 7, limit_mb: 64, cache: true, replaces: [] });
 });

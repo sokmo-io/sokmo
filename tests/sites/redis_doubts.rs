@@ -735,3 +735,46 @@ async fn a_queue_that_no_worker_looks_at_is_named_before_the_move(app: Applicati
     assert!(!page.text().contains("quiet-name"));
     Ok(())
 }
+
+#[laravel::test]
+async fn a_queue_name_from_another_setting_stops_the_move_before_it_is_saved(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, site) = live().await?;
+    let address = format!("REDIS_URL=redis+unix:///run/{}-redis/redis.sock\n", site.slug);
+    let site = rust(
+        site,
+        &format!("{address}QUEUE_CONNECTION=database\nNAME=emails\nDB_QUEUE=$NAME\n"),
+    )
+    .await?;
+    let runner = support::FakeRemote::new().install(&app);
+    willing(&runner, 64);
+    let page = app
+        .get(format!("/sites/{}/redis", site.public_id))
+        .acting_as(&user)
+        .await;
+    let reason = "DB_QUEUE has a $ in its line, so Sokmo cannot tell the name of your queue. Enter the plain name on the \
+                  Environment page first.";
+    page.assert_inertia().equals("redis.queue_blocked", reason);
+    assert!(!page.text().contains("$NAME"));
+    let queue = RedisPlaces { queue: true, ..NOWHERE };
+    assert_eq!(refused(&place(&app, &user, &site, queue).await), reason);
+    assert_eq!(SiteRedisChange::query().count().await?, 0);
+    assert_eq!(Site::find_or_fail(site.id).await?.environment, site.environment);
+    place(&app, &user, &site, CACHE).await.assert_redirect();
+    Ok(())
+}
+
+/// Jobs would go to the usual queue of the database, where nobody expects them.
+#[laravel::test]
+async fn a_removal_stops_when_nobody_knows_the_name_of_the_queue(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, site) = live().await?;
+    let address = format!("REDIS_URL=redis+unix:///run/{}-redis/redis.sock\n", site.slug);
+    let site = rust(site, &format!("{address}QUEUE_CONNECTION=redis\nREDIS_QUEUE=$NAME\n")).await?;
+    let runner = support::FakeRemote::new().install(&app);
+    willing(&runner, 64);
+    let text = refused(&remove(&app, &user, &site).await);
+    assert!(text.starts_with("REDIS_QUEUE has a $"), "{text}");
+    assert_eq!(SiteRedisChange::query().count().await?, 0);
+    Ok(())
+}

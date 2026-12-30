@@ -50,8 +50,9 @@ export function Places({ page, now, site, canManage, locked, down, quiet }: Prop
         dialog.ask();
     };
     const queue = sidesOf(page, 'queue', site);
-    const news = page.queue_elsewhere
-        ? { moves: false, words: ELSEWHERE }
+    const reason = page.queue_elsewhere ? ELSEWHERE : page.queue_blocked;
+    const news = reason
+        ? { moves: false, words: reason }
         : now === undefined
           ? null
           : queueNews(now?.waiting ?? { state: 'unknown', why: 'no_answer' }, queue.now);
@@ -198,6 +199,7 @@ function Move({
     const { other } = sidesOf(page, at, site);
     const places = { ...page.places, [at]: !page.places[at] };
     const yours = yourLines(linesFor(page, places));
+    const blocked = at === 'queue' && page.queue_blocked;
     const close = () => {
         forget();
         dialog.close();
@@ -212,7 +214,7 @@ function Move({
         >
             <ul className="grid list-disc gap-2 pl-4 text-[12.5px] leading-[18px] text-pretty text-fg-2">
                 {[
-                    ...(at === 'queue' ? [workersWords(other, page.unwatched, site)] : []),
+                    ...(at === 'queue' ? [blocked || workersWords(other, page.unwatched, site)] : []),
                     ...moves[at](other, site.name),
                     ...(at === 'queue' && page.horizon && !page.places.queue ? [horizonWords(site)] : []),
                 ].map((line) => (
@@ -225,6 +227,7 @@ function Move({
                 <Button
                     loading={busy}
                     loadingText="Moving"
+                    disabled={Boolean(blocked)}
                     data-autofocus
                     onClick={() =>
                         save(
