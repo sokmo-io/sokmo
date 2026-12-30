@@ -45,15 +45,24 @@ it('groups the settings by account and workspace', () => {
 });
 
 it.each([
-    ['/settings/profile?from=menu', 'Profile', <Profile two_factor={false} ssh_key_count={0} activity={[]} />],
+    [
+        '/settings/profile?from=menu',
+        'Profile',
+        <Profile key="Profile" two_factor={false} ssh_key_count={0} activity={[]} />,
+    ],
     [
         '/settings/security',
         'Security',
-        <Security passkeys={[]} devices={[]} two_factor={{ enabled: false, pending: false, recovery_codes_left: 0 }} />,
+        <Security
+            key="Security"
+            passkeys={[]}
+            devices={[]}
+            two_factor={{ enabled: false, pending: false, recovery_codes_left: 0 }}
+        />,
     ],
-    ['/settings/ssh-keys', 'SSH keys', <SshKeys keys={[]} />],
-    ['/settings/team', 'Team', <Team members={[]} />],
-    ['/settings/about', 'About', <About />],
+    ['/settings/ssh-keys', 'SSH keys', <SshKeys key="SshKeys" keys={[]} />],
+    ['/settings/team', 'Team', <Team key="Team" members={[]} />],
+    ['/settings/about', 'About', <About key="About" />],
 ] as const)('matches the current section, breadcrumb and page heading at %s', (url, label, component) => {
     current.role = 'owner';
     page.url = url;
@@ -73,9 +82,12 @@ it.each([
 });
 
 it.each([
-    ['Storage', <Storage connections={[]} can_manage />],
-    ['GitHub', <GitHub manifest="{}" register_url="https://example.test/new" webhook_url="/hook" can_manage />],
-    ['AI clients', <Agents grants={[]} tokens={[]} sites={[]} mcp_url="/mcp" tools={[]} can_manage />],
+    ['Storage', <Storage key="Storage" connections={[]} can_manage />],
+    [
+        'GitHub',
+        <GitHub key="GitHub" manifest="{}" register_url="https://example.test/new" webhook_url="/hook" can_manage />,
+    ],
+    ['AI clients', <Agents key="Agents" grants={[]} tokens={[]} sites={[]} mcp_url="/mcp" tools={[]} can_manage />],
 ] as const)('shows %s below Connections, with a way back to it or to unfinished work', (title, component) => {
     current.role = 'owner';
     const html = renderToStaticMarkup(component);

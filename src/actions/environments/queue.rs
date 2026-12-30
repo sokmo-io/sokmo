@@ -148,7 +148,10 @@ pub async fn failed_store(site: &Site) -> laravel::Result<FailedStore> {
         Some(false) => FailedStore::Elsewhere,
         None => FailedStore::Unknown,
     };
-    Ok(driver.max(table).max(connection).max(database))
+    Ok(driver
+        .prefer_elsewhere_then_unknown(table)
+        .prefer_elsewhere_then_unknown(connection)
+        .prefer_elsewhere_then_unknown(database))
 }
 
 /// Whether the app writes to the usual tables of its own database. `None` when only the app can tell.

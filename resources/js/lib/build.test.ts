@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vite-plus/test';
 
+import { siteDetail } from './siteTesting';
 import type {
     BuildOffer,
     BuildProblemCode,
@@ -8,7 +9,6 @@ import type {
     LastBuild,
     ServerOption,
     SiteBuild,
-    SiteDetail,
 } from '@/types/models';
 
 import { buildRefusal, buildWarning, suggestedPlace } from './build';
@@ -32,18 +32,12 @@ import { composerStops, composerUsers } from './serverComposer';
 
 const at = '2026-12-25T10:00:00Z';
 const now = Date.parse(at);
-const site = {
-    name: 'shop',
-    domain: 'shop.example.com',
-    repository: 'acme/shop',
-    branch: 'main',
+const site = siteDetail({
     server_name: 'fra-app-1',
-    status: 'up',
     builds_on: 'server',
     builds_frontend: true,
     release_sha: '4c1f9aa',
-    health_path: '/up',
-} as SiteDetail;
+});
 
 describe('a new site', () => {
     const app = (more: object) =>
@@ -218,7 +212,7 @@ describe('the track of a deploy', () => {
         [
             'the site is down',
             {},
-            { status: 'down' },
+            { status: 'down' as const },
             'The site is down now. The new release takes its place when it is ready.',
         ],
         [
@@ -238,7 +232,7 @@ describe('the track of a deploy', () => {
         expect(
             trackSentence({
                 build: build(more as Partial<DeploymentBuild>),
-                site: { ...site, ...of } as SiteDetail,
+                site: { ...site, ...of },
                 steps,
                 live: true,
             }),
@@ -374,7 +368,7 @@ describe('a build without a release', () => {
             const { title, does, again } = buildRepair({
                 build: build({ state: 'failed', offer }),
                 sha: 'b7e21d0ffff',
-                site: { server_name: 'fra-app-1', builds_on: 'github' },
+                site: siteDetail({ server_name: 'fra-app-1' }),
                 canDeploy: true,
                 canManage: true,
             });

@@ -379,7 +379,7 @@ export interface LogViewerProps {
 
 /** Selects linked lines and queues their scroll until the rows have opened. */
 function useLogSelection(
-    { held, release, pendingScroll }: ReturnType<typeof useLogTail>,
+    { held, release, pendingScrollRef }: ReturnType<typeof useLogTail>,
     showRange: (range: LineRange) => void,
 ) {
     const [selection, setSelection] = useState<LineRange | null>(null);
@@ -391,9 +391,9 @@ function useLogSelection(
             setAnchor(clamped.from);
             showRange(clamped);
             if (held !== null && clamped.from > held) release();
-            pendingScroll.current = { line: clamped.from, page: true };
+            pendingScrollRef.current = { line: clamped.from, page: true };
         },
-        [showRange, held, release, pendingScroll],
+        [showRange, held, release, pendingScrollRef],
     );
 
     // #L5 or #L5-L9 on load, on hash changes, and from links elsewhere on the page.
@@ -444,7 +444,7 @@ function useLogSelection(
 }
 
 /** Copies the reader’s text selection inside the log, or the whole log. */
-function useLogCopy(scroller: RefObject<HTMLDivElement | null>, all: LogLine[]) {
+function useLogCopy(scrollerRef: RefObject<HTMLDivElement | null>, all: LogLine[]) {
     const [hasSelection, setHasSelection] = useState(false);
     useEffect(() => {
         const onSelection = () => {
@@ -454,7 +454,7 @@ function useLogCopy(scroller: RefObject<HTMLDivElement | null>, all: LogLine[]) 
                     chosen &&
                     !chosen.isCollapsed &&
                     chosen.anchorNode &&
-                    scroller.current?.contains(chosen.anchorNode) &&
+                    scrollerRef.current?.contains(chosen.anchorNode) &&
                     chosen.toString().trim(),
                 ),
             );
@@ -551,14 +551,14 @@ export const LogViewer = memo(function LogViewer({
 
     const { rows, onToggle } = useLogRows(lines, indices, current, selection, pick);
     const scroll = useLogScroll(feed, rows, rowHeight, pick, setLevel);
-    const { root, scroller, glide, rowsBox, virtual, onScroll } = scroll;
+    const { root, scrollerRef, glide, rowsBox, virtual, onScroll } = scroll;
     useLogMatchPosition(find, lines, level, pick?.id, scroll.scrollToLine);
     const { start, shown } = useLogViewport(scroll);
     const hotkeysOn = useLogShortcut(search);
     const wrapped = wrap === 'on' && !virtual;
     const digits = String(Math.max(lineNumber(lines, lines.length - 1), 1)).length;
 
-    const { hasSelection, copied, copy } = useLogCopy(scroller, all);
+    const { hasSelection, copied, copy } = useLogCopy(scrollerRef, all);
 
     const isSelected = (index: number) =>
         selection !== null && lineNumber(lines, index) >= selection.from && lineNumber(lines, index) <= selection.to;
@@ -716,7 +716,7 @@ export const LogViewer = memo(function LogViewer({
                         {...tools.item('pick')}
                         onClick={() => {
                             pick.clear();
-                            scroller.current?.focus({ preventScroll: true });
+                            scrollerRef.current?.focus({ preventScroll: true });
                         }}
                         aria-label={`Show all lines again, not only ${pick.label}`}
                         className="inline-flex h-8 max-w-full min-w-0 items-center gap-1.5 rounded-md border border-accent-line bg-accent-muted px-2 font-medium text-code-fg transition-colors duration-100 hover:border-accent-fg max-sm:order-4 sm:max-w-64 pointer-coarse:h-9"
@@ -798,7 +798,7 @@ export const LogViewer = memo(function LogViewer({
             </div>
 
             <div
-                ref={scroller}
+                ref={scrollerRef}
                 onScroll={onScroll}
                 tabIndex={0}
                 role="region"

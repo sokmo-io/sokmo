@@ -1,12 +1,14 @@
 import { expect, it } from 'vite-plus/test';
 
+import { siteDetail } from './siteTesting';
+import type { SiteDetail } from '@/types/models';
 import type { SiteShowPageProps } from '@/types/pages';
 
 import { siteReadiness } from './siteReadiness';
 
-const ready = (site: object, needs_setup: boolean) =>
+const ready = (site: Partial<SiteDetail>, needs_setup: boolean) =>
     siteReadiness({
-        site: { setup_status: 'ok', ...site },
+        site: siteDetail(site),
         deployments: [],
         database_host: { needs_setup },
     } as unknown as SiteShowPageProps);

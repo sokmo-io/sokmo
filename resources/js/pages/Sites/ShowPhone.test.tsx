@@ -5,7 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
 import { QueuePanel } from '@/pages/Sites/Queue';
 import Show from '@/pages/Sites/Show';
-import type { SiteBuild, SiteDetail } from '@/types/models';
+import { siteDetail } from '@/lib/siteTesting';
+import type { SiteBuild } from '@/types/models';
 import type { SiteShowPageProps } from '@/types/pages';
 
 const mock = vi.hoisted(() => ({
@@ -65,26 +66,19 @@ vi.mock('@inertiajs/react', () => ({
     },
 }));
 
-const site = {
-    id: 'shop',
+const site = siteDetail({
     name: 'store',
     slug: 'store',
     base_dir: '/home/app/store',
-    domain: 'shop.example.com',
     repository: 'acme/store',
-    branch: 'main',
-    health_path: '/up',
     binary_name: 'store',
-    server_name: 'web-1',
     runtime: 'go',
-    status: 'up',
-    setup_status: 'ok',
-    release_id: 'r1',
+    release_id: 1,
     release_sha: 'abc',
     port: 8001,
     workers: 2,
     queues: ['high'],
-} as unknown as SiteDetail;
+});
 const props = {
     tab: 'settings',
     site,
@@ -178,7 +172,7 @@ it('saves only what the person changed, also when somebody else saved in the mea
 
 it.each([
     ['somebody who can only look', { can_deploy: false, can_manage: false }],
-    ['a site before its first deploy', { site: { ...site, release_id: null, release_sha: null } as never }],
+    ['a site before its first deploy', { site: { ...site, release_id: null, release_sha: null } }],
 ])('keeps the menu of the pages in sight for %s', (_, more) => {
     show({ tab: 'logs', ...more });
     const pages = document.querySelector('[aria-label="Pages and actions"]')!;
@@ -451,7 +445,7 @@ it('keeps both ways after a failed deletion until the server confirms it began',
 
 it('offers the first deploy only when the server would take it', () => {
     const first = (more: Partial<SiteShowPageProps>) => {
-        show({ tab: 'deployments', site: { ...site, release_id: null, release_sha: null } as SiteDetail, ...more });
+        show({ tab: 'deployments', site: { ...site, release_id: null, release_sha: null }, ...more });
         return document.querySelector('main, body')!.textContent!;
     };
     expect(first({})).toContain('Deploy the latest build from main.');
@@ -461,7 +455,7 @@ it('offers the first deploy only when the server would take it', () => {
 });
 
 it('waits for setup when the server says the site is not ready, even without the database panel', () => {
-    const first = { ...site, release_id: null, release_sha: null, set_up: false } as SiteDetail;
+    const first = { ...site, release_id: null, release_sha: null, set_up: false };
     show({ tab: 'deployments', site: first });
     expect(document.body.textContent).toContain('Finish site setup before the first deploy.');
     show({ tab: 'overview', site: first });

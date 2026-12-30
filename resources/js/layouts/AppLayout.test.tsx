@@ -2,6 +2,7 @@
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
+import { siteDetail } from '@/lib/siteTesting';
 
 import { editTheme } from '@/hooks/useTheme';
 import { teamClient } from '@/lib/shownTeam';
@@ -45,7 +46,7 @@ function open(component: string, url: string, props: Record<string, unknown> = {
 }
 const main = () => document.querySelector('aside[aria-label="Sidebar"]')!;
 const place = (kind = 'server') => document.querySelector(`aside[aria-label="This ${kind}"]`);
-const site = { id: 'shop', name: 'shop', status: 'up', runtime: 'rust', server_id: 'one' };
+const site = siteDetail({ server_id: 'one' });
 const wide = () => main().className.includes('w-[232px]');
 const fold = () =>
     act(() => {

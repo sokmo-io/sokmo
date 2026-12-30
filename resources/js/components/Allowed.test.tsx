@@ -80,6 +80,19 @@ it('leaves at once when asked, and offers it again when the panel did not answer
     expect(post).toHaveBeenCalledTimes(2);
 });
 
+it('waits for another click if Continue fails before the automatic return', () => {
+    vi.spyOn(router, 'replaceProp').mockImplementation(() => {});
+    const post = vi.spyOn(router, 'post').mockImplementation(() => {});
+    act(() => root.render(<Allowed app={app} />));
+    act(() => button().click());
+    act(() => void post.mock.calls[0][2]!.onNetworkError!(new Error('offline')));
+    tick(2000);
+    expect(post).toHaveBeenCalledOnce();
+    expect(document.querySelector('[role=alert]')?.textContent).toContain('Try again');
+    act(() => button().click());
+    expect(post).toHaveBeenCalledTimes(2);
+});
+
 it('has nothing to send once it is over', () => {
     const post = vi.spyOn(router, 'post').mockImplementation(() => {});
     act(() => root.render(<Allowed app={null} />));

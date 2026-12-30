@@ -3,7 +3,8 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
-import type { PhpExtension, PhpExtensions, SiteDetail } from '@/types/models';
+import { siteDetail } from '@/lib/siteTesting';
+import type { PhpExtension, PhpExtensions } from '@/types/models';
 
 import { Extensions } from './Extensions';
 
@@ -28,14 +29,7 @@ afterEach(() => {
     vi.unstubAllGlobals();
 });
 
-const site = {
-    id: 'shop',
-    repository: 'acme/shop',
-    name: 'shop',
-    server_name: 'web-1',
-    health_path: '/up',
-    release_id: 7,
-} as SiteDetail;
+const site = siteDetail({ release_id: 7, runtime: 'php' });
 const one = (id: string, more: Partial<PhpExtension> = {}): PhpExtension => ({
     id,
     called: id,
@@ -126,6 +120,34 @@ it('opens the question when the page of the site links to it', () => {
     expect(text()).toContain('Add imagick to shop?');
     press('Cancel');
     expect(window.location.search).toBe('');
+});
+
+it('keeps the refusal when the page locks before the linked Add request returns its error', () => {
+    window.history.replaceState(null, '', '/sites/shop/php?add=imagick');
+    show({ app: needs });
+    act(() => primary().click());
+    const visit = put.mock.calls[0]![2];
+    const refusal = 'Another change is running. Try again when it finishes.';
+    act(() => void visit.onStart());
+    show({ app: needs }, true);
+    expect(document.querySelector('dialog[open]')).not.toBeNull();
+    act(() => void visit.onError({ extensions: refusal }));
+    act(() => void visit.onFinish());
+    expect(document.querySelector('dialog[open] [role=alert]')?.textContent).toBe(refusal);
+    expect(primary().disabled).toBe(true);
+    press('Cancel');
+    expect(document.querySelector('dialog[open]')).toBeNull();
+    expect(window.location.search).toBe('');
+});
+
+it('drops a linked request when the extension is already on by the next refresh', () => {
+    window.history.replaceState(null, '', '/sites/shop/php?add=imagick');
+    show({ app: needs });
+    expect(text()).toContain('Add imagick to shop?');
+    show({ list: list.map((one) => (one.id === 'imagick' ? { ...one, on: true } : one)) });
+    expect(document.querySelector('dialog[open]')).toBeNull();
+    expect(window.location.search).toBe('');
+    expect(put).not.toHaveBeenCalled();
 });
 
 it('keeps an extension that a package needs', () => {

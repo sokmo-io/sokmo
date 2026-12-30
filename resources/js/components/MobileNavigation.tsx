@@ -2,7 +2,8 @@ import { Link, usePage } from '@inertiajs/react';
 
 import { cn } from '@/lib/cn';
 import { SignOut, ThemePicker } from './AccountMenu';
-import { isCurrent, mainTabs, menu, useHints } from './AppSidebar';
+import { useHints } from './AppSidebar';
+import { isCurrent, mainTabs, menu } from './navigation';
 import { ShowFirstRun } from './FirstRun';
 import { Icon } from './Icon';
 import { Menu } from './icons';

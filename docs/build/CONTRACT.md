@@ -48,6 +48,10 @@ Every row belongs to a team (decision 0010).
 
 ## Inertia pages and props (backend sends, frontend renders)
 
+The shared records in `resources/js/types/models.ts` include `ServerMemory` and `ProgramMemory` beside the database programs. Page props in `pages.ts` use those records.
+
+The site and deployment pages both get `SiteDetail` from `src/http/resources/sites.rs`. Only fields the resource can leave out have a `?`. For example, every site has `setup_status` and all five flags in `to_look_at`. The page gets `release_id` and `protection` even when their value is `null`. Page tests use `siteDetail()` in `resources/js/lib/siteTesting.ts` and supply just the values that differ.
+
 Shared props on every page: `auth.user {id, name, email}`, `team {id, name}`, `flash {success?, error?}`, `fleet {overall: "ok"|"deploying"|"failing"|"recovered"}` (the overall state: ok = every site up, deploying = a deploy is running, failing = a site is down or a server failed, recovered = a failed deploy was rolled back in the last 30 min; named `fleet`, not `status`, because `status` is already the session notice on the login page and the code on the error page).
 
 | Page component | Route | Props |

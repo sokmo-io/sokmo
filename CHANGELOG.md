@@ -38,6 +38,12 @@ the site and see it again before the first deploy ([#913](https://github.com/sok
 check every 15 seconds while idle. A live release gets its comparison when enough checks arrive.
 Its page shows when another deploy takes its place ([#924](https://github.com/sokmo-io/sokmo/issues/924)).
 
+**When two PHP changes followed each other closely, Sokmo could say the wrong one finished.**
+It now reports the latest change. A link to add an extension stops offering it once it’s on.
+If another change blocks your request, the reason stays visible until you close the question.
+If you press **Continue** after allowing an app access and the return fails, Sokmo now waits for you to try again
+([#1046](https://github.com/sokmo-io/sokmo/issues/1046)).
+
 **A slow deploy could run out of time with a broken release live.** Sokmo now checks that it has time
 to restart the site, check it and go back if needed. If time is short, a deploy or rollback stops before
 the switch and the log says which steps took longest ([#778](https://github.com/sokmo-io/sokmo/issues/778)).

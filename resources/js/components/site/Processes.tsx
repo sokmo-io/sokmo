@@ -34,8 +34,8 @@ const daemonLabel: Record<Daemon['kind'], string> = {
 const labelOf = ({ kind }: Daemon, site: SiteDetail) =>
     kind === 'worker' && site.horizon ? 'Horizon' : (daemonLabel[kind] ?? kind);
 
-const countOf = ({ kind }: Daemon, { horizon, workers = 1 }: SiteDetail) =>
-    kind === 'worker' && !horizon && workers > 1 ? `×${workers}` : null;
+const countOf = ({ kind }: Daemon, { horizon, workers }: SiteDetail) =>
+    kind === 'worker' && !horizon && (workers ?? 1) > 1 ? `×${workers}` : null;
 
 /** When `schedule:run` last ran, as the last server check saw it. */
 function SchedulerDetail({ daemon, onOpenLog }: { daemon: Daemon; onOpenLog: () => void }) {

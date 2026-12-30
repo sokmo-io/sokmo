@@ -6,7 +6,6 @@
 
 import type { PackageManager } from '@/lib/findings';
 
-import type { ServerMemory } from './pages';
 import type { RedisPlaces } from './redis';
 
 export type Id = number;
@@ -397,6 +396,27 @@ export interface ServerProgram {
     restart_pending?: boolean;
     /** Sites on other servers use these addresses, and it does not listen there until its restart. */
     unreachable_on?: string[];
+}
+
+/** What stands in the memory of a server, in MB. The rest is free. */
+export interface ServerMemory {
+    total: number;
+    /** Ubuntu, and the sites when the server has them. */
+    kept: number;
+    sites: boolean;
+    programs: ProgramMemory[];
+    /** What each program that can be added would take. One server gets one of them. */
+    offered: ProgramMemory[];
+    /** What stays free for the Redis of a new site. */
+    redis?: number;
+}
+
+export interface ProgramMemory {
+    kind: DatabaseKind;
+    /** Null when the server did not say. */
+    now: number | null;
+    /** With a full cache and many connections. */
+    most: number;
 }
 
 export interface ProvisionStep {
@@ -970,29 +990,29 @@ export interface LaravelSupport {
 }
 
 export interface SiteDetail {
-    /** Where it is built. Missing for GitHub Actions. */
-    builds_on?: BuildsOn;
+    /** Where it is built. */
+    builds_on: BuildsOn;
     /** Its server builds the JavaScript too, with the values of its environment for the browser. */
-    builds_frontend?: boolean;
+    builds_frontend: boolean;
     /** For whom it answers besides its own visitors: people at the IP address, or at a domain without a site. */
-    default_for?: ('address' | 'domain')[];
+    default_for: ('address' | 'domain')[];
     /** The program of its database, wherever that is. */
-    database_kind?: DatabaseKind | 'sqlite';
+    database_kind: DatabaseKind | 'sqlite';
     project_id?: PublicId;
-    release_id?: number | null;
-    repeated_releases?: number[];
-    release_unknown?: boolean;
+    release_id: number | null;
+    repeated_releases: number[];
+    release_unknown: boolean;
     /** The app still runs this release, although `release_sha` is in place. */
     running_sha?: string | null;
     /** When Sokmo last went back to an older copy of itself. Only beside `running_sha`. */
     restored_at?: Timestamp;
     environment_status?: 'pending' | 'saved' | 'applied' | 'failed';
-    environment_restart?: boolean;
-    environment_claimed?: boolean;
+    environment_restart: boolean;
+    environment_claimed: boolean;
     environment_error?: string | null;
     /** The server had another APP_KEY than the one that was added here, and nobody decided yet. */
-    app_key_kept?: boolean;
-    removing?: boolean;
+    app_key_kept: boolean;
+    removing: boolean;
     removal_error?: string | null;
     finish_removal?: string;
     id: PublicId;
@@ -1003,9 +1023,9 @@ export interface SiteDetail {
     favicon_url?: string;
     runtime: Runtime;
     status: SiteStatus;
-    repository?: string;
-    branch?: string;
-    binary_name?: string;
+    repository: string;
+    branch: string;
+    binary_name: string;
     /** Only for Laravel PHP, such as `8.5`. */
     php_version?: string;
     /** The version of Laravel PHP in the live release, such as 12. */
@@ -1014,43 +1034,43 @@ export interface SiteDetail {
     laravel_support?: LaravelSupport;
     /** Missing for Laravel PHP, which listens on a socket. */
     port?: number;
-    health_path?: string;
-    server_id?: PublicId;
-    server_name?: string;
-    server_provider?: ServerProvider;
-    server_ip?: string;
-    server_unreachable?: boolean;
-    server_status?: ServerStatus;
+    health_path: string;
+    server_id: PublicId;
+    server_name: string;
+    server_provider: ServerProvider;
+    server_ip: string;
+    server_unreachable: boolean;
+    server_status: ServerStatus;
     /** The GitHub App may not read it any more. */
-    repository_lost?: boolean;
+    repository_lost: boolean;
     release_sha?: string | null;
     /** What compiled the live release, such as `Go 1.27.1`, when its build said so. */
     built_with?: string | null;
     response_ms?: number | null;
-    setup_status?: SetupStatus;
-    set_up?: boolean;
+    setup_status: SetupStatus;
+    set_up: boolean;
     /** Why the last setup run failed. */
     setup_error?: string | null;
     /** Saved changes wait for a deploy or other work on the site to end. */
-    setup_waiting?: boolean;
+    setup_waiting: boolean;
     /** Other domains that serve the same app. */
-    aliases?: string[];
+    aliases: string[];
     /** Other domains that send visitors to `domain`. */
-    redirects?: string[];
+    redirects: string[];
     /** Whether the `www` counterpart of the domain redirects to it. */
-    www_redirect?: boolean;
+    www_redirect: boolean;
     /** The host that redirects, such as `www.shop.example.com`, when `www_redirect` is on. */
     www_redirect_from?: string | null;
     /** Queue worker processes, 1 to 8. */
-    workers?: number;
+    workers: number;
     /** Queues in priority order; empty means the default queue. */
-    queues?: string[];
+    queues: string[];
     /** Laravel Horizon in the place of these workers. */
-    horizon?: boolean;
+    horizon: boolean;
     /** What somebody has to look at. The menu of the site marks the part that has it. */
-    to_look_at?: { deploy: boolean; backup: boolean; restore_test: boolean; worker: boolean; protection?: boolean };
+    to_look_at: { deploy: boolean; backup: boolean; restore_test: boolean; worker: boolean; protection: boolean };
     /** Null when the server's agent is too old for it: then the site has no such page. */
-    protection?: ProtectionMode | null;
+    protection: ProtectionMode | null;
 }
 
 /** What a domain of a site does besides being the main one. */

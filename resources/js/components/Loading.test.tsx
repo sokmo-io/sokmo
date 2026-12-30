@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 import { usePasskeySupport } from '@/lib/passkeys';
 import { DatabasePanel } from '@/pages/Sites/Database';
 import { QueuePanel } from '@/pages/Sites/Queue';
-import type { SiteDetail } from '@/types/models';
+import { siteDetail } from '@/lib/siteTesting';
 import { RepositoryPicker } from './SiteSource';
 
 const { answers } = vi.hoisted(() => ({ answers: [] as Array<(value: unknown) => void> }));
@@ -65,7 +65,7 @@ it('keeps the repositories on screen while they are asked for again', async () =
 
 it('has the labels of the database tab in place before the numbers', () => {
     const labels = () => [...document.querySelectorAll('dt')].map((label) => label.textContent);
-    const site = { id: 'shop', name: 'store', runtime: 'rust' as const };
+    const site = siteDetail({ name: 'store' });
     show(<DatabasePanel site={site} />);
     const before = labels();
     expect(text()).toContain('Largest tables');
@@ -77,7 +77,7 @@ it('has the labels of the database tab in place before the numbers', () => {
 });
 
 it('has a row for each queue before the numbers', () => {
-    const site = { id: 'shop', name: 'store', queues: ['high', 'default'], workers: 1 } as SiteDetail;
+    const site = siteDetail({ name: 'store', queues: ['high', 'default'] });
     show(<QueuePanel site={site} canDeploy={false} />);
     expect([...document.querySelectorAll('[role="rowheader"] code')].map((name) => name.textContent)).toEqual([
         'high',

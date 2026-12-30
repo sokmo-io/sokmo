@@ -6,7 +6,7 @@ import { useRoomy } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
 import { memoryLayers, type MemoryLayer } from '@/lib/databasePrograms';
 import { formatGigabytes as gigabytes } from '@/lib/format';
-import type { ServerMemory } from '@/types/pages';
+import type { ServerMemory } from '@/types/models';
 
 /** PostgreSQL is grey and what came beside it green, so the new one stands out. */
 const looks: Record<MemoryLayer['key'], { all: string; now?: string }> = {

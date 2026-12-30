@@ -4,6 +4,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
+import { siteDetail } from '@/lib/siteTesting';
 import type { DatabaseLogin } from '@/types/pages';
 
 import { IDLE_MS } from './AppLogin';
@@ -309,7 +310,10 @@ it.each([
     ['failed', false, 'Ask an owner or admin to run site setup again.'],
     ['running', true, 'Sokmo checks these logins at the end of the site setup.'],
 ] as const)('says who acts while setup is %s (may change it: %s)', (setup_status, canManage, words) => {
-    mock.page.props = { site: { setup_status }, database_logins: { most: 5, needs_setup: true, logins: [waiting] } };
+    mock.page.props = {
+        site: siteDetail({ setup_status }),
+        database_logins: { most: 5, needs_setup: true, logins: [waiting] },
+    };
     act(() => root.render(<Logins siteId="shop" canManage={canManage} />));
     expect(text()).toContain(words);
     if (setup_status === 'running') expect(text()).not.toContain('Run site setup');
@@ -328,7 +332,7 @@ it.each([true, false])('directs readers to an owner or admin (roomy %s)', async 
 });
 
 it('still offers removal after an unrelated setup failure, but cannot add a login', () => {
-    mock.page.props = { site: { setup_status: 'failed' }, database_logins: { most: 5, logins: [alex] } };
+    mock.page.props = { site: siteDetail({ setup_status: 'failed' }), database_logins: { most: 5, logins: [alex] } };
     act(() => root.render(<Logins siteId="shop" canManage />));
     expect(buttons('Add login')).toHaveLength(0);
     expect(buttons('Remove the login')).toHaveLength(1);

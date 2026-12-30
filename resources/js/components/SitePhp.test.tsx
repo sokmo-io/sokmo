@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
+import { siteDetail } from '@/lib/siteTesting';
 import type { SiteDetail, SitePhp } from '@/types/models';
 
 import { ChangePhp, PhpNews, phpWorks } from './SitePhp';
@@ -28,7 +29,7 @@ afterEach(() => {
     vi.unstubAllGlobals();
 });
 
-const site = { id: 'shop', name: 'shop', server_name: 'web-1', health_path: '/up' } as SiteDetail;
+const site = siteDetail({ runtime: 'php' });
 const php: SitePhp = {
     version: '8.4',
     state: 'supported',
@@ -200,7 +201,7 @@ it('says what a retry and more time do, and what is still wrong afterwards', () 
 
 it('says how to build for the new version, in the place that builds the site', () => {
     const shown = (builds_on: SiteDetail['builds_on']) => {
-        const here = { ...site, builds_on } as SiteDetail;
+        const here = { ...site, builds_on };
         act(() => root.render(<PhpNews site={here} php={{ ...php, built_for: '8.3' }} canManage />));
         return document.body.textContent;
     };

@@ -115,7 +115,7 @@ export function BackupWay({ backup }: { backup: Backup }) {
                     title: 'Database',
                     state: state(0),
                     facts: [
-                        <span className="font-mono text-[11px]">
+                        <span key="database" className="font-mono text-[11px]">
                             <Broken name={backup.database} />
                         </span>,
                         never

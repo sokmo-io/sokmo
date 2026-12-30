@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
 import { RemoveSite } from '@/components/RemoveSite';
+import { siteDetail } from '@/lib/siteTesting';
 import type { DatabaseCopy, ServerDetail, SiteDetail } from '@/types/models';
 import type { ServerVisitors, SiteShowPageProps, VisitorAnswer } from '@/types/pages';
 
@@ -195,7 +196,7 @@ it('opens a sheet for each question on a phone', () => {
     expect(put.mock.calls[0][1]).toEqual({ address: { answer: 'nothing' } });
 });
 
-const site = { id: 'x', name: 'shop', domain: 'shop.example.com', server_id: 's1', server_name: 'web-1' };
+const site = siteDetail({ id: 'x', server_id: 's1' });
 const removal = (over: Partial<SiteDetail>, databaseCopy: DatabaseCopy | null = null) => {
     rerender(over, databaseCopy);
     press('Delete site');
@@ -204,7 +205,7 @@ type Host = Partial<NonNullable<SiteShowPageProps['database_host']>>;
 const rerender = (over: Partial<SiteDetail>, databaseCopy: DatabaseCopy | null, host?: Host) =>
     show(
         <RemoveSite
-            site={{ ...site, ...over } as SiteDetail}
+            site={{ ...site, ...over }}
             database={host ? 'server' : databaseCopy ? 'local' : (undefined as never)}
             databaseHost={host as never}
             databaseCopy={databaseCopy}
@@ -315,7 +316,7 @@ const withOthers = (
 ) =>
     show(
         <RemoveSite
-            site={site as SiteDetail}
+            site={site}
             database="local"
             databaseHost={undefined}
             databaseCopy={databaseCopy}

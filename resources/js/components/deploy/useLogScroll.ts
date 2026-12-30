@@ -47,13 +47,13 @@ interface TailOptions {
 
 /** Holds new lines outside the visible log while the reader is away from the live end. */
 export function useLogTail(all: LogLine[], { live, startAtEnd, quiet, onHold }: TailOptions) {
-    const scroller = useRef<HTMLDivElement>(null);
-    const pendingScroll = useRef<{ line: number; page: boolean } | null>(null);
+    const scrollerRef = useRef<HTMLDivElement>(null);
+    const pendingScrollRef = useRef<{ line: number; page: boolean } | null>(null);
     const lastNumber = lineNumber(all, all.length - 1);
     /** Whether the box is at its end, as of the last scroll. */
     const pinned = useRef(startAtEnd);
     function atEnd() {
-        const box = scroller.current;
+        const box = scrollerRef.current;
         if (box) pinned.current = box.scrollHeight - box.scrollTop - box.clientHeight <= FOLLOW_SLACK;
         return pinned.current;
     }
@@ -72,7 +72,7 @@ export function useLogTail(all: LogLine[], { live, startAtEnd, quiet, onHold }: 
         pinned.current = true;
         release();
         // The pill goes away under the pointer or the focus.
-        scroller.current?.focus({ preventScroll: true });
+        scrollerRef.current?.focus({ preventScroll: true });
     }
 
     return {
@@ -89,8 +89,8 @@ export function useLogTail(all: LogLine[], { live, startAtEnd, quiet, onHold }: 
         resume,
         pinned,
         atEnd,
-        scroller,
-        pendingScroll,
+        scrollerRef,
+        pendingScrollRef,
     };
 }
 
@@ -102,7 +102,8 @@ export function useLogScroll(
     pick: LogPick | null,
     setLevel: (level: Level) => void,
 ) {
-    const { all, lines, live, quiet, lastNumber, following, check, pinned, atEnd, scroller, pendingScroll } = feed;
+    const { all, lines, live, quiet, lastNumber, following, check, pinned, atEnd, scrollerRef, pendingScrollRef } =
+        feed;
     const [scrollTop, setScrollTop] = useState(0);
     const root = useRef<HTMLDivElement>(null);
     const stopBringing = useRef<(() => void) | null>(null);
@@ -113,7 +114,7 @@ export function useLogScroll(
     /** Where the row that holds `line` (a number) is in the box's content. */
     const placeOf = useCallback(
         (line: number) => {
-            const box = scroller.current;
+            const box = scrollerRef.current;
             const target = lineIndex(lines, line);
             const rowIndex = target === -1 ? -1 : rows.findIndex((row) => rowHas(row, target));
             if (!box || rowIndex === -1) return null;
@@ -131,7 +132,7 @@ export function useLogScroll(
 
     /** Scrolls the box; a virtual log draws the rows of the new place before the next paint. */
     function scrollBox(top: number) {
-        const box = scroller.current;
+        const box = scrollerRef.current;
         if (!box) return;
         box.scrollTop = top;
         if (virtual) setScrollTop(box.scrollTop);
@@ -139,7 +140,7 @@ export function useLogScroll(
 
     /** Scrolls the box so the row holding `line` (1-based) sits near its top; optionally brings the box on screen. */
     function scrollToLine(line: number, page: boolean, center = false) {
-        const box = scroller.current;
+        const box = scrollerRef.current;
         const place = placeOf(line);
         if (!box || !place) return;
         scrollBox(center ? place.top - box.clientHeight / 2 + place.height / 2 : place.top - 8);
@@ -167,13 +168,13 @@ export function useLogScroll(
     // What someone reads stays where it is on the screen when lines are added above it or the rows change size.
     const reading = useRef<{ lines: LogLine[]; line: number; offset: number } | null>(null);
     if (reading.current?.lines !== lines) {
-        const line = following && pinned.current ? null : firstInView(scroller.current, rowsBox.current);
+        const line = following && pinned.current ? null : firstInView(scrollerRef.current, rowsBox.current);
         reading.current = { lines, line: line?.line ?? -1, offset: line?.offset ?? 0 };
     }
     useLayoutEffect(() => {
         const kept = reading.current;
         const place = kept && kept.line !== -1 ? placeOf(kept.line) : null;
-        const box = scroller.current;
+        const box = scrollerRef.current;
         if (box && kept && place && Math.abs(place.top - box.scrollTop - kept.offset) >= 1) {
             scrollBox(place.top - kept.offset);
         }
@@ -188,8 +189,8 @@ export function useLogScroll(
         const now = performance.now();
         const arrived = lastNumber > before.last;
         tail.current = { last: lastNumber, following, at: arrived ? now : before.at };
-        const box = scroller.current;
-        if (!box || !following || pendingScroll.current) return;
+        const box = scrollerRef.current;
+        if (!box || !following || pendingScrollRef.current) return;
         if (!pinned.current) return;
         scrollBox(box.scrollHeight);
         // Lines that stream in faster than a move takes would never stand still.
@@ -217,7 +218,7 @@ export function useLogScroll(
     // Rows get their real height when they are first drawn, which can be after the scroll to the end.
     useEffect(() => {
         const content = rowsBox.current;
-        const box = scroller.current;
+        const box = scrollerRef.current;
         if (!content || !box || !following) return;
         const observer = new ResizeObserver(() => {
             if (pinned.current) box.scrollTop = box.scrollHeight;
@@ -251,8 +252,8 @@ export function useLogScroll(
         if (picked.current === pick?.id) return;
         picked.current = pick?.id;
         if (pick?.same) setLevel('all');
-        if (pendingScroll.current) return;
-        scrollBox(pick ? 0 : (scroller.current?.scrollHeight ?? 0));
+        if (pendingScrollRef.current) return;
+        scrollBox(pick ? 0 : (scrollerRef.current?.scrollHeight ?? 0));
         atEnd();
         check();
     }, [pick]);
@@ -261,15 +262,15 @@ export function useLogScroll(
 
     // Runs after the rows a scroll needs are on the page.
     useLayoutEffect(() => {
-        const pending = pendingScroll.current;
+        const pending = pendingScrollRef.current;
         if (pending) {
-            pendingScroll.current = null;
+            pendingScrollRef.current = null;
             scrollToLine(pending.line, pending.page);
         }
     });
 
     function onScroll() {
-        const box = scroller.current;
+        const box = scrollerRef.current;
         if (!box) {
             return;
         }
@@ -282,7 +283,7 @@ export function useLogScroll(
 
     return {
         root,
-        scroller,
+        scrollerRef,
         glide,
         rowsBox,
         virtual,
@@ -299,7 +300,7 @@ export function useLogScroll(
 /** Opens a tail at its end and measures which rows fit in the viewport. */
 export function useLogViewport({
     startAtEnd,
-    scroller,
+    scrollerRef,
     scrollBox,
     scrollTop,
     rowHeight,
@@ -310,13 +311,13 @@ export function useLogViewport({
     // A tail opens at its newest line, unless the address points at one.
     useLayoutEffect(() => {
         if (startAtEnd && !parseLineHash(window.location.hash)) {
-            scrollBox(scroller.current?.scrollHeight ?? 0);
+            scrollBox(scrollerRef.current?.scrollHeight ?? 0);
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
     useEffect(() => {
-        const box = scroller.current;
+        const box = scrollerRef.current;
         if (!box) {
             return;
         }

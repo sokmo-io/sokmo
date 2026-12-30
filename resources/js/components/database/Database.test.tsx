@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
 import { DatabasePanel } from '@/pages/Sites/Database';
+import { siteDetail } from '@/lib/siteTesting';
 import type { SshAccess } from '@/types/pages';
 
 import { IDLE_MS } from './AppLogin';
@@ -27,7 +28,7 @@ const login = {
     url: 'postgres://shop_2:made-up-word@127.0.0.1:5433/shop_2',
     tunnel: true,
 };
-const site = { id: 'shop', name: 'shop', runtime: 'php' as const, server_name: 'app-1' };
+const site = siteDetail({ runtime: 'php', server_name: 'app-1' });
 const facts = {
     version: 18,
     connections: 2,

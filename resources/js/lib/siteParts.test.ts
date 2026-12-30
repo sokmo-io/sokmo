@@ -1,5 +1,6 @@
-import { expect, it } from 'vite-plus/test';
+import { expect, expectTypeOf, it } from 'vite-plus/test';
 
+import { siteDetail } from './siteTesting';
 import type { SiteDetail } from '@/types/models';
 
 import {
@@ -13,7 +14,7 @@ import {
     siteTabVisit,
 } from './siteParts';
 
-const site = { id: 'shop', name: 'shop', status: 'up' } as SiteDetail;
+const site = siteDetail();
 const marks = (more: Partial<SiteDetail>) =>
     siteParts({ ...site, ...more })
         .filter((part) => part.count)
@@ -50,12 +51,12 @@ it('has a page for Protection only when the server knows it, and asks for it onl
 });
 
 it('marks a part only when somebody has to look at it', () => {
-    const fine = { deploy: false, backup: false, restore_test: false, worker: false };
+    const fine = site.to_look_at;
     expect(marks({})).toEqual([]);
     expect(marks({ to_look_at: fine, environment_status: 'pending' })).toEqual([]);
     expect(
         marks({
-            to_look_at: { deploy: true, backup: true, restore_test: true, worker: true },
+            to_look_at: { deploy: true, backup: true, restore_test: true, worker: true, protection: false },
             environment_status: 'failed',
         }),
     ).toEqual(['Deployments 1', 'Environment 1', 'Backups 2', 'Queue 1']);
@@ -100,4 +101,11 @@ it('asks for what the server sends only with the part that shows it', () => {
 it('says when the environment still has to be applied', () => {
     expect(siteLook({ ...site, environment_status: 'pending' })).toMatchObject({ tone: 'info' });
     expect(siteLook({ ...site, status: 'down', environment_status: 'pending' })).toMatchObject({ tone: 'bad' });
+});
+
+it('always gets the setup state, release, protection and menu flags with a site', () => {
+    expectTypeOf<SiteDetail>().toExtend<
+        Required<Pick<SiteDetail, 'setup_status' | 'release_id' | 'protection' | 'to_look_at'>>
+    >();
+    expectTypeOf<SiteDetail['to_look_at']>().toExtend<{ protection: boolean }>();
 });

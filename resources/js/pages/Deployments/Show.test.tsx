@@ -5,7 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
 import { DeployDialog, previewDeploy } from '@/components/deploy/DeployDialog';
 import DeploymentShow from '@/pages/Deployments/Show';
-import type { DeploymentDetail, SiteDetail } from '@/types/models';
+import { siteDetail } from '@/lib/siteTesting';
+import type { DeploymentDetail } from '@/types/models';
 
 const panelJson = vi.hoisted(() => vi.fn());
 const post = vi.hoisted(() => vi.fn());
@@ -23,18 +24,7 @@ vi.mock('@inertiajs/react', () => ({
 }));
 
 const at = '2026-12-25T10:00:00Z';
-const site = {
-    id: 'shop',
-    name: 'shop',
-    slug: 'shop',
-    domain: 'shop.example.com',
-    runtime: 'php',
-    server_name: 'fra-app-1',
-    health_path: '/up',
-    status: 'up',
-    release_id: 1,
-    release_sha: '4c1f9aa',
-} as SiteDetail;
+const site = siteDetail({ runtime: 'php', server_name: 'fra-app-1', release_id: 1, release_sha: '4c1f9aa' });
 const deployment = {
     id: 'run',
     release_id: 2,

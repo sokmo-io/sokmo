@@ -65,9 +65,9 @@ it('steps through occurrences on the same line and wraps in both directions', ()
 function Live({ entries }: { entries: LogLine[] }) {
     const tail = useLogTail(entries, { live: true, startAtEnd: true, quiet: true });
     const rows = tail.lines.map((_, index) => ({ type: 'line' as const, index }));
-    const { scroller, onScroll } = useLogScroll(tail, rows, 22, null, vi.fn());
+    const { scrollerRef, onScroll } = useLogScroll(tail, rows, 22, null, vi.fn());
     return (
-        <div role="log" ref={scroller} onScroll={onScroll}>
+        <div role="log" ref={scrollerRef} onScroll={onScroll}>
             {tail.lines.map((line) => line.msg).join(' ')}
         </div>
     );

@@ -4,7 +4,8 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
-import type { ProtectionLine, ProtectionSeen, RefusedFile, SiteDetail, SiteProtection } from '@/types/models';
+import { siteDetail } from '@/lib/siteTesting';
+import type { ProtectionLine, ProtectionSeen, RefusedFile, SiteProtection } from '@/types/models';
 
 import { ProtectionPanel } from './ProtectionPanel';
 
@@ -14,7 +15,7 @@ vi.mock('@inertiajs/react', async (original) => ({
     usePage: () => ({ url: '/sites/one/protection', props: {} }),
 }));
 
-const site = { id: 'one', name: 'shop', status: 'up', runtime: 'php', setup_status: 'ok' } as SiteDetail;
+const site = siteDetail({ id: 'one', runtime: 'php' });
 const now = new Date().toISOString();
 const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
 const uploads: SiteProtection['uploads'] = { on: true, arrive: { on: true, needs: null }, open: { on: true } };

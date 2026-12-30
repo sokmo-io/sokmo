@@ -3,7 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
-import type { SiteDetail } from '@/types/models';
+import { siteDetail } from '@/lib/siteTesting';
 import type { AppOutput } from '@/types/pages';
 
 import { AppOutputNotice } from './AppOutputNotice';
@@ -11,7 +11,7 @@ import { AppOutputNotice } from './AppOutputNotice';
 const mock = vi.hoisted(() => ({ post: vi.fn(), on: () => () => {} }));
 vi.mock('@inertiajs/react', () => ({ Link: 'a', router: mock }));
 
-const site = { id: 'shop', name: 'shop', base_dir: '/home/shop/shop', release_id: 2 } as SiteDetail;
+const site = siteDetail({ base_dir: '/home/shop/shop', release_id: 2 });
 let root: Root;
 const text = () => (document.body.textContent ?? '').replaceAll('\u00a0', ' ');
 const button = (label: string) =>

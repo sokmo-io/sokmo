@@ -58,11 +58,17 @@ export function Extensions({
     const { retry, sending, refused } = useRetry(site.id);
     // The site's page links here with the ones that the app needs.
     const [asked, setAsked] = useUrlState('add', '');
+    const [submitted, setSubmitted] = useState(false);
     useEffect(() => {
+        // Inertia can deliver a locked page before the refusal reaches the dialog.
+        if (!asked || submitted) return;
         const add = asked.split(',').filter((id) => all.list.some((one) => one.id === id && canChoose(one) && !one.on));
         if (add.length > 0 && !locked) setChange({ add });
-        else if (asked) setAsked('');
-    }, []);
+        else {
+            setChange(null);
+            setAsked('');
+        }
+    }, [asked, all.list, locked, setAsked, submitted]);
     const now = useNow(60_000);
     const until = all.until && Date.parse(all.until) > now ? all.until : undefined;
     const more = until !== undefined && longerTimes(until, now).length > 0;
@@ -183,8 +189,11 @@ export function Extensions({
                     neighbours={neighbours}
                     until={until}
                     change={change}
+                    locked={!!asked && locked}
+                    onStart={() => setSubmitted(true)}
                     close={(done) => {
                         setChange(null);
+                        setSubmitted(false);
                         setAsked('');
                         // The progress stands at the top of the page.
                         if (done) setFinding(false);

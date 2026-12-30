@@ -59,6 +59,7 @@ import type {
     ServerUpdates,
     DatabaseKind,
     OutputLine,
+    ServerMemory,
     ServerProgram,
     SiteArrival,
     SiteDetail,
@@ -464,27 +465,6 @@ export type ServerBackups = Pick<
     | 'can_plan'
     | 'can_manage'
 >;
-
-/** What stands in the memory of a server, in MB. The rest is free. */
-export interface ServerMemory {
-    total: number;
-    /** Ubuntu, and the sites when the server has them. */
-    kept: number;
-    sites: boolean;
-    programs: ProgramMemory[];
-    /** What each program that can be added would take. One server gets one of them. */
-    offered: ProgramMemory[];
-    /** What stays free for the Redis of a new site. */
-    redis?: number;
-}
-
-export interface ProgramMemory {
-    kind: DatabaseKind;
-    /** Null when the server did not say. */
-    now: number | null;
-    /** With a full cache and many connections. */
-    most: number;
-}
 
 /** The databases tab: the programs of the server, and what can be added. */
 /** A database program that takes no connections, several checks in a row. */
