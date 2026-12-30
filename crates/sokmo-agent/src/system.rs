@@ -235,11 +235,16 @@ fn restrict(host: &impl Host, role: ProvisionRole) -> Result<()> {
     Ok(())
 }
 
-/// Upgrades sokmo-agent from apt.sokmo.io. apt installs only packages signed by Sokmo's key, and
-/// the pin lets that repository supply sokmo-agent alone, so this cannot install anything else.
+/// Upgrades sokmo-agent from apt.sokmo.io. The pin lets that repository supply sokmo-agent alone.
 /// The new package's postinst runs `configure`.
 pub fn update() -> Result<()> {
-    let apt = |step, args: &[&str]| apt(php::APT_GET, step, args, APT_WAIT);
+    update_packages(&System, |step, args| apt(php::APT_GET, step, args, APT_WAIT))?;
+    let version = run("/usr/bin/dpkg-query", &["-W", "-f", "${Version}", "sokmo-agent"])?;
+    println!("sokmo-agent {version}");
+    Ok(())
+}
+
+pub(crate) fn update_packages(host: &impl Host, apt: impl Fn(&str, &[&str]) -> Result<()>) -> Result<()> {
     apt(
         "update",
         &[
@@ -251,10 +256,14 @@ pub fn update() -> Result<()> {
             "APT::Get::List-Cleanup=0",
         ],
     )?;
-    apt("install", &["-y", "--only-upgrade", "sokmo-agent"])?;
-    let version = run("/usr/bin/dpkg-query", &["-W", "-f", "${Version}", "sokmo-agent"])?;
-    println!("sokmo-agent {version}");
-    Ok(())
+    let upgrade = || apt("install", &["-y", "--only-upgrade", "sokmo-agent"]);
+    let Err(error) = upgrade() else { return Ok(()) };
+    if php::busy(&format!("{error:#}")) {
+        return Err(error);
+    }
+    // Only now: a package that is installed again can restart its service, and nobody asked for this update.
+    php::Php::new(host, APT_WAIT).repair()?;
+    upgrade()
 }
 
 /// apt itself waits only for the locks of dpkg. For those of the lists and the downloads it is asked again.

@@ -156,7 +156,45 @@ impl<'a, H: Host> Php<'a, H> {
             &["--force-confdef", "--force-confold", "--configure", "-a"],
         )?;
         self.apt_get(&["install", "-y", "--fix-broken", "--no-remove"])?;
+        // Both leave a package that was cut off while it was unpacked.
+        let torn = self.torn();
+        if torn.is_empty() {
+            return Ok(());
+        }
+        // apt would forget the hold of a package that it installs again, or refuse them all.
+        let free = torn.iter().filter(|(_, held)| !held).map(|(name, _)| name.as_str());
+        let mut args = vec!["install", "-y", "--reinstall", "--no-remove", "--no-install-recommends"];
+        let options = args.len();
+        args.extend(free);
+        if args.len() > options && !self.apt_get(&args)? && args.len() > options + 1 {
+            // One that cannot be downloaded stops them all.
+            for name in args.split_off(options) {
+                self.apt_get(&[args.as_slice(), &[name]].concat())?;
+            }
+        }
+        for (name, held) in self.torn() {
+            // What needs it fails after this. What does not can go on.
+            let told = if held {
+                "Sokmo leaves it, because it is on hold. Install it again on the server, and then hold it again."
+            } else {
+                "Sokmo could not repair it. Install it again on the server."
+            };
+            (self.hear)(Some(&format!("{name} is not fully installed. {told}")));
+        }
         Ok(())
+    }
+
+    /// The packages that dpkg wants installed again, and whether somebody put them on hold.
+    fn torn(&self) -> Vec<(String, bool)> {
+        let args = ["-W", "-f", "${binary:Package}\t${db:Status-Want}\t${db:Status-Eflag}\n"];
+        let flags = self.host.exec("/usr/bin/dpkg-query", &args).unwrap_or_default();
+        let marked = flags
+            .lines()
+            .filter_map(|line| line.strip_suffix("\treinstreq")?.split_once('\t'));
+        marked
+            .filter(|(name, _)| package_name(name))
+            .map(|(name, want)| (name.to_owned(), want == "hold"))
+            .collect()
     }
 
     /// Installs what is missing, and `php` stays what it was.
@@ -616,6 +654,20 @@ impl<'a, H: Host> Php<'a, H> {
             ensure!(Instant::now() < self.give_up, JobProblem::PackagesBusy);
             std::thread::sleep(self.pause);
         }
+    }
+}
+
+/// apt takes a leading dash as an option and a trailing one as a request to remove.
+fn package_name(name: &str) -> bool {
+    let letter_or_digit = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
+    let valid = |part: &str, signs: &str| {
+        part.starts_with(letter_or_digit)
+            && !part.ends_with('-')
+            && part.chars().all(|c| letter_or_digit(c) || signs.contains(c))
+    };
+    match name.split_once(':') {
+        Some((name, arch)) => valid(name, "+.-") && valid(arch, "-"),
+        None => valid(name, "+.-"),
     }
 }
 
