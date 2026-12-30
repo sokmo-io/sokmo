@@ -456,7 +456,7 @@ fn main() -> Result<()> {
             let cursor = cursor.first().copied();
             follow::follow(&System, &mut io::stdout(), &source, lines, cursor)
         }
-        ["unit", _, verb, kind] => unit_command(&System, &site, verb, kind, locks),
+        ["unit", _, verb, kind] => unit_command(&System, record, &site, verb, kind, locks),
         ["journal", _, kind, lines, options @ ..] => {
             let source = journal_source(&site, record.uid, kind, registry::began(&System, id)?)?;
             journal(&System, &source, lines.parse()?, options)
@@ -532,11 +532,38 @@ fn command_locks(host: &impl Host, args: &[&str], data: &[u8]) -> Result<(Option
     Ok((own, host::site_locks(host)?))
 }
 
+/// Whether every unit of the app has loaded the files of the site after this command, or is stopped. PHP only
+/// reloads for a new environment.
+fn replaces_app(site: &SiteTarget, verb: &str, kind: &str) -> bool {
+    match (verb, kind) {
+        ("restart" | "stop", "all") => true,
+        ("restart", "environment") => site.php.is_none(),
+        _ => false,
+    }
+}
+
 /// The caller keeps the lock of this site, when it changes something.
-fn unit_command(host: &impl Host, site: &SiteTarget, verb: &str, kind: &str, locks: (Lock, Lock)) -> Result<()> {
+fn unit_command(
+    host: &impl Host,
+    record: &Record,
+    site: &SiteTarget,
+    verb: &str,
+    kind: &str,
+    locks: (Lock, Lock),
+) -> Result<()> {
     // systemd waits up to 150 seconds for a worker to finish its job, and other sites must not.
     drop(locks);
-    let run = || unit(host, site, verb, kind);
+    let owed = verb != "is-active" && record.owes_restart(host)?;
+    let run = || {
+        if owed && replaces_app(site, verb, kind) {
+            return system::restart::end(host, site, || unit(host, site, verb, kind));
+        }
+        // A deploy can be what repairs an app that does not start. The note stays for the next try.
+        if owed && let Err(error) = system::restart::finish(host, site) {
+            eprintln!("The app of {} did not restart: {error:#}", site.slug());
+        }
+        unit(host, site, verb, kind)
+    };
     if site.php.is_none() || verb == "is-active" {
         return run();
     }
@@ -742,6 +769,8 @@ fn apply(host: &impl Host, mut spec: SiteSpec, records: &[Record]) -> Result<()>
     let before = saved.unwrap_or_else(|| record.clone());
     let visible = system::stale(host, &before, front)?;
     let pool_changed = system::pool_stale(host, &before, &files)?;
+    let restart = registry::restart_path(site.id);
+    let owed = before.owes_restart(host)?;
     let (units, reloaded, pool_reloaded) = (Cell::new(false), Cell::new(false), Cell::new(false));
     let install = |_| {
         // First, so that a configuration the web server refuses changes nothing else.
@@ -762,7 +791,7 @@ fn apply(host: &impl Host, mut spec: SiteSpec, records: &[Record]) -> Result<()>
             change::reload(host, &site)?;
             pool_reloaded.set(true);
         }
-        Ok(())
+        host.save(&restart, before.site.owner.as_bytes())
     };
     let undo = || {
         let units = if units.get() {
@@ -780,6 +809,10 @@ fn apply(host: &impl Host, mut spec: SiteSpec, records: &[Record]) -> Result<()>
         } else {
             Ok(())
         };
+        // A failed second change must leave the first restart for the next command.
+        if !owed && host.exists(&restart)? {
+            host.install(&restart, None)?;
+        }
         units.and(pool).and(front)
     };
     excess::end_before(host, &site, || {
@@ -791,20 +824,10 @@ fn apply(host: &impl Host, mut spec: SiteSpec, records: &[Record]) -> Result<()>
     if old.is_none() && site.php.is_some() {
         share_memory(host, Some(site.id));
     }
-    let units = site.app_units();
-    systemctl(host, &["try-restart"], &units)?;
-    // Only the site user may resolve paths below its home.
-    let current = format!("{}/current", site.base_dir);
-    let linked = host.run(
-        "/usr/sbin/runuser",
-        &["-u", &site.user, "--", "/usr/bin/readlink", "--", &current],
-        &[],
-        &[0, 1],
-    )?;
-    if !linked.is_empty() {
-        systemctl(host, &["start"], &units)?;
-    }
-    Ok(())
+    system::restart::end(host, &site, || {
+        systemctl(host, &["try-restart"], &site.app_units())?;
+        system::restart::start_if_deployed(host, &site)
+    })
 }
 
 /// The records with the new name, when a site that has no database here yet asks for another one: a
@@ -968,7 +991,9 @@ fn has_account(host: &impl Host, user: &str, owner: &str) -> Result<bool> {
 }
 
 fn enable_site(host: &impl Host, site: &SiteTarget, files: &SiteFiles) -> Result<()> {
-    excess::stop(host, site)?;
+    if site.workers.horizon {
+        excess::stop(host, site)?;
+    }
     let units = site.socket_unit().into_iter().chain(site.app_units());
     let mut disabled = Vec::new();
     for name in units {
@@ -1458,7 +1483,11 @@ fn remove_site(host: &impl Host, records: &[Record], id: u64, drop: Option<&[Agr
     change::forget(host, &site)?;
     host.install(&registry::keys_version_path(id), None)?;
     host.install(&registry::began_path(id), None)?;
-    for beside in [registry::arrival_path(id), registry::horizon_path(id)] {
+    for beside in [
+        registry::arrival_path(id),
+        registry::horizon_path(id),
+        registry::restart_path(id),
+    ] {
         if host.config(&beside)?.is_some() {
             host.install(&beside, None)?;
         }

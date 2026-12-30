@@ -1204,8 +1204,15 @@ fn a_long_restart_holds_up_only_its_own_site() {
             };
             let (_site, locks) = command_locks(&host, &args, &data).unwrap();
             if let ["unit", id, verb, kind] = args[..] {
-                let site = spec(id.parse().unwrap()).target().unwrap();
-                unit_command(&host, &site, verb, kind, locks).unwrap();
+                let record = Record {
+                    site: spec(id.parse().unwrap()),
+                    user: format!("site_{id}"),
+                    uid: 1234,
+                    installed: Default::default(),
+                    coming: Default::default(),
+                };
+                let site = record.site.target().unwrap();
+                unit_command(&host, &record, &site, verb, kind, locks).unwrap();
             }
             let _ = tell.send(());
         });

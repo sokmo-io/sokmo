@@ -26,6 +26,7 @@ pub(crate) mod loading;
 pub(crate) mod mysql_config;
 pub(crate) mod postgres_config;
 pub(crate) mod reboots;
+pub(crate) mod restart;
 pub(crate) mod start_again;
 mod tuning;
 pub use files::change;
@@ -733,6 +734,7 @@ pub fn tuning_errors(host: &impl Host) -> Vec<String> {
         errors.push(problem);
     }
     errors.extend(database_certificates::problems(host));
+    errors.extend(restart::owed(host));
     errors
 }
 
@@ -833,7 +835,7 @@ fn configure_server(host: &impl Host, role: ProvisionRole, sites: Result<(Vec<re
             for record in &records {
                 report.step(
                     &format!("site {}", record.site.id),
-                    reconcile(host, record, &records, port),
+                    reconcile(host, record, &records, port).and_then(|()| restart::settle(host, record)),
                 );
             }
             if role.has_sites() {
