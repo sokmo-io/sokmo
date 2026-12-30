@@ -7,6 +7,11 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**A value such as `'#a="'` could stop a PHP app from reading its `.env`.** Save or paste the key again to repair it.
+This also works when switching databases. Pasted text such as `it's ${NAME}` stays literal when you save it
+unchanged as Config. A new Secret means what you type
+([#1260](https://github.com/sokmo-io/sokmo/issues/1260)).
+
 **Sokmo tells you before the Redis of a site is full.** One message comes at 80% of its limit. It says what happens
 when Redis is full and how to raise the limit. Another message comes when there is room again. The new event **Redis
 nearly full** is on for every channel that hears "Low disk space"

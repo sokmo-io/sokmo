@@ -34,11 +34,12 @@ use crate::models::{
 use crate::services::commands;
 use crate::services::remote::{Connection, Remote};
 use crate::support::app_key::{self, Given};
-use crate::support::dotenv::{self, Names, Reading};
+use crate::support::dotenv::{self, Names, Reading, quote};
 use crate::support::redact::worth_hiding;
 use crate::support::writes::{boxed_transaction, once};
 
 pub(crate) use database_address::{all_in_use, before_address, note_address};
+use database_address::{with_database_url, with_url};
 use queue::waits_for_restart;
 pub use queue::{Queue, failed_store, queue};
 pub(super) use queue::{is_blank, queue_in, uses_own_file, writes_to_own_database};
@@ -251,12 +252,15 @@ pub(crate) fn contents(site: &Site) -> &str {
     site.environment.as_deref().map(String::as_str).unwrap_or_default()
 }
 
-fn last_line<'a>(environment: &'a str, key: &str) -> Option<&'a str> {
-    let line = environment
+pub(super) fn raw_values<'a>(environment: &'a str, key: &str) -> impl DoubleEndedIterator<Item = &'a str> {
+    environment
         .lines()
-        .rev()
-        .find(|line| environment_key(line) == Some(key))?;
-    line.split_once('=').map(|(_, value)| value.trim())
+        .filter(move |line| environment_key(line) == Some(key))
+        .filter_map(|line| line.split_once('=').map(|(_, raw)| raw))
+}
+
+fn last_line<'a>(environment: &'a str, key: &str) -> Option<&'a str> {
+    raw_values(environment, key).next_back().map(str::trim)
 }
 
 /// What the app reads for a key: `Some(None)` when it is made of others, which only a loader of `.env` can say.
@@ -279,11 +283,7 @@ fn read_config(environment: &str, config: &[String], key: &str) -> Option<String
     if !config.iter().any(|name| name == key) {
         return None;
     }
-    environment
-        .lines()
-        .find(|line| environment_key(line) == Some(key))
-        .and_then(|line| line.split_once('='))
-        .map(|(_, raw)| dotenv::shown(raw))
+    raw_values(environment, key).next().map(dotenv::shown)
 }
 
 pub(crate) fn unquote(raw: &str) -> String {
@@ -737,7 +737,8 @@ impl UpdateEnvironment {
 
     fn apply(&self, current: &str, config: &mut Vec<String>, runtime: Runtime) -> laravel::Result<String> {
         let key = self.key.as_str();
-        let exists = current.lines().any(|line| environment_key(line) == Some(key));
+        let first = raw_values(current, key).next();
+        let exists = first.is_some();
         let readable = config.contains(&self.key);
         if self.remove {
             config.retain(|name| name != key);
@@ -761,14 +762,23 @@ impl UpdateEnvironment {
         if kind == EnvType::Config {
             config.push(self.key.clone());
         }
-        let Some(line) = self.for_app(current, value, written, runtime) else {
+        let shown = first
+            .filter(|raw| readable && kind == EnvType::Config && self.written.is_none() && dotenv::shown(raw) == value);
+        let Some(line) = self.for_app(current, shown, value, written, runtime) else {
             invalid!(value => format!("{key} ends in a backslash or a double quote, and Laravel for Go can’t read that. Use a value with another last character."));
         };
         Ok(with_line(current, key, &line))
     }
 
     /// What stands after the `=` in the end. `None` when Laravel for Go cannot read the value.
-    fn for_app(&self, current: &str, value: &str, written: String, runtime: Runtime) -> Option<String> {
+    fn for_app(
+        &self,
+        current: &str,
+        shown: Option<&str>,
+        value: &str,
+        mut written: String,
+        runtime: Runtime,
+    ) -> Option<String> {
         let key = self.key.as_str();
         let above = |name: &str| {
             let keys = current.lines().map(environment_key);
@@ -776,16 +786,24 @@ impl UpdateEnvironment {
                 .any(|found| found == Some(name))
         };
         // Somebody saved a line from before as it was, so the app gets what it got.
-        let same = self.written.is_none() && last_line(current, key) == Some(value);
-        if same && dotenv::is_for_loader(value, runtime, above) {
-            return Some(value.to_owned());
+        if let Some(raw) = shown {
+            if raw == value && dotenv::is_for_loader(value, runtime, above) {
+                return Some(value.to_owned());
+            }
+            // An apostrophe leaves no way to show the single quotes around a literal reference.
+            if value.contains('\'') && dotenv::literal_reference(raw, value) {
+                written = raw.to_owned();
+            }
         }
-        if runtime != Runtime::Go {
-            return Some(written);
+        match runtime {
+            Runtime::Php => Some(dotenv::for_php(written)),
+            Runtime::Rust => Some(written),
+            Runtime::Go => {
+                let line = dotenv::for_go(value, written.clone())?;
+                // `with_url` writes this one again later, always in the usual form.
+                (key != "DATABASE_URL" || line == written).then_some(line)
+            }
         }
-        let line = dotenv::for_go(value, written.clone())?;
-        // `with_url` writes this one again later, always in the usual form.
-        (key != "DATABASE_URL" || line == written).then_some(line)
     }
 }
 
@@ -841,7 +859,7 @@ async fn keep_own_database(site: &mut Site) -> laravel::Result<bool> {
         return Ok(false);
     };
     let mut config = site.environment_config_keys.0.clone();
-    let environment = with_url(contents(site), &mut config, &value);
+    let environment = with_url(contents(site), &mut config, &value, site.runtime);
     if !uses_own_database(site, &environment).await? {
         return Ok(false);
     }
@@ -867,38 +885,6 @@ pub(crate) fn switches_database(site: &Site) -> bool {
     site.pending_database_url.is_some() && site.current_release_id.is_some()
 }
 
-/// The environment with another address, and `own_authority` is that of [`databases::own_authority`]. Doing it twice
-/// changes nothing.
-fn with_database_url(environment: &str, config: &mut Vec<String>, value: &str, own_authority: Option<&str>) -> String {
-    let changed = with_url(environment, config, value);
-    // The app comes back to its own database, and the line went when it left.
-    if changed != environment && own_authority.is_some_and(|file| value.contains(&format!("ssl-ca={file}"))) {
-        return with_authority_of(value, changed, config);
-    }
-    // The other database has another authority, or none. With the same address it is already the right one.
-    if changed == environment || !config.iter().any(|key| key == MYSQL_AUTHORITY) {
-        return changed;
-    }
-    config.retain(|key| key != MYSQL_AUTHORITY);
-    without_key(&changed, MYSQL_AUTHORITY)
-}
-
-fn with_url(environment: &str, config: &mut Vec<String>, value: &str) -> String {
-    let mut environment = if value.is_empty() {
-        without_key(environment, "DATABASE_URL")
-    } else {
-        with_key(environment, "DATABASE_URL", value)
-    };
-    config.retain(|key| key != "DATABASE_URL");
-    // It would refer to nothing.
-    let reference = format!("DB_URL={PHP_DATABASE_URL}");
-    if value.is_empty() && environment.lines().any(|line| line == reference) {
-        environment = without_key(&environment, "DB_URL");
-        config.retain(|key| key != "DB_URL");
-    }
-    environment
-}
-
 /// What `.env` holds with the new `DATABASE_URL`.
 pub(crate) fn with_pending_url(site: &Site) -> String {
     let value = site.pending_database_url.as_deref().map_or("", String::as_str);
@@ -908,6 +894,7 @@ pub(crate) fn with_pending_url(site: &Site) -> String {
         &mut site.environment_config_keys.0.clone(),
         value,
         own.as_deref(),
+        site.runtime,
     )
 }
 
@@ -921,6 +908,7 @@ pub(crate) fn on_server(site: &Site, environment: &str) -> String {
                 &mut site.environment_config_keys.0.clone(),
                 url,
                 own.as_deref(),
+                site.runtime,
             )
         }
         _ => environment.to_owned(),
@@ -939,8 +927,9 @@ pub(crate) async fn begin_switch(site: &mut Site) -> laravel::Result<()> {
 pub(crate) async fn keep_pending_url(site: &mut Site) -> laravel::Result<()> {
     let value = site.pending_database_url.as_deref().cloned().unwrap_or_default();
     let own = databases::own_authority(site);
+    let runtime = site.runtime;
     modify(site, |current, config| {
-        Ok(with_database_url(current, config, &value, own.as_deref()))
+        Ok(with_database_url(current, config, &value, own.as_deref(), runtime))
     })
     .await?;
     once(update!(site {
@@ -990,7 +979,7 @@ pub(crate) async fn replace_database_url(remote: &dyn Remote, site: &mut Site) -
                 .ok_or_else(|| laravel::abort(409))?;
             let mut config = latest.environment_config_keys.0.clone();
             let own = databases::own_authority(&latest);
-            let environment = with_database_url(contents(&latest), &mut config, value, own.as_deref());
+            let environment = with_database_url(contents(&latest), &mut config, value, own.as_deref(), latest.runtime);
             update!(latest {
                 database: "none",
                 database_server_id: None::<u64>,
@@ -1787,16 +1776,6 @@ pub fn without_key(environment: &str, key: &str) -> String {
     }
 }
 
-/// A pair of single quotes asks the loader to take the inside literally. Double quotes are part of the input.
-fn quote(value: &str) -> String {
-    match dotenv::single_quoted(value) {
-        // The loaders of Rust and Go take its last quote for an escaped one.
-        Some(inside) if inside.ends_with('\\') => dotenv::written(inside, false),
-        Some(_) => value.to_owned(),
-        None => dotenv::written(value, true),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1948,6 +1927,92 @@ mod tests {
 
     fn typed(value: &str, current: &str, runtime: Runtime) -> laravel::Result<String> {
         change("TITLE", value).apply(current, &mut vec!["TITLE".into()], runtime)
+    }
+
+    #[test]
+    fn php_reads_a_literal_with_an_equals_and_quote_and_the_next_line() -> laravel::Result<()> {
+        for (input, expected) in [
+            (r#"'a="'"#, r#""a=\"""#),
+            (r#"'a="${NAME}'"#, r#""a=\"\${NAME}""#),
+            (r#"'a="b"'"#, r#"'a="b"'"#),
+            (r#"'#a="'"#, r##""#a=\"""##),
+            (r#"'#a="b"'"#, r#"'#a="b"'"#),
+            (r#"'#a="b\\"'"#, r#"'#a="b\\"'"#),
+            (r#"'#a="b\"'"#, r##""#a=\"b\\\"""##),
+            (r#"'a="b\"'"#, r#""a=\"b\\\"""#),
+        ] {
+            let file = format!("NAME=Shop\nTITLE={input}\nBELOW=end\n");
+            let saved = typed(input, &file, Runtime::Php)?;
+            assert_eq!(saved, format!("NAME=Shop\nTITLE={expected}\nBELOW=end\n"));
+            let read = dotenv::read(&saved);
+            assert_eq!(read["TITLE"].value.as_deref(), dotenv::single_quoted(input));
+            assert_eq!(read["BELOW"].value.as_deref(), Some("end"));
+            for runtime in [Runtime::Rust, Runtime::Go] {
+                assert_eq!(typed(input, &file, runtime)?, file);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn php_gets_the_same_database_line_while_pending_and_when_saved() -> laravel::Result<()> {
+        let current = "DATABASE_URL=old\nBELOW=end\n";
+        let value = r#"'postgres://db.example.com/shop?x="'"#;
+        for runtime in [Runtime::Php, Runtime::Rust, Runtime::Go] {
+            let typed = change("DATABASE_URL", value).apply(current, &mut Vec::new(), runtime)?;
+            let pending = with_database_url(current, &mut Vec::new(), value, None, runtime);
+            let saved = with_url(current, &mut Vec::new(), value, runtime);
+            assert_eq!(pending, typed);
+            assert_eq!(saved, typed);
+            assert_eq!(typed.contains(value), runtime != Runtime::Php);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn retyping_a_secret_uses_the_new_text() -> laravel::Result<()> {
+        for (raw, value) in [(r#""it's \${NAME}""#, "it's ${NAME}"), (r"pa\$word", r"pa\$word")] {
+            let current = format!("NAME=Shop\nTITLE={raw}\n");
+            for (was_config, kind) in [(false, "secret"), (false, "config"), (true, "secret")] {
+                let mut config = if was_config { vec!["TITLE".into()] } else { vec![] };
+                let input = UpdateEnvironment {
+                    kind: Some(kind.into()),
+                    ..change("TITLE", value)
+                };
+                let saved = input.apply(&current, &mut config, Runtime::Rust)?;
+                assert_eq!(saved, with_key(&current, "TITLE", value));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_pasted_literal_with_an_apostrophe_stays_literal_on_save() -> laravel::Result<()> {
+        let value = "it's ${NAME}";
+        let pasted = |expand| UpdateEnvironment {
+            written: Some(dotenv::written(value, expand)),
+            ..change("TITLE", value)
+        };
+        for runtime in [Runtime::Rust, Runtime::Go, Runtime::Php] {
+            let mut config = vec!["TITLE".into()];
+            let saved = pasted(false).apply("NAME=Shop\n", &mut config, runtime)?;
+            let shown = read_config(&saved, &config, "TITLE").unwrap();
+            assert_eq!(shown, value);
+            let again = typed(&shown, &saved, runtime)?;
+            assert_eq!(again, saved, "{runtime:?}");
+            let read = dotenvy::from_read_iter(again.as_bytes())
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            assert_eq!(read[1].1, value);
+            let expanded = pasted(true).apply(&saved, &mut config, runtime)?;
+            assert_eq!(expanded, "NAME=Shop\nTITLE=\"it's ${NAME}\"\n");
+            assert_eq!(typed(value, &expanded, runtime)?, expanded);
+            assert_eq!(
+                typed("that's ${NAME}", &saved, runtime)?,
+                "NAME=Shop\nTITLE=\"that's ${NAME}\"\n"
+            );
+        }
+        Ok(())
     }
 
     #[test]

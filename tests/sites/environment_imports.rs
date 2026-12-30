@@ -118,6 +118,36 @@ async fn a_typed_value_reads_back_and_matches_the_paste(app: Application) -> lar
 }
 
 #[laravel::test]
+async fn saving_a_revealed_config_value_keeps_the_pasted_text_literal(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, site) = live(TeamRole::Admin).await?;
+    let path = format!("/sites/{}/environment", site.public_id);
+    let value = "it's ${APP_ENV}";
+    app.post(url(&site, "import"))
+        .signed_in_as(&user)
+        .from(&path)
+        .json(json!({"entries": [entry("CAPTION", value)]}))
+        .await
+        .assert_redirect_to(&path);
+    let pasted = environment(&site).await?;
+    assert!(pasted.lines().any(|line| line == r#"CAPTION="it's \${APP_ENV}""#));
+    let reveal = app
+        .post(url(&site, "reveal"))
+        .signed_in_as(&user)
+        .json(json!({"key": "CAPTION"}))
+        .await;
+    reveal.assert_ok().assert_json_path("value", value);
+    app.post(&path)
+        .signed_in_as(&user)
+        .from(&path)
+        .json(json!({"key": "CAPTION", "type": "config", "value": reveal.json()["value"]}))
+        .await
+        .assert_redirect_to(&path);
+    assert_eq!(environment(&site).await?, pasted);
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_go_app_never_gets_a_line_that_it_cannot_read(app: Application) -> laravel::Result<()> {
     let _queue = queue::fake();
     let (user, mut site) = live(TeamRole::Admin).await?;
