@@ -569,10 +569,10 @@ pub async fn tell_sites(change: &ServerChange, asked: &Site) -> laravel::Result<
         let explained = database_answers::explained(&sites).await?;
         let mut down = Vec::new();
         for site in sites.iter().filter(|site| !explained.contains(&site.id)) {
-            let Some(since) = monitors
+            let Some((since, checked_at)) = monitors
                 .iter()
                 .find(|monitor| monitor.site_id == site.id)
-                .and_then(|monitor| monitor.failing_since)
+                .and_then(|monitor| Some((monitor.failing_since?, monitor.last_check())))
             else {
                 continue;
             };
@@ -586,7 +586,7 @@ pub async fn tell_sites(change: &ServerChange, asked: &Site) -> laravel::Result<
             })
             .await?;
             if opened == 1 {
-                outage_failed(Subject::Site(site), since).await?;
+                outage_failed(Subject::Site(site), since, checked_at).await?;
                 // For the panel, a change that it slept through began with its own first check.
                 down.push((site, if change.near(since) { since } else { change.happened_at }));
             }

@@ -75,10 +75,10 @@ async fn digest(channel: &Channel, now: &ZonedDateTime) -> laravel::Result<Messa
     let outages = Outage::query()
         .filter(Outage::team_id.eq(channel.team_id))
         // What answered again before the last summary was in that one, also when it was not sure yet.
-        .filter(
-            Outage::ended_at.gt(since)
-                | (Outage::ended_at.is_null() & (Outage::answers_since.is_null() | Outage::answers_since.gt(since))),
-        )
+        .filter(db::raw!(
+            "(COALESCE(first_answer_at, answers_since, ended_at) > {since}
+             OR ended_at IS NULL AND answers_since IS NULL)"
+        ))
         .with((Outage::site, Outage::server))
         .order_by(Outage::started_at)
         .order_by(Outage::id)

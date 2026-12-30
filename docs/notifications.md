@@ -59,9 +59,12 @@ sends one message when it begins and one when it has stayed well. The page of th
 
 - When it fails again before that, it is the same outage. It keeps its start and who is on it, and nobody is called a second time.
 - The message says how long it lasted, up to the first good answer that stayed, and how often the site went down.
-- Checks run every minute. After five minutes without one, because the panel was stopped, the three are counted from the start
-  again.
-- The same goes for a server and for a database. A database that you start on the page of its server is back at once.
+- Sokmo counts site and database checks in the order it asked for them. A late answer cannot undo a newer check.
+- After more than five minutes without a check, the count starts again. If the daily summary already reported
+  that the site or database answered, it reports it again only if another check fails.
+- Servers and databases also need three good checks. When you start a database from its server page and it
+  takes connections, Sokmo tells you at once. If the last good check was more than five minutes ago, the
+  outage ends at the time of the start and the message mentions the gap.
 - When only the server was away at first and its sites go down with it later, channels that follow only sites hear it then.
 
 ## When the agent does not answer
