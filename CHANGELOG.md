@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**A slow deploy could run out of time with a broken release live.** Sokmo now checks that it has time
+to restart the site, check it and go back if needed. If time is short, a deploy or rollback stops before
+the switch and the log says which steps took longest ([#778](https://github.com/sokmo-io/sokmo/issues/778)).
+
 **A quiet database server could let its certificate expire.** Sokmo now checks it while sites use
 the public address. If renewal fails, the server's **Updates** shows the end date and the reason
 ([#591](https://github.com/sokmo-io/sokmo/issues/591)).

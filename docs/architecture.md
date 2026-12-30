@@ -449,13 +449,71 @@ These follow `docs/deployment.md` in laravel-rust 0.5.0 and go.laravel.com 0.4.0
 - Step 5 restarts the workers. PHP-FPM reads the new release from the next request on. After step 7 it reloads to empty its cache of older ones. Agent 0.19.0 or later leaves that out when it is safe, and the log says which it was ([0026](decisions/0026-php-sites.md#nobody-waits-for-the-compiler)). If that reload fails, the deploy shows a warning. If PHP could not start again with the release, the deploy goes back.
 - A rollback runs `optimize` again before it reloads. One that a person starts also repeats the check and tries the release first; when that fails, the live release stays. Saving the environment with a restart does the same: `optimize`, then a reload.
 
-When a deploy is cut off, nobody knows which release is live. The job `deployments.check_live_release` then reads where `current` points and the working folder of the web process and the workers. A part that still runs another release restarts once. If that does not help, `sites.running_release` keeps the folder, the site page says it, and the job looks again every five minutes. On a PHP site only the workers count.
+### Time to switch and go back
+
+The deploy job has 150 minutes from the start of its attempt. The last five are for reading the server and
+saving the result. A build on the server and time in the queue
+do not count. Before changing which pages visitors can reach and again before switching releases, Sokmo
+checks that the rest of the plan still fits. It does not wait out the time it sets aside.
+
+If time is short, the switch step fails and the live release stays in place. The log names the two longest
+completed steps, or just one if that is all there was. Migrations that ran stay in the database. A command
+before going live can also have changed shared data. When deploying the live PHP release again, its cache
+may already have changed. A rollback by hand runs no migrations and needs no time for a second rollback.
+Sokmo checks the chosen release and keeps it even if the check fails.
+
+The limits below are for the default settings. The job measures elapsed time during preparation, including
+time spent waiting for the panel's database. Several operations have only the job limit for all their work
+together.
+
+| In order | Limit before connection waits |
+| --- | --- |
+| Claim the job, load the site and mark it as deploying | No separate limit for the group |
+| Wait for a database switch and prepare the connection | 2 minutes for the switch. SSH connects for each command |
+| Check the agent, update it if needed, check settings and commands | 30 seconds per version check, 5 minutes for the lock, 10 minutes to update, 2 minutes to configure. Reading the live release gets 8 seconds in all |
+| Check DNS, load the release history and find a local build | 5 seconds for DNS |
+| Stop a backup before migrations and make restore tests give way | 90 seconds per stop. A backup gets a second try after 3 seconds |
+| Find the release, get a download address if needed and save the plan | 5 seconds for the local check, 30 seconds per GitHub request |
+| Download or unpack, link shared files, run migrations | 15, 2 and 15 minutes. For PHP, 15, 7 and 27 minutes including checks, caches and storage links |
+| Optional PHP command before going live, then trial | 11 minutes and 2 minutes 30 seconds. A failed trial can also diagnose and check the live folder for up to 15 seconds and 2 minutes |
+| Rollback by hand instead of download through migration | A PHP trial gets 12 minutes 30 seconds including checks and caching. Without a trial these add 10 minutes to the switch |
+| Let the coming release's pages through if needed | 1 minute for the lock, 3 minutes to change the rules |
+| Switch, restart all services together, interrupt the scheduler | 2, 3 and 2 minutes. PHP gets 7 minutes for the scheduler |
+| Check the site | 30 seconds on the server when supported, then 30 seconds in public. A failed public check after a good local one allows 15 seconds to look at the domain |
+| Diagnose a failure, reload PHP if keeping the release | 15 seconds to diagnose with the agent or as root. PHP gets 3 minutes to reload and a failure here can still require going back |
+| Keep the release | 2 minutes to remove old releases, then 11 minutes for an optional PHP command on a deploy |
+| Or go back automatically | 3 minutes 50 seconds, or 13 minutes 50 seconds for PHP, including the restart. Each health check gets half its usual time. Domain checks and diagnosis keep their limits |
+| Read units, kept releases and the app key | 30 seconds, 5 seconds and up to three reads of 30 seconds each |
+| Save the result, tell the team and queue follow-up work | No separate limit for the group |
+
+The two plans in [the engine](../crates/sokmo-engine/src/deploy/deadline.rs) use the longer of the
+paths that can follow a switch. They include the [SSH waits](../crates/sokmo-engine/src/runner/ssh.rs).
+A refused sign-in can take 10 seconds and be retried three times after 1, 2 and 4 seconds. Each of the
+four processes can take 5 seconds per output pipe to finish. The last gets 30 seconds to stop the command.
+The first command that names a site by number can also need a version check. Health requests already
+share their polling deadline.
+
+With the current agent, from the switch through the last check or cleanup, in minutes and seconds:
+
+| Site | Deploy | Rollback by hand |
+| --- | ---: | ---: |
+| PHP | 43:49 | 22:08 after a trial, 34:25 without one |
+| Rust | 26:19 | 19:25 |
+| Go | 26:19 | 19:25 |
+
+The same limits apply whether workers are running or stopped. A site has one to eight workers configured.
+The restart is a single command even for Go, which signals the queue first. The job keeps the former
+95 minutes available for preparation even if a PHP site needs the full protection change and way back.
+Changing the health timeout changes the time the plan needs. The reserve covers the server work through
+the check of the restored release. It cannot guarantee a database write or a running worker.
+
+When a deploy is cut off, nobody knows which release is live. The job `deployments.check_live_release` then reads where `current` points and the working folder of the web process and the workers. A part that still runs another release restarts once. If that does not help, `sites.running_release` keeps the folder, the site page says it, and the job looks again every five minutes. On a PHP site only the workers count. This check does not roll back a release.
 
 The web server stops gracefully on `SIGTERM`. `SERVER_SHUTDOWN_TIMEOUT` defaults to 20 seconds and must stay below systemd's `TimeoutStopSec`.
 
 ## Panel internals
 
-- **Long operations** are queued jobs. Setting up a server and deploying a site are made of steps, and each step is an SSH command. When the panel stops in the middle, the run does not go on by itself. 100 minutes after its start a deploy is marked as failed. Sokmo then asks the server which release is live, and a person starts the deploy again. A server setup is marked as failed after about three hours, and then offers **Retry**.
+- **Long operations** are queued jobs. Setting up a server and deploying a site are made of steps, and each step is an SSH command. When the panel stops in the middle, the run does not go on by itself. 155 minutes after its start a deploy is marked as failed. Sokmo then asks the server which release is live, and a person starts the deploy again. A server setup is marked as failed after about three hours, and then offers **Retry**.
 - **Live output:** the job reads output as it arrives and saves it in the log of the step. The page asks for it every 2 seconds while the deploy runs.
 - **Logs of sites and servers:** see [Live logs](#live-logs).
 - **Secrets:** SSH keys and `.env` contents are encrypted with the panel's `APP_KEY`.

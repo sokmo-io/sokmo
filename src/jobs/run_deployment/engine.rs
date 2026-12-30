@@ -1,13 +1,14 @@
 //! Runs the plan of a deploy or a rollback on the server.
 
 use std::sync::Arc;
+use tokio::time::Instant;
 
 use sokmo_engine::agent::SITE_ANSWER_AGENT;
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::php::cache::KEEPS_PHP_AGENT;
 use sokmo_engine::{
     Cause, DeployOptions, DeployOutcome, DeployPlan, DomainProblem, HealthChecker, HealthError, HealthResponse,
-    Release as EngineRelease, RollbackOutcome, RollbackPlan, run_deploy, run_rollback,
+    Release as EngineRelease, RollbackOutcome, RollbackPlan,
 };
 
 use super::ending::{Ending, Live};
@@ -49,9 +50,9 @@ impl Run {
             )));
         }
         Box::pin(actions::restore_tests::make_way_for(services.remote, site)).await;
-        Box::pin(actions::site_protection::let_through(connection, server, site, release)).await;
 
         let health = SiteHealth {
+            deadline: services.deadline,
             health: services.remote.health(),
             dns: services.dns,
             server,
@@ -83,7 +84,7 @@ impl Run {
 
 async fn deploy(
     connection: &Connection,
-    health: &dyn HealthChecker,
+    health: &SiteHealth<'_>,
     github: &GitHub,
     options: DeployOptions,
     site: &Site,
@@ -124,7 +125,14 @@ async fn deploy(
     let (observer, events) = step_log::channel();
     let engine = async {
         let mut observer = observer;
-        run_deploy(&plan, &*connection.runner, health, &mut observer).await
+        plan.run_until(
+            &*connection.runner,
+            health,
+            &mut observer,
+            health.deadline,
+            async |latest| health.let_through(connection, release, latest).await,
+        )
+        .await
     };
     let (outcome, stored) = tokio::join!(engine, step_log::record(events, sink));
 
@@ -183,7 +191,7 @@ async fn look_for(connection: &Connection, site: &Site, release: &Release) -> Re
 
 async fn rollback(
     connection: &Connection,
-    health: &dyn HealthChecker,
+    health: &SiteHealth<'_>,
     options: DeployOptions,
     site: &Site,
     release: &Release,
@@ -206,7 +214,14 @@ async fn rollback(
     let (observer, events) = step_log::channel();
     let engine = async {
         let mut observer = observer;
-        run_rollback(&plan, &*connection.runner, health, &mut observer).await
+        plan.run_until(
+            &*connection.runner,
+            health,
+            &mut observer,
+            health.deadline,
+            async |latest| health.let_through(connection, release, latest).await,
+        )
+        .await
     };
     let (outcome, stored) = tokio::join!(engine, step_log::record(events, sink));
 
@@ -239,10 +254,24 @@ async fn rollback(
 /// The health check of a deploy. It looks at the domain only after a check failed, because its record can have changed
 /// since the deploy began.
 struct SiteHealth<'a> {
+    deadline: Instant,
     health: Arc<dyn HealthChecker>,
     dns: &'a dyn dns::Resolver,
     server: &'a Server,
     site: &'a Site,
+}
+
+impl SiteHealth<'_> {
+    async fn let_through(&self, connection: &Connection, release: &Release, latest: Instant) -> bool {
+        Box::pin(actions::site_protection::let_through(
+            connection,
+            self.server,
+            self.site,
+            release,
+            latest,
+        ))
+        .await
+    }
 }
 
 #[async_trait::async_trait]

@@ -23,13 +23,13 @@ use crate::support::writes::boxed_transaction;
 /// Puts a new site on its server: the PHP version of a Laravel PHP site, a database and its user, the systemd units, the web server's file, the scheduler's timer, and the first `shared/.env`.
 ///
 /// It shares the site's lock with deploys: while a deploy is queued or running it waits and tries
-/// again, for two hours, and no deploy starts while it runs. A setup that fails is not repeated.
+/// again, longer than a deploy can hold the site, and no deploy starts while it runs. A setup that fails is not repeated.
 #[derive(Queueable)]
 pub struct SetUpSite {
     pub site: Site,
 }
 
-#[job(name = "sites.set_up", queue = "high", tries = 480, max_errors = 1, timeout = SetUpSite::TIMEOUT_MINUTES.minutes(), unique_for = (SetUpSite::TIMEOUT_MINUTES + 10).minutes())]
+#[job(name = "sites.set_up", queue = "high", tries = 640, max_errors = 1, timeout = SetUpSite::TIMEOUT_MINUTES.minutes(), unique_for = (SetUpSite::TIMEOUT_MINUTES + 10).minutes())]
 impl SetUpSite {
     fn unique_id(&self) -> u64 {
         self.site.id
@@ -42,7 +42,7 @@ impl SetUpSite {
         let site = match Box::pin(claim(self.site.server_id, self.site.id)).await? {
             Claim::Taken(site) => site,
             Claim::Busy => {
-                attempt.release(15.seconds());
+                attempt.release(SetUpSite::AGAIN_SECONDS.seconds());
                 return Ok(());
             }
             Claim::Over => return Ok(()),
@@ -158,6 +158,9 @@ async fn claim(server_id: u64, site_id: u64) -> laravel::Result<Claim> {
 impl SetUpSite {
     /// Up to 15 minutes of it are for PHP, when the server is busy with another job first.
     pub const TIMEOUT_MINUTES: i64 = 35;
+
+    /// Between two of the 640 tries. Together they are longer than `DEPLOY_LOST_AFTER_MINUTES`.
+    pub const AGAIN_SECONDS: i64 = 15;
 
     pub(crate) async fn stage(site: &Site) -> Option<String> {
         if matches!(site.setup_status, SetupStatus::Running | SetupStatus::Failed) {

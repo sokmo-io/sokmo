@@ -1594,6 +1594,24 @@ fn before_the_switch(shop: &Shop) -> bool {
     last("protection.apply").is_some() && last("protection.apply") < last("deploy.switch")
 }
 
+#[laravel::test]
+async fn a_late_switch_leaves_the_live_sites_pages_protected(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let shop = shop(&app).await?;
+    let older = older_release(&shop).await?;
+    let site = choose(&app, &shop, json!({ "mode": "on" })).await?;
+    let sent = shop.sent("protection.apply").len();
+    assert_eq!(last(&shop).pages, Check::PAGES);
+    let remote = app.resolve::<dyn Remote>().await;
+    let connection = remote.connect(&shop.server).await?;
+    let latest = tokio::time::Instant::now() + std::time::Duration::from_secs(1);
+    assert!(!site_protection::let_through(&connection, &shop.server, &site, &older, latest).await);
+    assert_eq!(shop.sent("protection.apply").len(), sent);
+    let after = shop.fresh().await?;
+    assert!(!after.protection_unsure && after.protection_freed.is_none());
+    Ok(())
+}
+
 /// The older release has an admin page at an address that mostly scanners ask for. Until Sokmo has read its
 /// code, nobody knows that.
 #[laravel::test]
