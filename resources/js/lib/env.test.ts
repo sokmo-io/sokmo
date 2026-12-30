@@ -44,6 +44,28 @@ describe('readEnv', () => {
         expect(file.problems).toEqual([]);
     });
 
+    it('takes the first of a repeated key for an app that reads that one', () => {
+        const file = readEnv('NAME=shop\nTOKEN=\nNAME=archive\nNAME=old\nTOKEN=x\nREGION=west\n', true);
+        expect(file.entries.map(({ key, value, line }) => [key, value, line])).toEqual([
+            ['NAME', 'shop', 1],
+            ['REGION', 'west', 6],
+        ]);
+        expect(file.empty).toEqual(['TOKEN']);
+        expect(file.repeated).toEqual([
+            { key: 'NAME', line: 1 },
+            { key: 'TOKEN', line: 2 },
+        ]);
+    });
+
+    it('leaves a key out when the line that the app reads cannot be used', () => {
+        const file = readEnv(`REGION=${'a'.repeat(4097)}\nREGION=west\nHOST=\${REGION}.example.com\n`, true);
+        expect(file.entries).toEqual([]);
+        expect(file.problems.map(({ key, line }) => [key, line])).toEqual([
+            ['REGION', 1],
+            ['HOST', 3],
+        ]);
+    });
+
     it('takes the last of a repeated key and says so', () => {
         const file = readEnv('A=1\nB=2\nA=3\nC=\nC=4');
         expect(values('A=1\nB=2\nA=3\nC=\nC=4')).toEqual({ B: '2', A: '3', C: '4' });

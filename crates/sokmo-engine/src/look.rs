@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::database::DatabaseKind;
-use crate::known;
+use crate::{Runtime, known};
 
 /// The answer of `site look`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -207,8 +207,8 @@ pub struct DatabaseAddress {
 
 impl DatabaseAddress {
     /// From the site's `.env`. `None` when it names no database of [`DatabaseKind`].
-    pub fn from_environment(environment: &str) -> Option<Self> {
-        let get = |key| value(environment, key, 0).filter(|value| !value.is_empty());
+    pub fn from_environment(environment: &str, runtime: Runtime) -> Option<Self> {
+        let get = |key| value(environment, key, runtime, 0).filter(|value| !value.is_empty());
         let mut address = match get("DB_URL").or_else(|| get("DATABASE_URL")) {
             Some(url) => Self::from_url(&url)?,
             None => {
@@ -410,14 +410,21 @@ fn decoded(text: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
+/// Laravel for Rust keeps the first assignment. PHP and Go replace earlier assignments in the file.
+pub fn effective<T>(runtime: Runtime, mut values: impl DoubleEndedIterator<Item = T>) -> Option<T> {
+    match runtime {
+        Runtime::Rust => values.next(),
+        Runtime::Go | Runtime::Php => values.next_back(),
+    }
+}
+
 /// The value of a key in a `.env`, with `${OTHER}` filled in as Laravel does.
-pub(crate) fn value(environment: &str, key: &str, depth: u8) -> Option<String> {
-    let raw = environment
-        .lines()
-        .filter_map(|line| line.trim_start().trim_start_matches("export ").split_once('='))
-        .filter(|(name, _)| name.trim() == key)
-        .map(|(_, value)| value.trim())
-        .next_back()?;
+pub(crate) fn value(environment: &str, key: &str, runtime: Runtime, depth: u8) -> Option<String> {
+    let values = environment.lines().enumerate().filter_map(|(at, line)| {
+        let (name, value) = line.trim_start().trim_start_matches("export ").split_once('=')?;
+        (name.trim() == key).then(|| (at, value.trim()))
+    });
+    let (at, raw) = effective(runtime, values.collect::<Vec<_>>().into_iter())?;
     if let Some(plain) = raw.strip_prefix('\'').and_then(|raw| raw.strip_suffix('\'')) {
         return Some(plain.to_owned());
     }
@@ -440,7 +447,12 @@ pub(crate) fn value(environment: &str, key: &str, depth: u8) -> Option<String> {
             .and_then(|named| named.split_once('}'))
         {
             if depth < 3 {
-                text += &value(environment, name, depth + 1).unwrap_or_default();
+                // Every loader fills in what stands above, and the newest of two lines.
+                let above = environment.lines().take(at).collect::<Vec<_>>().join("\n");
+                let named = value(&above, name, Runtime::Go, depth + 1);
+                text += &named
+                    .or_else(|| value(environment, name, Runtime::Go, depth + 1))
+                    .unwrap_or_default();
             }
             rest = end;
         } else {
@@ -539,8 +551,25 @@ mod tests {
     use super::*;
 
     fn input(environment: &str) -> Option<String> {
-        let address = DatabaseAddress::from_environment(environment)?;
+        let address = DatabaseAddress::from_environment(environment, Runtime::Php)?;
         Some(String::from_utf8(address.input()).unwrap())
+    }
+
+    #[test]
+    fn duplicate_keys_in_a_database_address_follow_the_app() {
+        let file = "DATABASE_URL=postgres://shop@localhost/one\nDATABASE_URL=postgres://shop@localhost/two\n";
+        let above = "DB=one\nDB=two\nDATABASE_URL=postgres://shop@localhost/${DB}\nDB=three\n";
+        for (file, runtime, name) in [
+            (file, Runtime::Rust, "one"),
+            (file, Runtime::Php, "two"),
+            (file, Runtime::Go, "two"),
+            (above, Runtime::Rust, "two"),
+            (above, Runtime::Php, "two"),
+            (above, Runtime::Go, "two"),
+        ] {
+            let address = DatabaseAddress::from_environment(file, runtime).unwrap();
+            assert!(address.database == name, "DATABASE_URL");
+        }
     }
 
     #[test]
@@ -617,7 +646,7 @@ mod tests {
     #[test]
     fn a_socket_is_on_the_server_itself() {
         let local = |url: &str| {
-            DatabaseAddress::from_environment(&format!("DATABASE_URL={url}"))
+            DatabaseAddress::from_environment(&format!("DATABASE_URL={url}"), Runtime::Php)
                 .unwrap()
                 .is_local()
         };

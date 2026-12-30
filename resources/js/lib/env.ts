@@ -66,11 +66,30 @@ function readQuoted(text: string, start: number): (Read & { end: number }) | nul
     return null;
 }
 
-export function readEnv(raw: string): EnvFile {
+/** What the app fills in, such as `${APP_NAME}`. */
+function references(read: Read): string[] {
+    if (read.literal) return [];
+    return [...read.value.matchAll(reference)].filter(({ index }) => !read.escaped.has(index)).map(([name]) => name);
+}
+
+function valueProblem(value: string): string | undefined {
+    if (value.length > MAX_VALUE) return 'The value is longer than 4,096 characters.';
+    if (unwritable.test(value)) return 'The value has a character that .env can’t hold.';
+}
+
+function referenceProblem(read: Read, wanted: string[]): string | undefined {
+    if (wanted.some((name) => !plainReference.test(name))) return 'Only ${KEY} works here. Write the value itself.';
+    if (wanted.length > 0 && wanted.length < [...read.value.matchAll(reference)].length)
+        return 'It mixes ${KEY} with an escaped one. Write the value itself.';
+}
+
+/** Laravel for Rust reads the first of two lines with a key (`firstCounts`), the others the last. */
+export function readEnv(raw: string, firstCounts = false): EnvFile {
     const text = raw.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
     const found = new Map<string, EnvEntry>();
     const empty = new Set<string>();
     const repeated = new Map<string, number>();
+    const seen = new Map<string, number>();
     const problems: EnvProblem[] = [];
     let at = 0;
     let line = 1;
@@ -129,23 +148,24 @@ export function readEnv(raw: string): EnvFile {
             read = { value, escaped: new Set(), literal: false };
         }
 
-        if (found.has(key) || empty.has(key)) repeated.set(key, number);
+        const earlier = seen.get(key);
+        if (earlier) repeated.set(key, firstCounts ? earlier : number);
+        if (earlier && firstCounts) {
+            next(end);
+            continue;
+        }
         found.delete(key);
         empty.delete(key);
         // "\r\n" inside double quotes is one new line.
         const value = read.value.replace(/\r\n/g, '\n');
-        const references = [...read.value.matchAll(reference)];
-        const wanted = references.filter((match) => !read.literal && !read.escaped.has(match.index));
+        seen.set(key, number);
+        const wanted = references(read);
         const problem =
-            value.length > MAX_VALUE
-                ? 'The value is longer than 4,096 characters.'
-                : unwritable.test(value)
-                  ? 'The value has a character that .env can’t hold.'
-                  : wanted.some((match) => !plainReference.test(match[0]))
-                    ? 'Only ${KEY} works here. Write the value itself.'
-                    : wanted.length > 0 && wanted.length < references.length
-                      ? 'It mixes ${KEY} with an escaped one. Write the value itself.'
-                      : undefined;
+            valueProblem(value) ??
+            referenceProblem(read, wanted) ??
+            (firstCounts && wanted.some((name) => repeated.has(name.slice(2, -1)))
+                ? 'It uses a key that is there more than once. Write the value itself.'
+                : undefined);
         if (problem) problems.push({ line: number, key, message: problem });
         else if (!value.trim()) empty.add(key);
         else found.set(key, { key, value: value.trim(), expand: wanted.length > 0, line: number });

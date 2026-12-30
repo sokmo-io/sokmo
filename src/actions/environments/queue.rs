@@ -6,7 +6,7 @@ use sokmo_mcp::{FailedStore, QueueDriver};
 use super::super::baseline;
 use super::super::database_logins::names_only_the_place;
 use super::super::site_redis;
-use super::{contents, last_value, looks_like_setting, own_database};
+use super::{contents, looks_like_setting, own_database, value_in};
 use crate::models::{Runtime, Site};
 
 /// The queue connection of the app, as far as its environment says it.
@@ -37,10 +37,10 @@ pub fn queue(site: &Site) -> Queue {
 /// The connection and its driver with this environment, which can be another one than the site has now.
 pub(in crate::actions) fn queue_in(site: &Site, environment: &str) -> (Option<String>, QueueDriver) {
     let php = site.runtime == Runtime::Php;
-    let connection = match last_value(environment, "QUEUE_CONNECTION") {
+    let connection = match value_in(environment, "QUEUE_CONNECTION", site.runtime) {
         Some(value) if php || !is_blank(value.as_deref()) => value,
         // Go has no other place without a database.
-        _ if site.runtime == Runtime::Go && setting(environment, "DATABASE_URL", php).is_none() => {
+        _ if site.runtime == Runtime::Go && setting(environment, "DATABASE_URL", site.runtime).is_none() => {
             Some("sync".to_owned())
         }
         _ => Some("database".to_owned()),
@@ -75,11 +75,11 @@ pub(in crate::actions) fn is_blank(value: Option<&str>) -> bool {
     })
 }
 
-/// Like [`last_value`], without a key that is there and says nothing.
-fn setting(environment: &str, key: &str, php: bool) -> Option<Option<String>> {
-    last_value(environment, key).filter(|value| match value.as_deref() {
+/// Like [`value_in`], without a key that is there and says nothing.
+fn setting(environment: &str, key: &str, runtime: Runtime) -> Option<Option<String>> {
+    value_in(environment, key, runtime).filter(|value| match value.as_deref() {
         Some("") => false,
-        value => php || !is_blank(value),
+        value => runtime == Runtime::Php || !is_blank(value),
     })
 }
 
@@ -123,7 +123,7 @@ pub async fn failed_store(site: &Site) -> laravel::Result<FailedStore> {
     }
     let environment = contents(site);
     let php = site.runtime == Runtime::Php;
-    let value = |key| setting(environment, key, php);
+    let value = |key| setting(environment, key, site.runtime);
     let driver = match value("QUEUE_FAILED_DRIVER").filter(|_| php) {
         None => FailedStore::Here,
         Some(driver) => match driver.as_deref() {
@@ -160,9 +160,9 @@ pub(in crate::actions) async fn writes_to_own_database(
     environment: &str,
 ) -> laravel::Result<Option<bool>> {
     let php = site.runtime == Runtime::Php;
-    let value = |key| setting(environment, key, php);
+    let value = |key| setting(environment, key, site.runtime);
     let own = own_database(site).await?;
-    let used = own.as_ref().and_then(|own| own.is_used(environment, php));
+    let used = own.as_ref().and_then(|own| own.is_used(environment, site.runtime));
     let usual = |(key, value): (&str, Option<String>)| {
         matches!(key, "DB_SCHEMA" | "DB_SEARCH_PATH") && value.as_deref() == Some("public")
     };
@@ -175,7 +175,7 @@ pub(in crate::actions) async fn writes_to_own_database(
         // An older Laravel for PHP reads this one and not `DB_URL`.
         || php
             && value("DATABASE_URL").is_some()
-            && own.and_then(|own| own.is_in(environment, "DATABASE_URL", php)) != Some(true)
+            && own.and_then(|own| own.is_in(environment, "DATABASE_URL", site.runtime)) != Some(true)
         || ["DATABASE_URL", "DB_URL"]
             .into_iter()
             .filter_map(|key| value(key)?)
@@ -186,9 +186,9 @@ pub(in crate::actions) async fn writes_to_own_database(
 /// Whether the app keeps its data in the SQLite file that Sokmo made for it.
 pub(in crate::actions) fn uses_own_file(site: &Site, environment: &str) -> bool {
     site.database_file().is_some()
-        && last_value(environment, "DB_URL").is_none_or(|url| url.as_deref() == Some(""))
+        && value_in(environment, "DB_URL", site.runtime).is_none_or(|url| url.as_deref() == Some(""))
         && baseline::values(site, None)
             .iter()
             .filter(|(key, _)| matches!(*key, "DB_CONNECTION" | "DB_DATABASE" | "DATABASE_URL"))
-            .all(|(key, written)| last_value(environment, key).flatten().as_ref() == Some(written))
+            .all(|(key, written)| value_in(environment, key, site.runtime).flatten().as_ref() == Some(written))
 }

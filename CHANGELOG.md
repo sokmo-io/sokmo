@@ -7,6 +7,11 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**With a key that is in `.env` twice, Sokmo shows the value that your app reads.** That is the first one for Laravel for
+Rust, and the last one for PHP and Go. The Environment page, **Reveal**, a pasted `.env`, backups and the queue now
+agree. A value that you save without a change leaves both lines as they are
+([#1260](https://github.com/sokmo-io/sokmo/issues/1260)).
+
 **The pages of a quiet site no longer read what the busy sites did.** On a panel with few sites and a long history,
 PostgreSQL could read the backups, builds and deploys of all of them to find the last ones of one site. This also held
 for the backups of a team and for work that runs in the background

@@ -295,10 +295,16 @@ async fn queue_site(team: &app::models::Team, runtime: Runtime, more: &str) -> l
     let own = support::own_environment(&site, "").await?;
     let own = own.lines().next().and_then(|line| line.strip_prefix("DATABASE_URL="));
     let more = more.replace("{own}", own.expect("the address stands first"));
+    let environment = support::own_environment(&site, &more).await?;
+    // The address of the test comes in place of the usual one: an app on Rust reads the first line.
+    let environment = match environment.split_once('\n') {
+        Some((_, rest)) if more.starts_with("DATABASE_URL=") => rest.to_owned(),
+        _ => environment,
+    };
     update!(site {
         runtime: runtime,
         php_version: (runtime == Runtime::Php).then(|| "8.4".to_owned()),
-        environment: support::own_environment(&site, &more).await?
+        environment: environment
     })
     .await?;
     create!(SiteDatabase {

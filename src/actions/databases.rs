@@ -361,11 +361,11 @@ fn password_before(server: &Server, site: &Site) -> Option<String> {
     let own = own_on(server, site);
     let php = site.runtime == Runtime::Php;
     let environment = super::environments::contents(site);
-    let value = |key| super::environments::last_value(environment, key).flatten();
+    let value = |key| super::environments::value_in(environment, key, site.runtime).flatten();
     let ours = |user: &str, password: &str| (user == own.name && made_here(password)).then(|| password.to_owned());
     let in_address = |key| {
         let url = url::Url::parse(&value(key)?).ok()?;
-        ours(url.username(), url.password()?).filter(|_| own.is_in(environment, key, php) == Some(true))
+        ours(url.username(), url.password()?).filter(|_| own.is_in(environment, key, site.runtime) == Some(true))
     };
     let in_parts = || {
         let used = own.is_in_parts(environment, php);
@@ -409,9 +409,9 @@ async fn refresh_on(
     // PHP can have the address in either key, and something else in the other one.
     let keys: Vec<_> = ["DATABASE_URL", "DB_URL"]
         .into_iter()
-        .filter(|key| (php || *key == "DATABASE_URL") && own.is_in(environment, key, php) == Some(true))
+        .filter(|key| (php || *key == "DATABASE_URL") && own.is_in(environment, key, site.runtime) == Some(true))
         .collect();
-    if keys.is_empty() && own.is_used(environment, php) != Some(true) {
+    if keys.is_empty() && own.is_used(environment, site.runtime) != Some(true) {
         return Err(laravel::Error::msg(format!(
             "Missing or unexpected managed {} address.",
             kind.name()
@@ -436,7 +436,8 @@ async fn refresh_on(
     Box::pin(install_ca(connection, server, site, output)).await?;
     for key in keys {
         // The second one can be a reference to the first, which is right by then.
-        let Some(url) = super::environments::last_value(super::environments::contents(site), key).flatten() else {
+        let Some(url) = super::environments::value_in(super::environments::contents(site), key, site.runtime).flatten()
+        else {
             continue;
         };
         let verified = verified_url(kind, &url, &site.base_dir());
@@ -727,9 +728,9 @@ async fn create_on(
         let environment = super::environments::contents(site);
         let here = own_at(address, site);
         let unused = site.environment_changes.0.is_empty()
-            && before.is_used(environment, php) == Some(true)
-            && here.is_used(environment, php) == Some(false)
-            && here.is_in(environment, "DATABASE_URL", php) != Some(true);
+            && before.is_used(environment, site.runtime) == Some(true)
+            && here.is_used(environment, site.runtime) == Some(false)
+            && here.is_in(environment, "DATABASE_URL", site.runtime) != Some(true);
         Box::pin(attempt.clean_up(db, site, Grant::Made, live && !unused)).await;
         elsewhere = true;
     };
@@ -738,10 +739,10 @@ async fn create_on(
     let now = own_at(address, site);
     // The same address keeps the other options that somebody gave it.
     let environment = super::environments::contents(site);
-    let base = super::environments::last_value(environment, "DATABASE_URL")
+    let base = super::environments::value_in(environment, "DATABASE_URL", site.runtime)
         .flatten()
         .filter(|old| old.contains(&format!("//{name}:{password}@")))
-        .filter(|_| now.is_in(environment, "DATABASE_URL", php) == Some(true))
+        .filter(|_| now.is_in(environment, "DATABASE_URL", site.runtime) == Some(true))
         .unwrap_or_else(|| url(kind, &name, &password, address));
     let url = if public {
         verified_url(kind, &base, &site.base_dir())
@@ -767,7 +768,7 @@ async fn create_on(
         .await?;
         super::kept_databases::forget(server.id, site).await?;
         let old = super::environments::before_address(site).await?;
-        let led = |key| before.is_in(&old, key, php) == Some(true);
+        let led = |key| before.is_in(&old, key, site.runtime) == Some(true);
         let written = php && led("DB_URL");
         let parts = before.is_in_parts(&old, php);
         // PHP can have an address of its own there, beside the one that it reads.
@@ -779,7 +780,7 @@ async fn create_on(
             Box::pin(super::environments::set_database_url(site, &url)).await?;
         }
         // Somebody wrote the address by hand, and the database answers at another one now.
-        if written && now.is_in(super::environments::contents(site), "DB_URL", php) != Some(true) {
+        if written && now.is_in(super::environments::contents(site), "DB_URL", site.runtime) != Some(true) {
             Box::pin(super::environments::set_address(site, "DB_URL", &url)).await?;
         }
         Box::pin(super::environments::note_address(site, &old)).await?;

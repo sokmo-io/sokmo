@@ -230,7 +230,7 @@ impl CoverageRow {
                 .chain(self.database_private_ip)
                 .collect(),
         };
-        own.is_used(environment, self.runtime == Runtime::Php) == Some(false)
+        own.is_used(environment, self.runtime) == Some(false)
     }
 }
 

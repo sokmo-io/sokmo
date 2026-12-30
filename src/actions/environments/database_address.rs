@@ -5,7 +5,7 @@
 use laravel::model::update;
 
 use super::{
-    MYSQL_AUTHORITY, PHP_DATABASE_URL, contents, last_line, remember_lines, with_authority_of, with_line, without_key,
+    MYSQL_AUTHORITY, PHP_DATABASE_URL, contents, raw_value, remember_lines, with_authority_of, with_line, without_key,
 };
 use crate::models::{Runtime, Site};
 use crate::support::dotenv;
@@ -31,7 +31,7 @@ pub(crate) async fn note_address(site: &mut Site, old: &str) -> laravel::Result<
         MYSQL_AUTHORITY,
     ]
     .into_iter()
-    .filter(|key| last_line(old, key) != last_line(contents(site), key))
+    .filter(|key| raw_value(old, key, site.runtime) != raw_value(contents(site), key, site.runtime))
     .map(str::to_owned)
     .collect();
     if changed.is_empty() {
@@ -113,8 +113,9 @@ pub(super) fn with_url(environment: &str, config: &mut Vec<String>, value: &str,
     };
     config.retain(|key| key != "DATABASE_URL");
     // It would refer to nothing.
-    let reference = format!("DB_URL={PHP_DATABASE_URL}");
-    if value.is_empty() && environment.lines().any(|line| line == reference) {
+    let follows = raw_value(&environment, "DB_URL", runtime)
+        .is_some_and(|raw| raw.trim_matches('"') == PHP_DATABASE_URL.trim_matches('"'));
+    if value.is_empty() && follows {
         environment = without_key(&environment, "DB_URL");
         config.retain(|key| key != "DB_URL");
     }
