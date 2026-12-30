@@ -45,7 +45,9 @@ Before saving a site change, the agent writes the owner to `<id>.restart` beside
 
 Type a value on the **Environment** tab as it is, without quotes around it and without a `\` in front of anything. Only a name in `${…}` is filled in: `${APP_NAME}` becomes the value of `APP_NAME`. To keep even that as it is, put single quotes around the whole value. Double quotes become part of it. When you paste a `.env`, the browser takes the quotes off first.
 
-Sokmo writes typed and pasted values with the same rules: bare when that is safe, else in double quotes. A line from before stays as it is until somebody saves its key. If the app could not read it, save the key again. If somebody wrote it for the loader, such as `pa\$word`, saving it unchanged keeps it. To change it, type the value without the `\`.
+Sokmo writes typed and pasted values bare when that is safe, else in double quotes. Saving the same text as Config keeps a line written for the loader, such as `pa\$word`, or a pasted literal such as `it's ${NAME}`. This applies only if the key was already Config. A new Secret means what you type.
+
+PHP can take `TITLE='a="'` or even `TITLE='#a="'` for the start of a value that continues on the next line. Saving or pasting the key again repairs it. For example, Sokmo writes `TITLE="a=\""`. The same rule applies to a pending database address.
 
 Laravel for Go cannot read a value in double quotes that ends in `\` or `"`. For a Go app, Sokmo writes such a value bare or in single quotes. If neither works, it does not save the value and says why.
 

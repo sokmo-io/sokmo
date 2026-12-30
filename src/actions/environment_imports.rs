@@ -11,7 +11,7 @@ use serde::Serialize;
 use super::environments::{self, UpdateEnvironment};
 use super::site_redis::{App, AppNeeds};
 use super::{baseline, log_channels};
-use crate::models::{Runtime, SetupStatus, Site, User, environment_key};
+use crate::models::{Runtime, SetupStatus, Site, User};
 use crate::support::dotenv;
 
 #[laravel::input]
@@ -89,18 +89,10 @@ pub fn compare(site: &Site, pasted: &[PastedKey]) -> Vec<Comparison> {
         .iter()
         .map(|entry| {
             let key = entry.key.as_str();
-            let same = environments::contents(site)
-                .lines()
-                .find(|line| environment_key(line) == Some(key))
-                .and_then(|line| line.split_once('='))
-                .map(|(_, raw)| {
-                    let go = || dotenv::for_go(&entry.value, entry.written());
-                    entry.is(raw) || (site.runtime == Runtime::Go && go().as_deref() == Some(raw.trim()))
-                })
-                .or_else(|| {
-                    let (_, value) = coming.iter().find(|(name, _)| *name == key)?;
-                    Some(*value == entry.value)
-                });
+            let same = entry.matches(environments::contents(site), site.runtime).or_else(|| {
+                let (_, value) = coming.iter().find(|(name, _)| *name == key)?;
+                Some(*value == entry.value)
+            });
             let own_database = site.database != "none"
                 && (key == "DATABASE_URL" || (site.runtime == Runtime::Php && PHP_DATABASE.contains(&key)));
             // The first deploy makes this key on the server, where the panel may not have seen it.
@@ -176,6 +168,16 @@ impl PastedKey {
     }
 
     /// Whether the site's `.env` already gives the app this value.
+    fn matches(&self, environment: &str, runtime: Runtime) -> Option<bool> {
+        let mut lines = environments::raw_values(environment, &self.key);
+        let raw = lines.next()?.trim();
+        if runtime == Runtime::Php && (dotenv::php_multiline(raw) || lines.any(dotenv::php_multiline)) {
+            return Some(false);
+        }
+        let go = || dotenv::for_go(&self.value, self.written());
+        Some(self.is(raw) || (runtime == Runtime::Go && go().as_deref() == Some(raw)))
+    }
+
     fn is(&self, raw: &str) -> bool {
         let raw = raw.trim();
         if let Some(literal) = dotenv::single_quoted(raw) {
@@ -266,6 +268,22 @@ mod tests {
         let written = pasted("${TITLE}", false).written();
         let file = format!("NAME={written}\n");
         assert_eq!(environments::last_value(&file, "NAME"), Some(Some("${TITLE}".into())));
+    }
+
+    #[test]
+    fn a_php_literal_that_needs_repair_counts_as_changed() {
+        let entry = pasted(r#"#a=""#, false);
+        let file = r#"NAME='#a="'"#;
+        assert_eq!(entry.matches(file, Runtime::Php), Some(false));
+        for runtime in [Runtime::Rust, Runtime::Go] {
+            assert_eq!(entry.matches(file, runtime), Some(true));
+        }
+        let repaired = format!("NAME={}", entry.written());
+        assert_eq!(entry.matches(&repaired, Runtime::Php), Some(true));
+        assert_eq!(
+            pasted(r#"#a="b""#, false).matches(r#"NAME='#a="b"'"#, Runtime::Php),
+            Some(true)
+        );
     }
 
     #[test]

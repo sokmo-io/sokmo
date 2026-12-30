@@ -4,8 +4,11 @@
 
 use laravel::model::update;
 
-use super::{MYSQL_AUTHORITY, contents, last_line, remember_lines};
-use crate::models::Site;
+use super::{
+    MYSQL_AUTHORITY, PHP_DATABASE_URL, contents, last_line, remember_lines, with_authority_of, with_line, without_key,
+};
+use crate::models::{Runtime, Site};
+use crate::support::dotenv;
 
 /// Server care may have collected the app key since setup began. Keep this row locked through note_address.
 pub(crate) async fn before_address(site: &mut Site) -> laravel::Result<String> {
@@ -73,4 +76,47 @@ pub(crate) async fn all_in_use(site: &mut Site, checked: bool) -> laravel::Resul
         .await?;
     }
     Ok(())
+}
+
+/// The environment with another address and the site's own authority, if any. Doing it twice changes nothing.
+pub(super) fn with_database_url(
+    environment: &str,
+    config: &mut Vec<String>,
+    value: &str,
+    own_authority: Option<&str>,
+    runtime: Runtime,
+) -> String {
+    let changed = with_url(environment, config, value, runtime);
+    // The app comes back to its own database, and the line went when it left.
+    if changed != environment && own_authority.is_some_and(|file| value.contains(&format!("ssl-ca={file}"))) {
+        return with_authority_of(value, changed, config);
+    }
+    // The other database has another authority, or none. With the same address it is already the right one.
+    if changed == environment || !config.iter().any(|key| key == MYSQL_AUTHORITY) {
+        return changed;
+    }
+    config.retain(|key| key != MYSQL_AUTHORITY);
+    without_key(&changed, MYSQL_AUTHORITY)
+}
+
+pub(super) fn with_url(environment: &str, config: &mut Vec<String>, value: &str, runtime: Runtime) -> String {
+    let mut environment = if value.is_empty() {
+        without_key(environment, "DATABASE_URL")
+    } else {
+        let line = dotenv::quote(value);
+        let line = if runtime == Runtime::Php {
+            dotenv::for_php(line)
+        } else {
+            line
+        };
+        with_line(environment, "DATABASE_URL", &line)
+    };
+    config.retain(|key| key != "DATABASE_URL");
+    // It would refer to nothing.
+    let reference = format!("DB_URL={PHP_DATABASE_URL}");
+    if value.is_empty() && environment.lines().any(|line| line == reference) {
+        environment = without_key(&environment, "DB_URL");
+        config.retain(|key| key != "DB_URL");
+    }
+    environment
 }

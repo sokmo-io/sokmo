@@ -7,6 +7,11 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**A value such as `'#a="'` could stop a PHP app from reading its `.env`.** Save or paste the key again to repair it.
+This also works when switching databases. Pasted text such as `it's ${NAME}` stays literal when you save it
+unchanged as Config. A new Secret means what you type
+([#1260](https://github.com/sokmo-io/sokmo/issues/1260)).
+
 **Pages that stay open for a long time keep telling the truth.** A limit that you are changing under **Protection**
 stays when the other limit is saved meanwhile, and an access token that expires while **AI clients** is open says so.
 An old reading of a server also shows its age when the panel cannot be reached

@@ -11,6 +11,34 @@ use crate::models::{Runtime, environment_key};
 /// most 4,096 letters.
 const MAX_EXPANDED: usize = MAX_VALUES_SIZE;
 
+fn unbraced_name(after: &str, go: bool) -> &str {
+    let part = |c: char| {
+        if go {
+            c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'
+        } else {
+            c.is_alphanumeric()
+        }
+    };
+    &after[..after.find(|c| !part(c)).unwrap_or(after.len())]
+}
+
+// phpdotenv 5.6.2 and 5.6.3 look for =" even after #. 5.7.0, 5.8.0 and 5.8.1 stop looking at #.
+// All count unescaped double quotes across the whole line, even inside single quotes.
+pub(crate) fn php_multiline(raw: &str) -> bool {
+    if !raw.contains("=\"") {
+        return false;
+    }
+    let mut escaped = false;
+    let mut quotes = 0;
+    for c in raw.chars() {
+        if c == '"' && !escaped {
+            quotes += 1;
+        }
+        escaped = c == '\\' && !escaped;
+    }
+    quotes < 2
+}
+
 /// How to put a decoded value on one line. Only a braced name ends at the same place in every loader.
 pub(crate) fn written(value: &str, expand: bool) -> String {
     let reference = |at| expand && starts_with_reference(&value[at..]);
@@ -44,11 +72,28 @@ fn starts_with_reference(text: &str) -> bool {
         })
 }
 
+/// A pair of single quotes asks the loader to take the inside literally. Double quotes are part of the input.
+pub(crate) fn quote(value: &str) -> String {
+    match single_quoted(value) {
+        // The loaders of Rust and Go take its last quote for an escaped one.
+        Some(inside) if inside.ends_with('\\') => written(inside, false),
+        Some(_) => value.to_owned(),
+        None => written(value, true),
+    }
+}
+
 pub(crate) fn single_quoted(value: &str) -> Option<&str> {
     value
         .strip_prefix('\'')?
         .strip_suffix('\'')
         .filter(|inner| !inner.contains('\''))
+}
+
+pub(crate) fn for_php(line: String) -> String {
+    match single_quoted(&line) {
+        Some(literal) if php_multiline(&line) => written(literal, false),
+        _ => line,
+    }
 }
 
 /// The same value for Laravel for Go, which takes the `\` before a closing quote for an escape and then refuses the
@@ -69,11 +114,14 @@ pub(crate) fn for_go(value: &str, written: String) -> Option<String> {
     }
 }
 
+pub(crate) fn literal_reference(raw: &str, value: &str) -> bool {
+    value.contains("${") && written(value, false) == raw && written(value, true) != raw
+}
+
 /// What somebody types to get this line again. A `${NAME}` that is no reference shows the quotes that keep it so.
 pub(crate) fn shown(raw: &str) -> String {
     let value = unquote(raw);
-    let literal = written(&value, false) == raw && written(&value, true) != raw;
-    if literal && !value.contains('\'') {
+    if !value.contains('\'') && literal_reference(raw, &value) {
         format!("'{value}'")
     } else {
         value
@@ -100,14 +148,7 @@ pub(crate) fn is_for_loader(raw: &str, runtime: Runtime, above: impl Fn(&str) ->
                 rest = &after[1..];
             }
             "$" if !starts_with_reference(here) => {
-                let part = |c: char| {
-                    if go {
-                        c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'
-                    } else {
-                        c.is_alphanumeric()
-                    }
-                };
-                let name = &after[..after.find(|c| !part(c)).unwrap_or(after.len())];
+                let name = unbraced_name(after, go);
                 if above(name) {
                     found = true;
                 } else if !go || !name.is_empty() {
