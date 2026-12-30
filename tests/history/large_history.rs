@@ -808,3 +808,295 @@ async fn the_backups_page_reads_one_site_again_and_not_all(app: Application) -> 
     assert!(watch.problems.is_empty(), "{:#?}", watch.problems);
     Ok(())
 }
+
+#[laravel::test]
+async fn deploy_news_follows_the_chosen_sites_and_a_build_before_it_runs(app: Application) -> laravel::Result<()> {
+    use app::models::{BuildState, SiteBuild};
+
+    let (user, team) = support::owner().await?;
+    let (mut site, _) = support::site_with_releases(&team, 0).await?;
+    update!(site {
+        runtime: Runtime::Php,
+        builds_on: BuildsOn::Server
+    })
+    .await?;
+    let (other, _) = support::site_with_releases(&team, 0).await?;
+    let list = app
+        .get(format!("/deployments?site={}&result=running", site.public_id))
+        .acting_as(&user)
+        .await;
+    let list = list.assert_inertia();
+    let before = list.prop("deploy_version").unwrap().clone();
+    let build = app
+        .get(format!("/sites/{}/build", site.public_id))
+        .acting_as(&user)
+        .await;
+    let build = build.assert_inertia();
+    build
+        .reload_only(&["deploy_news"])
+        .await
+        .equals("deploy_news.id", json!(null))
+        .missing("build");
+    running(&other).await?;
+    list.reload_only(&["deploy_news"])
+        .await
+        .equals("deploy_news", before.clone())
+        .missing("active");
+    let deploy = running(&site).await?;
+    create!(SiteBuild {
+        deployment_id: deploy.id,
+        site_id: site.id,
+        server_id: site.server_id,
+        state: BuildState::Waiting,
+        memory_mib: 600,
+    })
+    .await?;
+    let after = list.reload_only(&["deploy_news"]).await;
+    assert_ne!(after.prop("deploy_news").unwrap(), &before);
+    build
+        .reload_only(&["deploy_news"])
+        .await
+        .equals("deploy_news.id", deploy.public_id)
+        .equals("deploy_news.status", "running")
+        .equals("deploy_news.build", deploy.public_id)
+        .equals("deploy_news.state", "waiting")
+        .missing("deployments")
+        .missing("build");
+    Ok(())
+}
+
+#[laravel::test]
+async fn release_news_notices_the_commits_and_another_deploy_of_the_same_release(
+    app: Application,
+) -> laravel::Result<()> {
+    app.freeze_second();
+    let (user, team) = support::owner().await?;
+    let (site, releases) = support::site_with_releases(&team, 1).await?;
+    let mut deploy = support::deployed(&site, &releases[0], DeploymentStatus::Succeeded).await?;
+    update!(deploy {
+        finished_at: laravel::now()
+    })
+    .await?;
+    let answer = app
+        .get(format!("/deployments/{}", deploy.public_id))
+        .acting_as(&user)
+        .await;
+    let page = answer.assert_inertia();
+    page.equals("changes.live", true).equals("changes.source", "pending");
+    let news = page.reload_only(&["release_news"]).await;
+    news.equals("release_news.live", true)
+        .equals("release_news.pending", true)
+        .missing("log")
+        .missing("changes")
+        .missing("steps");
+    app.travel(3.minutes());
+    page.reload_only(&["release_news"])
+        .await
+        .equals("release_news.pending", false);
+    support::deployed(&site, &releases[0], DeploymentStatus::Succeeded).await?;
+    page.reload_only(&["release_news"])
+        .await
+        .equals("release_news.live", false);
+    page.reload_only(&["changes"]).await.equals("changes.live", false);
+    Ok(())
+}
+
+/// One idle poll from each of ten pages. Count the response body before compression, without headers.
+#[laravel::test]
+async fn deploy_poll_cost_for_ten_pages(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, team) = support::owner().await?;
+    let (mut site, releases) = support::site_with_releases(&team, 1).await?;
+    update!(site { runtime: Runtime::Php }).await?;
+    let server = site.server().first_or_fail().await?;
+    let mut watch = Watch::start();
+    let mut count = 1;
+    for sites in [1, 10, 400] {
+        for n in count..sites {
+            let name = format!("shop-{n}");
+            Site::factory()
+                .recycle(&team)
+                .for_(Site::server, &server)
+                .create()
+                .name(&name)
+                .slug(&name)
+                .domain(format!("{name}.example.com"))
+                .await?;
+        }
+        count = sites;
+        if sites == 400 {
+            add_history(60).await?;
+        }
+        let deploy = support::deployed(&site, &releases[0], DeploymentStatus::Succeeded).await?;
+        for (path, prop) in [
+            ("/deployments".to_owned(), "deploy_news"),
+            (format!("/sites/{}", site.public_id), "deploy_news"),
+            (format!("/sites/{}/deployments", site.public_id), "deploy_news"),
+            (format!("/sites/{}/build", site.public_id), "deploy_news"),
+            (format!("/deployments/{}", deploy.public_id), "release_news"),
+        ] {
+            let poll = Poll::open(&app, &user, path, prop).await;
+            for page in 1..=10 {
+                let answer = watch
+                    .check(prop, None, async { Ok(poll.ask(&app, &user).await) })
+                    .await?;
+                answer
+                    .assert_ok()
+                    .assert_inertia()
+                    .has(prop)
+                    .missing("deployments")
+                    .missing("build")
+                    .missing("log");
+                println!(
+                    "{sites} sites, {} page {page}: {} queries, {} bytes",
+                    poll.path,
+                    watch.last.len(),
+                    answer.bytes().len()
+                );
+            }
+        }
+    }
+    assert!(watch.problems.is_empty(), "{:#?}", watch.problems);
+    Ok(())
+}
+
+#[laravel::test]
+async fn deploy_news_notices_a_failure_without_a_deploy(app: Application) -> laravel::Result<()> {
+    use app::models::{BuildFailure, FailedBuild};
+
+    let (user, team) = support::owner().await?;
+    let (site, _) = support::site_with_releases(&team, 0).await?;
+    let list = app.get("/deployments").acting_as(&user).await;
+    let list = list.assert_inertia();
+    let before = list.prop("deploy_version").unwrap();
+    let page = app
+        .get(format!("/sites/{}/deployments", site.public_id))
+        .acting_as(&user)
+        .await;
+    let page = page.assert_inertia();
+    page.reload_only(&["deploy_news"])
+        .await
+        .equals("deploy_news.failure", json!(null));
+    let failure = create!(FailedBuild {
+        site_id: site.id,
+        github_run_id: 84_u64,
+        github_run_attempt: 1_u64,
+        repository: site.repository.to_lowercase(),
+        branch: site.branch.clone(),
+        sha: "a".repeat(40),
+        message: "A push",
+        reason: BuildFailure::Failed,
+        failed_at: laravel::now(),
+    })
+    .await?;
+    assert_ne!(
+        list.reload_only(&["deploy_news"]).await.prop("deploy_news").unwrap(),
+        before
+    );
+    page.reload_only(&["deploy_news"])
+        .await
+        .equals("deploy_news.failure", failure.failed_at)
+        .missing("failed_build")
+        .missing("deployments");
+    page.reload_only(&["failed_build", "latest_steps"])
+        .await
+        .equals("failed_build.message", "A push")
+        .has_count("latest_steps", 0);
+    Ok(())
+}
+
+/// The page loads again when one of these differs. One that never agrees would load it every 15 seconds for ever.
+#[laravel::test]
+async fn deploy_news_says_the_same_as_the_page(app: Application) -> laravel::Result<()> {
+    use app::models::{BuildState, SiteBuild};
+
+    let (user, team) = support::owner().await?;
+    let (mut site, _) = support::site_with_releases(&team, 1).await?;
+    update!(site {
+        runtime: Runtime::Php,
+        builds_on: BuildsOn::Server
+    })
+    .await?;
+    let deploy = running(&site).await?;
+    create!(SiteBuild {
+        deployment_id: deploy.id,
+        site_id: site.id,
+        server_id: site.server_id,
+        state: BuildState::Running,
+        memory_mib: 600,
+    })
+    .await?;
+    update!(site {
+        next_push: Some(db::Json(NextPush {
+            sha: "b".repeat(40),
+            message: "The next one".into(),
+            unsure_since: None,
+        }))
+    })
+    .await?;
+    let page = app
+        .get(format!("/sites/{}/build", site.public_id))
+        .acting_as(&user)
+        .await;
+    let page = page.assert_inertia();
+    let news = page.reload_only(&["deploy_news"]).await;
+    for (said, shown) in [
+        ("id", "deployments.0.id"),
+        ("status", "deployments.0.status"),
+        ("release_id", "site.release_id"),
+        ("build", "build.last.0.deployment_id"),
+        ("state", "build.last.0.state"),
+        ("push", "build.waiting_push.sha"),
+    ] {
+        let shown = page.prop(shown).unwrap();
+        assert!(!shown.is_null(), "{said}");
+        news.equals(&format!("deploy_news.{said}"), shown);
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn deploy_news_and_the_picker_stay_in_the_team_and_the_project(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let (mut site, releases) = support::site_with_releases(&team, 2).await?;
+    let (mut other, _) = support::site_with_releases(&team, 0).await?;
+    let project = create!(Project {
+        team_id: team.id,
+        name: "Elsewhere"
+    })
+    .await?;
+    update!(other { project_id: project.id }).await?;
+    let (_, their_team) = support::owner().await?;
+    let (theirs, _) = support::site_with_releases(&their_team, 0).await?;
+    let project = Project::find_or_fail(site.project_id).await?;
+
+    let all = app.get("/deployments").acting_as(&user).await;
+    let all = all.assert_inertia();
+    all.has_count("sites", 2);
+    let one = app
+        .get(format!("/deployments?project={}", project.public_id))
+        .acting_as(&user)
+        .await;
+    let one = one.assert_inertia();
+    one.has_count("sites", 1).equals("sites.0.id", site.public_id);
+    let (of_all, of_one) = (all.prop("deploy_version").unwrap(), one.prop("deploy_version").unwrap());
+
+    running(&theirs).await?;
+    all.reload_only(&["deploy_news"]).await.equals("deploy_news", of_all);
+    running(&other).await?;
+    assert_ne!(
+        all.reload_only(&["deploy_news"]).await.prop("deploy_news").unwrap(),
+        of_all
+    );
+    one.reload_only(&["deploy_news"]).await.equals("deploy_news", of_one);
+    // Sokmo can also learn from the server that another release is live.
+    update!(site {
+        current_release_id: Some(releases[0].id)
+    })
+    .await?;
+    assert_ne!(
+        one.reload_only(&["deploy_news"]).await.prop("deploy_news").unwrap(),
+        of_one
+    );
+    Ok(())
+}

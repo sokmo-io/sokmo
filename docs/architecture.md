@@ -529,6 +529,8 @@ The web server stops gracefully on `SIGTERM`. `SERVER_SHUTDOWN_TIMEOUT` defaults
 ## Panel internals
 
 - **Long operations** are queued jobs. Setting up a server and deploying a site are made of steps, and each step is an SSH command. When the panel stops in the middle, the run does not go on by itself. 155 minutes after its start a deploy is marked as failed. Sokmo then asks the server which release is live, and a person starts the deploy again. A server setup is marked as failed after about three hours, and then offers **Retry**.
+- **Open deploy pages** check for changes every 15 seconds while idle. Deploys compares a single value for the selected sites. Each site contributes its live release, newest deploy and failed build. Overview, Deployments and Build check the latest deploy and failure for one site. Build also checks for a waiting push and the latest build. A change brings the list and steps. Overview and Deployments also load them once a minute together with the site, because its health, a setup or a removal changes without a deploy.
+- **After a release goes live**, its deploy page checks every three seconds for the list of commits. Then it loads the comparison with the previous release once a minute, because each minute brings a new health check. Another deploy that goes live ends the checks, even when it puts the same release back. These pages pause their checks in a hidden tab.
 - **Live output:** the job reads output as it arrives and saves it in the log of the step. The page asks for it every 2 seconds while the deploy runs.
 - **Logs of sites and servers:** see [Live logs](#live-logs).
 - **Secrets:** SSH keys and `.env` contents are encrypted with the panel's `APP_KEY`.

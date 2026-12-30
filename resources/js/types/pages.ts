@@ -1308,6 +1308,7 @@ export interface SiteOption {
 }
 
 export interface DeploymentsIndexPageProps {
+    deploy_version?: string;
     project?: Project | null;
     /** Running deploys, then waiting ones; only on the first page. */
     active: ListedDeployment[];
