@@ -28,6 +28,8 @@ const VIEW: [&[u8]; 4] = [
     b"/*!50001 CREATE ALGORITHM=TEMPTABLE ",
 ];
 
+const DATABASE: &[u8] = b"ALTER DATABASE `";
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Block {
     Outside,
@@ -59,6 +61,8 @@ pub struct Script<W> {
     block: Block,
     /// In an event, which a test leaves out.
     event: bool,
+    /// The last statement in front of the block drops an event, so events stand in it.
+    events: bool,
     whole: bool,
     tables: usize,
 }
@@ -85,6 +89,7 @@ impl<W: Write> Script<W> {
             tail: [0; 2],
             block: Block::Outside,
             event: false,
+            events: false,
             whole: false,
             tables: 0,
         }
@@ -156,12 +161,12 @@ impl<W: Write> Script<W> {
             self.tail = [0; 2];
         }
         let test = self.what_for == Use::Try;
+        let drops = line.starts_with(b"/*!50106 DROP EVENT ");
         if self.block != Block::Outside {
             if new {
-                let drops = line.starts_with(b"/*!50106 DROP EVENT ");
                 self.event = test && (drops || line.starts_with(b"/*!50106 CREATE"));
                 if line == b"DELIMITER ;" {
-                    self.block = Block::Outside;
+                    (self.block, self.events) = (Block::Outside, false);
                 } else if drops {
                     // `mysqldump` writes all events into one block.
                     self.block = Block::Header;
@@ -172,17 +177,22 @@ impl<W: Write> Script<W> {
                     // What follows is the body, and a line of a string in it can end in ;; too.
                     self.block = Block::Body;
                     without_account(&mut line, start.len());
+                } else if !test && self.events && line.starts_with(DATABASE) {
+                    // `mysqldump` puts it around an event, but in front of the block of a routine.
+                    without_database(&mut line);
                 }
             }
         } else if line == b"DELIMITER ;;" {
             self.block = Block::Header;
             self.event = false;
         } else if test {
-            self.event = line.starts_with(b"/*!50106 DROP EVENT ");
+            self.event = drops;
             self.tables += usize::from(line.starts_with(b"CREATE TABLE "));
+        } else if drops {
+            self.events = true;
         } else if let Some(start) = VIEW.iter().find(|start| line.starts_with(start)) {
             without_account(&mut line, start.len());
-        } else if line.starts_with(b"ALTER DATABASE `") {
+        } else if line.starts_with(DATABASE) {
             without_database(&mut line);
         }
         self.rest = if self.event { Rest::Skip } else { Rest::Pass };
@@ -458,6 +468,32 @@ DELIMITER ;
         let tried = through(Script::try_out, &dump).0;
         assert!(!tried.contains(" EVENT "), "{tried}");
         assert_eq!(tried.matches("SET time_zone").count(), 6);
+    }
+
+    #[test]
+    fn the_database_around_an_event_has_no_name() {
+        let alter =
+            |set: &str, end: &str| format!("ALTER DATABASE `shop` CHARACTER SET {set} COLLATE {set}_bin {end}\n");
+        let event = |name: &str, end: &str| {
+            format!(
+                "/*!50106 DROP EVENT IF EXISTS `{name}` */;{end}\nDELIMITER ;;\n{}/*!50106 CREATE*/ /*!50106 EVENT `{name}` \
+                 ON SCHEDULE EVERY 1 DAY DO set @a = 'x\n{}' */ ;;\n{}",
+                alter("latin1", ";;"),
+                alter("body", ";"),
+                alter("utf8mb4", ";;")
+            )
+        };
+        // The body of a routine can hold any line.
+        let routine = format!(
+            "DELIMITER ;;\nCREATE PROCEDURE p() set @a = 'x;;\n{}' ;;\nDELIMITER ;\n",
+            alter("body", ";;")
+        );
+        let dump = format!("{}{}DELIMITER ;\n{routine}", event("a", ""), event("b", ";"));
+        let mut wanted = dump.clone();
+        for set in ["latin1", "utf8mb4"] {
+            wanted = wanted.replace(&alter(set, ";;"), &alter(set, ";;").replace("`shop`", ""));
+        }
+        check_at_every_cut(&dump, &wanted);
     }
 
     #[test]

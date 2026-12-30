@@ -341,6 +341,30 @@ fn accounts_in_double_quotes_and_roles_stay_out_of_a_backup() {
     assert_eq!(fixture.left(), untouched());
 }
 
+/// What was made before the database got another character set comes with `ALTER DATABASE` around it.
+#[test]
+#[ignore = "needs a real MySQL or MariaDB"]
+fn a_backup_after_a_change_of_the_character_set_names_no_database() {
+    let fixture = Fixture::new();
+    fixture.sql(&format!(
+        "USE {SHOP};
+         CREATE EVENT tock ON SCHEDULE EVERY 1 DAY STARTS '2036-01-01 00:00:00' DO SET @seen = 1;
+         ALTER DATABASE {SHOP} CHARACTER SET latin1;"
+    ));
+    let live = fixture.contents(SHOP);
+    let dump = fixture.back_up();
+    let text = text(&dump);
+    let altered: Vec<_> = text.lines().filter(|line| line.starts_with("ALTER DATABASE")).collect();
+    // Before and after the trigger, the function, the procedure and each of the two events.
+    assert_eq!(altered.len(), 10, "{altered:?}");
+    assert!(altered.iter().all(|line| !line.contains(SHOP)), "{altered:?}");
+
+    let (problem, _, copy) = fixture.read(&dump);
+    assert_eq!(problem, None);
+    assert_eq!(copy, Some(live));
+    assert_eq!(fixture.left(), untouched());
+}
+
 #[test]
 #[ignore = "needs a real MySQL or MariaDB"]
 fn a_backup_that_reaches_for_another_database_is_refused() {
