@@ -38,7 +38,7 @@ pub(super) fn remove_within(
     let Some(kept) = kept else { return Ok(()) };
     let slug = site.slug();
     // Somebody started it again since the mark, so it serves the app and that removal is off.
-    let serving = kept.removing && runs(host, slug)?;
+    let serving = kept.removing && runs(host, slug)? && !runs_for_count(host, slug)?;
     if serving {
         serves(host, id, slug, kept)?;
     }
@@ -58,10 +58,14 @@ pub(super) fn remove_within(
         }
         all
     } else {
-        match close(host, &record, slug, left, pause) {
+        match close(host, &record, slug, left, pause, goes_on) {
             Ok(all) => all,
             Err(error) => {
                 let error = change::or(error, JobProblem::NotStarted);
+                if goes_on {
+                    // Without an answer it serves the app, and the next try leaves it alone.
+                    host.install(&count_note(slug), None)?;
+                }
                 if goes_on && error.downcast_ref() == Some(&JobProblem::RedisInUse) {
                     serves(host, id, slug, kept)?;
                 }
@@ -124,12 +128,19 @@ fn close(
     slug: &str,
     left: &mut Option<u64>,
     pause: Duration,
+    goes_on: bool,
 ) -> Result<(Lock, Lock)> {
+    let down = !runs(host, slug)?;
     start(host, slug)?;
+    if goes_on && down {
+        host.save(&count_note(slug), started(host, slug)?.as_bytes())?;
+    }
     ask(host, slug, record.uid)?;
     // Most often the answer is here already, and no write has to wait.
     no_jobs(host, record, slug, left)?;
     let all = host::site_locks(host)?;
+    // Somebody can have started it again during the wait.
+    ensure!(!goes_on || runs_for_count(host, slug)?, JobProblem::RedisInUse);
     let process = started(host, slug)?;
     let begun = Instant::now();
     let closed = (|| {
@@ -180,6 +191,19 @@ fn started(host: &impl Host, slug: &str) -> Result<String> {
     Ok(time)
 }
 
+/// Which start of Redis was only for the count of a removal that goes on. A restart of the server takes it away.
+fn count_note(slug: &str) -> String {
+    format!("/run/sokmo-{}.count", redis::unit(slug))
+}
+
+/// An agent that was killed during that count leaves Redis running. Nobody else wanted it.
+fn runs_for_count(host: &impl Host, slug: &str) -> Result<bool> {
+    match host.config(&count_note(slug))? {
+        Some(note) => Ok(started(host, slug)? == note),
+        None => Ok(false),
+    }
+}
+
 fn serve_again(host: &impl Host, slug: &str, owner: u32) {
     let again = start(host, slug).and_then(|()| tell(host, slug, owner, &["CLIENT", "UNPAUSE"]));
     if let Err(error) = again {
@@ -214,6 +238,7 @@ pub fn take_away(host: &impl Host, id: u64, site: &SiteTarget) -> Result<()> {
         host.exec("/usr/bin/mv", &["-T", "--", &data, &gone])?;
     }
     delete(host, &gone)?;
+    host.install(&count_note(slug), None)?;
     host.install(&redis::config_path(slug), None)?;
     host.install(&path, None)?;
     host.exec(SYSTEMCTL, &["daemon-reload"])?;
