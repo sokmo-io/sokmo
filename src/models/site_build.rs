@@ -106,6 +106,9 @@ pub enum TroubleCode {
     User,
     /// The server's agent cannot build, or it did not take the job.
     Server,
+    /// Only a newer Sokmo knows the name: an update went back. `text` still says what happened.
+    #[serde(other)]
+    Unknown,
 }
 
 /// Where the packages of a build came from, as the agent said it. An older agent says nothing, and an app without a

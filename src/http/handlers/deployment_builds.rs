@@ -278,6 +278,7 @@ fn offer(trouble: &BuildTrouble, build: &SiteBuild, site: &Site, memory: Memory)
         | TroubleCode::Network
         | TroubleCode::Interrupted
         | TroubleCode::User
-        | TroubleCode::Server => Offer::Again,
+        | TroubleCode::Server
+        | TroubleCode::Unknown => Offer::Again,
     })
 }

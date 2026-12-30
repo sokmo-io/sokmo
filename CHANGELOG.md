@@ -7,6 +7,9 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**After an update rolls back, a build that failed for a reason only the newer version knows no longer breaks its deploy
+page or stops the next push** ([#1280](https://github.com/sokmo-io/sokmo/issues/1280)).
+
 **A queue whose name comes from another setting, such as `DB_QUEUE=$NAME`, no longer loses that name when it moves to
 Redis or back.** The Redis page says which name to enter first, and nothing moves before that
 ([#1282](https://github.com/sokmo-io/sokmo/issues/1282)).
