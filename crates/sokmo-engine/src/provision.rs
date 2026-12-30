@@ -406,16 +406,19 @@ where
     O: Observer + ?Sized,
 {
     let mut offset = 0;
-    let mut completed_steps = completed_steps;
+    // A wait for the restart comes before the check of the owner's key, which needs the server. It is a part of
+    // step 2, so that step is reported here and not again below.
+    let mut waited = false;
+    let mut packages_started = None;
     if plan.restarted_before && completed_steps + 1 == PACKAGES {
         let packages = &plan.steps[usize::from(completed_steps)];
         let started = step::start(observer, packages);
         match wait_for_restart(runner, observer, packages, plan.restart, None).await {
             // Another machine by now, rebuilt since then: its packages are still to come.
-            Ok(Seen::NeverRestarted) => {}
+            Ok(Seen::NeverRestarted) => packages_started = Some(started),
             Ok(Seen::Ready) => {
                 step::finish(observer, packages, started, &Ok(()));
-                completed_steps = PACKAGES;
+                waited = true;
             }
             Err(reason) => {
                 step::finish(observer, packages, started, &Err(reason.clone()));
@@ -449,7 +452,12 @@ where
             }
         });
         step::finish(observer, connect, started, &result);
+        // The page adds up the time of the steps, so the check counts for one of them.
+        packages_started = packages_started.map(|at| at + started.elapsed());
         if let Err(reason) = result {
+            if packages_started.is_some() {
+                step::skip(observer, &plan.steps[1], "An earlier step failed.");
+            }
             return ProvisionOutcome::Failed {
                 position: 1,
                 step: "connect",
@@ -460,18 +468,26 @@ where
     }
     let mut outcome = ProvisionOutcome::Succeeded;
     for (planned, command) in plan.steps.iter().zip(&plan.commands).skip(offset) {
+        if waited && planned.position == PACKAGES {
+            continue;
+        }
         if !plan.role.needs(planned.key) {
             step::skip(observer, planned, "Not needed for this role.");
         } else if planned.position <= completed_steps {
             step::skip(observer, planned, "Done in an earlier run.");
         } else if outcome != ProvisionOutcome::Succeeded {
             step::skip(observer, planned, "An earlier step failed.");
-        } else if let Err(reason) = run_step(plan, runner, observer, planned, command).await {
-            outcome = ProvisionOutcome::Failed {
-                position: planned.position,
-                step: planned.key,
-                reason,
-            };
+        } else {
+            let started = packages_started
+                .take_if(|_| planned.position == PACKAGES)
+                .unwrap_or_else(|| step::start(observer, planned));
+            if let Err(reason) = run_step(plan, runner, observer, planned, command, started).await {
+                outcome = ProvisionOutcome::Failed {
+                    position: planned.position,
+                    step: planned.key,
+                    reason,
+                };
+            }
         }
     }
     outcome
@@ -483,8 +499,8 @@ async fn run_step(
     observer: &mut (impl Observer + ?Sized),
     step: &PlannedStep,
     command: &RemoteCommand,
+    started: Instant,
 ) -> Result<(), String> {
-    let started = step::start(observer, step);
     let run = step::run_command(runner, observer, step, command).await;
     let boot = run.control.iter().find_map(|line| line.strip_prefix("restarting "));
     let result = match boot {
@@ -665,6 +681,73 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reported_steps_match_the_plan_for_every_setup_option() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ops/provision");
+        for web_server in WebServer::ALL {
+            let target = ServerTarget {
+                web_server,
+                ..server("root")
+            };
+            let scripts = ProvisionScripts::from_dir(&dir, web_server).unwrap();
+            for role in [ProvisionRole::AppDatabase, ProvisionRole::App, ProvisionRole::Database] {
+                let plan = ProvisionPlan::for_role(&target, scripts.clone(), &[], role).unwrap();
+                let owner = plan.clone().require_owner_key(vec!["owner".into()], Some("panel"));
+                for plan in [plan, owner.clone(), owner.require_sign_in()] {
+                    for plan in [plan.clone(), plan.after_restart()] {
+                        for completed in 0..=7 {
+                            check_reports(&plan, completed).await;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    async fn check_reports(plan: &ProvisionPlan, completed: u8) {
+        let runner = FakeRunner::new();
+        runner.on_key("provision.boot", boot("new", "old", "running"));
+        runner.on_key(
+            "provision.connect",
+            FakeResponse::ok()
+                .stdout("sokmo:root-key owner")
+                .stdout("sokmo:signed-in owner"),
+        );
+        let mut events = Vec::new();
+        let outcome = run_provision(plan, &runner, &mut |event| events.push(event), completed).await;
+        assert_eq!(outcome, ProvisionOutcome::Succeeded);
+        let reports: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                StepEvent::Started { position, key, .. } => Some((*position, *key, StepStatus::Running)),
+                StepEvent::Finished {
+                    position, key, status, ..
+                } => Some((*position, *key, *status)),
+                _ => None,
+            })
+            .collect();
+        let mut expected = Vec::new();
+        let mut commands = Vec::new();
+        // A retry first waits for the server, or it could not check anything on it.
+        let retry = plan.restarted_before && completed == 1;
+        if retry {
+            commands.push("provision.boot".to_owned());
+            expected.extend([(2, "packages", StepStatus::Running), (2, "packages", StepStatus::Ok)]);
+        }
+        for step in plan.steps().iter().filter(|step| !retry || step.position != 2) {
+            let recheck = step.position == 1 && plan.owner_keys.is_some() && completed < 4;
+            if !plan.role.needs(step.key) || (step.position <= completed && !recheck) {
+                expected.push((step.position, step.key, StepStatus::Skipped));
+                continue;
+            }
+            expected.push((step.position, step.key, StepStatus::Running));
+            expected.push((step.position, step.key, StepStatus::Ok));
+            commands.push(format!("provision.{}", step.key));
+        }
+        assert_eq!(reports, expected);
+        assert_eq!(runner.keys(), commands);
     }
 
     #[tokio::test]
@@ -1487,12 +1570,69 @@ ufw() {{ echo "$1 $2" >&3; }}
         let plan = ProvisionPlan::new(&server("root"), scripts(), &[])
             .unwrap()
             .after_restart();
-        let outcome = run_provision(&plan, &runner, &mut |_| {}, 1).await;
+        let mut events = Vec::new();
+        let outcome = run_provision(&plan, &runner, &mut |event| events.push(event), 1).await;
         assert_eq!(outcome, ProvisionOutcome::Succeeded);
+        let started = |event: &&StepEvent| matches!(event, StepEvent::Started { position: 2, .. });
+        assert_eq!(events.iter().filter(started).count(), 1);
+        assert_eq!(statuses(&events)[..2], [StepStatus::Skipped, StepStatus::Ok]);
         assert_eq!(
             runner.keys()[..3],
             ["provision.boot", "provision.packages", "provision.sokmo_user"]
         );
+    }
+
+    /// Takes 5 seconds for the first look, 30 for the access check and 60 for the packages.
+    struct Slow(FakeRunner);
+
+    #[async_trait::async_trait]
+    impl Runner for Slow {
+        async fn run(
+            &self,
+            command: &RemoteCommand,
+        ) -> Result<crate::runner::RunningCommand, crate::error::RunnerError> {
+            let seconds = match command.key.as_str() {
+                "provision.boot" => 5,
+                "provision.connect" => 30,
+                "provision.packages" => 60,
+                _ => 0,
+            };
+            tokio::time::sleep(Duration::from_secs(seconds)).await;
+            self.0.run(command).await
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_access_check_does_not_count_for_the_packages_too() {
+        let runner = FakeRunner::new();
+        runner.on_key("provision.boot", boot("other", "-", "running"));
+        runner.on_key("provision.connect", FakeResponse::ok().stdout("sokmo:root-key owner"));
+        let plan = ProvisionPlan::new(&server("root"), scripts(), &[])
+            .unwrap()
+            .after_restart()
+            .require_owner_key(vec!["owner".into()], Some("panel"));
+        let mut took = Vec::new();
+        let mut observer = |event| {
+            if let StepEvent::Finished { position, duration, .. } = event {
+                took.push((position, duration.as_secs()));
+            }
+        };
+        run_provision(&plan, &Slow(runner), &mut observer, 1).await;
+        assert_eq!(took[..2], [(1, 30), (2, 65)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn packages_do_not_look_busy_after_a_failed_access_check() {
+        let runner = FakeRunner::new();
+        runner.on_key("provision.boot", boot("other", "-", "running"));
+        let plan = ProvisionPlan::new(&server("root"), scripts(), &[])
+            .unwrap()
+            .after_restart()
+            .require_owner_key(vec!["owner".into()], Some("panel"));
+        let mut events = Vec::new();
+        let outcome = run_provision(&plan, &runner, &mut |event| events.push(event), 1).await;
+        assert!(matches!(outcome, ProvisionOutcome::Failed { position: 1, .. }));
+        assert_eq!(statuses(&events), [StepStatus::Failed, StepStatus::Skipped]);
     }
 
     #[tokio::test]

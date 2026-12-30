@@ -393,6 +393,15 @@ impl StepSink for ProvisionSteps {
     ) -> laravel::Result<()> {
         // Preserve both completed runs and the role skips recorded in prepare.
         if status == StepStatus::Skipped {
+            // Step 2 shows the wait for a restart. Its work is still to come when the next check fails after that.
+            if let Some(step) = self.step(position)
+                && step.status == StepStatus::Running
+            {
+                update!(step {
+                    status: StepStatus::Pending
+                })
+                .await?;
+            }
             return Ok(());
         }
 

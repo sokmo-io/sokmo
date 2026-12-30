@@ -12,6 +12,10 @@ stays when the other limit is saved meanwhile, and an access token that expires 
 An old reading of a server also shows its age when the panel cannot be reached
 ([#1272](https://github.com/sokmo-io/sokmo/issues/1272)).
 
+**Setup of a server no longer shows a step that never ends.** When a server was rebuilt during setup and the check
+of your SSH key then failed, **Install base packages** kept showing as running, and the server could not be removed.
+The step now waits for the next **Retry** ([#1034](https://github.com/sokmo-io/sokmo/issues/1034)).
+
 **An app that went back to its own database could find its login closed.** This happened when the database
 server closed the login and its answer got lost. Sokmo now opens the login again before the app gets the address
 back. If it cannot, the app stays as it is, and the **Environment** tab says why
