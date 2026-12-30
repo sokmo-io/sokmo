@@ -215,6 +215,79 @@ fn a_file_that_is_cut_off_or_changed_or_for_another_key_is_never_whole() {
     assert_eq!(read(&object, &other, whole, vec![]).0, Err(JobProblem::BackupKey));
 }
 
+struct Disk(Cell<u64>);
+
+impl Host for Disk {
+    fn run(&self, program: &str, _: &[&str], _: &[u8], _: &[i32]) -> Result<String> {
+        assert_eq!(program, "/usr/bin/df");
+        let free = self.0.get();
+        self.0.set(free.saturating_sub(RESERVE));
+        Ok(format!("Avail\n{free}\n"))
+    }
+}
+
+fn restore_with(program: &str, disk: &Disk, status: &mut JobStatus) -> Option<JobProblem> {
+    let child = Command::new("/usr/bin/perl")
+        .args(["-e", program])
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = child.id().to_string();
+    let data = vec![b'x'; 1024 * 1024];
+    let (head, mut rest) = data.split_at(64 * 1024);
+    let got = Got::default();
+    let problem = feed(disk, child, status, &got, "/", &mut |_| Ok(()), |stdin| {
+        send(stdin, head, &mut rest, &got)
+    })
+    .unwrap();
+    let there = Command::new("/bin/kill").args(["-0", &pid]).output().unwrap();
+    assert!(!there.status.success(), "the program goes on without us");
+    problem
+}
+
+#[test]
+fn a_restore_reads_messages_before_the_program_takes_any_data() {
+    let program = r#"alarm 5; print STDERR "w" x 1048576; local $/; die unless <STDIN> eq "x" x 1048576;"#;
+    assert_eq!(
+        restore_with(program, &Disk(Cell::new(u64::MAX)), &mut status("test")),
+        None
+    );
+}
+
+#[test]
+fn a_restore_uses_the_first_64_kb_of_messages_when_the_program_ends_early() {
+    let disk = Disk(Cell::new(u64::MAX));
+    let early = r#"alarm 5; print STDERR "No space left on device", "w" x 1048576; exit 1;"#;
+    let late = r#"alarm 5; print STDERR "w" x 65536, "No space left on device"; exit 1;"#;
+    assert_eq!(
+        restore_with(early, &disk, &mut status("test")),
+        Some(JobProblem::DiskSpace)
+    );
+    assert_eq!(
+        restore_with(late, &disk, &mut status("test")),
+        Some(JobProblem::RestoreFailed)
+    );
+}
+
+#[test]
+fn a_restore_stops_for_disk_space_while_the_program_takes_no_data() {
+    let mut status = status("test");
+    let disk = Disk(Cell::new(RESERVE + 1));
+    let started = Instant::now();
+    let problem = restore_with("sleep 16", &disk, &mut status);
+    assert_eq!(problem, Some(JobProblem::DiskSpace));
+    assert_eq!(
+        status.space,
+        Some(Space {
+            needed: RESERVE,
+            free: 1
+        })
+    );
+    // It looked twice, and not all the time.
+    assert!((2 * PROGRESS..3 * PROGRESS).contains(&started.elapsed()));
+}
+
 /// The current user's PostgreSQL in place of a server.
 struct Local {
     bin: String,
@@ -273,6 +346,9 @@ impl Host for Losing {
         if sql.contains(" RENAME TO ") {
             self.heard.borrow_mut().push("switch");
             anyhow::bail!("server closed the connection unexpectedly");
+        } else if sql.starts_with("SELECT live.oid, copy.oid") {
+            self.heard.borrow_mut().push("oids");
+            return Ok("16384|16385\n".into());
         } else if sql.starts_with("SELECT pg_terminate_backend") {
             self.heard.borrow_mut().push("end");
             return Ok(if self.stuck { "f\n1\n" } else { "t\n0\n" }.into());
@@ -325,7 +401,11 @@ fn a_switch_whose_answer_is_lost_is_not_tried_again_before_postgresql_says_what_
         };
         let copies = NAMES.map(|time| copy_name("shop", Copy::Restored, time));
         assert_eq!(restore.switch(&copies[0], &copies[1]).ok(), result);
-        assert_eq!(*host.heard.borrow(), heard);
+        let mut expected = heard;
+        if !down {
+            expected.insert(0, "oids");
+        }
+        assert_eq!(*host.heard.borrow(), expected);
     }
 }
 
@@ -341,7 +421,9 @@ const NAMES: [&str; 2] = ["20261223_040506", "20261223_040507"];
 
 impl Fixture {
     fn new(name: &str) -> Self {
-        Self::on(5432, name, "")
+        // A computer with a PostgreSQL of its own gives these tests another one.
+        let port = std::env::var("SOKMO_TEST_PG_PORT").map_or(5432, |port| port.parse().unwrap());
+        Self::on(port, name, "")
     }
 
     /// A site's role and database, with the kinds of things a Laravel app has.
@@ -679,33 +761,8 @@ fn a_backup_becomes_a_second_database_and_a_switch_can_be_undone() {
             .unwrap();
         String::from_utf8(output.stdout).unwrap().trim().to_owned()
     };
-    let (object, key) = seal(&fixture.dump());
-    fixture.sql(&live, "INSERT INTO users (email) VALUES ('later@example.com');");
-    let copy = copy_name(&live, Copy::Restored, NAMES[0]);
+    let copy = restore_for_switch(&fixture);
     let before = copy_name(&live, Copy::Before, NAMES[1]);
-
-    let (problem, status, steps) = fixture.pour(&object, &key, Some(&copy));
-    assert_eq!(problem, None);
-    assert_eq!(
-        steps,
-        [JobStep::RestoringData, JobStep::BuildingIndexes, JobStep::CountingRows]
-    );
-    let restored = status.restored.unwrap();
-    assert_eq!((restored.tables, restored.rows), (4, 40_010));
-    assert!(restored.bytes > 1_000_000);
-    assert_eq!(
-        (status.bytes, status.postgres),
-        (object.len() as u64, Some(fixture.version))
-    );
-    // The site's database is as it was, and the login is gone.
-    assert_eq!(fixture.count(&live), "20001");
-    assert_eq!(fixture.left(), [live.clone(), copy.clone()]);
-    let owners = "SELECT string_agg(DISTINCT tableowner, ',') FROM pg_tables WHERE schemaname IN ('public', 'app');";
-    assert_eq!(fixture.sql(&copy, owners), live);
-    let comment = "SELECT obj_description('public.users'::regclass);";
-    assert_eq!(fixture.sql(&copy, comment), "People");
-    let acl = format!("SELECT has_database_privilege('public', '{copy}', 'CONNECT');");
-    assert_eq!(fixture.sql("postgres", &acl), "f");
 
     assert_eq!((report(&live), report(&copy)), ("20001".into(), String::new()));
 
@@ -769,6 +826,37 @@ fn a_backup_becomes_a_second_database_and_a_switch_can_be_undone() {
     assert_eq!(fixture.left(), [live]);
 }
 
+fn restore_for_switch(fixture: &Fixture) -> String {
+    let live = fixture.database.name.clone();
+    let (object, key) = seal(&fixture.dump());
+    fixture.sql(&live, "INSERT INTO users (email) VALUES ('later@example.com');");
+    let copy = copy_name(&live, Copy::Restored, NAMES[0]);
+
+    let (problem, status, steps) = fixture.pour(&object, &key, Some(&copy));
+    assert_eq!(problem, None);
+    assert_eq!(
+        steps,
+        [JobStep::RestoringData, JobStep::BuildingIndexes, JobStep::CountingRows]
+    );
+    let restored = status.restored.unwrap();
+    assert_eq!((restored.tables, restored.rows), (4, 40_010));
+    assert!(restored.bytes > 1_000_000);
+    assert_eq!(
+        (status.bytes, status.postgres),
+        (object.len() as u64, Some(fixture.version))
+    );
+    // The site's database is as it was, and the login is gone.
+    assert_eq!(fixture.count(&live), "20001");
+    assert_eq!(fixture.left(), [live.clone(), copy.clone()]);
+    let owners = "SELECT string_agg(DISTINCT tableowner, ',') FROM pg_tables WHERE schemaname IN ('public', 'app');";
+    assert_eq!(fixture.sql(&copy, owners), live);
+    let comment = "SELECT obj_description('public.users'::regclass);";
+    assert_eq!(fixture.sql(&copy, comment), "People");
+    let acl = format!("SELECT has_database_privilege('public', '{copy}', 'CONNECT');");
+    assert_eq!(fixture.sql("postgres", &acl), "f");
+    copy
+}
+
 /// The name of the job is how [`end_work`] finds the session, and a time limit of the app is none for a switch.
 #[test]
 #[ignore = "needs a local PostgreSQL"]
@@ -801,13 +889,44 @@ fn a_switch_copies_the_settings_of_the_database_and_does_not_take_them_itself() 
     );
 }
 
+#[test]
+#[ignore = "needs a local PostgreSQL"]
+fn a_late_switch_helper_leaves_the_new_live_database_alone() {
+    let fixture = Fixture::new("late");
+    let live = &fixture.database.name;
+    let copy = format!("{live}_copy");
+    let old = format!("{live}_old");
+    fixture.sql("postgres", &format!("CREATE DATABASE \"{copy}\" TEMPLATE template0;"));
+    let restore = fixture.restore();
+    let oids = restore.switch_oids(&copy).unwrap();
+    fixture.sql(
+        "postgres",
+        &format!(
+            "BEGIN;
+             ALTER DATABASE \"{live}\" RENAME TO \"{old}\";
+             ALTER DATABASE \"{copy}\" RENAME TO \"{live}\";
+             COMMIT;"
+        ),
+    );
+
+    let started = Instant::now();
+    let mut closer = restore.close_connections(&oids).unwrap();
+    assert_eq!(fixture.sql(live, "SELECT pg_sleep(0.5), 'whole'"), "|whole");
+    assert!(closer.wait().unwrap().success());
+    assert!(started.elapsed() < Duration::from_secs(2));
+}
+
 /// What closes the connections works in one statement, which goes on without the program.
 #[test]
 #[ignore = "needs a local PostgreSQL"]
 fn a_switch_that_is_cut_off_closes_no_more_connections() {
     let fixture = Fixture::new("cut");
     let live = &fixture.database.name;
-    let mut closer = fixture.restore().close_connections(live, "sokmo_5r_none").unwrap();
+    let copy = format!("{live}_copy");
+    fixture.sql("postgres", &format!("CREATE DATABASE \"{copy}\" TEMPLATE template0;"));
+    let restore = fixture.restore();
+    let oids = restore.switch_oids(&copy).unwrap();
+    let mut closer = restore.close_connections(&oids).unwrap();
     let works = || {
         let sql = format!(
             "SELECT count(*) FROM pg_stat_activity WHERE application_name = '{}' AND state = 'active'",

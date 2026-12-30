@@ -5,9 +5,9 @@
 //! [`clean`] finds it again after a kill or a server restart.
 
 use std::fs::File;
-use std::io::{Read, Seek, Write};
+use std::io::{self, ErrorKind, Read, Seek, Write};
 use std::os::fd::AsRawFd;
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
@@ -86,6 +86,11 @@ pub struct Restore<'a, H> {
     pub database: &'a DatabaseIdentity,
 }
 
+struct SwitchOids {
+    live: u32,
+    copy: u32,
+}
+
 /// What the start of a dump says about the rest.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Contents {
@@ -153,17 +158,10 @@ impl<H: Host> Restore<'_, H> {
         status.step = JobStep::RestoringData;
         tell(status)?;
         let password = self.create(&special)?;
-        let mut child = self.pg_restore(&password, &list, &special)?;
-        let mut stdin = child.stdin.take().context("no input")?;
-        let fed = feed(self.host, &mut stdin, &head, &mut plain, status, got, folder, tell);
-        drop(stdin);
-        let problem = match fed {
-            Ok(None) => wait(self.host, child, status, folder, tell)?,
-            other => {
-                terminate(&mut child)?;
-                other?
-            }
-        };
+        let child = self.pg_restore(&password, &list, &special)?;
+        let problem = feed(self.host, child, status, got, folder, tell, |stdin| {
+            send(stdin, &head, &mut plain, got)
+        })?;
         if problem.is_some() {
             return Ok(problem);
         }
@@ -435,6 +433,9 @@ REVOKE ALL ON DATABASE "{name}" FROM PUBLIC;
             Ok(false) => return Ok(Some(JobProblem::CopyMissing)),
             Err(_) => return Ok(Some(JobProblem::SwitchFailed)),
         }
+        let Ok(oids) = self.switch_oids(copy) else {
+            return Ok(Some(JobProblem::SwitchFailed));
+        };
         let live = &self.database.name;
         // Before the switch, so that being cut off cannot leave people outside.
         if logins::admit(self.host, self.database, copy).is_err() {
@@ -453,7 +454,7 @@ REVOKE ALL ON DATABASE "{name}" FROM PUBLIC;
         for _ in 0..SWITCH_TRIES {
             // A rename locks the name and then waits 5 seconds for the last connection to end. New
             // ones wait behind that lock, so what closes the old ones must run beside it.
-            let mut closer = self.close_connections(live, copy)?;
+            let mut closer = self.close_connections(&oids)?;
             let result = query(self.host, "postgres", &sql);
             closer.wait()?;
             // PostgreSQL can have done it although the answer was lost.
@@ -464,16 +465,34 @@ REVOKE ALL ON DATABASE "{name}" FROM PUBLIC;
         Ok(Some(JobProblem::SwitchFailed))
     }
 
-    fn close_connections(&self, live: &str, copy: &str) -> Result<Child> {
+    fn switch_oids(&self, copy: &str) -> Result<SwitchOids> {
         let sql = format!(
-            "{}DO $sokmo$
+            "SELECT live.oid, copy.oid FROM pg_database live, pg_database copy
+             WHERE live.datname = '{}' AND copy.datname = '{copy}';",
+            self.database.name
+        );
+        let said = query(self.host, "postgres", &sql)?;
+        let (live, copy) = said.trim().split_once('|').context("Missing database numbers")?;
+        Ok(SwitchOids {
+            live: live.parse()?,
+            copy: copy.parse()?,
+        })
+    }
+
+    fn close_connections(&self, oids: &SwitchOids) -> Result<Child> {
+        // Take the list before checking the name, so even a rename between statements cannot add new connections.
+        // With another isolation level the block would never see the new name.
+        let sql = format!(
+            "{}SET default_transaction_isolation = 'read committed';
+DO $sokmo$
 DECLARE
-  live oid := (SELECT oid FROM pg_database WHERE datname = '{live}');
-  copy oid := (SELECT oid FROM pg_database WHERE datname = '{copy}');
+  sessions integer[];
   until timestamptz := clock_timestamp() + interval '7 seconds';
 BEGIN
-  WHILE clock_timestamp() < until AND EXISTS (SELECT FROM pg_database WHERE oid = live AND datname = '{live}') LOOP
-    PERFORM pg_terminate_backend(pid) FROM pg_stat_activity WHERE datid IN (live, copy);
+  WHILE clock_timestamp() < until LOOP
+    SELECT array_agg(pid) INTO sessions FROM pg_stat_activity WHERE datid IN ('{live}', '{copy}');
+    EXIT WHEN NOT EXISTS (SELECT FROM pg_database WHERE oid = '{live}' AND datname = '{name}');
+    PERFORM pg_terminate_backend(pid) FROM unnest(sessions) AS s(pid);
     PERFORM pg_stat_clear_snapshot();
     PERFORM pg_sleep(0.02);
   END LOOP;
@@ -481,10 +500,15 @@ END
 $sokmo$;
 ",
             named(self.id),
+            live = oids.live,
+            copy = oids.copy,
+            name = self.database.name,
         );
         let mut command = self.programs.command("psql");
         command.args([
             "-XAtqw",
+            "-v",
+            "ON_ERROR_STOP=1",
             "--port",
             &self.programs.port.to_string(),
             "--dbname",
@@ -515,55 +539,125 @@ pub fn free(host: &impl Host, folder: &str) -> Result<u64> {
     Ok(free.lines().last().context("no size")?.trim().parse()?)
 }
 
+/// A write can wait for an entire database operation, even the first or last write.
+struct Input<'a> {
+    pipe: ChildStdin,
+    reported: Instant,
+    report: &'a mut dyn FnMut() -> io::Result<()>,
+}
+
+impl Write for Input<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        loop {
+            if self.reported.elapsed() >= PROGRESS {
+                (self.report)()?;
+                self.reported = Instant::now();
+            }
+            match self.pipe.write(bytes) {
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {}
+                result => return result,
+            }
+            let mut fd = libc::pollfd {
+                fd: self.pipe.as_raw_fd(),
+                events: libc::POLLOUT,
+                revents: 0,
+            };
+            let left = PROGRESS.saturating_sub(self.reported.elapsed());
+            if unsafe { libc::poll(&raw mut fd, 1, left.as_millis() as libc::c_int) } < 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.pipe.flush()
+    }
+}
+
 /// Passes the dump on to its end, which only age can confirm.
-#[expect(clippy::too_many_arguments)]
+pub fn send(mut program: impl Write, head: &[u8], plain: &mut impl Read, got: &Got) -> Result<()> {
+    program.write_all(head)?;
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        let read = plain
+            .read(&mut buffer)
+            .map_err(|_| got.problem.get().unwrap_or(JobProblem::BackupDamaged))?;
+        if read == 0 {
+            return Ok(());
+        }
+        program.write_all(&buffer[..read])?;
+    }
+}
+
 pub fn feed(
     host: &impl Host,
-    program: &mut impl Write,
-    head: &[u8],
-    plain: &mut impl Read,
+    mut child: Child,
     status: &mut JobStatus,
     got: &Got,
     folder: &str,
     tell: Tell<'_>,
+    send: impl FnOnce(&mut dyn Write) -> Result<()>,
 ) -> Result<Option<JobProblem>> {
-    let mut listening = program.write_all(head).is_ok();
-    let mut buffer = vec![0; 64 * 1024];
-    let mut reported = Instant::now();
-    while listening {
-        let read = match plain.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(read) => read,
-            Err(_) => return Ok(Some(got.problem.get().unwrap_or(JobProblem::BackupDamaged))),
+    let result = (|| {
+        let errors = collect(child.stderr.take().context("no errors")?, 64 * 1024);
+        let pipe = child.stdin.take().context("no input")?;
+        let fd = pipe.as_raw_fd();
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        ensure!(
+            flags >= 0 && unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } == 0,
+            io::Error::last_os_error()
+        );
+        let mut stopped = Ok(None);
+        let mut input = Input {
+            pipe,
+            reported: Instant::now(),
+            report: &mut || {
+                status.bytes = got.bytes.get();
+                stopped = report(host, status, folder, tell);
+                match stopped {
+                    Ok(None) => Ok(()),
+                    _ => Err(ErrorKind::Other.into()),
+                }
+            },
         };
-        // It ended early. Its own words say why.
-        listening = program.write_all(&buffer[..read]).is_ok();
-        if reported.elapsed() >= PROGRESS {
-            status.bytes = got.bytes.get();
-            if let Some(problem) = report(host, status, folder, tell)? {
-                return Ok(Some(problem));
-            }
-            reported = Instant::now();
+        let sent = send(&mut input);
+        let reported = input.reported;
+        drop(input.pipe);
+        if !matches!(stopped, Ok(None)) {
+            return stopped;
         }
+        status.bytes = got.bytes.get();
+        match sent {
+            Ok(()) => status.step = JobStep::BuildingIndexes,
+            // It ended early. Its own words say why.
+            Err(error) if broken_pipe(&error) => {}
+            other => return super::problem(other),
+        }
+        tell(status)?;
+        wait(host, &mut child, errors, status, folder, tell, reported)
+    })();
+    if !matches!(result, Ok(None)) && child.try_wait()?.is_none() {
+        terminate(&mut child)?;
     }
-    status.bytes = got.bytes.get();
-    if listening {
-        status.step = JobStep::BuildingIndexes;
-    }
-    tell(status)?;
-    Ok(None)
+    result
+}
+
+fn broken_pipe(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<io::Error>()
+        .is_some_and(|e| e.kind() == ErrorKind::BrokenPipe)
 }
 
 /// Waits for the program after its last byte, which can take long: `pg_restore` builds the indexes.
-pub fn wait(
+fn wait(
     host: &impl Host,
-    mut child: Child,
+    child: &mut Child,
+    errors: std::thread::JoinHandle<String>,
     status: &mut JobStatus,
     folder: &str,
     tell: Tell<'_>,
+    mut reported: Instant,
 ) -> Result<Option<JobProblem>> {
-    let errors = collect(child.stderr.take().context("no errors")?, 64 * 1024);
-    let mut reported = Instant::now();
     let ended = loop {
         if let Some(ended) = child.try_wait()? {
             break ended;
@@ -571,7 +665,6 @@ pub fn wait(
         std::thread::sleep(Duration::from_millis(100));
         if reported.elapsed() >= PROGRESS {
             if let Some(problem) = report(host, status, folder, tell)? {
-                terminate(&mut child)?;
                 return Ok(Some(problem));
             }
             reported = Instant::now();

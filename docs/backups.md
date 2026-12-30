@@ -246,7 +246,7 @@ Restoring from the panel works for PostgreSQL. A backup of [MySQL or MariaDB](#m
 
 1. **Restore.** First you see what happens, and how much room there is on the server's disk now. The room it needs has a reserve in it. Then the server makes a new database beside the one the site uses, fills it and counts every row. The site works on as before. You see each step with the time it took, and may stop it.
 2. **Look.** Both databases stand side by side, with their sizes. A line says whether all tables are there; if their number is not the same, find out why first. Nothing has changed for the site yet.
-3. **Switch.** A line of time shows how much data will be missing, with the deploys since the backup. It asks once. The two databases change names, so the app needs no new setting. It has no database for a few seconds.
+3. **Switch.** A line of time shows how much data will be missing, with the deploys since the backup. It asks once. Sokmo closes open connections so the two databases can change names. The app needs no new setting and has no database for a few seconds. Once the names change, the switch leaves new connections alone.
 4. **Look at the site.** If something is wrong, choose **Go back to the old data**. It shows what will be missing then, and asks once. If all is well, **Remove the old one** to get its disk space back. It says how much that is.
 
 What a switch means:
@@ -260,7 +260,7 @@ What a switch means:
 Good to know:
 
 - The old database is called `shop_before_20261223_050607`, the restored one before the switch `shop_restored_20261223_040506`. The time in these names, and in the name of a backup file, is in UTC. Nobody deletes them but you. A new restore needs the last copy removed first.
-- The server needs free disk for a second copy, and Sokmo leaves 0.5 GB free. If there is too little, it says how much it needs.
+- The server needs free disk for a second copy. While the data goes in, Sokmo checks the free space about every five seconds, also when the database is busy with one long step. If less than 512 MiB remains, it stops the restore, removes the unfinished copy and says that the disk is too full.
 - The backup may come from the same or an older PostgreSQL, not from a newer one.
 - PostgreSQL extensions must be on the server. The panel names a missing one. One that only a superuser may add must be in the site's database already.
 - Rights that you gave other PostgreSQL users by hand are not in the restored database. Add them again.
