@@ -2,6 +2,17 @@
 # `apt-get purge sokmo-agent` takes away what the package added. A plain
 # remove keeps them, so the agent can still log in to put the agent back.
 set -eu
+# Without the agent these would fail each time. `configure` turns them on again after a reinstall.
+case "${1:-}" in
+    remove | purge)
+        for timer in sokmo-updates.timer sokmo-changes.timer sokmo-openings.timer sokmo-php-usage.timer sokmo-php-extensions.timer; do
+            if [ -f "/etc/systemd/system/$timer" ]; then
+                systemctl disable --now "$timer" >/dev/null 2>&1 ||
+                    echo "Sokmo could not turn off $timer. Run on the server: systemctl disable --now $timer" >&2
+            fi
+        done
+        ;;
+esac
 if [ "${1:-}" = purge ]; then
     if [ -f /etc/systemd/system/sokmo-guard.service ]; then
         systemctl disable sokmo-guard.service
@@ -26,6 +37,11 @@ if [ "${1:-}" = purge ]; then
     if [ -f /etc/systemd/system/sokmo-php-repair.service ]; then
         systemctl disable sokmo-php-repair.service
         rm -f /etc/systemd/system/sokmo-php-repair.service
+        systemctl daemon-reload
+    fi
+    if [ -f /etc/systemd/system/sokmo-php-extensions.timer ]; then
+        systemctl disable --now sokmo-php-extensions.timer
+        rm -f /etc/systemd/system/sokmo-php-extensions.timer /etc/systemd/system/sokmo-php-extensions.service
         systemctl daemon-reload
     fi
     if [ -f /etc/systemd/system/sokmo-php-usage.timer ]; then

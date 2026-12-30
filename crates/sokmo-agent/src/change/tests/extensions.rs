@@ -1,5 +1,5 @@
 use super::*;
-use crate::php::extensions::look_after;
+use crate::php::extensions::{end_all_temporary, look_after};
 
 const WEB: &str = "/etc/systemd/system/app-1-web.service";
 
@@ -418,7 +418,7 @@ fn a_temporary_extension_goes_without_a_trial_and_the_others_stay() {
     assert_eq!(on_now(&server), ["imagick"]);
     assert_eq!(server.record().site.php_extensions_until, None);
     assert_eq!(server.called("ask ") + server.called("trial"), 0);
-    assert_eq!(server.called("try-restart app-1-web.service"), 1);
+    assert_eq!(server.called("systemctl try-restart app-1-web.service"), 1);
     assert_eq!(server.called("--no-block try-restart app-1-worker@1.service"), 1);
 }
 
@@ -791,4 +791,138 @@ fn only_a_job_changes_the_extensions_of_a_site() {
         error.to_string(),
         "PHP extensions come with a job, after the site is there"
     );
+}
+
+#[test]
+fn removing_the_agent_ends_temporary_extensions_even_beside_a_damaged_site() -> Result<()> {
+    let server = with_sites(2);
+    let wanted = Wanted {
+        extensions: choice(&["imagick", "xdebug", "pcov"], Some(in_an_hour())),
+        ..with(&[])
+    };
+    assert_eq!(server.run_to(&wanted).1, None);
+    server.forget_calls();
+    let mut other = registry::one(&server, 2)?.unwrap();
+    other.site.php_extensions = PhpExtensions::of(["pcov"])?;
+    other.site.php_extensions_until = Some(in_an_hour());
+    other.save(&server)?;
+    let damaged = registry::arrival_path(2);
+    server.set(&damaged, "{");
+    let failure = end_all_temporary(&server).unwrap_err();
+    let site = registry::one(&server, 1)?.unwrap().site;
+    assert_eq!(site.php_extensions, PhpExtensions::of(["imagick"])?);
+    assert_eq!(site.php_extensions_until, None);
+    assert!(failure.to_string().contains("site 2"), "{failure}");
+    assert_eq!(server.file(&damaged), "{");
+    // A slow request of one site must not use up the time of the next one.
+    assert_eq!(server.called("--no-block try-restart app-1-web.service"), 1);
+    assert_eq!(server.called("--no-block try-restart app-1-worker@1.service"), 1);
+    assert_eq!(server.called("apt-get"), 0);
+    server.files.borrow_mut().remove(&damaged);
+    assert_eq!(
+        registry::one(&server, 2)?.unwrap().site.php_extensions,
+        other.site.php_extensions
+    );
+    let _busy = host::own_lock(&server, 2)?;
+    server.whole(OLD);
+    assert!(
+        end_all_temporary(&server)
+            .unwrap_err()
+            .to_string()
+            .contains("app2.example.com")
+    );
+    assert_eq!(server.called("try-restart app-1-web.service"), 1);
+    Ok(())
+}
+
+#[test]
+fn removing_the_agent_names_each_site_that_is_busy() -> Result<()> {
+    const SITE: &str = "a deploy or another change of this site is running";
+    let server = with_sites(2);
+    for id in [1, 2] {
+        let mut record = registry::one(&server, id)?.unwrap();
+        record.site.php_extensions = PhpExtensions::of(["xdebug"])?;
+        record.site.php_extensions_until = Some(in_an_hour());
+        record.save(&server)?;
+    }
+    let says = || end_all_temporary(&server).unwrap_err().to_string();
+    let both = |why: &str| format!("app1.example.com: {why}. app2.example.com: {why}.");
+    let job = php::extensions::lock(&server)?;
+    assert_eq!(says(), "Another job is working with PHP on this server.");
+    drop(job);
+    for name in ["sokmo-agent.lock", "sokmo-configure.lock"] {
+        let _lock = host::lock(server.lock_dir().join(name))?;
+        assert_eq!(says(), both("another command of the agent is running"), "{name}");
+    }
+    let locks = (host::own_lock(&server, 1)?, host::own_lock(&server, 2)?);
+    assert_eq!(says(), both(SITE));
+    drop(locks);
+    let changes = (try_hold(&server, 1)?.unwrap(), try_hold(&server, 2)?.unwrap());
+    assert_eq!(says(), both(SITE));
+    drop(changes);
+    for id in [1, 2] {
+        server.set(&registry::removing(id), "");
+    }
+    assert_eq!(says(), both(SITE));
+    for id in [1, 2] {
+        server.files.borrow_mut().remove(&registry::removing(id));
+    }
+    deploy_goes_on(&server, 1, BETWEEN_COMMANDS)?;
+    assert!(says().starts_with(&format!("app1.example.com: {SITE}. ")));
+    assert_eq!(server.called("systemctl"), 0);
+    Ok(())
+}
+
+/// dpkg ends the command after a while, and then there is no agent for a long time.
+#[test]
+fn a_removal_that_was_cut_off_at_any_moment_leaves_an_app_that_starts() -> Result<()> {
+    let last = {
+        let server = debugged();
+        end_all_temporary(&server)?;
+        server.whole(OLD);
+        server.count.get()
+    };
+    assert!(last > 5, "{last}");
+    for moment in 1..=last {
+        let server = debugged();
+        server.kill_at.set(moment);
+        let _ = end_all_temporary(&server);
+        // The server starts again: every unit reads a folder that is there.
+        for (path, text) in server.files.borrow().iter() {
+            let folder = path.starts_with("/etc/systemd/system/").then(|| reads(text)).flatten();
+            assert!(
+                folder.is_none_or(|folder| server.links.borrow().contains_key(&folder)),
+                "{path} after {moment}"
+            );
+        }
+        assert_eq!(runs(&server.file(WEB)), Some(OLD));
+        // A new agent comes. The time of a site that was not finished counts on.
+        server.revive();
+        repair_all(&server)?;
+        server.whole(OLD);
+        look_after(&server, now() + Duration::from_secs(2 * 3600))?;
+        server.whole(OLD);
+        assert_eq!(on_now(&server), ["imagick"], "{moment}");
+    }
+    Ok(())
+}
+
+#[test]
+fn removing_the_agent_first_puts_back_a_change_that_was_cut_off() -> Result<()> {
+    let last = {
+        let server = debugged();
+        assert_eq!(server.run_to(&chosen()).1, None);
+        server.count.get()
+    };
+    for moment in 1..=last {
+        let server = debugged();
+        server.kill_at.set(moment);
+        let _ = server.change().run(&chosen(), &mut |_| Ok(()));
+        server.trial.set(None);
+        server.revive();
+        end_all_temporary(&server)?;
+        server.whole(OLD);
+        assert_eq!(on_now(&server), ["imagick"], "{moment}");
+    }
+    Ok(())
 }

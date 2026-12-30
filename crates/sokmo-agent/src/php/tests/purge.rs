@@ -154,3 +154,111 @@ fn a_reinstall_discards_an_unusable_choice_from_a_purge() {
     configure(&fixture.server).unwrap();
     assert_eq!(fixture.server.choice().as_deref(), Some("8.5\n"));
 }
+
+#[test]
+fn prerm_only_ends_extensions_on_removal_and_never_blocks_it() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let agent = root.path().join("sokmo-agent");
+    let calls = root.path().join("calls");
+    sokmo_engine::runner::write_program(
+        &agent,
+        r#"#!/bin/sh
+echo "$*" >> calls
+if read -r line; then exit 2; fi
+if [ "$status" = slow ]; then exec sleep 20; fi
+if [ "$status" = 1 ]; then printf 'Failed to restart\nError: site 2 is busy.\n' >&2; fi
+exit "$status"
+"#,
+    )?;
+    let script = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/debian/prerm"))
+        .context("Missing debian/prerm")?
+        .replace("timeout -k 2 60 ", "timeout -k 2 1 ")
+        .replace("/usr/sbin/sokmo-agent", agent.to_str().unwrap());
+    // What dpkg reads is not for the agent.
+    let input = root.path().join("input");
+    fs::write(&input, "yes\n")?;
+    let run = |args: &str, status: &str| {
+        let ran = std::process::Command::new("sh")
+            .current_dir(root.path())
+            .stdin(fs::File::open(&input).unwrap())
+            .args(["-c", &script, "prerm"])
+            .args(args.split_whitespace())
+            .env("status", status)
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "{ran:?}");
+        String::from_utf8(ran.stderr).unwrap()
+    };
+    for args in [
+        "upgrade 2",
+        "failed-upgrade 1",
+        "deconfigure in-favour other 2",
+        "remove in-favour other 2",
+        "remove extra",
+        "",
+    ] {
+        assert!(run(args, "1").is_empty(), "{args}");
+    }
+    assert!(!calls.exists());
+    assert!(run("remove", "0").is_empty());
+    assert_eq!(fs::read_to_string(&calls)?, "php extensions end\n");
+    let warning = |why: &str| {
+        format!(
+            "Xdebug or PCOV can still be on. {why} To end them, install sokmo-agent again, wait a minute and remove it again.\n"
+        )
+    };
+    assert_eq!(run("remove", "1"), warning("site 2 is busy."));
+    for status in ["slow", "137"] {
+        assert_eq!(run("remove", status), warning("The agent took too long."));
+    }
+    assert_eq!(run("remove", "101"), warning("The agent failed."));
+    fs::remove_file(agent)?;
+    assert_eq!(run("remove", "0"), warning("The agent failed."));
+    Ok(())
+}
+
+#[test]
+fn a_removal_turns_the_timers_off_and_only_a_purge_takes_them_away() -> Result<()> {
+    const TIMERS: [&str; 5] = ["updates", "changes", "openings", "php-usage", "php-extensions"];
+    let root = tempfile::tempdir()?;
+    let units = root.path().join("etc/systemd/system");
+    fs::create_dir_all(&units)?;
+    let mut script = include_str!("../../../debian/postrm").to_owned();
+    for part in ["/etc/", "/run/", "/usr/lib/", "/var/lib/"] {
+        script = script.replace(part, &format!("{}{part}", root.path().display()));
+    }
+    let script = format!("nft() {{ :; }}\nsystemctl() {{ echo \"$*\" >> calls; return $status; }}\n{script}");
+    let run = |action: &str, status: &str| {
+        let ran = std::process::Command::new("sh")
+            .current_dir(root.path())
+            .env("status", status)
+            .args(["-c", &script, "postrm", action])
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "{ran:?}");
+        let calls = fs::read_to_string(root.path().join("calls")).unwrap_or_default();
+        let _ = fs::remove_file(root.path().join("calls"));
+        (calls, String::from_utf8(ran.stderr).unwrap())
+    };
+    let nothing = (String::new(), String::new());
+    assert_eq!(run("remove", "1"), nothing);
+    let files = || TIMERS.map(|name| ["timer", "service"].map(|kind| units.join(format!("sokmo-{name}.{kind}"))));
+    for file in files().iter().flatten() {
+        fs::write(file, "")?;
+    }
+    assert_eq!(run("upgrade", "1"), nothing);
+    let off = TIMERS
+        .map(|name| format!("disable --now sokmo-{name}.timer\n"))
+        .concat();
+    assert_eq!(run("remove", "0"), (off.clone(), String::new()));
+    let (calls, says) = run("remove", "1");
+    assert_eq!(calls, off);
+    assert_eq!(says.lines().count(), TIMERS.len());
+    assert!(says.contains("Run on the server: systemctl disable --now sokmo-openings.timer\n"));
+    assert!(files().iter().flatten().all(|file| file.exists()));
+    let (calls, says) = run("purge", "0");
+    assert!(calls.starts_with(&off) && calls.contains("daemon-reload"), "{calls}");
+    assert!(says.is_empty(), "{says}");
+    assert!(!files().iter().flatten().any(|file| file.exists()));
+    Ok(())
+}

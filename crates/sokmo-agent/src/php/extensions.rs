@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sokmo_engine::SiteTarget;
 use sokmo_engine::job::JobProblem;
@@ -526,6 +526,21 @@ impl<H: Host> Php<'_, H> {
         }
         failing.into_iter().collect()
     }
+}
+
+/// Before dpkg removes the agent, because nobody ends Xdebug and PCOV after that. All else stays as it is.
+pub fn end_all_temporary(host: &impl Host) -> Result<()> {
+    let _lock = host::try_lock(lock_path(host))?.context("Another job is working with PHP on this server.")?;
+    let mut failed = Vec::new();
+    for record in crate::registry::readable(host, &mut failed)? {
+        if record.site.php_extensions.temporary()
+            && let Err(error) = change::end_for_removal(host, record.site.id)
+        {
+            failed.push(format!("{}: {error}.", record.site.domain));
+        }
+    }
+    ensure!(failed.is_empty(), "{}", failed.join(" "));
+    Ok(())
 }
 
 /// Every minute, while there is something to look after. It needs no panel, so Xdebug also ends when

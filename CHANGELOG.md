@@ -2672,6 +2672,9 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 
 ### 0.22.0 — not published
 
+- Removing the agent now ends Xdebug and PCOV on every site, and says so when it could not. It also turns off the
+  timers of the agent, which failed again and again without their program. A new installation turns them on again. A
+  purge takes the timer for PHP extensions away too ([#613](https://github.com/sokmo-io/sokmo/issues/613)).
 - When the agent was stopped while it counted the jobs of a Redis a second time, the next try called the removal off. It
   now knows its own start of Redis and goes on ([#1141](https://github.com/sokmo-io/sokmo/issues/1141)).
 - A long list of warnings could stall a restore or a restore test. The agent now reads them as they
