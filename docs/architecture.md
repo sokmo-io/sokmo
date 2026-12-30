@@ -585,6 +585,57 @@ A page grew too large when it decided things that have nothing to do with each o
 The limits of `scripts/check-size.mjs` and `scripts/check-ways.mjs` are a warning, not a goal. Two parts that always change together are one part, and a
 list of types or a table of rules may be long.
 
+### New names in the database
+
+The database keeps many short names: the status of a deploy, the kind of a backup, the reason of a failed build. An
+update of the panel can fail. The version before then runs again, but the database is not put back. So the older panel
+can meet a name that only the newer one knows. It cannot read that row, and a list that reads all its rows at once fails
+because of one of them.
+
+The rule: **an older panel leaves an unknown name as it is, and does nothing because of it.** It never starts, repeats,
+deletes or ends something for a name that it does not know.
+
+- **A name that is only shown** (a reason, a provider): the page opens and says that this version does not know it.
+- **A status of work:** the work counts as busy, so nothing else starts beside it.
+- **A kind that chooses what to do:** that row is left out, and the other rows go on.
+- **A role or a permission:** it allows nothing.
+
+Before you add a name:
+
+1. Look for every place that reads the column: pages, jobs, messages from GitHub, the checks of each minute and MCP. Queued jobs can hold the
+   name too.
+2. Look at what earlier releases do with a name that they do not know. A panel can update from any of them, and it goes
+   back to the one that ran before. Make the column safe first and release that. Add the name when the releases that
+   cannot read it are no longer in use, or save it only for something new that they do not have.
+3. Ask "is it still open?" with "none of the names that mean it ended". A list of the open names takes an unknown one for
+   finished. `finished_at IS NULL` works only where every end sets it: a step of a deploy that was skipped has none.
+4. Do not save an unknown name back. Change only the columns that you mean.
+5. Write a test that puts a name in the row with SQL that no version has. The page opens, and the job goes on with the
+   other rows.
+
+What an older panel should do with an unknown name. **Done** means that it does so today. The others still have to be
+made safe, so a new name there needs step 2 first.
+
+| Saved name | What an older panel does with it | Today |
+|---|---|---|
+| Reason of a failed build (`site_builds.problem`) | Shows the saved sentence and offers **Build again**. The next push is built | Done |
+| Event of a message, and the events of a channel | Keeps it. The message is not held back | Done |
+| Reason why a build never began (`failed_builds`) | Shows the build as failed | Open |
+| Reason of a leftover database, state of a sent message | Shows it as unknown | Open |
+| Status of a deploy, a build or a step | Busy. No other deploy or build starts beside it | Open |
+| Status of a backup or a copy of the panel | Busy. Its file stays | Open |
+| Kind or trigger of a backup | Leaves that backup alone and goes on with the others | Open |
+| Status or purpose of a restore | Busy until `finished_at` is set. The backup that it reads stays | Open |
+| Step, kind or state of a change of Redis, a password, PHP, a domain, a server's settings or a pair | Busy until it has ended | Open |
+| Status of a site | Shows it as unknown. The health check does not change it and sends no message | Open |
+| Setup status of a site | Busy. The site is not set up again | Open |
+| Language of a site | Shows it. Nothing runs on the server for this site | Open |
+| Status, web server or role of a server | Not ready, so nothing runs on it | Open |
+| Provider of a server | Shows the saved name. Everything else works | Open |
+| Kind of a channel | Shows it and leaves it out. The other channels get the message | Open |
+| Status of a panel update | Busy. The queues stay as they are, and no other update starts | Open |
+| Role in a team, scope of an access token | Allows nothing | Allows nothing, but the page fails |
+
 ### Command palette
 
 `paletteCommands` prepares the pages, sites, servers and actions when the palette opens. As someone types,

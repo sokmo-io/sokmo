@@ -593,7 +593,9 @@ export type BuildProblemCode =
     | 'network'
     | 'interrupted'
     | 'user'
-    | 'server';
+    | 'server'
+    /** A newer version saved it. `text` still says what happened. */
+    | 'unknown';
 
 /** What can make the same commit build. */
 export type BuildOffer =
