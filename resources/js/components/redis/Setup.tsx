@@ -97,6 +97,7 @@ function Changes({ page, change, now, site }: Props) {
 function QueueNote({ page, change, now, site }: Pick<Props, 'page' | 'change' | 'now' | 'site'>) {
     const at = sidesOf(page, 'queue', site).now;
     if (page.queue_elsewhere) return ELSEWHERE;
+    if (page.queue_blocked) return page.queue_blocked;
     if (now === undefined && !page.agent) return <Skeleton className="w-52" />;
     if (now?.waiting.state === 'some') return queueNews(now.waiting, at).words;
     if (page.unwatched !== null && chosenBefore(page, change)?.queue) return unwatchedWords(page.unwatched, site);

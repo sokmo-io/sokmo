@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**A queue whose name comes from another setting, such as `DB_QUEUE=$NAME`, no longer loses that name when it moves to
+Redis or back.** The Redis page says which name to enter first, and nothing moves before that
+([#1282](https://github.com/sokmo-io/sokmo/issues/1282)).
+
 **With a key that is in `.env` twice, Sokmo shows the value that your app reads.** That is the first one for Laravel for
 Rust, and the last one for PHP and Go. The Environment page, **Reveal**, a pasted `.env`, backups and the queue now
 agree. A value that you save without a change leaves both lines as they are

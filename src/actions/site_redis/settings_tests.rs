@@ -410,3 +410,46 @@ fn php_gets_the_usual_name_where_the_new_place_has_an_empty_one() {
     let app = php("DB_QUEUE=${NAME}\nREDIS_QUEUE=\n");
     assert_eq!(app.unwatched(true, &["default".into()]).as_deref(), Some("REDIS_QUEUE"));
 }
+
+#[test]
+fn a_queue_name_with_a_dollar_stops_the_move() {
+    for runtime in [Runtime::Rust, Runtime::Go, Runtime::Php] {
+        for name in [
+            "$NAME",
+            "${NAME}",
+            "\"team-$NAME\"",
+            "$(NAME)",
+            "team\\${NAME}",
+            "\"a # $NAME\"",
+            "emails # $OLD",
+        ] {
+            for (driver, from, to, places) in [
+                ("database", NAME_DATABASE, NAME_REDIS, EVERYTHING),
+                ("redis", NAME_REDIS, NAME_DATABASE, NOTHING),
+            ] {
+                let lines = format!("QUEUE_CONNECTION={driver}\nNAME=emails\n{from}={name}\n");
+                let site = app(runtime, &lines);
+                let why = site.cannot_have(places).unwrap_or_default();
+                assert!(why.starts_with(from), "{runtime:?} {lines}");
+                // The queue stays where it is, and the others may move.
+                let cache = RedisPlaces {
+                    cache: true,
+                    ..site.places()
+                };
+                assert_eq!(site.cannot_have(cache), None);
+                // With a name at the destination, nothing has to go along.
+                let lines = format!("{lines}{to}=emails\n");
+                let site = app(runtime, &lines);
+                assert_eq!(site.cannot_have(places), None);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_site_that_goes_back_to_no_queue_needs_no_name() {
+    let mut app = app(Runtime::Php, "QUEUE_CONNECTION=redis\nREDIS_QUEUE=${NAME}\n");
+    assert!(app.cannot_have(NOTHING).is_some());
+    app.usual = vec![(QUEUE, "sync".to_owned())];
+    assert_eq!(app.cannot_have(NOTHING), None);
+}

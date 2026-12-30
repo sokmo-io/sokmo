@@ -329,6 +329,12 @@ async fn refusal(
     {
         return Ok(Some(reason));
     }
+    if matches!(wish, Wish::Remove { .. })
+        && is_connected(site)
+        && let Some(reason) = App::of(site, AppNeeds::of(site).await?).queue_blocked(false)
+    {
+        return Ok(Some(reason.into()));
+    }
     // The agent takes every smaller limit, also when the others have too much by now.
     if let Some(limit) = wish.limit().filter(|limit| *limit > had)
         && let Some(reason) = Room::beside(server, site.id).await?.refusal(&server.name, limit)

@@ -49,6 +49,7 @@ const page = (more: Partial<SiteRedis> = {}): SiteRedis => ({
     horizon: false,
     unwatched: null,
     queue_elsewhere: false,
+    queue_blocked: null,
     shares_user_with: [],
     socket: '/run/shop-redis/redis.sock',
     ...more,
