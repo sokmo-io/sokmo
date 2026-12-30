@@ -345,6 +345,7 @@ REVOKE ALL ON DATABASE "{name}" FROM PUBLIC;
             file.write_all(without(list, special).as_bytes())?;
             file.rewind()?;
             ensure!(
+                // SAFETY: file owns the descriptor and F_SETFD takes an integer mask.
                 unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0) } == 0,
                 "Could not prepare the list"
             );
@@ -563,6 +564,7 @@ impl Write for Input<'_> {
                 revents: 0,
             };
             let left = PROGRESS.saturating_sub(self.reported.elapsed());
+            // SAFETY: fd is one writable pollfd and the pipe stays open during the call.
             if unsafe { libc::poll(&raw mut fd, 1, left.as_millis() as libc::c_int) } < 0 {
                 return Err(io::Error::last_os_error());
             }
@@ -602,8 +604,10 @@ pub fn feed(
         let errors = collect(child.stderr.take().context("no errors")?, 64 * 1024);
         let pipe = child.stdin.take().context("no input")?;
         let fd = pipe.as_raw_fd();
+        // SAFETY: pipe owns fd and F_GETFL needs no third argument.
         let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
         ensure!(
+            // SAFETY: fd is still open and F_SETFL takes the integer flags read above.
             flags >= 0 && unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } == 0,
             io::Error::last_os_error()
         );
@@ -950,8 +954,10 @@ fn without(list: &str, extensions: &[String]) -> String {
 #[cfg(target_os = "linux")]
 fn shared_file() -> Result<File> {
     use std::os::fd::FromRawFd;
+    // SAFETY: the name is a static, nul-terminated C string.
     let fd = unsafe { libc::memfd_create(c"sokmo-restore".as_ptr(), libc::MFD_CLOEXEC) };
     ensure!(fd >= 0, std::io::Error::last_os_error());
+    // SAFETY: the successful call gave us a fresh descriptor with no other owner.
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 
@@ -973,6 +979,7 @@ fn collect(mut pipe: impl Read + Send + 'static, limit: usize) -> std::thread::J
 /// runuser passes this on, which it cannot do with a kill.
 pub fn terminate(child: &mut Child) -> Result<()> {
     drop(child.stdin.take());
+    // SAFETY: the PID comes from this child and SIGTERM is a valid signal.
     unsafe { libc::kill(child.id().try_into()?, libc::SIGTERM) };
     child.wait()?;
     Ok(())

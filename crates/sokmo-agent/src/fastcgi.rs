@@ -340,12 +340,14 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         let release = dir.path().display().to_string();
+        // SAFETY: getuid takes no arguments and only reads the real user ID.
         let uid = unsafe { libc::getuid() };
         let get = |path| status(&socket, Some(uid), &Page { path, ..page(&release) }, SOON);
         let answers = [get("/up"), get("/other"), get("/long")].map(|answer| answer.ok());
         let missing = status(&socket, Some(uid), &page("/nowhere"), SOON).ok();
         let foreign = status(&socket, Some(uid + 1), &page(&release), SOON).is_err();
         // Killed outright, it would leave its worker behind.
+        // SAFETY: the child has not been reaped, so its PID still belongs to it.
         unsafe { libc::kill(server.id() as i32, libc::SIGTERM) };
         server.wait().unwrap();
         assert_eq!(answers, [Some(200), Some(500), Some(200)]);

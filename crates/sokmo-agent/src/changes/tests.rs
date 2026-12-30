@@ -572,9 +572,11 @@ fn the_daily_work_is_noticed_while_the_hook_of_another_run_waits() {
     let mut changes = fixture.changes();
     changes.dpkg_lock = fixture.dir.path().join("dpkg");
     let dpkg = fs::File::create(&changes.dpkg_lock).unwrap();
+    // SAFETY: all fields of flock are integers for which zero is valid.
     let mut whole: libc::flock = unsafe { std::mem::zeroed() };
     whole.l_type = libc::F_WRLCK as libc::c_short;
     // Belongs to the open file, so this process sees it as if another one held it.
+    // SAFETY: the file stays open and the lock points to an initialized flock during the call.
     assert_eq!(unsafe { libc::fcntl(dpkg.as_raw_fd(), libc::F_OFD_SETLK, &whole) }, 0);
 
     let work = |daily: bool| {
@@ -582,8 +584,10 @@ fn the_daily_work_is_noticed_while_the_hook_of_another_run_waits() {
         let _daily = daily.then(|| host::lock(&changes.daily_lock).unwrap());
         let done = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(100));
+            // SAFETY: all fields of flock are integers for which zero is valid.
             let mut free: libc::flock = unsafe { std::mem::zeroed() };
             free.l_type = libc::F_UNLCK as libc::c_short;
+            // SAFETY: the file stays open and the lock points to an initialized flock during the call.
             unsafe { libc::fcntl(dpkg.as_raw_fd(), libc::F_OFD_SETLK, &free) }
         });
         let automatic = changes.wait(false).unwrap();
@@ -591,6 +595,7 @@ fn the_daily_work_is_noticed_while_the_hook_of_another_run_waits() {
         automatic
     };
     assert!(work(true), "the daily work began after the hook did");
+    // SAFETY: the file stays open and the lock points to an initialized flock during the call.
     assert_eq!(unsafe { libc::fcntl(dpkg.as_raw_fd(), libc::F_OFD_SETLK, &whole) }, 0);
     assert!(!work(false), "somebody else installs");
     assert!(!changes.wait(false).unwrap() && changes.wait(true).unwrap());

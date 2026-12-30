@@ -997,3 +997,15 @@ fn pending_postgresql_cleanup_blocks_an_installation_that_would_reconfigure_it()
     fixture.refused(install, DatabaseKind::Postgresql);
     fixture.pending(&old);
 }
+
+#[test]
+fn curl_inherits_the_settings_pipe_and_reads_to_the_end() -> Result<()> {
+    let settings = "url = \"https://example.com/object\"\ncontinue-at = 12\n";
+    let pipe = upload::curl_pipe(settings)?;
+    let output = Command::new("/bin/cat")
+        .arg(format!("/dev/fd/{}", pipe.as_raw_fd()))
+        .output()?;
+    assert!(output.status.success());
+    assert_eq!(output.stdout, settings.as_bytes());
+    Ok(())
+}

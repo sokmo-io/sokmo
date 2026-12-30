@@ -84,6 +84,7 @@ fn part<T>(name: &str, read: Result<T>) -> Option<T> {
 /// Every program that this one starts gets the same low priority.
 fn step_back() {
     #[cfg(target_os = "linux")]
+    // SAFETY: both calls take integer arguments only. PID zero selects this process.
     unsafe {
         const IDLE: libc::c_int = 3 << 13;
         libc::setpriority(libc::PRIO_PROCESS, 0, 15);

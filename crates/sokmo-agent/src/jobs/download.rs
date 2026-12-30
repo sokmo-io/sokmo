@@ -1,7 +1,7 @@
 //! Reads a backup from storage as one stream, and goes on where it was after a break.
 
 use std::cell::Cell;
-use std::io::{self, BufReader, ErrorKind, Read, Write};
+use std::io::{self, BufReader, ErrorKind, Read};
 use std::os::fd::AsRawFd;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -77,6 +77,7 @@ impl<'a> Object<'a> {
             events: libc::POLLIN,
             revents: 0,
         };
+        // SAFETY: wait is one writable pollfd and stdout stays open during the call.
         let ready = unsafe { libc::poll(&raw mut wait, 1, SILENCE.as_millis() as libc::c_int) };
         if ready == 0 {
             let _ = curl.kill();
@@ -139,14 +140,7 @@ fn get(url: &str, from: u64) -> Result<Child> {
         String::new()
     };
     let settings = format!("url = \"{url}\"\n{resume}write-out = \"%{{stderr}}%{{http_code}}\"\n");
-    // Others can read a program's arguments, so the URL goes through a pipe.
-    let (reader, mut writer) = io::pipe()?;
-    ensure!(
-        unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_SETFD, 0) } == 0,
-        "Could not prepare the pipe"
-    );
-    writer.write_all(settings.as_bytes())?;
-    drop(writer);
+    let reader = super::upload::curl_pipe(&settings)?;
     Ok(Command::new("/usr/bin/curl")
         .args(["-q", "--silent", "--fail", "--http1.1", "--proto", "=https,http"])
         .args(["--connect-timeout", "15", "--keepalive-time", "30"])
