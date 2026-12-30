@@ -7,6 +7,10 @@ use crate::target::SiteTarget;
 use std::time::Duration;
 use tokio::time::Instant;
 
+// DNS and the direct HTTPS check may take 5 seconds each, and the panel reads its records in between.
+pub(super) const DOMAIN_TIMEOUT: Duration = Duration::from_secs(15);
+pub(super) const MIN_POLL: Duration = Duration::from_millis(1);
+
 pub(super) struct HealthReport {
     pub(super) result: Result<(), String>,
     last_status: Option<u16>,
@@ -32,7 +36,10 @@ impl HealthReport {
             return None;
         }
         if matches!(self.target, HealthTarget::PublicAfterApp)
-            && let Some(problem) = health.domain_problem().await
+            && let Some(problem) = tokio::time::timeout(DOMAIN_TIMEOUT, health.domain_problem())
+                .await
+                .ok()
+                .flatten()
         {
             return Some(Answered::Domain(problem));
         }
@@ -173,7 +180,7 @@ where
     let result = loop {
         attempt += 1;
         let remaining = deadline.saturating_duration_since(Instant::now());
-        let last = match tokio::time::timeout(remaining.max(Duration::from_millis(1)), asked.ask()).await {
+        let last = match tokio::time::timeout(remaining.max(MIN_POLL), asked.ask()).await {
             Ok(Ok((200, elapsed))) => {
                 last_status = Some(200);
                 in_a_row += 1;

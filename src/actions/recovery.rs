@@ -28,8 +28,7 @@ use crate::models::{
     SiteRedisChange,
 };
 
-/// A deploy job stops after 95 minutes (`RunDeployment`); a run still marked running 5 minutes
-/// after that is lost.
+/// Give the worker five minutes after its deadline before treating a deploy as lost.
 pub const DEPLOY_LOST_AFTER_MINUTES: i64 = crate::jobs::RunDeployment::TIMEOUT_MINUTES + 5;
 
 /// Longer than a site setup job may run.

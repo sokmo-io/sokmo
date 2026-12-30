@@ -6,6 +6,7 @@ mod support;
 mod build_files;
 mod build_settings;
 mod build_workflows;
+mod deadline;
 mod deploy_changes;
 mod deploy_once;
 mod deployments_index;

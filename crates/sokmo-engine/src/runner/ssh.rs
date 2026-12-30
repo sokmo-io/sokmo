@@ -22,12 +22,22 @@ const REMOTE_GRACE: Duration = Duration::from_secs(30);
 const FOLLOW_KEEPALIVE: Duration = Duration::from_secs(5);
 
 /// The waits before a command goes out again that never reached the server.
-const AGAIN: [Duration; 3] = [
-    Duration::from_millis(SECOND),
-    Duration::from_millis(2 * SECOND),
-    Duration::from_millis(4 * SECOND),
-];
-const SECOND: u64 = if cfg!(test) { 10 } else { 1000 };
+const AGAIN: [Duration; 3] = [Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(4)];
+const CONNECT: Duration = Duration::from_secs(10);
+
+impl RemoteCommand {
+    /// Time on the panel with the default SSH settings. Only a refused handshake can be retried.
+    /// Each process drains both output pipes. The last attempt includes the remote stop grace.
+    pub fn ssh_time(&self) -> Duration {
+        Self::over_ssh(self.timeout)
+    }
+
+    pub(crate) fn over_ssh(timeout: Duration) -> Duration {
+        let drain = process::DRAIN_GRACE * 2;
+        let retries: Duration = AGAIN.iter().map(|wait| CONNECT + *wait + drain).sum();
+        retries + timeout + REMOTE_GRACE + drain
+    }
+}
 
 /// Settings for [`SshRunner`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,7 +58,7 @@ impl SshOptions {
         Self {
             program: PathBuf::from("ssh"),
             known_hosts: known_hosts.into(),
-            connect_timeout: Duration::from_secs(10),
+            connect_timeout: CONNECT,
             keepalive_interval: Duration::from_secs(15),
         }
     }
@@ -230,7 +240,7 @@ impl SshRunner {
                     && !exit_tx.is_closed()
                     && let Some(wait) = waits.next()
                 {
-                    tokio::time::sleep(*wait).await;
+                    tokio::time::sleep(if cfg!(test) { *wait / 100 } else { *wait }).await;
                     match runner.start(&command, follow) {
                         Ok(next) => inner = next,
                         Err(error) => break Err(error),
@@ -337,6 +347,15 @@ mod tests {
         assert!(!args.iter().any(|arg| arg == "StrictHostKeyChecking=accept-new"));
         assert!(args.iter().any(|arg| arg == "UserKnownHostsFile=/var/sokmo/hosts/1"));
         assert!(args.iter().any(|arg| arg == "UpdateHostKeys=no"));
+    }
+
+    #[test]
+    fn a_command_is_given_time_for_every_try_and_for_its_end() {
+        let pipes = 2 * 5;
+        let refused = 3 * (10 + pipes) + 1 + 2 + 4;
+        let mut command = command("true");
+        command.timeout = Duration::from_secs(120);
+        assert_eq!(command.ssh_time().as_secs(), refused + 120 + 30 + pipes);
     }
 
     /// `ssh` prints this and exits with 255 when the server's key is not the pinned one.

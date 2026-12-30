@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**A slow deploy could run out of time with a broken release live.** Sokmo now checks that it has time
+to restart the site, check it and go back if needed. If time is short, a deploy or rollback stops before
+the switch and the log says which steps took longest ([#778](https://github.com/sokmo-io/sokmo/issues/778)).
+
 **Sokmo warns you when database checks keep failing.** With agent 0.22.0, you get one warning after
 10 minutes of failed checks. Work on the server can delay that by up to 10 minutes. When a stopped
 database cannot be checked for 10 minutes, its page says so and sites that are down send their own
