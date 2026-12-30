@@ -2637,6 +2637,9 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
   or stopped. Otherwise it reports the failed check separately. It refuses to restart a running
   database on a failed check. After a start it tries failed checks again, and says at once when
   systemd reports that the start failed ([#612](https://github.com/sokmo-io/sokmo/issues/612)).
+- When the disk fills up while Sokmo changes the files of a site, the old files go back without needing new room.
+  Before, the web server could keep a new domain that the panel had already given up
+  ([#643](https://github.com/sokmo-io/sokmo/issues/643)).
 - With fewer than 60 days left on a public database certificate, the agent asks for renewal.
   It also reports missing or unreadable certificates for PostgreSQL, MySQL and MariaDB, and a new one
   that the program does not use yet. MySQL and MariaDB get back a copy that was lost

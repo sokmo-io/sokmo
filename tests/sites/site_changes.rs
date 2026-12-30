@@ -707,11 +707,9 @@ async fn a_server_that_cannot_go_back_asks_for_a_new_setup(app: Application) -> 
     assert_eq!(shop.run(&app).await?.state, DomainChangeState::Failed);
     let site = shop.fresh().await?;
     assert_eq!((site.domain.as_str(), site.setup_status), (OLD, SetupStatus::Failed));
-    assert!(
-        site.setup_error
-            .unwrap()
-            .contains("could not put the old configuration back")
-    );
+    let error = site.setup_error.unwrap();
+    let both = "Caddy refused the file. Sokmo could not put the old configuration back: ";
+    assert!(error.contains(both), "{error}");
     assert!(site.environment.as_deref().unwrap().contains(OLD));
     Ok(())
 }

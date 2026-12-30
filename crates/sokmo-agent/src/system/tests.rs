@@ -179,6 +179,8 @@ struct Machine {
     full: Cell<bool>,
     /// What dpkg says about the agent.
     package: Cell<&'static str>,
+    /// What stands beside a file while it changes.
+    beside: RefCell<BTreeMap<String, String>>,
     /// So many files can still be written. Commands and removals need no room.
     room: Cell<Option<usize>>,
     /// Units of the agent that are not enabled, and ones that do not run.
@@ -272,6 +274,14 @@ impl Machine {
             bail!("Statement failed");
         }
         self.shop_database.set(true);
+        Ok(())
+    }
+
+    fn take_room(&self) -> Result<()> {
+        if let Some(left) = self.room.get() {
+            self.room
+                .set(Some(left.checked_sub(1).context("No space left on device")?));
+        }
         Ok(())
     }
 
@@ -459,9 +469,8 @@ impl Host for Machine {
         if let Some(left) = self.power.get() {
             self.power.set(Some(left.checked_sub(1).context("no power")?));
         }
-        if let Some(left) = self.room.get().filter(|_| content.is_some()) {
-            self.room
-                .set(Some(left.checked_sub(1).context("No space left on device")?));
+        if content.is_some() {
+            self.take_room()?;
         }
         self.step()?;
         ensure!(path != self.stuck.get(), "Operation not permitted");
@@ -485,6 +494,32 @@ impl Host for Machine {
             self.files.borrow_mut().remove(path);
         }
         ensure!(path != self.unsynced.get(), "Input/output error");
+        Ok(())
+    }
+    fn keep(&self, path: &str) -> Result<()> {
+        ensure!(self.power.get() != Some(0), "no power");
+        self.take_room()?;
+        self.step()?;
+        let text = self.files.borrow().get(path).cloned().context("missing file")?;
+        self.beside.borrow_mut().insert(path.into(), text);
+        Ok(())
+    }
+    fn put_back(&self, path: &str, old: &str) -> Result<bool> {
+        ensure!(self.power.get() != Some(0), "no power");
+        self.step()?;
+        ensure!(path != self.stuck.get(), "Operation not permitted");
+        if self.beside.borrow().get(path).map(String::as_str) != Some(old) {
+            return Ok(false);
+        }
+        self.calls.borrow_mut().push(format!("put back {path}"));
+        self.beside.borrow_mut().remove(path);
+        self.files.borrow_mut().insert(path.into(), old.into());
+        Ok(true)
+    }
+    fn forget(&self, path: &str) -> Result<()> {
+        ensure!(self.power.get() != Some(0), "no power");
+        self.step()?;
+        self.beside.borrow_mut().remove(path);
         Ok(())
     }
     fn save(&self, path: &str, data: &[u8]) -> Result<()> {
@@ -1203,15 +1238,9 @@ fn a_site_moves_behind_cloudflare_and_back() -> Result<()> {
     host.reject.set("caddy validate");
     host.calls.take();
     assert!(crate::apply(&host, arrives(Some("cloudflare"))?, &host.records()?).is_err());
-    assert_eq!(
-        host.calls
-            .take()
-            .iter()
-            .filter(|call| **call == format!("write {file}"))
-            .count(),
-        2,
-        "the new file, and then the old one"
-    );
+    let calls = host.calls.take();
+    let of_the_file: Vec<_> = calls.iter().filter(|call| call.ends_with(&file)).collect();
+    assert_eq!(of_the_file, [&format!("write {file}"), &format!("put back {file}")]);
     host.reject.set("");
     assert_eq!(host.config(&file)?, direct);
     assert_eq!(host.records()?[0].site.target()?.arrival, Arrival::Direct);
@@ -4180,32 +4209,62 @@ fn a_site_goes_back_to_its_old_domain_when_the_last_note_could_not_be_saved() ->
     Ok(())
 }
 
-/// Then the old files cannot go back either.
 #[test]
-fn a_site_takes_any_domain_once_a_full_disk_has_room_again() -> Result<()> {
+fn a_site_keeps_its_old_domain_when_the_disk_fills_up_at_any_point() -> Result<()> {
     let host = Machine::default();
     host.install(CADDY, Some(OLD_CADDY))?;
     crate::apply(&host, at("old.example.com"), &[])?;
     let files = host.files.borrow().clone();
-    let mut stuck = 0;
     for room in 0.. {
         host.files.replace(files.clone());
         host.load(|_| true);
         host.room.set(Some(room));
         let done = crate::apply(&host, at("shop.example.com"), &[saved(&host)?]);
         host.room.set(None);
+        assert!(host.beside.borrow().is_empty(), "{room}");
         if done.is_ok() {
-            assert!(stuck > 0, "the old files went back every time");
+            assert!(room > 4, "each file and its copy need room");
             return Ok(());
         }
         let left = host.files.borrow().clone();
-        stuck += usize::from(left != files);
+        assert_eq!(left, files, "{room}");
+        assert!(host.not_loaded().is_empty(), "{room} {:?}", host.not_loaded());
         for domain in ["old.example.com", "shop.example.com", "store.example.com"] {
             host.files.replace(left.clone());
             crate::apply(&host, at(domain), &[saved(&host)?]).with_context(|| format!("{room} {domain}"))?;
             assert!(host.not_loaded().is_empty(), "{room} {domain} {:?}", host.not_loaded());
             assert!(!host.config(&registry::path(1))?.unwrap().contains("coming"));
         }
+    }
+    Ok(())
+}
+
+/// How visitors arrive stands in a file of its own, which goes away before the record is saved.
+#[test]
+fn a_full_disk_never_separates_a_record_from_the_files_beside_it() -> Result<()> {
+    let arrives = |how| sokmo_engine::agent::SiteSpec {
+        arrival: Some(how),
+        ..at("shop.example.com")
+    };
+    let host = Machine::default();
+    host.known.set(true);
+    host.install(CADDY, Some(OLD_CADDY))?;
+    crate::apply(&host, arrives(Arrival::Cloudflare), &[])?;
+    let files = host.files.borrow().clone();
+    for room in 0.. {
+        host.files.replace(files.clone());
+        host.load(|_| true);
+        host.room.set(Some(room));
+        let done = crate::apply(&host, arrives(Arrival::Direct), &[saved(&host)?]);
+        host.room.set(None);
+        assert!(host.beside.borrow().is_empty(), "{room}");
+        if done.is_ok() {
+            assert!(room > 4, "each file and its copy need room");
+            assert!(!host.exists(&registry::arrival_path(1))?);
+            return Ok(());
+        }
+        assert_eq!(*host.files.borrow(), files, "{room}");
+        assert!(host.not_loaded().is_empty(), "{room} {:?}", host.not_loaded());
     }
     Ok(())
 }
