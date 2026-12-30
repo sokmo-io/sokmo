@@ -13,6 +13,7 @@ use super::sandbox::{Sandbox, Step};
 use super::*;
 use crate::host::Room;
 use crate::listen::{self, Hear};
+use crate::registry::Record;
 
 mod frontend;
 mod installed;
@@ -53,6 +54,7 @@ struct Machine {
     mark: RefCell<Option<String>>,
     /// The sites that are registered.
     sites: RefCell<Vec<u64>>,
+    damage: Cell<Option<&'static str>>,
     /// The user of those sites, and their database when that has another name.
     named: Cell<(&'static str, Option<&'static str>)>,
     /// Another command removes the packages of this site while a build cleans up.
@@ -91,6 +93,25 @@ const GOOD: [Act; 4] = [
 ];
 
 impl Machine {
+    fn record(&self, id: u64) -> Record {
+        let (user, database) = self.named.get();
+        Record {
+            site: SiteSpec {
+                user: Some(user.into()),
+                database: database.map(Into::into),
+                slug: if id == 7 { "shop".into() } else { format!("shop-{id}") },
+                runtime: Some(Runtime::Php),
+                php: Some(PhpVersion::V8_5),
+                owner: format!("owner-{id}"),
+                ..crate::tests::spec(id)
+            },
+            user: user.into(),
+            uid: 1007,
+            installed: BTreeMap::new(),
+            coming: BTreeMap::new(),
+        }
+    }
+
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         for folder in ["jobs", "work", "packages", "installed", "ready", "composer"] {
@@ -118,6 +139,7 @@ impl Machine {
             user: RefCell::new(USER_LINE.into()),
             mark: RefCell::new(Some(MARK.into())),
             sites: RefCell::new(vec![7]),
+            damage: Cell::default(),
             named: Cell::new(("shop", None)),
             leaves: Cell::default(),
             stuck: Cell::default(),
@@ -208,27 +230,22 @@ impl Host for Machine {
         self.dir.path().into()
     }
 
+    fn names(&self, folder: &str) -> Result<Vec<String>> {
+        if folder == crate::registry::DIR {
+            return Ok(self.sites.borrow().iter().map(|id| format!("{id}.json")).collect());
+        }
+        crate::host::System.names(folder)
+    }
+
     fn records(&self) -> Result<Vec<Record>> {
         if let Some(site) = self.leaves.get() {
             fs::remove_dir_all(self.dir.path().join(format!("packages/{site}")))?;
         }
-        let (user, database) = self.named.get();
-        let record = |id: &u64| Record {
-            site: SiteSpec {
-                user: Some(user.into()),
-                database: database.map(Into::into),
-                slug: "shop".into(),
-                runtime: Some(Runtime::Php),
-                php: Some(PhpVersion::V8_5),
-                owner: format!("owner-{id}"),
-                ..crate::tests::spec(*id)
-            },
-            user: user.into(),
-            uid: 1007,
-            installed: BTreeMap::new(),
-            coming: BTreeMap::new(),
-        };
-        Ok(self.sites.borrow().iter().map(record).collect())
+        self.sites
+            .borrow()
+            .iter()
+            .map(|id| crate::registry::one(self, *id)?.context("Missing site"))
+            .collect()
     }
 
     fn exists(&self, path: &str) -> Result<bool> {
@@ -255,6 +272,22 @@ impl Host for Machine {
     }
 
     fn config(&self, path: &str) -> Result<Option<String>> {
+        if let Some(id) = path
+            .strip_prefix("/var/lib/sokmo/sites/")
+            .and_then(|name| name.strip_suffix(".json"))
+        {
+            let id = id.parse()?;
+            if !self.sites.borrow().contains(&id) {
+                return Ok(None);
+            }
+            let mut value = serde_json::to_value(self.record(id))?;
+            if id == 2
+                && let Some(field) = self.damage.get()
+            {
+                value["site"][field] = "test-content!".into();
+            }
+            return Ok(Some(value.to_string()));
+        }
         if path == "/proc/self/cgroup" {
             return Ok(Some(format!("0::/system.slice/sokmo-build-{ID}.service\n")));
         }
@@ -1691,4 +1724,26 @@ fn a_build_that_is_cut_off_says_why_and_leaves_nothing() {
         assert_eq!((status.state, status.problem), (JobState::Failed, Some(problem)));
         assert!(machine.left("work").is_empty() && machine.left("ready").is_empty());
     }
+}
+
+#[test]
+fn damaged_neighbour_keeps_the_build_account_reserved_and_other_builds_running() -> Result<()> {
+    let machine = Machine::new();
+    machine.sites.replace(vec![1, 2, 3]);
+    machine.damage.set(Some("workers"));
+    sandbox::make_user(&machine)?;
+    for site in [1, 3] {
+        let (request, work) = machine.request(|work| {
+            work.site = site;
+            work.owner = format!("owner-{site}");
+        });
+        assert!(machine.jobs().build(&request).php(&work)?.is_some());
+    }
+    machine.damage.set(Some("database"));
+    let error = sandbox::make_user(&machine).unwrap_err().to_string();
+    assert!(
+        error.contains("site 2") && error.contains("2.json") && !error.contains("test-content"),
+        "{error}"
+    );
+    Ok(())
 }

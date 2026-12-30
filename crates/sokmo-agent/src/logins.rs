@@ -8,6 +8,7 @@ use sokmo_engine::database::{
 };
 
 use crate::host::Host;
+use crate::registry::Record;
 use crate::remote_db::{UNLOGGED, query};
 
 /// Before anything asks PostgreSQL about a site that is not there.
@@ -20,11 +21,24 @@ pub fn supported(site: &DatabaseIdentity) -> Result<()> {
     Ok(())
 }
 
-pub fn execute(host: &impl Host, site: &DatabaseIdentity, verb: &str, data: &[u8]) -> Result<()> {
+pub fn execute(host: &impl Host, site: &DatabaseIdentity, records: &[Record], verb: &str, data: &[u8]) -> Result<()> {
     supported(site)?;
     let invalid = |_| anyhow::anyhow!("Invalid database login request");
     match verb {
-        "add" => add(host, site, &serde_json::from_slice(data).map_err(invalid)?),
+        "add" => {
+            let login: NewDatabaseLogin = serde_json::from_slice(data).map_err(invalid)?;
+            // A site reserves its name before its database exists.
+            if let Some(other) = records
+                .iter()
+                .find(|r| r.user == login.name || r.site.database_name() == login.name)
+            {
+                bail!(
+                    "The login name is reserved by site {}. Choose another name.",
+                    other.site.id
+                );
+            }
+            add(host, site, &login)
+        }
         "remove" => {
             let login: DatabaseLoginName = serde_json::from_slice(data).map_err(invalid)?;
             remove(host, site, Some(&login.name))

@@ -6,6 +6,7 @@ use sokmo_engine::updates::{UpdatesState, WaitingKind};
 use super::*;
 use crate::kept_answers::keep;
 use crate::listen::Hear;
+use crate::registry::Record;
 use crate::tests::spec;
 
 const SLICE: &str = "sokmo.slice/sokmo-sites.slice";
@@ -49,6 +50,14 @@ impl Server {
 }
 
 impl Host for Server {
+    fn records(&self) -> Result<Vec<crate::registry::Record>> {
+        self.entries()?.into_iter().map(|(_, record)| record).collect()
+    }
+
+    fn entries(&self) -> Result<Vec<(String, Result<crate::registry::Record>)>> {
+        crate::tests::three_entries(self)
+    }
+
     fn exists(&self, path: &str) -> Result<bool> {
         Ok(path == "/usr/bin/unattended-upgrade" || self.files.borrow().contains_key(path))
     }
@@ -242,7 +251,7 @@ impl Fixture {
     }
 
     fn status(&self) -> UpdatesStatus {
-        self.updates().status(&[]).unwrap()
+        self.updates().report().unwrap()
     }
 
     fn found(&self, kind: SourceKind) -> UpdateSource {
@@ -902,7 +911,13 @@ fn old_files_name_the_site_or_the_service() {
         php,
     };
     assert_eq!(
-        fixture.updates().old_files(&records).unwrap(),
+        fixture
+            .updates()
+            .old_files(&registry::Inventory {
+                records: records.into(),
+                ..Default::default()
+            })
+            .unwrap(),
         [
             entry(OldFilesKind::PhpSite, Some(2), None, true),
             entry(OldFilesKind::Site, Some(1), None, false),
@@ -1397,5 +1412,43 @@ fn reboot_plan_in_the_live_answer_is_distinct_from_unknown() -> Result<()> {
     assert_eq!(plan(), "none");
     fixture.server.install(path, Some("MODE=reboot\nUSEC=bad\n"))?;
     assert!(plan().is_null());
+    Ok(())
+}
+
+#[test]
+fn damaged_neighbour_does_not_hide_old_files_or_say_everything_is_current() -> Result<()> {
+    let fixture = Fixture::new();
+    let host = &fixture.server;
+    crate::tests::three_records(host)?;
+    host.install(&registry::path(2), Some("test-content"))?;
+    for id in [1, 3] {
+        fixture.process(
+            id,
+            &format!("{SLICE}/app-{id}-web.service"),
+            &["/usr/sbin/php-fpm8.4 (deleted)"],
+        );
+    }
+    host.mains
+        .set("MainPID=1\nId=app-1-web.service\n\nMainPID=3\nId=app-3-web.service\n");
+    let status = fixture.updates().report()?;
+    assert_eq!(
+        status.old_files.iter().filter_map(|old| old.site).collect::<Vec<_>>(),
+        [1, 3]
+    );
+    let text = serde_json::to_string(&status)?;
+    assert!(text.contains("site 2") && text.contains("2.json") && !text.contains("test-content"));
+    keep("updates-status.damaged", &status);
+    fixture.process(
+        2,
+        &format!("{SLICE}/app-2-web.service"),
+        &["/usr/sbin/php-fpm8.4 (deleted)"],
+    );
+    host.mains.set("MainPID=2\nId=app-2-web.service\n");
+    assert!(fixture.updates().report().unwrap_err().to_string().contains("2.json"));
+    crate::tests::three_records(host)?;
+    host.install(&registry::arrival_path(2), Some("{"))?;
+    let status = fixture.updates().report()?;
+    assert_eq!(status.old_files[0].site, Some(2));
+    assert!(status.record_errors[0].contains("2.arrival"));
     Ok(())
 }

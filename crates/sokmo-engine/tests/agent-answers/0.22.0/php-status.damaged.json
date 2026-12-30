@@ -1,0 +1,20 @@
+{
+"versions":[
+{
+"version":"8.4",
+"release":"8.4.29",
+"ready":false,
+"sites":[
+1,
+2,
+3],
+"in_use":true,
+"differences":null}],
+"terminal":null,
+"suggested":null,
+"other_php":null,
+"settings":[],
+"extensions":[],
+"site_extensions":[],
+"record_errors":[
+"Cannot read how visitors arrive for site 2 in /var/lib/sokmo/sites/2.arrival: this agent cannot read what is in it. Check this file on the server."]}

@@ -264,6 +264,9 @@ pub struct PhpStatus {
     /// The sites that have extensions of their own.
     #[serde(default)]
     pub site_extensions: Known<SiteExtensions>,
+    /// Site files the agent could not read, with the reason and what to check.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub record_errors: Vec<String>,
 }
 
 /// The extensions of a PHP version on a server, by [`extensions::Extension::id`]. The ones that every
@@ -499,6 +502,7 @@ mod tests {
                 everywhere: vec![],
             }]
             .into(),
+            record_errors: Vec::new(),
             site_extensions: vec![SiteExtensions {
                 site: 7,
                 on: PhpExtensions::of(["imagick"]).unwrap(),

@@ -381,7 +381,7 @@ pub struct ServerInstall {
     pub more_programs: i32,
     /// Sites that answered before the change and were checked afterwards. `null` for a site-limited token.
     pub sites: Option<i32>,
-    /// Other sites the agent had no time to check. `null` for a site-limited token.
+    /// Other sites the agent could not check. `null` for a site-limited token.
     pub unchecked: Option<i32>,
     /// Names of sites that answered before it and not after it. Only sites that the token may see.
     pub stopped_sites: Vec<String>,

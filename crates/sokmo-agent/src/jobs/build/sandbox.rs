@@ -80,7 +80,7 @@ pub const MARK: &str = "/var/lib/sokmo/build-user";
 pub fn make_user(host: &impl Host) -> Result<()> {
     // From before the name was reserved. A change of such a site is refused once somebody else has it.
     let taken = |record: &Record| record.user == USER || record.site.database_name() == USER;
-    ensure!(!host.records()?.iter().any(taken), TAKEN);
+    ensure!(!crate::registry::reservations(host, None)?.iter().any(taken), TAKEN);
     let mut found = entry(host)?;
     let identity = match host.config(MARK)? {
         // The agent was cut off before it knew the number.

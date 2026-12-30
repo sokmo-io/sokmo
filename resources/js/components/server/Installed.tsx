@@ -138,7 +138,7 @@ function InstallRow({ one }: { one: ServerInstall }) {
             {unchecked > 0 && (
                 <p className="flex items-center gap-1.5 px-4 pb-2.5 text-[12px] text-fg-muted">
                     <StatusMark tone="warn" />
-                    The check right after it had no time for {plural(unchecked, 'site')}.
+                    The check right after it missed {plural(unchecked, 'site')}.
                 </p>
             )}
         </li>

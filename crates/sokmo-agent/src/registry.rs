@@ -5,6 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use sokmo_engine::php::room::PhpRoom;
 use sokmo_engine::{
@@ -358,25 +359,118 @@ pub fn entries(dir: &Path, read: impl Fn(&str) -> Result<Option<String>>) -> Res
 /// The parts used to check names and rebuild the firewall, login and key lists. A peer's saved
 /// renderings and settings beside the record are never used for those decisions.
 #[derive(Deserialize)]
-struct Registration {
-    site: SiteSpec,
+#[serde(deny_unknown_fields)]
+struct Registration<S> {
+    site: S,
     #[serde(default)]
     user: String,
     uid: u32,
+    #[serde(default, rename = "installed")]
+    _installed: IgnoredAny,
+    #[serde(default, rename = "coming")]
+    _coming: IgnoredAny,
 }
 
-fn registration(host: &impl Host, file: &Path) -> Result<Option<Record>> {
+/// Only the fields used by validate to compare two sites. Decode them directly so that a
+/// repeated name is an error too, even when the rest of the specification is damaged.
+/// The other fields are listed so that a misspelt `database` is refused, not taken as absent.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Names {
+    id: u64,
+    user: Option<String>,
+    database: Option<String>,
+    owner: String,
+    slug: String,
+    domain: String,
+    aliases: Vec<String>,
+    #[serde(default)]
+    redirects: Vec<String>,
+    www_redirect: bool,
+    port: u16,
+    #[serde(default, rename = "binary_name")]
+    _binary_name: IgnoredAny,
+    #[serde(default, rename = "workers")]
+    _workers: IgnoredAny,
+    #[serde(default, rename = "queues")]
+    _queues: IgnoredAny,
+    #[serde(default, rename = "share_with")]
+    _share_with: IgnoredAny,
+    #[serde(default, rename = "horizon")]
+    _horizon: IgnoredAny,
+    #[serde(default, rename = "runtime")]
+    _runtime: IgnoredAny,
+    #[serde(default, rename = "php")]
+    _php: IgnoredAny,
+    #[serde(default, rename = "php_settings")]
+    _php_settings: IgnoredAny,
+    #[serde(default, rename = "php_extensions")]
+    _php_extensions: IgnoredAny,
+    #[serde(default, rename = "php_extensions_until")]
+    _php_extensions_until: IgnoredAny,
+    #[serde(default, rename = "php_extensions_held")]
+    _php_extensions_held: IgnoredAny,
+    #[serde(default, rename = "arrival")]
+    _arrival: IgnoredAny,
+    #[serde(default, rename = "web_server")]
+    _web_server: IgnoredAny,
+    #[serde(default, rename = "database_kind")]
+    _database_kind: IgnoredAny,
+}
+
+impl From<Names> for SiteSpec {
+    fn from(names: Names) -> Self {
+        Self {
+            id: names.id,
+            user: names.user,
+            database: names.database,
+            owner: names.owner,
+            slug: names.slug,
+            domain: names.domain,
+            aliases: names.aliases,
+            redirects: names.redirects,
+            www_redirect: names.www_redirect,
+            port: names.port,
+            // These values never leave the check of the names. A new field belongs in `Names` too.
+            binary_name: "app".into(),
+            workers: 1,
+            queues: vec![],
+            share_with: None,
+            horizon: false,
+            runtime: None,
+            php: None,
+            php_settings: Default::default(),
+            php_extensions: Default::default(),
+            php_extensions_until: None,
+            php_extensions_held: Default::default(),
+            arrival: None,
+            web_server: Default::default(),
+            database_kind: Default::default(),
+        }
+    }
+}
+
+pub fn record_id(file: &Path) -> Result<u64> {
     let id = file
         .file_stem()
         .and_then(|s| s.to_str())
         .and_then(|s| s.parse().ok())
         .ok_or_else(|| unreadable(file, Fault::Contents))?;
     ensure!(file == Path::new(&path(id)), unreadable(file, Fault::Contents));
+    Ok(id)
+}
+
+fn registration<S: serde::de::DeserializeOwned + Into<SiteSpec>>(
+    host: &impl Host,
+    file: &Path,
+) -> Result<Option<Record>> {
+    let id = record_id(file)?;
     let Some(text) = setting(file, |name| host.config(name))? else {
         return Ok(None);
     };
-    let Registration { site, user, uid } =
+    let Registration::<S> { site, user, uid, .. } =
         serde_json::from_str(&text).map_err(|_| unreadable(file, Fault::Contents))?;
+    let site = site.into();
     ensure!(site.id == id, unreadable(file, Fault::Contents));
     Record {
         site,
@@ -409,18 +503,34 @@ pub fn for_command(host: &impl Host, args: &[&str], id: u64) -> Result<Vec<Recor
         arrival(arrival_path(id).as_ref(), |name| host.config(name))?;
     }
     let mut records: Vec<_> = own.into_iter().collect();
-    records.extend(registrations(host, Some(id))?);
+    if matches!(args, ["build", ..] | ["db", "create" | "login", ..]) {
+        records.extend(reservations(host, Some(id))?);
+    } else {
+        records.extend(registrations(host, Some(id))?);
+    }
     Ok(records)
 }
 
 /// Who every site is, for the firewall and the sign-in to the databases. Never save one of these records.
 pub fn registrations(host: &impl Host, except: Option<u64>) -> Result<Vec<Record>> {
+    peers::<SiteSpec>(host, except)
+}
+
+/// Only for checking collisions. Never use these to render or save a site.
+pub fn reservations(host: &impl Host, except: Option<u64>) -> Result<Vec<Record>> {
+    peers::<Names>(host, except)
+}
+
+fn peers<S: serde::de::DeserializeOwned + Into<SiteSpec>>(
+    host: &impl Host,
+    except: Option<u64>,
+) -> Result<Vec<Record>> {
     let except = except.map(|id| format!("{id}.json"));
     let mut records = Vec::new();
     for name in host.names(DIR)? {
         if name.ends_with(".json")
             && Some(&name) != except.as_ref()
-            && let Some(record) = registration(host, &Path::new(DIR).join(name))?
+            && let Some(record) = registration::<S>(host, &Path::new(DIR).join(name))?
         {
             records.push(record);
         }
@@ -452,6 +562,33 @@ pub fn readable(host: &impl Host, failed: &mut Vec<String>) -> Result<Vec<Record
     Ok(records)
 }
 
+/// For reports only. A damaged visitor setting or saved file need not hide a site's
+/// registration. Keep the warning even when the registration still answers the question.
+#[derive(Default)]
+pub struct Inventory {
+    pub records: Vec<Record>,
+    pub errors: Vec<String>,
+    pub missing: bool,
+}
+
+pub fn inventory(host: &impl Host) -> Result<Inventory> {
+    let mut inventory = Inventory::default();
+    for (file, entry) in host.entries()? {
+        match entry {
+            Ok(record) => inventory.records.push(record),
+            Err(error) => {
+                inventory.errors.push(error.to_string());
+                match registration::<SiteSpec>(host, file.as_ref()) {
+                    Ok(Some(record)) => inventory.records.push(record),
+                    Ok(None) => {}
+                    Err(_) => inventory.missing = true,
+                }
+            }
+        }
+    }
+    Ok(inventory)
+}
+
 /// Leave room for every possible PHP pool. An unreadable entry can never give another site extra memory.
 pub fn php_sites(host: &impl Host, except: Option<u64>) -> Result<u64> {
     let mut count = 0;
@@ -461,7 +598,7 @@ pub fn php_sites(host: &impl Host, except: Option<u64>) -> Result<u64> {
             Err(_) if except.is_some_and(|id| name == path(id)) => continue,
             // What says that it has no PHP can still be there.
             Err(_)
-                if registration(host, name.as_ref())
+                if registration::<SiteSpec>(host, name.as_ref())
                     .is_ok_and(|record| record.is_none_or(|record| record.site.php.is_none())) =>
             {
                 continue;

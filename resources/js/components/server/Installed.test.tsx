@@ -102,17 +102,17 @@ it('says why it is empty and where older ones are', () => {
     expect(many.textContent).toContain('Show all 30 entries');
 });
 
-it('separates sites that stopped from sites the server had no time to check', () => {
+it('separates sites that stopped from sites the check missed', () => {
     const stopped = Array.from({ length: 30 }, (_, i) => ({ name: `app-${i}` }));
     const partial = row({ sites: 30, stopped, unchecked: 10 });
     expect(partial.querySelector('summary')?.textContent).toContain('30 sites stopped answering');
-    expect(partial.textContent).toContain('The check right after it had no time for 10 sites.');
+    expect(partial.textContent).toContain('The check right after it missed 10 sites.');
     expect(partial.textContent).not.toContain('All 30');
     expect(row({ sites: 9, unchecked: 1 }).textContent).not.toContain('All 9');
     for (const unchecked of [1, 10, 400]) {
         const restart = row({ restarted: true, programs: [], sites: 0, unchecked });
         expect(restart.textContent).toContain(
-            `The check right after it had no time for ${unchecked} site${unchecked === 1 ? '' : 's'}.`,
+            `The check right after it missed ${unchecked} site${unchecked === 1 ? '' : 's'}.`,
         );
         expect(restart.textContent).not.toMatch(/answered|stopped/);
         expect(restart.querySelector('[data-mark="up"]')).toBeNull();

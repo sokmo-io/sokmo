@@ -24,7 +24,7 @@ use crate::changes::Changes;
 use crate::host::{self, Host, Lock, System};
 use crate::jobs::is_job_unit;
 use crate::php::{self, Php, dpkg_is_busy};
-use crate::registry::{self, Record};
+use crate::registry;
 use crate::system::timer;
 
 pub mod keys;
@@ -115,7 +115,7 @@ pub fn execute(args: &[&str], data: &[u8]) -> Result<()> {
     ensure!(data.is_empty(), "Unexpected input");
     let updates = Updates::new(&System);
     match args {
-        ["status"] => crate::say(&answer(&updates)?),
+        ["status"] => crate::say(&answer(updates.report()?)),
         ["look"] => {
             let looked = updates.look().and(updates.reload_left());
             looked.and(crate::redis::raise_if_due(&System))
@@ -127,7 +127,7 @@ pub fn execute(args: &[&str], data: &[u8]) -> Result<()> {
         }
         ["restart"] => {
             let (_lock, restarted) = updates.restart(Duration::from_secs(20))?;
-            let records = records()?;
+            let records = complete_inventory()?;
             // A site answers its open requests first, and a worker finishes its job.
             let give_up = Instant::now() + Duration::from_secs(15);
             while Instant::now() < give_up
@@ -138,20 +138,26 @@ pub fn execute(args: &[&str], data: &[u8]) -> Result<()> {
             {
                 std::thread::sleep(Duration::from_secs(1));
             }
-            crate::say(&answer(&updates)?)?;
+            crate::say(&answer(updates.status(complete_inventory()?)?))?;
             restarted
         }
         _ => bail!("Unknown operation"),
     }
 }
 
-fn answer(updates: &Updates<'_, System>) -> Result<UpdatesStatus> {
-    let mut status = updates.status(&records()?)?;
+fn complete_inventory() -> Result<registry::Inventory> {
+    Ok(registry::Inventory {
+        records: System.records()?,
+        ..Default::default()
+    })
+}
+
+fn answer(mut status: UpdatesStatus) -> UpdatesStatus {
     status.changes = Changes::new(&System)
         .status()
         .inspect_err(|error| eprintln!("Cannot tell what changed: {error:#}"))
         .ok();
-    Ok(status)
+    status
 }
 
 /// On every server, whatever its role. The package's postinst comes here while dpkg runs, so this
@@ -174,14 +180,6 @@ pub fn configure(host: &impl Host) -> Result<()> {
 /// Whether a database program still runs files that an update replaced, so a restart has a purpose.
 pub fn database_is_old(host: &impl Host, kind: DatabaseKind) -> Result<bool> {
     Updates::new(host).is_old(kind)
-}
-
-fn records() -> Result<Vec<Record>> {
-    if System.exists(registry::DIR)? {
-        registry::load()
-    } else {
-        Ok(Vec::new())
-    }
 }
 
 /// What the last look found.
@@ -548,9 +546,9 @@ impl<'a, H: Host> Updates<'a, H> {
         Ok(self.old_units()?.keys().any(|unit| unit.starts_with(kind.key())))
     }
 
-    fn old_files(&self, records: &[Record]) -> Result<Vec<OldFiles>> {
+    fn old_files(&self, inventory: &registry::Inventory) -> Result<Vec<OldFiles>> {
         let mut sites = BTreeMap::new();
-        for record in records {
+        for record in &inventory.records {
             let site = record.site.target()?;
             for unit in [site.web_unit(), site.worker_template_unit()] {
                 sites.insert(unit, (site.id, site.php.is_some()));
@@ -560,6 +558,8 @@ impl<'a, H: Host> Updates<'a, H> {
         for (name, unit) in self.old_units()? {
             let entry = if unit.site {
                 let Some((id, is_php)) = sites.get(&template(&name)).copied() else {
+                    // Leaving out a running site could make an older panel say the server is up to date.
+                    ensure!(!inventory.missing, "{}", inventory.errors.join(" "));
                     continue;
                 };
                 OldFiles {

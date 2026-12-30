@@ -33,6 +33,14 @@ struct Server {
 }
 
 impl Host for Server {
+    fn records(&self) -> Result<Vec<crate::registry::Record>> {
+        self.entries()?.into_iter().map(|(_, record)| record).collect()
+    }
+
+    fn entries(&self) -> Result<Vec<(String, Result<crate::registry::Record>)>> {
+        crate::tests::three_entries(self)
+    }
+
     fn php_lock(&self) -> PathBuf {
         self.lock.path().into()
     }
@@ -873,4 +881,29 @@ fn a_removal_waits_for_a_site_that_is_being_applied_and_then_sees_it() {
     drop(fixture.php().reserve(NOW).unwrap());
     fixture.server.files.borrow_mut().remove(SETFACL);
     assert!(fixture.php().reserve(NOW).is_err());
+}
+
+#[test]
+fn damaged_neighbour_cannot_make_a_php_version_look_unused() -> Result<()> {
+    let fixture = Fixture::new();
+    let host = &fixture.server;
+    crate::tests::three_records(host)?;
+    host.packages.replace(["php8.4-common".to_owned()].into());
+    host.units
+        .set("/var/lib/sokmo/sites/1.json\n/var/lib/sokmo/sites/2.json\n/var/lib/sokmo/sites/3.json\n");
+    host.install(&registry::arrival_path(2), Some("{"))?;
+    let status = fixture.php().inventory()?;
+    assert_eq!(status.versions[0].sites, [1, 2, 3]);
+    assert!(status.versions[0].in_use);
+    assert!(serde_json::to_string(&status)?.contains("2.arrival"));
+    keep("php-status.damaged", &status);
+    // A file edited by hand need not contain the exact text the unit search looks for.
+    host.units.set("");
+    let status = fixture.php().inventory()?;
+    assert!(status.versions[0].in_use);
+    assert_eq!(status.versions[0].sites, [1, 2, 3]);
+    host.install(&registry::path(2), Some("test-content"))?;
+    let error = fixture.php().inventory().unwrap_err().to_string();
+    assert!(error.contains("site 2") && error.contains("2.json") && !error.contains("test-content"));
+    Ok(())
 }

@@ -27,7 +27,7 @@ use sokmo_engine::restore::Space;
 
 use crate::SYSTEMCTL;
 use crate::host::{self, Host, Room, private_dir};
-use crate::registry::Record;
+use crate::registry;
 use composer::Composer;
 pub use kept::{forget, keep, tidy};
 use log::Log;
@@ -125,11 +125,17 @@ const DROP_PACKAGES: &str = r#"find . \( -path ./vendor -o -path ./public -o -pa
 
 /// Whether the site of a build is on this server.
 pub fn known(host: &impl Host, work: &BuildWork) -> Result<()> {
-    let records = host.records()?;
-    let known =
-        |record: &Record| record.site.id == work.site && record.site.owner == work.owner && record.site.php.is_some();
-    ensure!(records.iter().any(known), "This server has no such PHP site");
+    ensure!(registered(host, work)?.is_some(), "This server has no such PHP site");
     Ok(())
+}
+
+fn registered(host: &impl Host, work: &BuildWork) -> Result<Option<sokmo_engine::SiteTarget>> {
+    let records = registry::for_command(host, &["build"], work.site)?;
+    records
+        .iter()
+        .find(|record| record.site.id == work.site && record.site.owner == work.owner && record.site.php.is_some())
+        .map(|record| registry::validate(&record.site, &records, None))
+        .transpose()
 }
 
 /// Makes what a build needs outside its unit, where only [`DIR`] can be written.
@@ -463,14 +469,9 @@ impl<H: Host> Build<'_, H> {
     }
 
     fn php(&self, work: &BuildWork) -> Result<Option<Php>> {
-        let records = self.host.records()?;
-        let Some(record) = records
-            .iter()
-            .find(|record| record.site.id == work.site && record.site.owner == work.owner)
-        else {
+        let Some(site) = registered(self.host, work)? else {
             return Ok(None);
         };
-        let site = record.site.target()?;
         Ok(site.php.map(|version| Php {
             version,
             extensions: extensions::folder(site.slug(), version, site.php_extensions),

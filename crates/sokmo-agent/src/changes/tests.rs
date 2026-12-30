@@ -60,6 +60,13 @@ impl Host for Server {
     }
 
     fn records(&self) -> Result<Vec<Record>> {
+        self.entries()?.into_iter().map(|(_, record)| record).collect()
+    }
+
+    fn entries(&self) -> Result<Vec<(String, Result<Record>)>> {
+        if self.exists(&registry::path(1))? {
+            return crate::tests::three_entries(self);
+        }
         let mut sites: Vec<_> = (1..=self.sites.load(Ordering::Relaxed))
             .map(|id| Record {
                 site: spec(id),
@@ -72,7 +79,7 @@ impl Host for Server {
         if self.slow.is_some() {
             sites.reverse();
         }
-        Ok(sites)
+        Ok(sites.into_iter().map(|r| (registry::path(r.site.id), Ok(r))).collect())
     }
 
     fn web_page(&self, port: u16, _: &str, path: &str, limit: Duration) -> Result<u16> {
@@ -915,4 +922,65 @@ fn a_step_leaves_an_old_record_with_unnamed_stops_intact() {
     assert_eq!(records.len(), 2);
     assert_eq!(records[0], first);
     assert_eq!((records[1].sites, records[1].unchecked), (0, 0));
+}
+
+#[test]
+fn damaged_neighbour_stays_unchecked_until_it_can_be_asked() -> Result<()> {
+    let fixture = Fixture::calm();
+    let host = &fixture.server;
+    for record in host.records()? {
+        record.save(host)?;
+    }
+    let file = registry::path(2);
+    let before = host.config(&file)?.unwrap();
+    host.save(&file, b"{")?;
+    fixture.install("bash", "5.2-2");
+    fixture.changes().check(true)?;
+    assert_eq!(host.asked(), [1, 3]);
+    assert_eq!((fixture.only().sites, fixture.only().unchecked), (2, 1));
+    fixture.check();
+    assert_eq!(fixture.only().unchecked, 1);
+    assert!(fixture.changes().state()?.calm.unwrap().sites.contains(&2));
+    host.save(&file, before.as_bytes())?;
+    fixture.check();
+    assert_eq!((fixture.only().sites, fixture.only().unchecked), (3, 0));
+    Ok(())
+}
+
+#[test]
+fn damaged_neighbour_missing_at_the_first_look_is_not_a_known_answer() -> Result<()> {
+    let fixture = Fixture::new();
+    let host = &fixture.server;
+    for record in host.records()? {
+        record.save(host)?;
+    }
+    let before = host.config(&registry::path(2))?.unwrap();
+    host.save(&registry::path(2), b"{")?;
+    fixture.check();
+    fixture.install("bash", "5.2-2");
+    fixture.check();
+    assert_eq!((fixture.only().sites, fixture.only().unchecked), (2, 1));
+    // Nobody knows whether this site answered before the update.
+    host.save(&registry::path(2), before.as_bytes())?;
+    host.status.lock().unwrap().insert(2, 500);
+    fixture.check();
+    assert_eq!(fixture.only().stopped_sites(), 0);
+    Ok(())
+}
+
+#[test]
+fn a_stopped_site_whose_record_is_damaged_since_keeps_its_own_change() {
+    let state = || State {
+        records: vec![ServerChange {
+            at: 100,
+            checked_at: 130,
+            stopped: vec![2],
+            ..ServerChange::default()
+        }],
+        ..State::default()
+    };
+    assert!(state().earlier(140, false, &[3].into()).is_some());
+    let mut kept = state();
+    assert!(kept.earlier(140, false, &[2].into()).is_none());
+    assert_eq!(kept.records[0].stopped, [2]);
 }

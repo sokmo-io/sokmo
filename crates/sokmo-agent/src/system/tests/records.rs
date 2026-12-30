@@ -458,3 +458,210 @@ fn an_unreadable_record_says_whether_its_owner_or_its_contents_are_wrong() -> Re
     assert!(look(0o600)?.contains("cannot read what is in it"));
     Ok(())
 }
+
+fn damage_spec(host: &Machine, field: &str) -> Result<()> {
+    let mut value: serde_json::Value = serde_json::from_str(&host.config(&path(2))?.unwrap())?;
+    value["site"][field] = "test-content".into();
+    host.save(&path(2), &serde_json::to_vec(&value)?)
+}
+
+#[test]
+fn damaged_neighbour_only_blocks_builds_when_a_name_could_be_taken() -> Result<()> {
+    use crate::jobs::build;
+    let host = three()?;
+    let build = |site| {
+        build::known(
+            &host,
+            &sokmo_engine::build::BuildWork {
+                site,
+                owner: format!("owner-{site}"),
+                code: "https://example.com/app".into(),
+                sign_in: None,
+                install: None,
+                used_mib: None,
+                frontend: None,
+                fresh: false,
+            },
+        )
+    };
+    host.install(&arrival_path(2), Some("{"))?;
+    for id in [1, 3] {
+        build(id)?;
+    }
+    refused(build(2), &arrival_path(2));
+    damage_spec(&host, "workers")?;
+    for id in [1, 3] {
+        build(id)?;
+    }
+    refused(build(2), &path(2));
+    damage_spec(&host, "port")?;
+    for id in [1, 3] {
+        refused(build(id), &path(2));
+    }
+    Ok(())
+}
+
+fn database_command(host: &Machine, id: u64, command: &[&str]) -> Result<()> {
+    let records = for_command(host, command, id)?;
+    let (record, _, _, _) = crate::registered(host, &records, id)?;
+    let site = record.site.database_identity();
+    let password = "a".repeat(32);
+    let name = format!("{}_report", site.name);
+    let (verb, body) = match command {
+        ["db", "login", _, "add"] => (
+            "add",
+            serde_json::json!({"name": name, "password": password, "access":"read"}),
+        ),
+        ["db", "login", _, "remove"] => ("remove", serde_json::json!({"name": name})),
+        _ => {
+            return crate::create_database(
+                host,
+                record,
+                &serde_json::to_vec(&serde_json::json!({"password": password}))?,
+            );
+        }
+    };
+    crate::logins::execute(host, &site, &records, verb, &serde_json::to_vec(&body)?)
+}
+
+fn database_with_damaged_neighbour(operation: &[&str]) -> Result<()> {
+    let host = three()?;
+    host.install("/var/lib/sokmo/role.json", None)?;
+    let run = |id: u64| {
+        let number = id.to_string();
+        let mut args = vec!["db", operation[0], &number];
+        args.extend_from_slice(&operation[1..]);
+        database_command(&host, id, &args)
+    };
+    host.install(&arrival_path(2), Some("{"))?;
+    damage_spec(&host, "workers")?;
+    for id in [1, 3] {
+        host.calls.borrow_mut().clear();
+        run(id)?;
+        assert!(host.calls.borrow().iter().any(|line| line.contains("/usr/bin/psql")));
+    }
+    refused(run(2), &path(2));
+    for field in ["database", "owner", "user", "port", "aliases"] {
+        let mut value = serde_json::to_value(php_spec(2))?;
+        value["queues"] = false.into();
+        value[field] = false.into();
+        let broken = serde_json::json!({"site": value, "user":"shop", "uid":1236});
+        host.save(&path(2), &serde_json::to_vec(&broken)?)?;
+        host.calls.borrow_mut().clear();
+        for id in [1, 3] {
+            refused(run(id), &path(2));
+        }
+        assert!(host.calls.borrow().is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn damaged_neighbour_only_blocks_database_creation_when_a_name_could_be_taken() -> Result<()> {
+    database_with_damaged_neighbour(&["create"])
+}
+
+#[test]
+fn damaged_neighbour_only_blocks_adding_a_login_when_a_name_could_be_taken() -> Result<()> {
+    database_with_damaged_neighbour(&["login", "add"])
+}
+
+#[test]
+fn damaged_neighbour_only_blocks_removing_a_login_when_a_name_could_be_taken() -> Result<()> {
+    database_with_damaged_neighbour(&["login", "remove"])
+}
+
+#[test]
+fn damaged_neighbour_keeps_its_database_name_when_another_site_adds_a_login() -> Result<()> {
+    let host = three()?;
+    let mut second = one(&host, 2)?.unwrap();
+    second.site.database = Some("shop_report".into());
+    second.save(&host)?;
+    damage_spec(&host, "workers")?;
+    host.calls.borrow_mut().clear();
+    let result = database_command(&host, 1, &["db", "login", "1", "add"]);
+    assert!(result.unwrap_err().to_string().contains("site 2"));
+    assert!(!host.calls.borrow().iter().any(|line| line.contains("/usr/bin/psql")));
+    Ok(())
+}
+
+/// A name that was taken for "not set" would let another site have it.
+#[test]
+fn damaged_neighbour_with_a_misspelt_setting_name_blocks_new_names() -> Result<()> {
+    let host = three()?;
+    let whole: serde_json::Value = serde_json::from_str(&host.config(&path(2))?.unwrap())?;
+    for (field, wrong) in [
+        ("/site", "databse"),
+        ("/site", "redirect"),
+        ("/site", "usr"),
+        ("/site", "second_database"),
+        ("", "usr"),
+    ] {
+        let mut value = whole.clone();
+        value.pointer_mut(field).unwrap()[wrong] = "shop_report".into();
+        host.save(&path(2), &serde_json::to_vec(&value)?)?;
+        host.calls.borrow_mut().clear();
+        refused(database_command(&host, 1, &["db", "login", "1", "add"]), &path(2));
+        refused(registry::reservations(&host, None).map(drop), &path(2));
+        assert!(host.calls.borrow().is_empty(), "{wrong}");
+    }
+    Ok(())
+}
+
+#[test]
+fn damaged_neighbour_reserves_its_names_whatever_is_wrong_with_its_other_settings() -> Result<()> {
+    let host = three()?;
+    for field in [
+        "binary_name",
+        "workers",
+        "queues",
+        "share_with",
+        "horizon",
+        "runtime",
+        "php",
+        "php_settings",
+        "php_extensions",
+        "php_extensions_until",
+        "php_extensions_held",
+        "arrival",
+        "web_server",
+        "database_kind",
+    ] {
+        damage_spec(&host, field)?;
+    }
+    let names: Vec<_> = registry::reservations(&host, Some(1))?
+        .iter()
+        .map(|record| record.site.id)
+        .collect();
+    assert_eq!(names, [2, 3]);
+    Ok(())
+}
+
+#[test]
+fn damaged_neighbour_keeps_its_account_name_when_another_site_adds_a_login() -> Result<()> {
+    let host = three()?;
+    let mut second = one(&host, 2)?.unwrap();
+    second.site.user = Some("shop_report".into());
+    second.user = "shop_report".into();
+    second.save(&host)?;
+    damage_spec(&host, "workers")?;
+    host.calls.borrow_mut().clear();
+    let error = database_command(&host, 1, &["db", "login", "1", "add"]).unwrap_err();
+    assert!(error.to_string().contains("reserved by site 2"), "{error}");
+    assert!(!host.calls.borrow().iter().any(|line| line.contains("/usr/bin/psql")));
+    Ok(())
+}
+
+#[test]
+fn damaged_neighbour_keeps_its_redirects() -> Result<()> {
+    let host = three()?;
+    let domain = one(&host, 1)?.unwrap().site.domain;
+    let mut second = one(&host, 2)?.unwrap();
+    second.site.redirects = vec![domain];
+    host.save(&path(2), &serde_json::to_vec(&second)?)?;
+    damage_spec(&host, "workers")?;
+    let records = for_command(&host, &["build"], 1)?;
+    let own = records.iter().find(|record| record.site.id == 1).unwrap();
+    assert!(registry::validate(&own.site, &records, None).is_err());
+    Ok(())
+}

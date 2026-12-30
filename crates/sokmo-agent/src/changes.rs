@@ -228,7 +228,7 @@ impl<'a, H: Host + Sync> Changes<'a, H> {
         let _lock = host::lock(&self.lock)?;
         let automatic = self.wait(automatic)?;
         let mut state = self.state()?;
-        let sites = targets(&self.host.records()?);
+        let (sites, missing) = check_sites(self.host)?;
         // Read before the packages: when dpkg writes in between, the next check compares again.
         let (dpkg, boot) = (self.stamp()?, self.boot()?);
         let Some(calm) = state.calm.take() else {
@@ -269,6 +269,7 @@ impl<'a, H: Host + Sync> Changes<'a, H> {
                     answers.no.remove(&site.id);
                 }
             }
+            answers.unchecked.extend(&missing);
             let changed = state.finish(&sites, &answers, now()?);
             let next = Calm {
                 boot,
@@ -283,8 +284,9 @@ impl<'a, H: Host + Sync> Changes<'a, H> {
         }
 
         let time = now()?;
-        let earlier = state.earlier(time, restarted);
-        let outcome = self.settle(&calm, earlier.as_ref(), &sites, give_up, deadline)?;
+        let earlier = state.earlier(time, restarted, &missing);
+        let mut outcome = self.settle(&calm, earlier.as_ref(), &sites, give_up, deadline)?;
+        outcome.unchecked.extend(missing.intersection(&calm.sites));
         let at = if restarted {
             boot.trim_start_matches('@').parse().ok()
         } else {
@@ -297,7 +299,8 @@ impl<'a, H: Host + Sync> Changes<'a, H> {
             automatic,
             programs,
             sites: u32::try_from(outcome.answered.len() + outcome.stopped.len())?,
-            unchecked: u32::try_from(outcome.unchecked.len())?,
+            // With no earlier answer we cannot retry the comparison, but the report is still incomplete.
+            unchecked: u32::try_from(outcome.unchecked.len() + missing.difference(&calm.sites).count())?,
             ..ServerChange::default()
         };
         state.record(record, earlier, &outcome, &sites, time);
@@ -305,6 +308,7 @@ impl<'a, H: Host + Sync> Changes<'a, H> {
         let mut answers = self.ask(&new, deadline);
         answers.yes.extend(outcome.answered);
         answers.no.extend(outcome.stopped);
+        answers.unchecked.extend(missing);
         state.calm = Some(Calm {
             boot,
             dpkg,
@@ -377,6 +381,7 @@ impl<'a, H: Host + Sync> Changes<'a, H> {
 
     fn remembered(calm: &Calm, sites: &[SiteTarget], answers: Answers) -> BTreeSet<u64> {
         let mut answering = answers.yes;
+        answering.extend(answers.unchecked.intersection(&calm.sites));
         // Only a confirmed failure takes a current site out of the comparison.
         for site in sites {
             if calm.sites.contains(&site.id) && !answers.no.contains(&site.id) {
@@ -598,10 +603,15 @@ impl<'a, H: Host + Sync> Changes<'a, H> {
 
 impl State {
     /// An older agent kept only the count past the first hundred. Leave that record intact.
-    fn earlier(&mut self, time: u64, restarted: bool) -> Option<ServerChange> {
+    fn earlier(&mut self, time: u64, restarted: bool, missing: &BTreeSet<u64>) -> Option<ServerChange> {
         let mut earlier = self.records.pop_if(|last| {
             !restarted
                 && !last.restarted
+                && !last
+                    .stopped
+                    .iter()
+                    .chain(&self.extra_stopped)
+                    .any(|id| missing.contains(id))
                 && time.saturating_sub(last.checked_at) < SAME_CHANGE
                 && last.can_finish(time)
                 && last.more_stopped as usize == self.extra_stopped.len()
@@ -696,6 +706,21 @@ fn limit_stopped(record: &mut ServerChange, extra: &mut Vec<u64>) {
         extra.extend(record.stopped.drain(SITES..));
         record.more_stopped = record.more_stopped.saturating_add(added);
     }
+}
+
+fn check_sites(host: &impl Host) -> Result<(Vec<SiteTarget>, BTreeSet<u64>)> {
+    let mut records = Vec::new();
+    let mut missing = BTreeSet::new();
+    for (name, entry) in host.entries()? {
+        match entry {
+            Ok(record) => records.push(record),
+            Err(error) => {
+                eprintln!("{error}");
+                missing.insert(registry::record_id(name.as_ref())?);
+            }
+        }
+    }
+    Ok((targets(&records), missing))
 }
 
 fn targets(records: &[Record]) -> Vec<SiteTarget> {
