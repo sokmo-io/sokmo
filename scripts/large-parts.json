@@ -1,11 +1,9 @@
 {
     "lines": {
-        "crates/sokmo-agent/src/change.rs": 1200,
         "crates/sokmo-agent/src/main.rs": 1900,
         "crates/sokmo-agent/src/main.rs > apply": 140,
         "crates/sokmo-agent/src/main.rs > main": 370,
         "crates/sokmo-agent/src/main.rs > remove_site": 150,
-        "crates/sokmo-agent/src/updates.rs": 1100,
         "crates/sokmo-agent/src/usage.rs > count": 170,
         "crates/sokmo-engine/src/agent.rs": 1200,
         "crates/sokmo-engine/src/certificate.rs > NoCertificate::obstacle": 110,
@@ -65,7 +63,6 @@
         "src/http/handlers/github_webhooks.rs > store": 140,
         "src/http/handlers/notification_channels.rs > update": 120,
         "src/http/handlers/notification_settings.rs > show": 120,
-        "src/http/handlers/server_maintenance.rs > store": 140,
         "src/http/handlers/site_backups.rs > SiteBackups::load": 120,
         "src/http/handlers/site_deployments.rs > store": 120,
         "src/http/handlers/site_ssh_keys.rs > SshAccess::load": 130,

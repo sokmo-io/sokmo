@@ -1062,7 +1062,9 @@ impl Host for Machine {
                 ""
             }
             ("/usr/sbin/usermod" | "/usr/bin/pkill", _) => "",
-            (SYSTEMCTL, "show") if args.contains(&"--property=Transient") => "yes\n",
+            (SYSTEMCTL, "show") if args.contains(&"--property=Transient,Description,User") => {
+                "Transient=yes\nDescription=app1.example.com trial of PHP 8.5 (Sokmo)\nUser=shop\n"
+            }
             (SYSTEMCTL, _) | ("/usr/bin/perl", _) | ("/usr/bin/caddy" | "/usr/sbin/nginx", _) => "",
             _ => panic!("Unexpected {call}"),
         };

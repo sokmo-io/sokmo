@@ -50,12 +50,10 @@ async fn listens_again(server_id: u64, restarted: DatabaseKind) -> laravel::Resu
     Ok(server)
 }
 
-pub async fn store(
-    Authenticated(user): Authenticated<User>,
-    remote: Inject<dyn Remote>,
-    mut server: Server,
-    Valid(input): Valid<Maintenance>,
-) -> laravel::Result<Redirect> {
+async fn prepare(
+    server: &Server,
+    operation: Operation,
+) -> laravel::Result<(Option<ServerDatabase>, &'static str, sokmo_engine::RemoteCommand)> {
     if server.status != ServerStatus::Ready
         || server.ssh_user != agent::USER
         || server.switching_agent
@@ -68,13 +66,13 @@ pub async fn store(
         .filter(|program| program.state == ProgramState::Ready);
     // The page offers a restart for this too.
     let is_away = |kind| server.database_unreachable.iter().any(|(away, _)| *away == kind);
-    let (action, command) = match input.operation {
+    let (action, command) = match operation {
         Operation::EnableReboots => ("server.reboot_window", agent::reboot_window(true)),
         Operation::DisableReboots => ("server.reboot_window", agent::reboot_window(false)),
         Operation::RestartPostgres => {
             if !server.postgres_restart_pending
                 && !is_away(DatabaseKind::Postgresql)
-                && !updates::is_old(&server, DatabaseKind::Postgresql).await?
+                && !updates::is_old(server, DatabaseKind::Postgresql).await?
             {
                 invalid!(operation => "No PostgreSQL restart is pending.");
             }
@@ -85,18 +83,28 @@ pub async fn store(
                 invalid!(operation => "This server has no other database program.");
             };
             let kind = program.program();
-            if !program.restart_pending && !is_away(kind) && !updates::is_old(&server, kind).await? {
+            if !program.restart_pending && !is_away(kind) && !updates::is_old(server, kind).await? {
                 invalid!(operation => format!("No {} restart is pending.", kind.name()));
             }
             ("server.database_restart", agent::database_restart(kind))
         }
         Operation::RestartServices => {
-            if !updates::supported(&server) {
+            if !updates::supported(server) {
                 invalid!(operation => "This needs a newer sokmo-agent. The server installs it by itself within a day.");
             }
             ("server.restart_services", sokmo_engine::updates::restart())
         }
     };
+    Ok((second, action, command))
+}
+
+pub async fn store(
+    Authenticated(user): Authenticated<User>,
+    remote: Inject<dyn Remote>,
+    mut server: Server,
+    Valid(input): Valid<Maintenance>,
+) -> laravel::Result<Redirect> {
+    let (second, action, command) = prepare(&server, input.operation).await?;
     let retry = if let Some(id) = input.retry_site {
         let site = Site::query()
             .filter(Site::public_id.eq(id) & Site::team_id.eq(server.team_id) & Site::database_server_id.eq(server.id))
@@ -121,7 +129,7 @@ pub async fn store(
         if matches!(input.operation, Operation::RestartPostgres | Operation::RestartDatabase) {
             read_updates(&connection, &server).await;
         }
-        Ok(0)
+        Ok("")
     }
     .await;
     AuditLog::user(
@@ -137,8 +145,8 @@ pub async fn store(
         }),
     )
     .await?;
-    let left = match result {
-        Ok(left) => left,
+    let restarted = match result {
+        Ok(message) => message,
         Err(error) => invalid!(operation => format!("Could not apply this change. {error}")),
     };
     let message = match input.operation {
@@ -166,8 +174,7 @@ pub async fn store(
             }
             "Restarted it. Its sites connect again by themselves."
         }
-        Operation::RestartServices if left == 0 => "Everything uses the new files now.",
-        Operation::RestartServices => "Restarted what Sokmo can restart. The page names what is left.",
+        Operation::RestartServices => restarted,
         operation => {
             let reboot_window = matches!(operation, Operation::EnableReboots);
             let tells_plan = updates::tells_reboot_plan(&server);
