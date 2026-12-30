@@ -260,6 +260,7 @@ export function StreamView({
                     onHold={log.onHold}
                     startAtEnd
                     marks={marks}
+                    // oxlint-disable-next-line react/purity -- only the day in the name of a download
                     fileName={`${name}-${source}-${new Date().toISOString().slice(0, 10)}.log`}
                     className="w-full"
                 />
@@ -422,6 +423,7 @@ function JournalView({
                         onHold={onHold}
                         startAtEnd
                         marks={marks}
+                        // oxlint-disable-next-line react/purity -- only the day in the name of a download
                         fileName={`${name}-${source}-${new Date().toISOString().slice(0, 10)}.log`}
                         className="w-full"
                     />

@@ -50,6 +50,7 @@ afterEach(() => {
     act(() => root.unmount());
     box.remove();
     vi.unstubAllGlobals();
+    vi.useRealTimers();
 });
 const show = (node: React.ReactNode) => {
     act(() => root.render(node));
@@ -79,6 +80,14 @@ describe('the picture of where a site stops', () => {
         expect(text).not.toContain('disk');
         expect(box.querySelectorAll('[data-cross]')).toHaveLength(1);
         expect(frames()).toBe(1);
+    });
+
+    it('says the age of a reading that gets old while the page is open', () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        expect(show(<WhereItStopsCard stops={stops()} site={site} hasDatabase />)).not.toContain('memory 61%, ');
+        vi.setSystemTime(Date.now() + 11 * 60_000);
+        act(() => void document.dispatchEvent(new Event('visibilitychange')));
+        expect(box.textContent).toContain('memory 61%, 11');
     });
 
     it('draws a database on another server in a frame of its own, and one elsewhere in none', () => {

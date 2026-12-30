@@ -55,7 +55,7 @@ export function noteLines(notes: string): { kind: 'heading' | 'item' | 'text'; t
         .split(/\r?\n/)
         .filter((line) => line.trim())
         .map((line) => {
-            const [, mark = '', rest] = /^\s*(#{1,6}\s+|[-*]\s+)?(.*)$/.exec(line)!;
+            const [, mark = '', rest] = /^\s*(#{1,6}\s+|[-*]\s+)?(.*)$/s.exec(line)!;
             const text = rest.replace(/\[([^\]]+)\]\([^)\s]+\)/g, '$1').replace(/\*\*|`/g, '');
             return { kind: mark.startsWith('#') ? 'heading' : mark ? 'item' : 'text', text };
         });

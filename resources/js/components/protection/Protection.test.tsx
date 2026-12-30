@@ -228,6 +228,19 @@ it('saves a limit only when somebody asks, and all changes together', async () =
     expect(text()).toContain('5 at once, then one every 12 seconds.');
 });
 
+it('keeps a limit that nobody saved yet when the other one is saved elsewhere', async () => {
+    const { limits } = on;
+    await show();
+    await press('Lower: Requests');
+    await press('Higher: Sign-in');
+    await show({ limits: { ...limits, sign_in: { ...limits.sign_in, per_minute: 20 } } });
+    expect(text()).toContain('20 at once');
+    await press('Save the limit');
+    expect(sent(put)).toEqual(['/sites/one/protection', { site: { per_minute: 120 } }]);
+    await show({ limits: { ...limits, site: { ...limits.site, per_minute: 600 } } });
+    expect(button('Save the limit')).toBeUndefined();
+});
+
 it('asks after Watch whether an address belongs to the owner, and lets them decide later', async () => {
     const watching = { mode: 'watch' as const, watch: over, hours: [{ at: ago(2), through: 90, sign_in: 46 }] };
     await show(watching, { seen: { question, since: over.started_at, lines: [] } });

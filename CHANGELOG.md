@@ -7,6 +7,11 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**Pages that stay open for a long time keep telling the truth.** A limit that you are changing under **Protection**
+stays when the other limit is saved meanwhile, and an access token that expires while **AI clients** is open says so.
+An old reading of a server also shows its age when the panel cannot be reached
+([#1272](https://github.com/sokmo-io/sokmo/issues/1272)).
+
 **Setup of a server no longer shows a step that never ends.** When a server was rebuilt during setup and the check
 of your SSH key then failed, **Install base packages** kept showing as running, and the server could not be removed.
 The step now waits for the next **Retry** ([#1034](https://github.com/sokmo-io/sokmo/issues/1034)).

@@ -42,6 +42,7 @@ export function Heatmap({
     className?: string;
 }) {
     const { hover, setHover, controls } = useScrub(days.length, label, (i) => readout(days[i]));
+    // oxlint-disable-next-line react/purity -- without a day there is nothing to draw, so any date will do
     const first = days[0] ? new Date(`${days[0].date}T00:00:00Z`) : new Date();
     const offset = (first.getUTCDay() + 6) % 7; // Monday first
     const pad = flat ? 0 : offset;
