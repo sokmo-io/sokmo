@@ -18,7 +18,6 @@
         "crates/sokmo-mcp/src/panel.rs": 1900,
         "crates/sokmo-mcp/src/server.rs > SokmoMcp::run": 160,
         "crates/sokmo-mcp/src/tools.rs > ToolName::definition": 110,
-        "crates/sokmo-mcp/src/tools.rs > ToolName::description": 120,
         "resources/js/components/CommandPalette.tsx": 1500,
         "resources/js/components/CommandPalette.tsx > CommandPalette": 890,
         "resources/js/components/OwnPairOrder.tsx > OwnPairOrder": 340,

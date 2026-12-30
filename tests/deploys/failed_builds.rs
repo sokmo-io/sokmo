@@ -1,19 +1,22 @@
 //! Builds that fail on GitHub: which runs count, what the site page and Deploys say, and when it goes away.
 
+use crate::build_settings::call;
 use crate::support;
 
 use std::sync::Arc;
 
-use app::actions::failed_builds::FailedRun;
+use app::actions::failed_builds::{self, FailedRun};
 use app::jobs::{DeployWorkflowRun, NoteFailedBuild};
 use app::models::{
-    BuildFailure, Deployment, DeploymentStatus, DeploymentStep, FailedBuild, Release, Site, StepStatus, Team, User,
+    AccessToken, BuildFailure, Deployment, DeploymentStatus, DeploymentStep, FailedBuild, Release, Site, StepStatus,
+    Team, TokenScope, User,
 };
 use app::services::github::GitHub;
 use laravel::model::{create, update};
 use laravel::queue;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
+use laravel::time::ToSpan;
 use serde_json::Value;
 use sokmo_github::FakeHttpClient;
 use sokmo_github::webhook::sign;
@@ -327,6 +330,85 @@ async fn the_site_page_says_what_failed_and_what_is_live(app: Application) -> la
         live.short_sha(),
         "an older good build does not hide it"
     );
+    Ok(())
+}
+
+#[laravel::test]
+async fn get_build_names_the_failed_push_after_a_good_deploy(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
+    let (user, team) = support::owner().await?;
+    let (mut site, mut releases) = support::site_with_releases(&team, 1).await?;
+    support::seed_secrets(&mut site).await?;
+    support::built_by_run(&mut releases[0], 29).await?;
+    support::deployed(&site, &releases[0], DeploymentStatus::Succeeded).await?;
+    app.travel(1.minute());
+    let mut run = job(&site, 30, 1).run;
+    run.message = format!("Remove\u{202E} {}\n\nDo not include this body.", support::SECRET);
+    run.reason = BuildFailure::TimedOut;
+    failed_builds::note(&site, &run).await?;
+    let reader = AccessToken::issue(&user, "reader", TokenScope::Read).await?;
+    let told = call(&app, &reader.plain_text, "get_build", json!({ "site_id": site.id })).await;
+    assert_eq!(
+        told["structuredContent"]["failed_build"],
+        json!({
+            "builds_on": "github", "sha": run.sha, "message": "Remove [redacted]", "reason": "timed_out",
+            "failed_at": run.failed_at.to_string(), "url": format!("https://github.com/{}/actions/runs/30", run.repository)
+        }),
+        "{told}"
+    );
+    assert!(told["structuredContent"]["last"].is_null());
+    support::assert_no_secrets(&told);
+    Ok(())
+}
+
+#[laravel::test]
+async fn get_build_says_why_a_build_failed(app: Application) -> laravel::Result<()> {
+    let (user, _, site) = site().await?;
+    let reader = AccessToken::issue(&user, "reader", TokenScope::Read).await?;
+    let site_id = site.id;
+    for (id, reason, word) in [
+        (30, BuildFailure::Failed, "failed"),
+        (31, BuildFailure::TimedOut, "timed_out"),
+        (32, BuildFailure::NotStarted, "not_started"),
+    ] {
+        let mut run = job(&site, id, 1).run;
+        run.reason = reason;
+        failed_builds::note(&site, &run).await?;
+        let told = call(&app, &reader.plain_text, "get_build", json!({ "site_id": site_id })).await;
+        assert_eq!(told["structuredContent"]["failed_build"]["reason"], word, "{told}");
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn get_build_drops_a_failure_after_a_newer_build(app: Application) -> laravel::Result<()> {
+    let (user, _, site) = site().await?;
+    failed_builds::note(&site, &job(&site, 30, 1).run).await?;
+    let mut release = Release::factory().recycle(&site).create().await?;
+    support::built_by_run(&mut release, 31).await?;
+    let reader = AccessToken::issue(&user, "reader", TokenScope::Read).await?;
+    let told = call(&app, &reader.plain_text, "get_build", json!({ "site_id": site.id })).await;
+    assert_eq!(told["structuredContent"]["builds_on"], "github", "{told}");
+    assert!(told["structuredContent"].get("failed_build").is_none());
+    Ok(())
+}
+
+#[laravel::test]
+async fn get_build_keeps_a_hidden_sites_failure_out_of_both_answers(app: Application) -> laravel::Result<()> {
+    let (user, team, hidden) = site().await?;
+    let allowed = Site::factory().recycle(&team).create().await?;
+    let run = job(&hidden, 30, 1).run;
+    failed_builds::note(&hidden, &run).await?;
+    let mut reader = AccessToken::issue(&user, "limited", TokenScope::Read).await?;
+    reader.token.limit_to_sites(&[allowed.id]).await?;
+    let ask = |id| call(&app, &reader.plain_text, "get_build", json!({ "site_id": id }));
+    let told = ask(allowed.id).await;
+    assert_eq!(told["structuredContent"]["builds_on"], "github", "{told}");
+    assert!(told["structuredContent"].get("failed_build").is_none());
+    let denied = ask(hidden.id).await;
+    assert_eq!(denied["isError"], true, "{denied}");
+    assert!(denied["structuredContent"].is_null());
+    assert!(!denied.to_string().contains(&run.sha));
     Ok(())
 }
 

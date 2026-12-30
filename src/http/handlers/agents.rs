@@ -196,7 +196,7 @@ const TOOLS: [Tool; sokmo_mcp::ToolName::ALL.len()] = [
     Tool {
         name: "get_build",
         scope: TokenScope::Read,
-        description: "Where a site is built, and how its last build on the server went",
+        description: "Where a site is built, how its last build on the server went, and a failed build on GitHub",
     },
     Tool {
         name: "set_build",

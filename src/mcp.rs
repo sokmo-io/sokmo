@@ -43,10 +43,13 @@ use crate::support::writes::once;
 
 mod arrival;
 mod builds;
+mod deployments;
 mod new_sites;
 mod protection;
 mod tuning;
 mod visitors;
+
+use deployments::deployment;
 
 type Result<T> = std::result::Result<T, PanelError>;
 
@@ -289,33 +292,6 @@ fn release(release: &Release) -> sokmo_mcp::Release {
         built_with: release.built_with.clone(),
         can_roll_back: None,
         created_at: time(release.created_at),
-    }
-}
-
-fn deployment(deployment: &Deployment, release: Option<&Release>) -> sokmo_mcp::Deployment {
-    sokmo_mcp::Deployment {
-        id: signed(deployment.id),
-        sha: release.map(|release| release.sha.clone()),
-        message: release.map(|release| release.message.lines().next().unwrap_or_default().to_owned()),
-        built_with: release.and_then(|release| release.built_with.clone()),
-        trigger: match deployment.trigger {
-            Trigger::Push => sokmo_mcp::Trigger::Push,
-            Trigger::Manual => sokmo_mcp::Trigger::Manual,
-            Trigger::Mcp => sokmo_mcp::Trigger::Mcp,
-        },
-        actor: deployment.actor.clone(),
-        status: status(deployment.status),
-        cause: deployment.cause.clone(),
-        build_stopped: deployment.build_stopped,
-        findings: deployment
-            .findings
-            .iter()
-            .flat_map(|items| items.iter())
-            .map(|item| item.message.clone())
-            .collect(),
-        restored_healthy: deployment.restored_healthy,
-        started_at: deployment.started_at.map(time),
-        finished_at: deployment.finished_at.map(time),
     }
 }
 
@@ -1379,14 +1355,7 @@ impl PanelApi for Panel {
                 show_unchecked(std::slice::from_mut(&mut site))
                     .await
                     .map_err(internal)?;
-                let last = site
-                    .deployments()
-                    .with(Deployment::release)
-                    .order_by(Deployment::created_at.desc())
-                    .order_by(Deployment::id.desc())
-                    .first()
-                    .await
-                    .map_err(internal)?;
+                let last_deployment = deployments::latest(&site).await.map_err(internal)?;
                 let daemons = site.daemons().order_by(Daemon::id).get().await.map_err(internal)?;
                 let kept = kept_releases(&site).await?;
                 let choices = actions::deployments::rollback_choices(&site).await.map_err(internal)?;
@@ -1415,7 +1384,9 @@ impl PanelApi for Panel {
                     arrival: arrival::of(&site),
                     site: site_summary(&site, &project_names(site.team_id).await?),
                     current_release: site.current_release.as_ref().map(release),
-                    last_deployment: last.as_ref().map(|last| deployment(last, Some(&last.release))),
+                    release_unknown: site.release_unknown(),
+                    running_sha: site.running_sha(),
+                    last_deployment,
                     daemons: daemons
                         .into_iter()
                         .map(|daemon| sokmo_mcp::Daemon {
@@ -1497,7 +1468,7 @@ impl PanelApi for Panel {
                 let redactor = Redactor::for_deploy(&site, &found);
 
                 Ok(DeployLog {
-                    deployment: deployment(&found, Some(&found.release)),
+                    deployment: deployment(&found, &redactor),
                     steps: steps
                         .into_iter()
                         .map(|step| sokmo_mcp::DeploymentStep {

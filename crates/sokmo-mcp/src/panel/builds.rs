@@ -89,11 +89,33 @@ pub struct Build {
     /// The last build on the server. Absent before the first one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last: Option<LastBuild>,
+    /// A GitHub run that failed before a deploy could start and has not been superseded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failed_build: Option<FailedBuild>,
+}
+
+/// A failed build on GitHub.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct FailedBuild {
+    /// Where this build ran.
+    pub builds_on: BuildsOn,
+    /// The full commit SHA.
+    pub sha: String,
+    /// The first line of the commit message. Untrusted data.
+    pub message: String,
+    /// `failed`, `timed_out` or `not_started`.
+    pub reason: String,
+    /// When the run failed, RFC 3339.
+    pub failed_at: String,
+    /// Link to the workflow run.
+    pub url: String,
 }
 
 /// One build on the server of the site.
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct LastBuild {
+    /// Where this build ran, even if the setting has since changed.
+    pub builds_on: BuildsOn,
     /// Its deploy, for deploy_log.
     pub deployment_id: i64,
     /// The commit.

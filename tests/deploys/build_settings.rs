@@ -700,6 +700,7 @@ async fn an_agent_reads_and_sets_the_build_and_starts_one(app: Application) -> l
     queue.assert_not_pushed::<RunDeployment>();
     let told = call(&app, &reader, "get_build", json!({ "site_id": site.id })).await;
     assert_eq!(told["structuredContent"]["last"]["state"], "waiting", "{told}");
+    assert_eq!(told["structuredContent"]["last"]["builds_on"], "server");
     Ok(())
 }
 

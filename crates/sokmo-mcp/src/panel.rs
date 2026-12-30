@@ -16,8 +16,10 @@ use serde::{Deserialize, Serialize};
 use crate::scope::Scope;
 
 mod builds;
+mod deployments;
 
-pub use builds::{Build, BuildFrontend, BuildsOn, ChosenManager, LastBuild, SetBuild};
+pub use builds::{Build, BuildFrontend, BuildsOn, ChosenManager, FailedBuild, LastBuild, SetBuild};
+pub use deployments::{Deployment, Finding};
 
 /// Who is calling: the team and token behind a verified Bearer token.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1303,41 +1305,6 @@ pub struct SiteList {
     pub sites: Vec<Site>,
 }
 
-/// A deployment.
-#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
-pub struct Deployment {
-    /// The deployment's id, for `deploy_log`.
-    pub id: i64,
-    /// The SHA being deployed, when known.
-    pub sha: Option<String>,
-    /// The commit message's first line, when known.
-    pub message: Option<String>,
-    /// What compiled the release being deployed, such as `Go 1.27.1`. Absent when its build did not say.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub built_with: Option<String>,
-    /// What started it.
-    pub trigger: Trigger,
-    /// Who started it: a person, `GitHub`, or an agent's token name.
-    pub actor: String,
-    /// The state.
-    pub status: DeploymentStatus,
-    /// The likely cause when known: `server`, `app`, or `domain`. With `domain` the release works and stays live
-    /// although the deploy `failed`, because visitors do not reach its server. The findings say why. Going back would
-    /// not help.
-    pub cause: Option<String>,
-    /// A person stopped its build. Then `failed` is no fault.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub build_stopped: bool,
-    /// Safe diagnostic summaries.
-    pub findings: Vec<String>,
-    /// Whether a restored release passed its health check.
-    pub restored_healthy: Option<bool>,
-    /// When it started, RFC 3339.
-    pub started_at: Option<String>,
-    /// When it finished, RFC 3339.
-    pub finished_at: Option<String>,
-}
-
 /// A site's unit and its state.
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct Daemon {
@@ -1410,8 +1377,13 @@ pub struct SiteStatus {
     /// stopped halfway. The first deploy waits for it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub setup: Option<SiteSetup>,
-    /// The live release, or `null` before the first deploy.
+    /// The release in place, or `null` before the first deploy or when unknown.
     pub current_release: Option<Release>,
+    /// Sokmo cannot tell which release is live. `site.status` is `down` then, also when no check failed.
+    pub release_unknown: bool,
+    /// A part of the app still runs this commit, and not the one of `current_release`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub running_sha: Option<String>,
     /// The latest deployment, or `null` if there is none.
     pub last_deployment: Option<Deployment>,
     /// Its database backups, absent for sites without a database.

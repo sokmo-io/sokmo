@@ -55,6 +55,7 @@ pub use panel::{
     StoppedDatabase, StopsAt, Trigger, TunedSite, TuningChoice, TuningRun, VisitorAnswer, VisitorChoice,
     VisitorQuestion, Visitors, WebServer, WrongDnsRecord,
 };
+pub use panel::{FailedBuild, Finding};
 pub use scope::{ParseScopeError, Scope, authorize};
 pub use server::{FORBIDDEN, SokmoMcp};
 pub use tools::{ToolInfo, ToolName, UnknownTool, tool_catalog};

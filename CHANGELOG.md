@@ -18,6 +18,11 @@ Its page shows when another deploy takes its place ([#924](https://github.com/so
 to restart the site, check it and go back if needed. If time is short, a deploy or rollback stops before
 the switch and the log says which steps took longest ([#778](https://github.com/sokmo-io/sokmo/issues/778)).
 
+**An assistant can now tell you when a build failed before a deploy started.** It can show the commit,
+the reason and the link to the failed run. It also sees the advice on the deploy page and can tell you
+when the live release is unknown or part of the app still runs another one
+([#927](https://github.com/sokmo-io/sokmo/issues/927)).
+
 **Sokmo warns you when SSH works but the agent has not reported its version for an hour.**
 The warning and the server’s **Access** page show how to reinstall the agent. The daily summary
 lists it under **Needs a look** until the version check succeeds. You hear once when it does

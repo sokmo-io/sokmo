@@ -480,6 +480,12 @@ impl Site {
         self.status == SiteStatus::Down && self.current_release_id.is_none()
     }
 
+    /// The commit that a part of the app still runs, when it is not the one of the live release.
+    pub fn running_sha(&self) -> Option<String> {
+        let folder = self.running_release.as_ref()?;
+        Some(folder.chars().take(40).collect())
+    }
+
     /// Whether its app may be running. After a deploy that was cut off, a release can be there without the panel
     /// knowing which.
     pub fn may_be_running(&self) -> bool {
