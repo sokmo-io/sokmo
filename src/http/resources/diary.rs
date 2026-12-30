@@ -16,6 +16,10 @@ use self::words::describe;
 use crate::actions::diary_reasons::hide_secrets;
 use crate::models::{ActorType, AuditLog};
 
+fn found_database(action: &str, meta: &Value) -> bool {
+    action == "server.database_install" && (meta["found_version"].is_string() || meta["requested_version"].is_string())
+}
+
 /// A diary line for the overview: the audit entry, told as a sentence...
 #[derive(Serialize)]
 pub struct DiaryEntry {
@@ -53,7 +57,7 @@ impl DiaryEntry {
                 // The sentence about an app says all there is to read. The rest of its data are ids.
                 meta: entry
                     .meta
-                    .filter(|_| !entry.action.starts_with("oauth."))
+                    .filter(|meta| !entry.action.starts_with("oauth.") && !found_database(&entry.action, meta))
                     .map(for_a_page),
                 target,
             })

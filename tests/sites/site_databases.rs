@@ -1,5 +1,7 @@
 //! The database of a new site: its kind, a program that is installed first, and what a file is.
 
+mod interrupted;
+
 use crate::support;
 
 use app::actions::database_programs;

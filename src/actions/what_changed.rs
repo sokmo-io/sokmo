@@ -509,9 +509,11 @@ fn other(entry: &AuditLog) -> Option<(ChangeKind, String, Option<String>)> {
         "server.database_install" => (
             ChangeKind::Server,
             format!(
-                "{} {} was installed on {target}",
+                "{} {} was {} on {target}",
                 text(entry, "program").unwrap_or_default(),
-                text(entry, "version").unwrap_or_default()
+                text(entry, "version").unwrap_or_default(),
+                // Another version than the one that was asked for: nobody knows who installed it.
+                text(entry, "requested_version").map_or("installed", |_| "found")
             ),
         ),
         "server.php_remove" => (
