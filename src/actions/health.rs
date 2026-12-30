@@ -293,11 +293,21 @@ async fn record_answer(site: &Site, check: Checked, way: Option<&Told>) -> larav
     } else {
         SiteStatus::Down
     };
-    // A deploy may have started since the list was read; its status wins.
-    let changed = update!(Site::query()
+    // A later check wins, unless it is from before the clock was set back. This is SQL because a relation would turn
+    // the update into one by a list of IDs. That one overwrites a deploy that began while it waited for the row.
+    let now = laravel::now().timestamp();
+    let current = Site::query()
         .filter(Site::id.eq(site.id))
-        .filter(Site::status.is_in([SiteStatus::Up, SiteStatus::Down]))
         .filter(Site::current_release_id.eq(site.current_release_id))
+        .filter(db::raw!(
+            "NOT EXISTS (
+                SELECT FROM health_checks
+                WHERE site_id = sites.id AND checked_at > {asked} AND checked_at <= {now}
+            )"
+        ));
+    // A deploy may have started since the list was read; its status wins.
+    let changed = update!(current.clone()
+        .filter(Site::status.is_in([SiteStatus::Up, SiteStatus::Down]))
         .filter(Site::status.ne(status)) {
         status,
     })
@@ -306,14 +316,8 @@ async fn record_answer(site: &Site, check: Checked, way: Option<&Told>) -> larav
         visitors_came(site.id).await?;
     }
     // Repeated failures still count towards an incident.
-    if changed > 0
-        || Site::query()
-            .filter(Site::id.eq(site.id) & Site::status.eq(status))
-            .filter(Site::current_release_id.eq(site.current_release_id))
-            .exists()
-            .await?
-    {
-        incidents::observe(site.id, status_code).await;
+    if changed > 0 || current.filter(Site::status.eq(status)).exists().await? {
+        incidents::observe(site.id, status_code, asked).await;
         notifications::observe_way(site, status_code, way, asked).await;
     }
 

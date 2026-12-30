@@ -12,15 +12,21 @@ server closed the login and its answer got lost. Sokmo now opens the login again
 back. If it cannot, the app stays as it is, and the **Environment** tab says why
 ([#849](https://github.com/sokmo-io/sokmo/issues/849)).
 
+**The Diary says what became of an interrupted installation of MySQL or MariaDB.** When another program or
+version was there already, the entry names it and no longer says that Sokmo installed it. A site keeps the reason
+that the server gave, such as a file in the way. The page of two servers names the version that Sokmo found, and a
+slow answer no longer ends an installation that runs ([#784](https://github.com/sokmo-io/sokmo/issues/784)).
+
 **A dollar sign, quote or backslash in an Environment value could cut it short or stop the app from starting.**
 Sokmo now writes typed and pasted values the same way. Save an affected key again to repair its line. If you put a `\`
 before a `$` yourself, leave it out when you type a new value
 ([#660](https://github.com/sokmo-io/sokmo/issues/660), [#1253](https://github.com/sokmo-io/sokmo/issues/1253)).
 
 **A late answer could make Sokmo say a site or database was back too soon.** Checks now count
-in the order Sokmo asked for them. After a pause in the checks, the message no longer gives a wrong
-length, and the daily summary no longer repeats the same recovery
-([#903](https://github.com/sokmo-io/sokmo/issues/903)).
+in the order Sokmo asked for them, in messages, in the status of a site and on status pages. After a
+pause in the checks, the message no longer gives a wrong length, and the daily summary no longer
+repeats the same recovery ([#903](https://github.com/sokmo-io/sokmo/issues/903),
+[#1258](https://github.com/sokmo-io/sokmo/issues/1258)).
 
 **Sokmo now shows which page it checks when it isn’t `/up`.** You can change the page while creating
 the site and see it again before the first deploy ([#913](https://github.com/sokmo-io/sokmo/issues/913)).
