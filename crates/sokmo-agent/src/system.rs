@@ -20,12 +20,14 @@ use sokmo_engine::provision::ProvisionRole;
 use sokmo_engine::{Arrival, SiteFile, SiteFiles, WebServer};
 
 mod guard;
+pub(crate) mod loading;
 pub(crate) mod mysql_config;
 pub(crate) mod postgres_config;
 pub(crate) mod reboots;
 pub(crate) mod start_again;
 mod tuning;
 pub use guard::guard;
+use loading::change_and_load;
 pub use postgres_config::{peer, pending, restart};
 pub(crate) use tuning::Tuning;
 
@@ -447,41 +449,17 @@ pub(crate) fn change_web_server<'a>(
     visit: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     let load = || crate::reload_web_server(host, web_server);
-    change_and_load(host, LOADING, files, load, visit)
-}
-
-/// Changes a file of a unit that belongs to no site. systemd follows it from the reload on, also for a
-/// program that runs.
-pub(crate) fn change_unit(host: &impl Host, path: &str, text: &str) -> Result<()> {
-    let load = || host.exec(SYSTEMCTL, &["daemon-reload"]).map(drop);
-    change_and_load(host, UNITS_LOADING, [(path, Some(text))], load, || Ok(()))
-}
-
-/// Changes files and lets their program load them. After a cut-off, the next call loads them also when no
-/// file differs: `mark` is there until then. `visit` runs after the load, and an error brings the old files
-/// back.
-fn change_and_load<'a>(
-    host: &impl Host,
-    mark: &str,
-    files: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
-    load: impl Fn() -> Result<()>,
-    visit: impl FnOnce() -> Result<()>,
-) -> Result<()> {
     let files: Vec<_> = files.into_iter().collect();
     let on_disk = || -> Result<Vec<_>> { files.iter().map(|(path, _)| host.config(path)).collect() };
     let before = on_disk()?;
-    let cut_off = host.exists(mark)?;
-    if !cut_off {
-        if before
-            .iter()
-            .zip(&files)
-            .all(|(old, (_, next))| old.as_deref() == *next)
-        {
-            return Ok(());
-        }
-        host.save(mark, b"")?;
-    }
-    let mut loaded = cut_off;
+    let changed = before
+        .iter()
+        .zip(&files)
+        .any(|(old, (_, next))| old.as_deref() != *next);
+    let Some(pending) = loading::begin(host, LOADING, changed)? else {
+        return Ok(());
+    };
+    let mut loaded = pending.interrupted;
     let result = install_files(host, files.iter().copied(), |_| {
         load()?;
         loaded = true;
@@ -496,10 +474,21 @@ fn change_and_load<'a>(
         }
     }
     // One that stays costs a second load at the next change, and undoes nothing of this one.
-    if let Err(error) = host.install(mark, None) {
-        eprintln!("Could not remove {mark}: {error:#}");
+    if let Err(error) = pending.finish(host) {
+        eprintln!("{error:#}");
     }
     result
+}
+
+/// systemd follows a unit file from the reload on, also for a program that runs.
+pub(crate) fn change_unit(host: &impl Host, path: &str, text: &str) -> Result<()> {
+    if let Some(pending) = loading::reload(host, UNITS_LOADING, [(path, Some(text))])?
+        && let Err(error) = pending.finish(host)
+    {
+        // A second daemon reload costs no restart.
+        eprintln!("{error:#}");
+    }
+    Ok(())
 }
 
 /// Whether the program that reads this file of a site may have another text loaded. When a change was cut
@@ -543,24 +532,25 @@ pub(crate) fn timer<'a>(
     files: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
     waits_for: Option<&str>,
 ) -> Result<()> {
-    install_files(host, files, |changed| {
-        if changed {
-            host.exec(SYSTEMCTL, &["daemon-reload"])?;
-            // A timer that already waits would keep its old times.
-            host.exec(SYSTEMCTL, &["reenable", name])?;
-            host.exec(SYSTEMCTL, &["restart", name])?;
-            return Ok(());
-        }
-        match waits_for {
-            Some(path) if !host.exists(path)? => {
-                if !enabled(host, name)? {
-                    host.exec(SYSTEMCTL, &["enable", name])?;
-                }
-                Ok(())
+    let mark = loading::timer_mark(name);
+    if let Some(pending) = change_and_load(host, &mark, files, || {
+        host.exec(SYSTEMCTL, &["daemon-reload"])?;
+        // A timer that already waits would keep its old times.
+        host.exec(SYSTEMCTL, &["reenable", name])?;
+        host.exec(SYSTEMCTL, &["restart", name])?;
+        Ok(())
+    })? {
+        return pending.finish(host);
+    }
+    match waits_for {
+        Some(path) if !host.exists(path)? => {
+            if !enabled(host, name)? {
+                host.exec(SYSTEMCTL, &["enable", name])?;
             }
-            _ => turn_on(host, name),
+            Ok(())
         }
-    })
+        _ => turn_on(host, name),
+    }
 }
 
 /// Installs a site's files, and then its record. Before the first file changes, the record has the new
@@ -739,10 +729,13 @@ fn postgres_network(host: &impl Host) -> Result<()> {
 fn journald(host: &impl Host) -> Result<()> {
     host.folder("/etc/systemd/journald.conf.d")?;
     let path = "/etc/systemd/journald.conf.d/60-sokmo.conf";
-    change(host, [(path, Some(JOURNAL))], || {
-        host.exec(SYSTEMCTL, &["restart", "systemd-journald.service"])?;
-        Ok(())
-    })
+    let mark = "/var/lib/sokmo/journald-loading";
+    if let Some(pending) = change_and_load(host, mark, [(path, Some(JOURNAL))], || {
+        host.exec(SYSTEMCTL, &["restart", "systemd-journald.service"]).map(drop)
+    })? {
+        pending.finish(host)?;
+    }
+    Ok(())
 }
 
 fn configure_server(host: &impl Host, role: ProvisionRole, sites: Result<(Vec<registry::Record>, Option<u16>)>) {
@@ -846,10 +839,7 @@ fn limit_sites(host: &impl Host) -> Result<()> {
     let slice = Tuning::new(Tuning::memory(host)?, 0)
         .beside(crate::database::there(host)?)
         .slice();
-    change(host, [(SLICE, Some(slice.as_str()))], || {
-        host.exec(SYSTEMCTL, &["daemon-reload"])?;
-        Ok(())
-    })
+    change_unit(host, SLICE, &slice)
 }
 
 /// After MySQL or MariaDB came: the sites may reach it, and PostgreSQL and the sites leave it its memory.

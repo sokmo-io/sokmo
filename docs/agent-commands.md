@@ -71,8 +71,21 @@ damaged. It still refuses a specification it cannot validate.
 | `log <name> <lines> json` | Panel | Nothing, it reads the journal | One of six fixed names: `web-server`, `system`, `agent`, `postgresql`, `mysql`, `mariadb`. No lock | Safe |
 | `log <name> <lines> follow [<cursor>]` | Panel | Nothing, it reads until the panel goes, at most 30 minutes | The same, and the form of the cursor. No lock | Safe, a second reader |
 | `reboot-window on`, `reboot-window off` | Panel | The apt setting for restarts at night. Turning it off first cancels the reboot that updates planned for the next 03:30 server time | That nobody holds apt’s `daily_lock`, and the planned reboot is not one that a person typed. That no other apt rule wins, otherwise the old file comes back | Safe. When already off, leaves all plans alone |
-| `configure` | The package after each installation, the setup script, panel | SSH policy, sudoers, apt source and pin, firewall guard, timers, tuning, and the files of every site | sudoers with `visudo`, SSH settings with `sshd`, and the files of each site. Holds only the configure lock | Safe. It writes what differs |
+| `configure` | The package after each installation, the setup script, panel | SSH policy, sudoers, apt source and pin, firewall guard, timers, tuning, and the files of every site | sudoers with `visudo`, SSH settings with `sshd`, and the files of each site. Holds only the configure lock | Safe. It writes what differs and finishes interrupted loads |
 | `update` | Panel | The package `sokmo-agent`, from apt.sokmo.io only. The package then runs `configure` | Only an upgrade, and apt's own signature check. No lock of the agent | Safe. Nothing when it is the newest |
+
+Before changing the memory limit for all sites, the agent writes `/var/lib/sokmo/systemd-loading`.
+It removes the mark once systemd has read the unit files. This does not restart any site. If the mark
+cannot be removed, the agent logs the error and continues. The next run reloads the unit files again.
+The agent restarts journald only when its settings change or `/var/lib/sokmo/journald-loading` is
+still there. Each agent timer has a separate mark so it can pick up its own schedule after an interruption.
+
+If a load fails or the agent stops, the next `configure` checks the files against its own settings and
+retries the marked work even when the files match. The marks survive an agent update. Older agents can
+finish a systemd reload they recognise and leave unfamiliar marks alone. If a journald or timer mark cannot
+be removed, `tuning status` names it. Check permissions on `/var/lib/sokmo` before the next run or the
+agent will repeat the work. If systemd refuses to enable the test port timer, its files stay in place
+for the next attempt.
 
 ## Sites
 
@@ -234,7 +247,7 @@ The kind is in the JSON of `job start` or `build start`. A kind of the other one
 | `install_php` | `job start` | Installs the packages of a PHP version | That the server hosts sites and has a known version of Ubuntu | Safe. Nothing when it is complete |
 | `remove_php` | `job start` | Removes the packages of a PHP version, and no others | The same. In the job: that no site or process uses it, that it is not the choice for the terminal while there are others, and what apt would remove | Safe. Nothing is left to remove |
 | `change_php` | `job start` | PHP version, settings or extensions of one site, after a trial beside it. A change for workers alone has no trial. Installs what is missing. After a failure it puts the site back and looks at its health page again. When that fails too, the job says so (`php_not_restored`) and a person has to look | The site and its owner, that it is not busy, and that the packages exist. In the job: its health page and what the release needs | Refused when the site has all of it already. With `again` it tries the held back extensions once more |
-| `install_database` | `job start` | Installs MySQL or MariaDB | The program and the version of Ubuntu. In the job: the processor, another program or version, data of somebody else, memory and disk | Safe. No installation when it is complete |
+| `install_database` | `job start` | Installs MySQL or MariaDB | The program and the version of Ubuntu. In the job: the processor, another program or version, data of somebody else, memory and disk. Holds the configure lock while writing and loading the systemd drop-in and releases it before apt runs | Safe. No installation when it is complete |
 | `set_redis` | `job start` | Gives a site a Redis of its own, or another limit. Installs Valkey from Ubuntu when it is missing, with its own service masked before | The site and its owner. That no deploy runs. In the job: a Redis of somebody else, memory and disk, and that apt takes everything from Ubuntu. A smaller limit only when what must stay fits | Safe. Nothing with the same limit |
 | `remove_redis` | `job start` | Stops the Redis of a site and deletes its data and its files. The packages stay | The same. In the job: that it holds no jobs, or it says how many (`redis_in_use`). Redis takes no write between that and the stop. With `only_begun`: that a removal was cut off there, and otherwise it does nothing | Safe. Nothing when it is gone |
 | `build` | `build start` | Makes a release of a PHP site in `/var/lib/sokmo/builds` | The site and its owner. In the job: disk, files and memory | It builds a second release. With `fresh` it uses nothing that an earlier build left |

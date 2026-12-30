@@ -171,8 +171,10 @@ struct Machine {
     steps: Cell<Option<usize>>,
     /// Whether a command finds the records of the sites by itself.
     known: Cell<bool>,
-    /// The files as the web server and PHP-FPM read them last.
+    /// The files as the programs read them last.
     loaded: RefCell<BTreeMap<String, String>>,
+    /// Each timer keeps the schedule it had at its last start.
+    schedules: RefCell<BTreeMap<String, String>>,
     /// The disk is full when the record of a site is saved for the last time.
     full: Cell<bool>,
     /// What dpkg says about the agent.
@@ -514,8 +516,8 @@ impl Host for Machine {
         if call == "/usr/bin/systemctl reload caddy" {
             self.load(|path| path.starts_with("/etc/caddy/"));
         }
-        if call == "/usr/bin/systemctl daemon-reload" {
-            self.load(|path| path.ends_with("-sokmo-restart.conf"));
+        if program == SYSTEMCTL {
+            self.load_units(args);
         }
         let starts = ["try-reload-or-restart", "try-restart", "restart"];
         if program == SYSTEMCTL && starts.contains(&args[0]) && args.contains(&"app-1-web.service") {
@@ -6150,5 +6152,6 @@ fn a_command_for_another_owner_of_the_number_is_refused() -> Result<()> {
 }
 
 mod horizon;
+mod loading;
 mod reboots;
 mod records;
