@@ -131,6 +131,16 @@ program failed or stopped, that counts as an unanswered attempt. A reported outa
 database accepts connections again. **Restart** checks
 again first and leaves a running program alone if the check fails. You can still start a stopped program.
 
+## When Redis is nearly full
+
+Sokmo asks every five minutes how much memory the [Redis of a site](redis.md) uses. At 80% of its limit you get one message:
+"Redis of Shop is 83% full". It says what happens when Redis is full, and how to raise the limit. When the use is down to
+75%, or the limit is higher, one more message says that there is room again. In between, nothing repeats.
+
+Without an answer from Redis, Sokmo sends nothing and does not count it as room. If you remove Redis, no message follows.
+
+The event is **Redis nearly full**, for both messages. Channels that heard "Low disk space" before the update hear it too.
+
 ## Quiet hours
 
 Pick a start, an end and a time zone. They may run over midnight, and summer time is taken care of. Messages that come in

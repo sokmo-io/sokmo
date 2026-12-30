@@ -64,13 +64,13 @@ pub async fn observe(metric: &ServerMetric, disk_default: u8) -> laravel::Result
 }
 
 #[derive(Clone, Copy)]
-struct Reading {
+pub(super) struct Reading {
     used: u8,
     disk: Option<(&'static str, i64)>,
 }
 
 impl Reading {
-    fn percent(used: u8) -> Self {
+    pub(super) fn percent(used: u8) -> Self {
         Self { used, disk: None }
     }
 
@@ -102,7 +102,13 @@ fn disk_reading(metric: &ServerMetric, limit: u8) -> Option<Reading> {
 }
 
 impl MetricAlert {
-    fn transition(&mut self, at: Timestamp, reading: Option<Reading>, limit: u8, minutes: i64) -> Option<Reading> {
+    pub(super) fn transition(
+        &mut self,
+        at: Timestamp,
+        reading: Option<Reading>,
+        limit: u8,
+        minutes: i64,
+    ) -> Option<Reading> {
         if limit == 0 || self.last.is_some_and(|last| last >= at) {
             return None;
         }

@@ -22,6 +22,7 @@ mod new_site_redis;
 mod php_sites;
 mod protected_files;
 mod redis_doubts;
+mod redis_full;
 mod redis_lost;
 mod request_limits;
 mod restart_turn;
