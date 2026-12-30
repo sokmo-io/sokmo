@@ -1,14 +1,19 @@
 use crate::support;
+use crate::support::lost_answers::{app_that_loses_answers, ready};
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use app::actions::health;
-use app::models::{DeploymentStatus, DomainChangeState, HealthCheck, Server, Site, SiteDomainChange, SiteStatus, User};
+use app::actions::status_report::{self, State};
+use app::actions::{health, incidents};
+use app::models::{
+    DeploymentStatus, DomainChangeState, HealthCheck, Server, Site, SiteDomainChange, SiteIncident, SiteStatus, User,
+};
 use app::services::remote::{Connection, Remote};
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 use laravel::time::{Dates, ToSpan};
+use laravel::{db, queue};
 use serde_json::{Value, json};
 use sokmo_engine::error::HealthError;
 use sokmo_engine::{FakeHealth, FakeHealthChecker, HealthChecker, HealthResponse};
@@ -41,6 +46,230 @@ async fn a_failing_site_is_marked_down_and_recovers(app: Application) -> laravel
     assert_eq!(codes, [503, 0, 200]);
     app.assert_database_count("health_checks", 3).await;
 
+    Ok(())
+}
+
+/// While this answer is on its way another check can finish first.
+struct SlowAnswer<'a> {
+    app: &'a Application,
+    status: u16,
+    newer: Option<u16>,
+}
+
+#[async_trait::async_trait]
+impl HealthChecker for SlowAnswer<'_> {
+    async fn check(&self, _: &str) -> Result<HealthResponse, HealthError> {
+        self.app.travel(1.millisecond());
+        if let Some(status) = self.newer {
+            Box::pin(health::check_all(&FakeHealthChecker::always(status)))
+                .await
+                .unwrap();
+        }
+        self.app.travel(1.second());
+        Ok(HealthResponse {
+            status: self.status,
+            elapsed: Duration::from_millis(1001),
+        })
+    }
+}
+
+#[laravel::test]
+async fn a_late_good_answer_leaves_the_site_down_and_the_incident_open(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    let (site, _) = support::site_with_releases(&team, 1).await?;
+    app.freeze_second();
+    let down = FakeHealthChecker::always(500);
+    health::check_all(&down).await?;
+    health::check_all(&down).await?;
+    health::check_all(&SlowAnswer {
+        app: &app,
+        status: 200,
+        newer: Some(500),
+    })
+    .await?;
+
+    assert_eq!(Site::find_or_fail(site.id).await?.status, SiteStatus::Down);
+    let incident = SiteIncident::query().first_or_fail().await?;
+    assert_eq!(incident.ended_at, None);
+    app.assert_database_count("health_checks", 4).await;
+    app.assert_database_has("site_uptime_days", json!({"checks": 4, "passed": 1}))
+        .await;
+    app.assert_database_has("site_answer_hours", json!({"checks": 4})).await;
+    health::check_all(&down).await?;
+    app.assert_database_count("site_incidents", 1).await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_late_failure_neither_marks_a_site_down_nor_starts_a_run(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    let (site, _) = support::site_with_releases(&team, 1).await?;
+    app.freeze_second();
+    health::check_all(&FakeHealthChecker::always(200)).await?;
+    health::check_all(&SlowAnswer {
+        app: &app,
+        status: 500,
+        newer: Some(200),
+    })
+    .await?;
+    assert_eq!(Site::find_or_fail(site.id).await?.status, SiteStatus::Up);
+    assert_eq!(status_report::states(&[site.id]).await?[&site.id], State::Operational);
+
+    let down = FakeHealthChecker::always(500);
+    health::check_all(&down).await?;
+    health::check_all(&down).await?;
+    app.assert_database_count("site_incidents", 0).await;
+    Ok(())
+}
+
+/// The later check is saved right after the older one looked for it.
+#[laravel::test]
+async fn an_older_answer_neither_ends_an_incident_nor_opens_it_again(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    let (site, _) = support::site_with_releases(&team, 1).await?;
+    app.freeze_second();
+    for _ in 0..3 {
+        app.travel(1.minute());
+        health::check_all(&FakeHealthChecker::always(500)).await?;
+    }
+    let failed = laravel::now();
+    app.travel(1.second());
+    incidents::observe(site.id, 200, failed.minus(1.millisecond()).timestamp()).await;
+    assert_eq!(SiteIncident::query().first_or_fail().await?.ended_at, None);
+
+    app.travel(1.minute());
+    health::check_all(&FakeHealthChecker::always(200)).await?;
+    assert!(SiteIncident::query().first_or_fail().await?.ended_at.is_some());
+    incidents::observe(site.id, 500, failed.plus(1.second()).timestamp()).await;
+    app.assert_database_count("site_incidents", 1).await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_good_answer_ends_an_incident_from_before_the_clock_was_set_back(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    let (site, _) = support::site_with_releases(&team, 1).await?;
+    let first = laravel::now().timestamp();
+    app.travel(1.hour());
+    for _ in 0..3 {
+        health::check_all(&FakeHealthChecker::always(500)).await?;
+    }
+    app.travel_to(first);
+    health::check_all(&FakeHealthChecker::always(200)).await?;
+    assert!(SiteIncident::query().first_or_fail().await?.ended_at.is_some());
+    assert_eq!(Site::find_or_fail(site.id).await?.status, SiteStatus::Up);
+    assert_eq!(status_report::states(&[site.id]).await?[&site.id], State::Operational);
+    Ok(())
+}
+
+/// With real transactions: the check waits for the site while the deploy takes it.
+#[laravel::test(app = app_that_loses_answers)]
+async fn a_deploy_that_begins_while_a_check_is_saved_wins(app: Application) -> laravel::Result<()> {
+    ready(&app).await;
+    let (_, team) = support::owner().await?;
+    let (site, _) = support::site_with_releases(&team, 1).await?;
+    let taken = tokio::sync::Notify::new();
+    let deploy = db::transaction(async |_| {
+        update!(Site::query().filter(Site::id.eq(site.id)) { status: SiteStatus::Deploying }).await?;
+        taken.notify_one();
+        let waiting = async || {
+            db::query!(
+                "SELECT count(*) FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))"
+            )
+            .select_as::<(i64,)>()
+            .await
+        };
+        while waiting().await?[0].0 == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        Ok(())
+    });
+    let down = FakeHealthChecker::always(500);
+    let check = async {
+        taken.notified().await;
+        health::check_all(&down).await
+    };
+    let both = async { tokio::join!(deploy, check) };
+    let (deployed, checked) = tokio::time::timeout(Duration::from_secs(20), both)
+        .await
+        .expect("both end");
+    deployed?;
+    checked?;
+    assert_eq!(Site::find_or_fail(site.id).await?.status, SiteStatus::Deploying);
+    app.assert_database_missing("site_monitors", json!({"site_id": site.id}))
+        .await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn after_the_clock_goes_back_incidents_use_the_times_of_the_questions(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    let (site, _) = support::site_with_releases(&team, 1).await?;
+    app.freeze_second();
+    let first = laravel::now().timestamp();
+    let down = FakeHealthChecker::always(500);
+    app.travel(1.hour());
+    health::check_all(&down).await?;
+    app.travel_to(first);
+    health::check_all(&down).await?;
+    health::check_all(&down).await?;
+    app.assert_database_count("site_incidents", 0).await;
+
+    app.travel(1.minute());
+    let third = laravel::now().timestamp();
+    health::check_all(&SlowAnswer {
+        app: &app,
+        status: 500,
+        newer: None,
+    })
+    .await?;
+    let incident = SiteIncident::query().first_or_fail().await?;
+    assert_eq!(incident.started_at, first);
+    assert_eq!(incident.last_failed_at, Some(third));
+
+    let last = laravel::now().plus(1.millisecond()).timestamp();
+    health::check_all(&SlowAnswer {
+        app: &app,
+        status: 500,
+        newer: Some(500),
+    })
+    .await?;
+    let recovered = laravel::now().timestamp();
+    health::check_all(&SlowAnswer {
+        app: &app,
+        status: 200,
+        newer: None,
+    })
+    .await?;
+    assert_eq!(Site::find_or_fail(site.id).await?.status, SiteStatus::Up);
+    let ended = SiteIncident::find_or_fail(incident.id).await?;
+    assert_eq!(ended.last_failed_at, Some(last));
+    assert_eq!(ended.ended_at, Some(recovered));
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_good_check_of_a_well_site_costs_seven_questions_and_no_lock(_app: Application) -> laravel::Result<()> {
+    let (_, team) = support::owner().await?;
+    support::site_with_releases(&team, 1).await?;
+    let up = FakeHealthChecker::always(200);
+    health::check_all(&up).await?;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let noted = Arc::clone(&seen);
+    db::listen(move |query| noted.lock().unwrap().push(query.sql.to_lowercase()));
+    health::check_all(&up).await?;
+    let mut asked = seen.lock().unwrap().clone();
+    // The test is in a transaction, so that of the check is a savepoint.
+    asked.retain(|sql| !sql.contains("savepoint"));
+    assert_eq!(asked.len(), 7, "{asked:#?}");
+    for lock in ["for update", "for no key update", "for share", "for key share"] {
+        assert!(!asked.iter().any(|sql| sql.contains(lock)), "{asked:#?}");
+    }
     Ok(())
 }
 
