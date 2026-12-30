@@ -61,7 +61,9 @@ pub struct Script<W> {
     block: Block,
     /// In an event, which a test leaves out.
     event: bool,
-    /// The last statement in front of the block drops an event, so events stand in it.
+    /// From `mysqldump`. Its bodies never hold the `;;` that ends a statement, those of MariaDB can.
+    mysql: bool,
+    /// The line in front of the block drops an event, so events stand in it.
     events: bool,
     whole: bool,
     tables: usize,
@@ -89,6 +91,7 @@ impl<W: Write> Script<W> {
             tail: [0; 2],
             block: Block::Outside,
             event: false,
+            mysql: false,
             events: false,
             whole: false,
             tables: 0,
@@ -166,7 +169,7 @@ impl<W: Write> Script<W> {
             if new {
                 self.event = test && (drops || line.starts_with(b"/*!50106 CREATE"));
                 if line == b"DELIMITER ;" {
-                    (self.block, self.events) = (Block::Outside, false);
+                    self.block = Block::Outside;
                 } else if drops {
                     // `mysqldump` writes all events into one block.
                     self.block = Block::Header;
@@ -177,7 +180,7 @@ impl<W: Write> Script<W> {
                     // What follows is the body, and a line of a string in it can end in ;; too.
                     self.block = Block::Body;
                     without_account(&mut line, start.len());
-                } else if !test && self.events && line.starts_with(DATABASE) {
+                } else if !test && self.mysql && self.events && line.starts_with(DATABASE) {
                     // `mysqldump` puts it around an event, but in front of the block of a routine.
                     without_database(&mut line);
                 }
@@ -188,12 +191,15 @@ impl<W: Write> Script<W> {
         } else if test {
             self.event = drops;
             self.tables += usize::from(line.starts_with(b"CREATE TABLE "));
-        } else if drops {
-            self.events = true;
+        } else if line.starts_with(b"-- MySQL dump ") {
+            self.mysql = true;
         } else if let Some(start) = VIEW.iter().find(|start| line.starts_with(start)) {
             without_account(&mut line, start.len());
         } else if line.starts_with(DATABASE) {
             without_database(&mut line);
+        }
+        if self.block == Block::Outside {
+            self.events = drops;
         }
         self.rest = if self.event { Rest::Skip } else { Rest::Pass };
         self.pass(&line)
@@ -488,12 +494,24 @@ DELIMITER ;
             "DELIMITER ;;\nCREATE PROCEDURE p() set @a = 'x;;\n{}' ;;\nDELIMITER ;\n",
             alter("body", ";;")
         );
-        let dump = format!("{}{}DELIMITER ;\n{routine}", event("a", ""), event("b", ";"));
+        let events = format!("{}{}DELIMITER ;\n", event("a", ""), event("b", ";"));
+        // A name can hold any line too.
+        let table = "CREATE TABLE `t` (\n  `a\n/*!50106 DROP EVENT b` int\n);\n";
+        let dump = format!("-- MySQL dump 10.13\n{events}{routine}{table}{routine}");
         let mut wanted = dump.clone();
         for set in ["latin1", "utf8mb4"] {
             wanted = wanted.replace(&alter(set, ";;"), &alter(set, ";;").replace("`shop`", ""));
         }
         check_at_every_cut(&dump, &wanted);
+
+        // MariaDB writes it in front of the block, and ;; can stand in the body.
+        let body = format!(
+            "/*!50106 DROP EVENT IF EXISTS `a` */;\nDELIMITER ;;\n\
+             /*!50106 CREATE*/ /*!50106 EVENT `a` ON SCHEDULE EVERY 1 DAY DO set @a = 'x;;\n{}' */ ;;\nDELIMITER ;\n",
+            alter("body", ";;")
+        );
+        let dump = format!("-- MariaDB dump 10.19\n{}{body}", alter("latin1", ";"));
+        check_at_every_cut(&dump, &dump.replacen("`shop`", "", 1));
     }
 
     #[test]
