@@ -8,7 +8,7 @@ use serde_json::json;
 use sokmo_engine::{DeployOptions, SiteTarget, agent};
 
 use crate::actions::environments::NotSaved;
-use crate::actions::{agent_updates, environments, health, site_alerts, sites};
+use crate::actions::{agent_updates, environments, health, site_alerts, site_keys, sites};
 use crate::config::sokmo::Sokmo;
 use crate::models::{ActorType, AuditLog, Server, Site};
 use crate::notifications;
@@ -77,6 +77,10 @@ impl PushEnvironment {
             restarted: outcome.restarted,
         };
         Box::pin(self.finish(outcome, true)).await?;
+        // The app can reach its database at another address now, and the tunnel goes there too.
+        if site.ssh_keys_synced_version < site.ssh_keys_version {
+            site_keys::send_later(&site).await;
+        }
         Ok(Some(applied))
     }
 

@@ -62,10 +62,12 @@ enum Place {
 }
 
 /// The old password, when it is one that Sokmo made for a database it looks after.
-fn managed_password(site: &Site) -> Option<String> {
-    let login = database_logins::read(site).filter(|login| login.tunnel && login.user == site.database_name())?;
-    let ours = login.password.len() == PASSWORD_LENGTH && login.password.bytes().all(|b| b.is_ascii_alphanumeric());
-    ours.then_some(login.password)
+async fn managed_password(site: &Site) -> laravel::Result<Option<String>> {
+    let login = database_logins::read(site).await?;
+    let password = login
+        .filter(|login| login.tunnel && login.user == site.database_name())
+        .map(|login| login.password);
+    Ok(password.filter(|text| text.len() == PASSWORD_LENGTH && text.bytes().all(|b| b.is_ascii_alphanumeric())))
 }
 
 /// Why the site cannot have a new password at all, or not now.
@@ -75,8 +77,8 @@ async fn refusal(site: &Site, server: &Server, host: Option<&Server>) -> laravel
             "Deploy the site first. Its app must run to try the new password.".into(),
         ));
     }
-    let managed = managed_password(site);
-    let not_writable = database_logins::not_writable(site, managed.as_deref());
+    let managed = managed_password(site).await?;
+    let not_writable = database_logins::not_writable(site, managed.as_deref()).await?;
     if not_writable.is_some() {
         return Ok(not_writable);
     }
@@ -349,7 +351,7 @@ async fn claim(change_id: u64) -> laravel::Result<Option<Run>> {
         if !change.holds_site && (site.environment_pending_at.is_some() || Box::pin(environments::busy(&site)).await?) {
             return Ok(None);
         }
-        let Some(old) = managed_password(&site) else {
+        let Some(old) = managed_password(&site).await? else {
             let end = other_database(
                 change.error.as_deref().unwrap_or(STOPPED),
                 site.environment_error.as_deref(),
@@ -544,7 +546,7 @@ impl Run {
             .site
             .target()
             .map_err(|_| "The settings of the site are not complete.")?;
-        let place = self.place()?;
+        let place = self.place().await?;
         let minimum = match place {
             Place::Local => DATABASE_PASSWORD_AGENT,
             Place::Server { .. } => ENVIRONMENT_AGENT,
@@ -565,7 +567,7 @@ impl Run {
         })
     }
 
-    fn place(&self) -> Result<Place, String> {
+    async fn place(&self) -> Result<Place, String> {
         let Some(host) = &self.host else {
             return Ok(Place::Local);
         };
@@ -575,7 +577,9 @@ impl Run {
         } else {
             self.server.private_ip_address.zip(host.private_ip_address)
         };
-        let known = databases::tunnel_address(&self.site);
+        let known = databases::tunnel_address(&self.site)
+            .await
+            .map_err(|_| "Sokmo could not read the address of the database server.")?;
         let (source, address) = pair
             .filter(|(_, address)| known == Some(*address))
             .ok_or_else(|| format!("The address of {} is not the one that the app uses.", host.name))?;

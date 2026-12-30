@@ -914,7 +914,7 @@ async fn the_old_login_closes_last_and_can_be_closed_later(app: Application) -> 
     // The app writes to its new database now, so nothing may take it back to the old one.
     assert!(half.environment.as_deref().unwrap().contains(NEW_URL));
     assert_eq!(half.database_server_id, site.database_server_id);
-    assert_eq!(app::actions::databases::tunnel_address(&half), None);
+    assert_eq!(app::actions::databases::tunnel_address(&half).await?, None);
     let reason = half.environment_error.unwrap();
     assert!(reason.contains("uses its new database"), "{reason}");
     app.post(&path)
@@ -1452,7 +1452,7 @@ async fn an_open_login_is_remembered_until_it_is_closed(app: Application) -> lar
         let failed = work().await?;
         assert_eq!(failed.environment_status(), Some("failed"));
         // The address in it is not one of Sokmo, so nobody gets a tunnel to it.
-        assert_eq!(app::actions::databases::tunnel_address(&failed), None);
+        assert_eq!(app::actions::databases::tunnel_address(&failed).await?, None);
         assert!(failed.environment.as_deref().unwrap().contains(&second));
 
         let runner = support::FakeRemote::new().install(&app);

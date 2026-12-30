@@ -41,16 +41,28 @@ const may: Record<Access, { word: string; about: string; icon: typeof Eye }> = {
 };
 
 /** Logins for people and tools, each with a name of its own, beside the one of the app. */
-export function Logins({ siteId, tunnel, canManage }: { siteId: string; tunnel?: string | null; canManage: boolean }) {
+export function Logins({
+    siteId,
+    tunnel,
+    elsewhere,
+    canManage,
+}: {
+    siteId: string;
+    tunnel?: string | null;
+    /** The app does not use the address of this database, so there is no tunnel for a new login. */
+    elsewhere?: boolean;
+    canManage: boolean;
+}) {
     const { database_logins, site } = usePage<Pick<SiteShowPageProps, 'database_logins' | 'site'>>().props;
     const roomy = useRoomy();
     const [adding, setAdding] = useState(false);
     const [removing, setRemoving] = useState<DatabaseLogin | null>(null);
-    if (!database_logins || (!canManage && !database_logins.logins?.length)) return null;
+    const mayAdd = canManage && !elsewhere;
+    if (!database_logins || nothingToDo(database_logins, mayAdd)) return null;
     const { logins, most, needs_setup } = database_logins;
     // Somebody must lose their access at any time, so removal never waits for the setup.
     const setup = waiting(needs_setup, site?.setup_status, canManage);
-    const canAdd = canManage && !setup;
+    const canAdd = mayAdd && !setup;
     const add = canAdd && hasRoom(database_logins) && (site?.setup_status ?? 'ok') === 'ok' && (
         <Button size={roomy ? 'sm' : 'md'} aria-haspopup="dialog" onClick={() => setAdding(true)}>
             Add login
@@ -80,6 +92,7 @@ export function Logins({ siteId, tunnel, canManage }: { siteId: string; tunnel?:
                     logins={logins}
                     most={most}
                     setup={setup}
+                    elsewhere={elsewhere}
                     onRemove={canManage ? setRemoving : undefined}
                 />
             )}
@@ -97,6 +110,10 @@ export function Logins({ siteId, tunnel, canManage }: { siteId: string; tunnel?:
             )}
         </Card>
     );
+}
+
+function nothingToDo({ logins }: DatabaseLogins, mayAdd: boolean) {
+    return !mayAdd && !logins?.length;
 }
 
 function hasRoom({ logins, most }: DatabaseLogins) {
@@ -117,12 +134,14 @@ function People({
     logins,
     most,
     setup,
+    elsewhere,
     onRemove,
 }: {
     siteId: string;
     logins: DatabaseLogin[];
     most: number;
     setup?: string;
+    elsewhere?: boolean;
     onRemove?: (login: DatabaseLogin) => void;
 }) {
     const Row = useRoomy() ? WideRow : SheetRow;
@@ -130,9 +149,11 @@ function People({
         <>
             <p className="px-4 pb-3 text-[12.5px] leading-[18px] text-fg-muted">
                 {setup ??
-                    (onRemove
-                        ? 'Give each person their own. You can remove one at any time, and the app does not notice.'
-                        : 'Each person has their own. Owners and admins add and remove them.')}
+                    (elsewhere
+                        ? 'Your app does not use the address of this database, so there is no tunnel for these logins.'
+                        : onRemove
+                          ? 'Give each person their own. You can remove one at any time, and the app does not notice.'
+                          : 'Each person has their own. Owners and admins add and remove them.')}
             </p>
             <ul aria-labelledby="people-logins-title" className="divide-y divide-line-muted border-t border-line-muted">
                 {logins.map((login) => (

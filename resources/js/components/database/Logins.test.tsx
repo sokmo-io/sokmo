@@ -333,3 +333,14 @@ it('still offers removal after an unrelated setup failure, but cannot add a logi
     expect(buttons('Add login')).toHaveLength(0);
     expect(buttons('Remove the login')).toHaveLength(1);
 });
+
+it('offers only the removal of a login when the app uses another address', async () => {
+    show([report], { tunnel: null, elsewhere: true });
+    expect(text()).toContain('so there is no tunnel for these logins');
+    expect(buttons('Add login')).toHaveLength(0);
+    await press('Remove');
+    expect(open()).not.toBeNull();
+
+    show([], { tunnel: null, elsewhere: true });
+    expect(text()).not.toContain('Only your app has a login');
+});

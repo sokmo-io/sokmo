@@ -32,6 +32,7 @@ use crate::models::{
 use crate::services::commands;
 use crate::services::remote::{Connection, Remote};
 use crate::support::app_key::{self, Given};
+use crate::support::dotenv::{Names, Reading};
 use crate::support::redact::worth_hiding;
 use crate::support::writes::{boxed_transaction, once};
 
@@ -260,11 +261,8 @@ pub(super) fn last_value(environment: &str, key: &str) -> Option<Option<String>>
     if value.trim_matches('"') == PHP_DATABASE_URL.trim_matches('"') {
         value = last_line(environment, "DATABASE_URL")?;
     }
-    let single = value.strip_prefix('\'').and_then(|value| value.strip_suffix('\''));
-    Some(match single {
-        Some(value) => Some(value.to_owned()),
-        None => (!value.contains("${")).then(|| unquote(value)),
-    })
+    let known = value.starts_with('\'') || !value.contains("${");
+    Some(known.then(|| Reading::of(value, |_| None, Names::InBraces).literal))
 }
 
 /// Read only the literal line we wrote. A dotenv loader could expand references to other secrets.
@@ -359,6 +357,18 @@ pub async fn save_storage(
     save_checked(user, site, changes, Some(storage)).await
 }
 
+/// What the changed lines mean for the site's own database and its tunnel, which ended at `tunnel` before.
+async fn follow_database(site: &mut Site, tunnel: Option<IpAddr>) -> laravel::Result<()> {
+    // One key alone does not say what the app will read.
+    if !keep_own_database(site).await?
+        && site.pending_database_url.is_some()
+        && (site.setup_status != SetupStatus::Ok || site.database_network.is_none())
+    {
+        invalid!(key => "Finish database setup before changing DATABASE_URL.");
+    }
+    super::site_keys::tunnel_may_change(site, tunnel).await
+}
+
 async fn save_checked(
     user: &User,
     site: &Site,
@@ -400,6 +410,7 @@ async fn save_checked(
         }
         let mut keys = latest.environment_changes.0.clone();
         if !changes.is_empty() {
+            let tunnel = Box::pin(databases::tunnel_address(&latest)).await?;
             if latest.pending_database_url.is_some()
                 && latest.environment_error.is_some()
                 && changes.iter().any(|input| input.key != "DATABASE_URL")
@@ -447,13 +458,7 @@ async fn save_checked(
             if !kinds.is_empty() && (ready || latest.current_release_id.is_some()) {
                 Box::pin(remember_lines(&mut latest, &old)).await?;
             }
-            // One key alone does not say what the app will read.
-            if !keep_own_database(&mut latest).await?
-                && latest.pending_database_url.is_some()
-                && (!ready || latest.database_network.is_none())
-            {
-                invalid!(key => "Finish database setup before changing DATABASE_URL.");
-            }
+            Box::pin(follow_database(&mut latest, tunnel)).await?;
             restart |= uncertain || switches_database(&latest);
             let queue = ready
                 && changes
@@ -1720,9 +1725,14 @@ pub fn without_key(environment: &str, key: &str) -> String {
     }
 }
 
-/// Quotes values with spaces or `#` so the app's dotenv parser reads them whole...
+/// Quotes a value that a loader of `.env` would not read whole.
 fn quote(value: &str) -> String {
-    if value.contains([' ', '#', '"']) {
+    // In front, these begin a quoted part that ends before the value does. One pair around all of it stays.
+    let cut = match value.strip_prefix('\'') {
+        Some(rest) => rest.find('\'').is_none_or(|end| end + 1 < rest.len()),
+        None => value.starts_with('`'),
+    };
+    if cut || value.contains([' ', '#', '"']) {
         format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
     } else {
         value.to_owned()
@@ -1871,6 +1881,26 @@ mod tests {
         for value in [r#"a "quote" and \ slash"#, "one#two", "${APP_KEY}", "a=b", r#"a\\b"#] {
             assert_eq!(unquote(&quote(value)), value);
         }
+    }
+
+    #[test]
+    fn a_value_with_a_quote_in_front_is_read_whole() {
+        let read = |written: &str| Reading::of(written, |_| None, Names::InBraces).literal;
+        for value in [
+            "'quoted'x",
+            "`tick`x",
+            "`tick`",
+            "'open",
+            "'a'b'",
+            r"'a\b'x",
+            "'",
+            "plain",
+            "it's",
+        ] {
+            assert_eq!(read(&quote(value)), value);
+        }
+        // Somebody wrote the quotes for the loader, and each of them takes them off.
+        assert_eq!(quote("'pa$$word'"), "'pa$$word'");
     }
 
     #[test]

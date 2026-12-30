@@ -67,7 +67,16 @@ export function useHideWhenIdle(open: boolean, hide: () => void) {
 }
 
 /** Shows the app's password in a window that stays open until its reader closes it. */
-export function ShowPassword({ siteId, tunnel }: { siteId: string; tunnel?: string | null }) {
+export function ShowPassword({
+    siteId,
+    tunnel,
+    waits,
+}: {
+    siteId: string;
+    tunnel?: string | null;
+    /** You have a key, and the server does not have the latest list yet. */
+    waits?: boolean;
+}) {
     const [login, setLogin] = useState<AppLogin | null>(null);
     const [busy, setBusy] = useState(false);
     const mounted = useRef(true);
@@ -105,7 +114,7 @@ export function ShowPassword({ siteId, tunnel }: { siteId: string; tunnel?: stri
                 closeButton
                 size="lg"
             >
-                {login && <LoginDetails siteId={siteId} login={login} tunnel={tunnel} onDone={hide} />}
+                {login && <LoginDetails siteId={siteId} login={login} tunnel={tunnel} waits={waits} onDone={hide} />}
             </Dialog>
         </>
     );
@@ -115,11 +124,13 @@ function LoginDetails({
     siteId,
     login,
     tunnel,
+    waits,
     onDone,
 }: {
     siteId: string;
     login: AppLogin;
     tunnel?: string | null;
+    waits?: boolean;
     onDone: () => void;
 }) {
     return (
@@ -131,6 +142,11 @@ function LoginDetails({
                             <p className="min-w-0 flex-[1_1_12rem]">Open the SSH tunnel first and leave it open.</p>
                             <CopyButton size="sm" label="Copy tunnel command" value={tunnel} />
                         </>
+                    ) : waits ? (
+                        <p>
+                            This works through an SSH tunnel. The server does not have the latest change yet, so the
+                            tunnel is not ready. Sokmo tries again within five minutes.
+                        </p>
                     ) : (
                         <p>
                             This works through an SSH tunnel, and you have no site key yet.{' '}
