@@ -47,7 +47,7 @@ afterEach(() => {
     vi.unstubAllGlobals();
 });
 
-const settle = () => act(async () => void (await new Promise((done) => setTimeout(done, 5))));
+const settle = () => act(async () => await new Promise<void>((done) => setTimeout(done, 5)));
 const text = () => document.body.textContent ?? '';
 const find = (label: string) =>
     [...document.querySelectorAll<HTMLElement>('button, a')].find((item) => item.textContent?.trim().startsWith(label));

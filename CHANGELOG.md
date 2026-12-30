@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**Three weaknesses became known in the tool that builds Sokmo's pages.** It now uses `vite-plus` 1.11.1, which has the
+repairs. The tool runs only where Sokmo is developed and built, never in a panel or on your servers
+([#1217](https://github.com/sokmo-io/sokmo/issues/1217)).
+
 **A database name could stay reserved for good when the server did not answer.** Sokmo checks again
 and frees the name when the server says the database is gone. **Kept without a site** shows which
 databases the server confirmed ([#1207](https://github.com/sokmo-io/sokmo/issues/1207)).
