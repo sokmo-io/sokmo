@@ -75,8 +75,7 @@ pub(super) async fn read(site: &Site) -> laravel::Result<Option<AppLogin>> {
     let end = tunnel_address(site)
         .await?
         .and(used.as_ref().map(|(address, _)| *address));
-    let php = site.runtime == Runtime::Php;
-    let first = || addresses(environments::contents(site), php, site.database_program()).next();
+    let first = || addresses(environments::contents(site), site.runtime, site.database_program()).next();
     let Some(url) = used.map(|(_, url)| url).or_else(first) else {
         return Ok(None);
     };
@@ -112,7 +111,7 @@ pub(super) async fn not_writable(site: &Site, managed: Option<&str>) -> laravel:
     let php = site.runtime == Runtime::Php;
     let open = tunnel_address(site).await?.is_some();
     let own = placed_database(site).await?.filter(|_| open);
-    let value = |key| environments::last_value(environments::contents(site), key).flatten();
+    let value = |key| environments::value_in(environments::contents(site), key, site.runtime).flatten();
     // PHP can have an address of its own in the second one.
     let second = php.then(|| value("DB_URL")).flatten();
     for (key, raw) in [("DATABASE_URL", value("DATABASE_URL")), ("DB_URL", second)] {
@@ -141,9 +140,11 @@ pub(super) async fn not_writable(site: &Site, managed: Option<&str>) -> laravel:
 /// Whether the app comes over a socket that stands in its address, and not in `DB_HOST`.
 pub(super) fn has_socket_address(site: &Site) -> bool {
     let environment = environments::contents(site);
-    let given = |key| environments::last_value(environment, key).is_some_and(|value| value.as_deref() != Some(""));
+    let given =
+        |key| environments::value_in(environment, key, site.runtime).is_some_and(|value| value.as_deref() != Some(""));
     (given("DB_URL") || given("DATABASE_URL"))
-        && DatabaseAddress::from_environment(environment).is_some_and(|address| address.is_socket())
+        && DatabaseAddress::from_environment(environment, site.runtime.into())
+            .is_some_and(|address| address.is_socket())
 }
 
 /// `managed` is the address of the database that Sokmo made. Somebody may have put another one in the
@@ -358,26 +359,29 @@ impl OwnDatabase {
     }
 
     /// Whether the address in one key leads to it. `None` when it cannot be told.
-    pub fn is_in(&self, environment: &str, key: &str, php: bool) -> Option<bool> {
-        self.is_at(&environments::last_value(environment, key)??, php)
+    pub fn is_in(&self, environment: &str, key: &str, runtime: Runtime) -> Option<bool> {
+        self.is_at(
+            &environments::value_in(environment, key, runtime)??,
+            runtime == Runtime::Php,
+        )
     }
 
     /// Whether PHP uses it through `DB_HOST` and the keys beside it. Laravel reads them only without a `DB_URL`.
     pub fn is_in_parts(&self, environment: &str, php: bool) -> bool {
         let address = environments::last_value(environment, "DB_URL");
         php && address.is_none_or(|address| address.as_deref() == Some(""))
-            && self.is_used(environment, php) == Some(true)
+            && self.is_used(environment, Runtime::Php) == Some(true)
     }
 
     /// Whether an app with this environment uses it. `None` when it cannot be told.
-    pub fn is_used(&self, environment: &str, php: bool) -> Option<bool> {
-        if !php {
-            return self.is_in(environment, "DATABASE_URL", php);
+    pub fn is_used(&self, environment: &str, runtime: Runtime) -> Option<bool> {
+        if runtime != Runtime::Php {
+            return self.is_in(environment, "DATABASE_URL", runtime);
         }
         let value = |key| environments::last_value(environment, key).filter(|value| value.as_deref() != Some(""));
         // Laravel reads the parts only without an address.
         if let Some(url) = value("DB_URL") {
-            return self.is_at(&url?, php);
+            return self.is_at(&url?, true);
         }
         if value("DB_CONNECTION").flatten().as_deref() == Some("sqlite") {
             return Some(false);
@@ -391,7 +395,8 @@ impl OwnDatabase {
     /// The name does not count: a tunnel opens no database, and another one there is still on this server.
     pub fn used_by(&self, site: &Site) -> Option<(IpAddr, String)> {
         let php = site.runtime == Runtime::Php;
-        addresses(environments::contents(site), php, self.kind).find_map(|raw| Some((self.reached_by(&raw, php)?, raw)))
+        addresses(environments::contents(site), site.runtime, self.kind)
+            .find_map(|raw| Some((self.reached_by(&raw, php)?, raw)))
     }
 
     fn reached_by(&self, raw: &str, php: bool) -> Option<IpAddr> {
@@ -417,12 +422,13 @@ impl OwnDatabase {
 }
 
 /// The addresses in the environment, in the order in which the app looks for them.
-fn addresses(environment: &str, php: bool, usual: DatabaseKind) -> impl Iterator<Item = String> {
+fn addresses(environment: &str, runtime: Runtime, usual: DatabaseKind) -> impl Iterator<Item = String> {
     let url = |key| {
-        let value = environments::last_value(environment, key).flatten();
+        let value = environments::value_in(environment, key, runtime).flatten();
         value.filter(|value| !value.is_empty())
     };
-    let first = php.then(|| url("DB_URL").or_else(|| Parts::of(environment, usual)?.url(environment)));
+    let first =
+        (runtime == Runtime::Php).then(|| url("DB_URL").or_else(|| Parts::of(environment, usual)?.url(environment)));
     // Laravel for PHP before 11 reads this one, and so do the others.
     first.flatten().into_iter().chain(url("DATABASE_URL"))
 }
@@ -615,16 +621,23 @@ mod tests {
         let rust = "DATABASE_URL=postgres://shop:secret@127.0.0.1:5432/shop?host=/var/run/postgresql";
         let parts = "DB_CONNECTION=pgsql\nDB_HOST=/var/run/postgresql\nDB_DATABASE=shop";
         let follows = format!("{rust}\nDB_URL=\"${{DATABASE_URL}}\"");
-        for (environment, php) in [(rust, false), (parts, true), (&follows, true)] {
-            assert_eq!(own("127.0.0.1").is_used(environment, php), Some(true), "{environment}");
+        for (environment, runtime) in [(rust, Runtime::Rust), (parts, Runtime::Php), (&follows, Runtime::Php)] {
             assert_eq!(
-                own("203.0.113.9").is_used(environment, php),
+                own("127.0.0.1").is_used(environment, runtime),
+                Some(true),
+                "{environment}"
+            );
+            assert_eq!(
+                own("203.0.113.9").is_used(environment, runtime),
                 Some(false),
                 "{environment}"
             );
         }
+        let both = format!("{rust}\nDATABASE_URL=postgres://shop@db.example.com/shop");
+        assert_eq!(own("127.0.0.1").is_used(&both, Runtime::Rust), Some(true));
+        assert_eq!(own("127.0.0.1").is_used(&both, Runtime::Go), Some(false));
         let elsewhere = parts.replace("/var/run/postgresql", "/tmp");
-        assert_eq!(own("127.0.0.1").is_used(&elsewhere, true), Some(false));
+        assert_eq!(own("127.0.0.1").is_used(&elsewhere, Runtime::Php), Some(false));
     }
 
     #[test]
@@ -665,7 +678,7 @@ mod tests {
             let key = if php { "DB_URL" } else { "DATABASE_URL" };
             own.is_used(
                 &format!("{key}=postgres://shop:secret@127.0.0.1:5432/shop?{options}"),
-                php,
+                if php { Runtime::Php } else { Runtime::Rust },
             )
         };
         for (options, rust, php) in [
@@ -693,9 +706,9 @@ mod tests {
             assert_eq!((used(options, false), used(options, true)), (rust, php), "{options}");
         }
         let elsewhere = "DATABASE_URL=postgres://shop:secret@db.example.com/other?host=localhost&dbname=shop";
-        assert_eq!(own.is_used(elsewhere, false), Some(true));
+        assert_eq!(own.is_used(elsewhere, Runtime::Rust), Some(true));
         // The driver takes an address without a host, and then a host from the options.
-        let without = |options: &str| own.is_used(&format!("DATABASE_URL=postgres:///shop?{options}"), false);
+        let without = |options: &str| own.is_used(&format!("DATABASE_URL=postgres:///shop?{options}"), Runtime::Rust);
         assert_eq!(without("host=127.0.0.1&user=shop&password=secret"), Some(true));
         assert_eq!(without("host=db.example.com"), Some(false));
         assert_eq!(without("host=/var/run/postgresql"), Some(true));
@@ -708,24 +721,24 @@ mod tests {
         let mysql = |options: &str| format!("mysql://shop:secret@127.0.0.1/shop?{options}");
         // The driver for MySQL knows none of them.
         let rust = format!("DATABASE_URL={}", mysql("host=db.example.com&dbname=orders"));
-        assert_eq!(own.is_used(&rust, false), Some(true));
+        assert_eq!(own.is_used(&rust, Runtime::Rust), Some(true));
         assert_eq!(
-            own.is_used(&format!("DATABASE_URL={}", mysql("socket=/run/a.sock")), false),
+            own.is_used(&format!("DATABASE_URL={}", mysql("socket=/run/a.sock")), Runtime::Rust),
             None
         );
         assert_eq!(
-            own.is_used(&format!("DB_URL={}", mysql("host=db.example.com")), true),
+            own.is_used(&format!("DB_URL={}", mysql("host=db.example.com")), Runtime::Php),
             Some(false)
         );
         assert_eq!(
-            own.is_used(&format!("DB_URL={}", mysql("unix_socket=/run/a.sock")), true),
+            own.is_used(&format!("DB_URL={}", mysql("unix_socket=/run/a.sock")), Runtime::Php),
             None
         );
         // Each knows only its own word for it.
         let rust = "DATABASE_URL=mysql://shop:secret@db.example.com/orders?unix_socket=/run/a.sock";
-        assert_eq!(own.is_used(rust, false), Some(false));
+        assert_eq!(own.is_used(rust, Runtime::Rust), Some(false));
         let php = "DB_URL=mysql://shop:secret@db.example.com/orders?socket=/run/a.sock";
-        assert_eq!(own.is_used(php, true), Some(false));
+        assert_eq!(own.is_used(php, Runtime::Php), Some(false));
     }
 
     #[test]

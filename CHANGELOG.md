@@ -7,6 +7,11 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**With a key that is in `.env` twice, Sokmo shows the value that your app reads.** That is the first one for Laravel for
+Rust, and the last one for PHP and Go. The Environment page, **Reveal**, a pasted `.env`, backups and the queue now
+agree. A value that you save without a change leaves both lines as they are
+([#1260](https://github.com/sokmo-io/sokmo/issues/1260)).
+
 **Notifications stays open after an update rolls back.** The older panel shows messages about events it
 does not know and sends those still waiting ([#1276](https://github.com/sokmo-io/sokmo/issues/1276)).
 

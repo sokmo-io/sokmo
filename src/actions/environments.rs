@@ -100,7 +100,7 @@ pub struct PlainSettings {
 
 pub fn plain_settings(site: &Site) -> PlainSettings {
     let mut settings = PlainSettings::default();
-    for (key, value) in plain(contents(site)) {
+    for (key, value) in plain(contents(site), site.runtime) {
         if site.environment_config_keys.contains(&key) {
             settings.values.insert(key, value);
         } else {
@@ -112,16 +112,16 @@ pub fn plain_settings(site: &Site) -> PlainSettings {
 
 /// One setting that is no secret, whatever the file calls it.
 pub fn plain_value(site: &Site, name: &str) -> Option<String> {
-    plain(contents(site))
-        .filter(|(key, _)| key == name)
-        .last()
+    plain(contents(site), site.runtime)
+        .find(|(key, _)| key == name)
         .map(|(_, value)| value)
 }
 
-fn plain(environment: &str) -> impl Iterator<Item = (String, String)> {
-    environment.lines().filter_map(|line| {
-        let key = environment_key(line).filter(|key| PLAIN_KEYS.contains(key))?;
-        let value = unquote(line.split_once('=')?.1);
+fn plain(environment: &str, runtime: Runtime) -> impl Iterator<Item = (String, String)> {
+    let mut seen = BTreeSet::new();
+    environment.lines().filter_map(move |line| {
+        let key = environment_key(line).filter(|key| PLAIN_KEYS.contains(key) && seen.insert(*key))?;
+        let value = unquote(raw_value(environment, key, runtime)?);
         looks_like_setting(&value).then(|| (key.to_owned(), value))
     })
 }
@@ -138,8 +138,9 @@ fn looks_like_setting(value: &str) -> bool {
 pub async fn show_settings(user: &User, site: &Site, chosen: &[String]) -> laravel::Result<Vec<String>> {
     let mut site = site.clone();
     let mut shown = Vec::new();
+    let runtime = site.runtime;
     modify(&mut site, |current, config| {
-        for (key, _) in plain(current) {
+        for (key, _) in plain(current, runtime) {
             if chosen.contains(&key) && !config.contains(&key) {
                 config.push(key.clone());
                 shown.push(key);
@@ -259,15 +260,23 @@ pub(super) fn raw_values<'a>(environment: &'a str, key: &str) -> impl DoubleEnde
         .filter_map(|line| line.split_once('=').map(|(_, raw)| raw))
 }
 
-fn last_line<'a>(environment: &'a str, key: &str) -> Option<&'a str> {
-    raw_values(environment, key).next_back().map(str::trim)
+/// PHP-only readers always use the last assignment.
+pub(super) fn last_value(environment: &str, key: &str) -> Option<Option<String>> {
+    value_in(environment, key, Runtime::Php)
+}
+
+pub(super) fn raw_value<'a>(environment: &'a str, key: &str, runtime: Runtime) -> Option<&'a str> {
+    sokmo_engine::look::effective(runtime.into(), raw_values(environment, key)).map(str::trim)
 }
 
 /// What the app reads for a key: `Some(None)` when it is made of others, which only a loader of `.env` can say.
-pub(super) fn last_value(environment: &str, key: &str) -> Option<Option<String>> {
-    let mut value = last_line(environment, key)?;
+pub(super) fn value_in(environment: &str, key: &str, runtime: Runtime) -> Option<Option<String>> {
+    let mut value = raw_value(environment, key, runtime)?;
     if value.trim_matches('"') == PHP_DATABASE_URL.trim_matches('"') {
-        value = last_line(environment, "DATABASE_URL")?;
+        // A loader fills in the newest one above the line.
+        let at = value.as_ptr() as usize - environment.as_ptr() as usize;
+        value = raw_value(&environment[..at], "DATABASE_URL", Runtime::Php)
+            .or_else(|| raw_value(environment, "DATABASE_URL", runtime))?;
     }
     let known = !has_reference(value, true);
     Some(known.then(|| Reading::of(value, |_| None, Names::InBraces).literal))
@@ -276,14 +285,19 @@ pub(super) fn last_value(environment: &str, key: &str) -> Option<Option<String>>
 /// Read only the literal line we wrote. A dotenv loader could expand references to other secrets.
 pub async fn config_value(user: &User, site: &Site, key: &str) -> laravel::Result<Option<String>> {
     rate_limit::attempt(&format!("environment:reveal:{}", user.id), Limit::per_minute(30)).await??;
-    Ok(read_config(contents(site), &site.environment_config_keys, key))
+    Ok(read_config(
+        contents(site),
+        &site.environment_config_keys,
+        key,
+        site.runtime,
+    ))
 }
 
-fn read_config(environment: &str, config: &[String], key: &str) -> Option<String> {
+fn read_config(environment: &str, config: &[String], key: &str, runtime: Runtime) -> Option<String> {
     if !config.iter().any(|name| name == key) {
         return None;
     }
-    raw_values(environment, key).next().map(dotenv::shown)
+    raw_value(environment, key, runtime).map(dotenv::shown)
 }
 
 pub(crate) fn unquote(raw: &str) -> String {
@@ -432,7 +446,7 @@ async fn save_checked(
             // The app left the site's own database before, and this update closes the login that is still open.
             if ready && latest.database_login_open && latest.pending_database_url.is_none() && !latest.release_unknown()
             {
-                let current = last_value(contents(&latest), "DATABASE_URL").flatten();
+                let current = value_in(contents(&latest), "DATABASE_URL", latest.runtime).flatten();
                 update!(latest {
                     pending_database_url: Some(current.unwrap_or_default())
                 })
@@ -737,8 +751,8 @@ impl UpdateEnvironment {
 
     fn apply(&self, current: &str, config: &mut Vec<String>, runtime: Runtime) -> laravel::Result<String> {
         let key = self.key.as_str();
-        let first = raw_values(current, key).next();
-        let exists = first.is_some();
+        let selected = raw_value(current, key, runtime);
+        let exists = selected.is_some();
         let readable = config.contains(&self.key);
         if self.remove {
             config.retain(|name| name != key);
@@ -762,8 +776,14 @@ impl UpdateEnvironment {
         if kind == EnvType::Config {
             config.push(self.key.clone());
         }
-        let shown = first
+        let shown = selected
             .filter(|raw| readable && kind == EnvType::Config && self.written.is_none() && dotenv::shown(raw) == value);
+        // Another line can use an earlier copy, so all of them stay as they are.
+        let twice = raw_values(current, key).nth(1).is_some();
+        let broken = runtime == Runtime::Php && raw_values(current, key).any(dotenv::php_multiline);
+        if twice && shown.is_some() && !broken {
+            return Ok(current.to_owned());
+        }
         let Some(line) = self.for_app(current, shown, value, written, runtime) else {
             invalid!(value => format!("{key} ends in a backslash or a double quote, and Laravel for Go can’t read that. Use a value with another last character."));
         };
@@ -839,14 +859,14 @@ async fn uses_own_database(site: &Site, environment: &str) -> laravel::Result<bo
         return Ok(false);
     };
     let php = site.runtime == Runtime::Php;
-    let used = own.is_used(environment, php);
+    let used = own.is_used(environment, site.runtime);
     // Laravel before 11 reads `DATABASE_URL` without `DB_URL`.
-    if used == Some(true) || own.is_in(environment, "DATABASE_URL", php) == Some(true) {
+    if used == Some(true) || own.is_in(environment, "DATABASE_URL", site.runtime) == Some(true) {
         return Ok(true);
     }
-    let follows = last_line(environment, "DB_URL")
+    let follows = raw_value(environment, "DB_URL", site.runtime)
         .is_some_and(|value| value.trim_matches('"') == PHP_DATABASE_URL.trim_matches('"'));
-    if used.is_none() && php && !follows && ["DB_URL", "DB_HOST"].iter().any(|key| has_value(environment, key)) {
+    if used.is_none() && php && !follows && ["DB_URL", "DB_HOST"].iter().any(|key| php_has_value(environment, key)) {
         invalid!(key => "Sokmo cannot tell which database the app uses. Write the whole address in DB_URL first.");
     }
     Ok(false)
@@ -1121,12 +1141,19 @@ pub(crate) fn whole(site: &Site) -> String {
 const APP_KEY: &str = "APP_KEY";
 
 pub(crate) fn has_app_key(site: &Site) -> bool {
-    app_key(contents(site)).is_some()
+    app_key(contents(site), site.runtime).is_some()
 }
 
 /// The app key in the text of a `.env` that the panel wrote.
-fn app_key(environment: &str) -> Option<String> {
-    read_app_key(last_line(environment, APP_KEY)?)
+fn app_key(environment: &str, runtime: Runtime) -> Option<String> {
+    // Not trimmed: the space tells a comment from a value.
+    let read = read_app_key(sokmo_engine::look::effective(
+        runtime.into(),
+        raw_values(environment, APP_KEY),
+    )?);
+    // Behind an empty first line an app on Rust does not find its key. It is still the one to keep.
+    let behind = || raw_values(environment, APP_KEY).find_map(read_app_key);
+    read.or_else(|| behind().filter(|_| runtime == Runtime::Rust))
 }
 
 /// The panel knows what it meant with a line of its own, also when the loaders of the apps do not agree about it.
@@ -1161,7 +1188,7 @@ fn known_app_key(site: &Site) -> Option<String> {
             .rev()
             .find_map(|line| read_app_key(line.split_once('=')?.1))
     };
-    app_key(contents(site)).or_else(left)
+    app_key(contents(site), site.runtime).or_else(left)
 }
 
 /// `written` is what comes after the `=`, so that the key counts which the app will read.
@@ -1183,7 +1210,7 @@ pub(crate) fn app_key_revision(site: &Site) -> Uuid {
 }
 
 pub(crate) fn app_key_saved(site: &Site) -> bool {
-    app_key(contents(site)).is_some()
+    app_key(contents(site), site.runtime).is_some()
 }
 
 /// What an app needs to read what it encrypted.
@@ -1362,7 +1389,7 @@ pub(crate) async fn take_app_key(connection: &Connection, site: &mut Site) -> la
 pub(crate) async fn collect_app_key(connection: &Connection, site: &mut Site) -> laravel::Result<bool> {
     let lines = take(connection, site, true).await?;
     let there = key_in(site, &lines)?;
-    Ok(there.is_some_and(|there| app_key(contents(site)) == Some(there.key)))
+    Ok(there.is_some_and(|there| app_key(contents(site), site.runtime) == Some(there.key)))
 }
 
 async fn take(connection: &Connection, site: &mut Site, collect: bool) -> laravel::Result<KeyLines> {
@@ -1371,7 +1398,7 @@ async fn take(connection: &Connection, site: &mut Site, collect: bool) -> larave
         let Some(there) = key_in(site, &lines)? else {
             return Ok(lines);
         };
-        if app_key(contents(site)).as_ref() == Some(&there.key) && site.app_key_replaces.is_none() {
+        if app_key(contents(site), site.runtime).as_ref() == Some(&there.key) && site.app_key_replaces.is_none() {
             return Ok(lines);
         }
         // Boxed: a site on two servers comes here in the middle of its setup, deep in the stack.
@@ -1467,7 +1494,7 @@ async fn keep_app_key(site: &Site, there: &KeyThere) -> laravel::Result<(Site, b
     if about_app_key(&latest) != about_app_key(site) {
         return Ok((latest, false));
     }
-    let ours = app_key(contents(&latest));
+    let ours = app_key(contents(&latest), latest.runtime);
     let same = ours.as_ref() == Some(&there.key);
     let known = hash(&there.key);
     if !same && ours.is_some() && given_up(&latest).any(|key| key == known) {
@@ -1665,7 +1692,7 @@ pub(crate) async fn replace(
 /// Reads the key on the server. Another one than in `environment` fails with [`EnvNotKnown`].
 pub(crate) async fn same_app_key(connection: &Connection, site: &Site, environment: &str) -> laravel::Result<KeyLines> {
     let lines = read_key_lines(connection, site).await?;
-    if key_in(site, &lines)?.is_some_and(|there| Some(there.key) != app_key(environment)) {
+    if key_in(site, &lines)?.is_some_and(|there| Some(there.key) != app_key(environment, site.runtime)) {
         return Err(EnvNotKnown.into());
     }
     Ok(lines)
@@ -1702,12 +1729,8 @@ fn split_host(url: &str) -> Option<(&str, &str, &str)> {
 }
 
 fn app_url(site: &Site) -> Option<String> {
-    contents(site)
-        .lines()
-        .rev()
-        .find(|line| environment_key(line) == Some("APP_URL"))
-        .and_then(|line| line.split_once('='))
-        .map(|(_, value)| unquote(value.trim()))
+    raw_value(contents(site), "APP_URL", site.runtime)
+        .map(unquote)
         .filter(|value| !value.is_empty())
 }
 
@@ -1730,10 +1753,8 @@ pub(crate) fn with_app_url_host(site: &Site, host: &str) -> String {
     with_key(contents(site), "APP_URL", &url)
 }
 
-fn has_value(environment: &str, key: &str) -> bool {
-    environment.lines().any(|line| {
-        environment_key(line) == Some(key) && line.split_once('=').is_some_and(|(_, value)| !value.trim().is_empty())
-    })
+fn php_has_value(environment: &str, key: &str) -> bool {
+    raw_value(environment, key, Runtime::Php).is_some_and(|value| !value.is_empty())
 }
 
 pub fn with_key(environment: &str, key: &str, value: &str) -> String {
@@ -1863,7 +1884,7 @@ mod tests {
     #[test]
     fn the_allowlist_controls_listing_and_literal_reveals() {
         let environment = "APP_ENV=private\nREGION=west\n";
-        assert_eq!(read_config(environment, &[], "APP_ENV"), None);
+        assert_eq!(read_config(environment, &[], "APP_ENV", Runtime::Rust), None);
         let config = vec!["REGION".to_owned()];
         let keys = environment
             .lines()
@@ -1877,9 +1898,12 @@ mod tests {
                 {"key":"APP_ENV","type":"secret"}, {"key":"REGION","type":"config"}
             ]})
         );
-        assert_eq!(read_config(environment, &config, "APP_ENV"), None);
-        assert_eq!(read_config(environment, &config, "REGION").as_deref(), Some("west"));
-        assert_eq!(read_config(environment, &config, "MISSING"), None);
+        assert_eq!(read_config(environment, &config, "APP_ENV", Runtime::Rust), None);
+        assert_eq!(
+            read_config(environment, &config, "REGION", Runtime::Rust).as_deref(),
+            Some("west")
+        );
+        assert_eq!(read_config(environment, &config, "MISSING", Runtime::Rust), None);
     }
 
     #[test]
@@ -1996,7 +2020,7 @@ mod tests {
         for runtime in [Runtime::Rust, Runtime::Go, Runtime::Php] {
             let mut config = vec!["TITLE".into()];
             let saved = pasted(false).apply("NAME=Shop\n", &mut config, runtime)?;
-            let shown = read_config(&saved, &config, "TITLE").unwrap();
+            let shown = read_config(&saved, &config, "TITLE", runtime).unwrap();
             assert_eq!(shown, value);
             let again = typed(&shown, &saved, runtime)?;
             assert_eq!(again, saved, "{runtime:?}");
@@ -2019,7 +2043,7 @@ mod tests {
     fn a_line_written_for_the_loader_stays_until_its_text_changes() -> laravel::Result<()> {
         for line in [r"pa\$word", "$NAME/x"] {
             let file = format!("NAME=Shop\nTITLE={line}\n");
-            let shown = read_config(&file, &["TITLE".into()], "TITLE").unwrap();
+            let shown = read_config(&file, &["TITLE".into()], "TITLE", Runtime::Rust).unwrap();
             assert_eq!(typed(&shown, &file, Runtime::Rust)?, file);
             assert_eq!(typed(&shown, &file, Runtime::Go)?, file);
             assert_ne!(typed(&shown, &file, Runtime::Php)?, file);
@@ -2089,12 +2113,15 @@ mod tests {
         .enumerate()
         {
             let file = with_key("OTHER=kept\n", "TITLE", value);
-            let written = last_line(&file, "TITLE").unwrap();
+            let written = raw_value(&file, "TITLE", Runtime::Rust).unwrap();
             let parsed = dotenvy::from_read_iter(file.as_bytes()).collect::<Result<Vec<_>, _>>();
             if !parsed.is_ok_and(|pairs| pairs.len() == 2 && pairs[1].1 == value) {
                 failed.push(case);
             }
-            assert_eq!(read_config(&file, &["TITLE".into()], "TITLE").as_deref(), Some(value));
+            assert_eq!(
+                read_config(&file, &["TITLE".into()], "TITLE", Runtime::Rust).as_deref(),
+                Some(value)
+            );
             assert_eq!(Reading::of(written, |_| None, Names::Both).literal, value);
             assert_eq!(with_key(&file, "TITLE", value), file);
         }
@@ -2113,7 +2140,10 @@ mod tests {
             let file = with_key(file, "TITLE", value);
             let parsed = dotenvy::from_read_iter(file.as_bytes()).collect::<Result<Vec<_>, _>>();
             assert!(parsed.is_ok_and(|pairs| pairs.len() == 2 && pairs[1].1 == expected));
-            assert_eq!(read_config(&file, &["TITLE".into()], "TITLE").as_deref(), Some(value));
+            assert_eq!(
+                read_config(&file, &["TITLE".into()], "TITLE", Runtime::Rust).as_deref(),
+                Some(value)
+            );
             assert_eq!(
                 crate::support::dotenv::read(&file)["TITLE"].value.as_deref(),
                 Some(expected)
@@ -2136,8 +2166,14 @@ mod tests {
             assert_eq!(next, format!("{file}{key}={value}\n"));
             file = next;
         }
-        assert_eq!(app_key(&file), app_key("APP_KEY='base64:example+/='\n"));
-        assert_eq!(app_key(&file), app_key("APP_KEY=\"base64:example+/=\"\n"));
+        assert_eq!(
+            app_key(&file, Runtime::Rust),
+            app_key("APP_KEY='base64:example+/='\n", Runtime::Rust)
+        );
+        assert_eq!(
+            app_key(&file, Runtime::Rust),
+            app_key("APP_KEY=\"base64:example+/=\"\n", Runtime::Rust)
+        );
         let password = r"example$part's\end";
         let file = with_key(&file, "DB_PASSWORD", password);
         assert!(file.starts_with("OLD=don't\n# keep this\n"));
@@ -2197,7 +2233,7 @@ mod tests {
     fn only_settings_that_look_like_settings_are_plain() {
         let environment = "APP_ENV=production\nAPP_NAME=\"Acme Shop\"\nSTRIPE_KEY=sk\nAPP_URL=https://me:pass@shop.test\n\
                            LOG_LEVEL=\nMAIL_MAILER=\"a#b\"\n";
-        let found: Vec<_> = plain(environment).collect();
+        let found: Vec<_> = plain(environment, Runtime::Rust).collect();
         assert_eq!(
             found,
             [("APP_ENV", "production"), ("APP_NAME", "Acme Shop"), ("LOG_LEVEL", "")]
@@ -2219,7 +2255,85 @@ mod tests {
             &[("APP_ENV", "production".to_owned()), ("APP_DEBUG", "false".to_owned())],
         );
         assert_eq!(environment, "APP_DEBUG=true\nSTRIPE_KEY=sk\nAPP_ENV=production\n");
-        assert!(has_value("APP_KEY=base64:abc\n", "APP_KEY"));
-        assert!(!has_value("APP_KEY=\n", "APP_KEY"));
+        assert!(php_has_value("APP_KEY=base64:abc\n", "APP_KEY"));
+        assert!(!php_has_value("APP_KEY=\n", "APP_KEY"));
+    }
+
+    #[test]
+    fn duplicate_keys_show_the_value_the_app_reads() {
+        let file = "APP_ENV=first\nAPP_ENV=last\n";
+        for (runtime, expected) in [(Runtime::Rust, "first"), (Runtime::Php, "last"), (Runtime::Go, "last")] {
+            let settings: Vec<_> = plain(file, runtime).collect();
+            assert!(settings.len() == 1 && settings[0].1 == expected, "APP_ENV {runtime:?}");
+            let shown = read_config(file, &["APP_ENV".into()], "APP_ENV", runtime);
+            assert!(shown.as_deref() == Some(expected), "APP_ENV {runtime:?}");
+            assert!(value_in(file, "APP_ENV", runtime).flatten().as_deref() == Some(expected));
+        }
+    }
+
+    #[test]
+    fn duplicate_keys_keep_a_literal_when_saving_the_displayed_text() -> laravel::Result<()> {
+        let file = "TITLE=old\nNAME=shop\nTITLE=$NAME\n";
+        assert_eq!(typed("$NAME", file, Runtime::Go)?, file);
+        let file = "REGION=west\nHOST=${REGION}.example.com\nREGION=east\n";
+        let mut config = vec!["REGION".to_owned()];
+        let region = change("REGION", "east");
+        assert_eq!(region.apply(file, &mut config, Runtime::Go)?, file);
+        // Another value goes into both.
+        let region = change("REGION", "north");
+        let north = file.replace("west", "north").replace("east", "north");
+        assert_eq!(region.apply(file, &mut config, Runtime::Go)?, north);
+        let literal = r#"TITLE="it's \${NAME}""#;
+        for runtime in [Runtime::Go, Runtime::Php] {
+            let file = format!("NAME=shop\nTITLE=old\n{literal}\n");
+            let saved = typed("it's ${NAME}", &file, runtime)?;
+            assert_eq!(saved, file);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_address_goes_with_database_url_only_when_the_app_reads_it_from_there() {
+        let follows = "DB_URL=\"${DATABASE_URL}\"\n";
+        let own = "DB_URL=postgres://shop@db.example.com/shop\n";
+        for (rest, left) in [
+            (follows.to_owned(), String::new()),
+            (format!("{own}{follows}"), String::new()),
+            (format!("{follows}{own}"), format!("{follows}{own}")),
+            (format!("{follows}DB_URL=${{DATABASE_URL}}\n"), String::new()),
+        ] {
+            let file = format!("DATABASE_URL=postgres://shop@db.example.com/shop\n{rest}");
+            assert_eq!(with_url(&file, &mut Vec::new(), "", Runtime::Php), left);
+        }
+    }
+
+    #[test]
+    fn a_reference_to_the_address_takes_the_line_above_it() {
+        let file = "DATABASE_URL=one\nDB_URL=\"${DATABASE_URL}\"\nDATABASE_URL=two\n";
+        assert_eq!(value_in(file, "DB_URL", Runtime::Php), Some(Some("one".into())));
+        let below = "DB_URL=${DATABASE_URL}\nDATABASE_URL=two\n";
+        assert_eq!(value_in(below, "DB_URL", Runtime::Php), Some(Some("two".into())));
+    }
+
+    #[test]
+    fn an_empty_first_app_key_hides_no_key_and_its_comment_is_none() {
+        for first in ["", " # run key:generate"] {
+            let file = format!("APP_KEY={first}\nAPP_KEY=base64:example+/=\n");
+            assert_eq!(app_key(&file, Runtime::Rust).as_deref(), Some("base64:example+/="));
+        }
+        assert_eq!(app_key("APP_KEY=base64:example+/=\nAPP_KEY=\n", Runtime::Php), None);
+    }
+
+    #[test]
+    fn duplicate_keys_are_selected_before_checking_that_a_setting_is_plain() {
+        for (runtime, file) in [
+            (Runtime::Rust, "APP_NAME=${OTHER}\nAPP_NAME=shop\n"),
+            (Runtime::Php, "APP_NAME=shop\nAPP_NAME=${OTHER}\n"),
+            (Runtime::Go, "APP_NAME=shop\nAPP_NAME=${OTHER}\n"),
+        ] {
+            assert!(plain(file, runtime).next().is_none());
+            assert!(read_config(file, &[], "APP_NAME", runtime).is_none());
+            assert!(value_in(file, "APP_NAME", runtime) == Some(None));
+        }
     }
 }

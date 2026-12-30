@@ -59,7 +59,7 @@ pub async fn wrote(site: &Site) -> laravel::Result<Vec<Wrote>> {
     let environment = environments::contents(site);
     let mut lines = together(mine.into_iter().rev());
     lines.retain(|line| {
-        let now = environments::last_value(environment, &line.key);
+        let now = environments::value_in(environment, &line.key, site.runtime);
         line.value_hidden && now.is_some() || now.flatten() == line.value
     });
     for line in &mut lines {
@@ -70,7 +70,7 @@ pub async fn wrote(site: &Site) -> laravel::Result<Vec<Wrote>> {
 
 /// Somebody can have marked a key as Secret since the change.
 fn hide(line: &mut Wrote, environment: &str, config: &[String]) {
-    if environments::last_value(environment, &line.key).is_some() && !config.contains(&line.key) {
+    if environments::raw_values(environment, &line.key).next().is_some() && !config.contains(&line.key) {
         line.hidden |= line.was.take().is_some();
         line.value_hidden |= line.value.take().is_some();
     }

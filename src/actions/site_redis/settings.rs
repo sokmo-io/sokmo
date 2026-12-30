@@ -7,7 +7,7 @@
 use serde::Serialize;
 use sokmo_engine::redis;
 
-use super::super::environments::{is_blank, last_value};
+use super::super::environments::{is_blank, value_in};
 use super::lines::written;
 use super::link::Link;
 use crate::models::{RedisPlaces, Runtime, Why};
@@ -115,16 +115,16 @@ impl Unfit {
 impl App<'_> {
     /// What the app reads. `None` when the key is not there, or when only the app can say it.
     pub(super) fn value(&self, key: &str) -> Option<String> {
-        last_value(self.environment, key).flatten()
+        value_in(self.environment, key, self.runtime).flatten()
     }
 
     pub(super) fn has(&self, key: &str) -> bool {
-        last_value(self.environment, key).is_some()
+        value_in(self.environment, key, self.runtime).is_some()
     }
 
     /// Laravel reads some words as nothing, such as `null`.
     pub(super) fn is_set(&self, key: &str) -> bool {
-        last_value(self.environment, key).is_some_and(|value| !is_blank(value.as_deref()))
+        value_in(self.environment, key, self.runtime).is_some_and(|value| !is_blank(value.as_deref()))
     }
 
     /// Whether it is there with a word for nothing, and the app takes that. Only Laravel for PHP does: the usual value of
@@ -336,7 +336,7 @@ impl App<'_> {
     /// Whether somebody gave this key another value than Sokmo. `sync` or `file` can be a choice too, where this site
     /// had the database.
     pub(super) fn is_theirs(&self, key: &str) -> bool {
-        last_value(self.environment, key)
+        value_in(self.environment, key, self.runtime)
             .is_some_and(|now| now.as_deref() != Some("") && now.as_deref() != self.usual_value(key))
     }
 
@@ -380,7 +380,7 @@ impl App<'_> {
         }
         let moved = written(self.environment, &self.moved(QUEUE, to_redis));
         let key = if to_redis { NAME_REDIS } else { NAME_DATABASE };
-        let name = match last_value(&moved, key) {
+        let name = match value_in(&moved, key, self.runtime) {
             None => USUAL_NAME.to_owned(),
             Some(name) if is_blank(name.as_deref()) && self.runtime != Runtime::Php => USUAL_NAME.to_owned(),
             Some(Some(name)) if !is_blank(Some(&name)) => name,

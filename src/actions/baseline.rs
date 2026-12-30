@@ -50,7 +50,7 @@ pub fn values(site: &Site, database_url: Option<&str>) -> Vec<(&'static str, Str
 
 /// The keys that still have the value from Sokmo. One that a person changed is not among them.
 pub async fn kept(site: &Site) -> laravel::Result<Vec<&'static str>> {
-    let value = |key: &str| environments::last_value(environments::contents(site), key).flatten();
+    let value = |key: &str| environments::value_in(environments::contents(site), key, site.runtime).flatten();
     let mut filled: Vec<_> = values(site, None)
         .into_iter()
         .filter(|(key, written)| value(key).as_ref() == Some(written))
@@ -67,12 +67,11 @@ pub async fn kept(site: &Site) -> laravel::Result<Vec<&'static str>> {
         let url = Url::parse(&value(key)?).ok()?;
         Some(url.username() == own.name && databases::made_here(url.password()?))
     };
-    let php = site.runtime == Runtime::Php;
     let environment = environments::contents(site);
     filled.extend(
         ["DATABASE_URL", "DB_URL"]
             .into_iter()
-            .filter(|key| own.is_in(environment, key, php) == Some(true) && login(key) == Some(true)),
+            .filter(|key| own.is_in(environment, key, site.runtime) == Some(true) && login(key) == Some(true)),
     );
     Ok(filled)
 }

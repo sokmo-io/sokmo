@@ -454,3 +454,48 @@ async fn people_who_only_deploy_see_no_plain_values(app: Application) -> laravel
         .equals("env_plain.hidden", json!([]));
     Ok(())
 }
+
+#[laravel::test]
+async fn duplicate_keys_agree_on_the_page_reveal_preview_and_save(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    for (runtime, expected) in [(Runtime::Rust, "first"), (Runtime::Php, "last"), (Runtime::Go, "last")] {
+        let (user, mut site) = live(TeamRole::Admin).await?;
+        update!(site {
+            runtime,
+            environment: "APP_ENV=first\nAPP_ENV=last\n",
+            environment_config_keys: vec!["APP_ENV".to_owned()],
+        })
+        .await?;
+        let page = format!("/sites/{}", site.public_id);
+        app.get(&page)
+            .acting_as(&user)
+            .await
+            .assert_inertia()
+            .equals("env_keys", json!([{"key": "APP_ENV", "type": "config"}]))
+            .equals("env_plain.values", json!({"APP_ENV": expected}));
+        let reveal = app
+            .post(url(&site, "reveal"))
+            .signed_in_as(&user)
+            .json(json!({"key": "APP_ENV"}))
+            .await;
+        assert!(reveal.assert_ok().json()["value"] == expected);
+        app.post(url(&site, "import/preview"))
+            .acting_as(&user)
+            .json(json!({"entries": [entry("APP_ENV", expected)]}))
+            .await
+            .assert_ok()
+            .assert_json_path("keys.0.state", "same");
+        for (value, saved) in [
+            (expected, "APP_ENV=first\nAPP_ENV=last\n"),
+            ("staging", "APP_ENV=staging\nAPP_ENV=staging\n"),
+        ] {
+            app.post(format!("{page}/environment"))
+                .signed_in_as(&user)
+                .json(json!({"key": "APP_ENV", "type": "config", "value": value}))
+                .await
+                .assert_redirect();
+            assert_eq!(environment(&site).await?, saved, "{runtime:?}");
+        }
+    }
+    Ok(())
+}

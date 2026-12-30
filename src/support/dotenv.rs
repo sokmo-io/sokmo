@@ -427,6 +427,13 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_keys_for_a_build_keep_the_selected_lines_dependencies() {
+        let known = read("A=one\nB=two\nVITE_TITLE=${A}\nVITE_TITLE=${B}\n");
+        assert_eq!(known["VITE_TITLE"].made_of, BTreeSet::from(["B".to_owned()]));
+        assert_eq!(known["VITE_TITLE"].value, known["B"].value);
+    }
+
+    #[test]
     fn a_value_that_grows_without_end_stays_small() {
         let mut text = format!("A0={}\n", "x".repeat(4000));
         for step in 1..40 {

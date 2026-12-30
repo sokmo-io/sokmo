@@ -9,12 +9,12 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
-use sokmo_engine::SiteTarget;
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::look::{
     DatabaseAddress, DatabaseLook, ErrorLook, LoginLook, PostgresLook, SiteLook, UnitLook, UnitState, error_in,
 };
 use sokmo_engine::target::validate_health_path;
+use sokmo_engine::{Runtime, SiteTarget};
 
 use crate::fastcgi::Page;
 use crate::host::{Host, account};
@@ -216,7 +216,11 @@ fn postgres(host: &impl Host) -> Result<Option<PostgresLook>> {
 pub fn database_address(host: &impl Host, site: &SiteTarget) -> Result<Option<DatabaseAddress>> {
     let file = format!("{}/shared/.env", site.base_dir);
     let read = ["-u", &*site.user, "--", "/usr/bin/head", "-c", "262144", "--", &*file];
-    Ok(DatabaseAddress::from_environment(&host.exec(RUNUSER, &read)?))
+    // The agent cannot tell an app on Rust from one on Go, so the last line counts for both.
+    Ok(DatabaseAddress::from_environment(
+        &host.exec(RUNUSER, &read)?,
+        Runtime::Go,
+    ))
 }
 
 /// Tries the app's own login, as the app's own user.

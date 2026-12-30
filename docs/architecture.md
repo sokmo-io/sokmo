@@ -45,6 +45,8 @@ Before saving a site change, the agent writes the owner to `<id>.restart` beside
 
 Type a value on the **Environment** tab as it is, without quotes around it and without a `\` in front of anything. Only a name in `${…}` is filled in: `${APP_NAME}` becomes the value of `APP_NAME`. To keep even that as it is, put single quotes around the whole value. Double quotes become part of it. When you paste a `.env`, the browser takes the quotes off first.
 
+When a key appears twice in the site’s `.env`, Laravel for Rust reads the first line. PHP and Go read the last. The **Environment** tab, **Reveal** and the import preview use that same line. The panel can only show what is in the file. A value already set in the server environment can take precedence. A new value goes into every copy. The value that is there already, saved again, leaves them as they are.
+
 Sokmo writes typed and pasted values bare when that is safe, else in double quotes. Saving the same text as Config keeps a line written for the loader, such as `pa\$word`, or a pasted literal such as `it's ${NAME}`. This applies only if the key was already Config. A new Secret means what you type.
 
 PHP can take `TITLE='a="'` or even `TITLE='#a="'` for the start of a value that continues on the next line. Saving or pasting the key again repairs it. For example, Sokmo writes `TITLE="a=\""`. The same rule applies to a pending database address.

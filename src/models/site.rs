@@ -342,6 +342,16 @@ pub enum Runtime {
     Php,
 }
 
+impl From<Runtime> for sokmo_engine::Runtime {
+    fn from(runtime: Runtime) -> Self {
+        match runtime {
+            Runtime::Rust => Self::Rust,
+            Runtime::Go => Self::Go,
+            Runtime::Php => Self::Php,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
 #[serde(rename_all = "snake_case")]
 pub enum SetupStatus {
@@ -572,11 +582,7 @@ impl Site {
             id: self.id,
             database: self.database_name(),
             domain: self.domain.clone(),
-            runtime: match self.runtime {
-                Runtime::Rust => sokmo_engine::Runtime::Rust,
-                Runtime::Go => sokmo_engine::Runtime::Go,
-                Runtime::Php => sokmo_engine::Runtime::Php,
-            },
+            runtime: self.runtime.into(),
             php: self.php().filter(|_| self.runtime == Runtime::Php),
             php_settings: self.chosen_php(),
             // The agent keeps what a job gave the site, and refuses them for a site that it does not know.
@@ -619,9 +625,11 @@ impl Site {
             return Vec::new();
         };
 
+        let mut seen = std::collections::HashSet::new();
         environment
             .lines()
             .filter_map(environment_key)
+            .filter(|key| seen.insert(*key))
             .map(str::to_owned)
             .collect()
     }

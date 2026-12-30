@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use laravel::time::{Dates, ToSpan};
 use serde::Serialize;
 
-use super::environments::{self, last_value};
+use super::environments::{self, value_in};
 use crate::models::{Runtime, SetupStatus, Site, SitePhpUsage};
 
 /// The server is asked every 5 minutes. Much later, the file can have any size.
@@ -92,7 +92,7 @@ async fn file_size(site: &Site) -> laravel::Result<Option<u64>> {
 
 /// Laravel writes mail to the log until somebody chooses a mailer. An app in Go has no such rule.
 fn no_mail(site: &Site) -> Option<NoMail> {
-    match last_value(environments::contents(site), "MAIL_MAILER") {
+    match value_in(environments::contents(site), "MAIL_MAILER", site.runtime) {
         Some(Some(mailer)) if mailer == "log" => Some(NoMail::Log),
         Some(Some(mailer)) if !mailer.is_empty() && !(site.runtime == Runtime::Rust && is_blank(&mailer)) => None,
         Some(None) => None,
@@ -104,21 +104,27 @@ fn now(site: &Site) -> Goes {
     let environment = environments::contents(site);
     goes(
         site.runtime,
-        last_value(environment, "LOG_CHANNEL"),
-        last_value(environment, "LOG_STACK"),
+        value_in(environment, "LOG_CHANNEL", site.runtime),
+        value_in(environment, "LOG_STACK", site.runtime),
     )
 }
 
 /// Why a pasted `key` would take the log away, or `None` when it does not. `pasted` finds a value in the same text.
 pub(super) fn takes_away(site: &Site, key: &str, pasted: impl Fn(&str) -> Option<String>) -> Option<&'static str> {
     let environment = environments::contents(site);
-    let with = |name: &str| pasted(name).map(Some).or_else(|| last_value(environment, name));
+    let with = |name: &str| {
+        pasted(name)
+            .map(Some)
+            .or_else(|| value_in(environment, name, site.runtime))
+    };
     let then = match key {
         "LOG_CHANNEL" => goes(site.runtime, with("LOG_CHANNEL"), with("LOG_STACK")),
         // It counts only for a site whose channel is a stack already: the other key has an answer of its own.
-        "LOG_STACK" if !matches!(now(site), Goes::Away(_)) => {
-            goes(site.runtime, last_value(environment, "LOG_CHANNEL"), with("LOG_STACK"))
-        }
+        "LOG_STACK" if !matches!(now(site), Goes::Away(_)) => goes(
+            site.runtime,
+            value_in(environment, "LOG_CHANNEL", site.runtime),
+            with("LOG_STACK"),
+        ),
         _ => return None,
     };
     match then {

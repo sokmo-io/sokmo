@@ -35,6 +35,8 @@ interface PasteEnvProps {
     remoteDatabase?: boolean;
     /** The site runs PHP, which can reach its database without DATABASE_URL. */
     php?: boolean;
+    /** The app reads the first of two lines with the same key, and not the last. */
+    firstCounts?: boolean;
     onClose: () => void;
 }
 
@@ -84,6 +86,7 @@ function Body({
     locked = false,
     remoteDatabase = false,
     php = false,
+    firstCounts = false,
     onClose,
     step,
     setStep,
@@ -102,7 +105,7 @@ function Body({
     const [revision, setRevision] = useState<string | null>(null);
     const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
     const [restart, setRestart] = useState(live);
-    const file = useMemo(() => readEnv(text), [text]);
+    const file = useMemo(() => readEnv(text, firstCounts), [text, firstCounts]);
     const area = useRef<HTMLTextAreaElement>(null);
     const count = file.entries.length;
     const moves = remoteDatabase && chosen.has('DATABASE_URL');

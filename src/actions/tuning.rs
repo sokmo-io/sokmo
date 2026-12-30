@@ -197,7 +197,7 @@ fn uncertain(site: &Site) -> Option<Stay> {
         return Some(Stay::OwnAddress);
     }
     let environment = environments::contents(site);
-    let value = |key: &str| environments::last_value(environment, key);
+    let value = |key: &str| environments::value_in(environment, key, site.runtime);
     let given = |key: &str| value(key).is_some_and(|value| value.as_deref() != Some(""));
     const OTHERS: [&str; 6] = [
         "DB_HOST",

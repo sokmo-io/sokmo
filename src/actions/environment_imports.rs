@@ -169,9 +169,8 @@ impl PastedKey {
 
     /// Whether the site's `.env` already gives the app this value.
     fn matches(&self, environment: &str, runtime: Runtime) -> Option<bool> {
-        let mut lines = environments::raw_values(environment, &self.key);
-        let raw = lines.next()?.trim();
-        if runtime == Runtime::Php && (dotenv::php_multiline(raw) || lines.any(dotenv::php_multiline)) {
+        let raw = environments::raw_value(environment, &self.key, runtime)?;
+        if runtime == Runtime::Php && environments::raw_values(environment, &self.key).any(dotenv::php_multiline) {
             return Some(false);
         }
         let go = || dotenv::for_go(&self.value, self.written());
@@ -267,7 +266,10 @@ mod tests {
         assert!(!pasted(r"a\b", false).is(r"a\b"));
         let written = pasted("${TITLE}", false).written();
         let file = format!("NAME={written}\n");
-        assert_eq!(environments::last_value(&file, "NAME"), Some(Some("${TITLE}".into())));
+        assert_eq!(
+            environments::value_in(&file, "NAME", Runtime::Php),
+            Some(Some("${TITLE}".into()))
+        );
     }
 
     #[test]
@@ -294,5 +296,17 @@ mod tests {
         // Unquoted, the app would read something else than a dollar sign here.
         assert!(!pasted("pa$word", false).is("pa$word"));
         assert!(!pasted("other", false).is("two"));
+    }
+
+    #[test]
+    fn duplicate_keys_compare_the_value_the_app_reads() {
+        let file = "NAME=first\nNAME=last\n";
+        for (runtime, expected) in [(Runtime::Rust, "first"), (Runtime::Php, "last"), (Runtime::Go, "last")] {
+            assert_eq!(
+                pasted(expected, false).matches(file, runtime),
+                Some(true),
+                "{runtime:?}"
+            );
+        }
     }
 }

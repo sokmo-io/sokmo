@@ -158,9 +158,9 @@ impl Place {
     }
 
     async fn in_database(site: &Site, environment: &str) -> laravel::Result<Self> {
-        let elsewhere = ANOTHER_QUEUE
-            .iter()
-            .any(|key| environments::last_value(environment, key).is_some_and(|value| value.as_deref() != Some("")));
+        let elsewhere = ANOTHER_QUEUE.iter().any(|key| {
+            environments::value_in(environment, key, site.runtime).is_some_and(|value| value.as_deref() != Some(""))
+        });
         if elsewhere {
             return Ok(Self::Unsure(Uncounted::OtherDatabase));
         }

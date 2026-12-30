@@ -733,6 +733,7 @@ export function EnvironmentPanel({
                     locked={locked}
                     remoteDatabase={remoteDatabase}
                     php={site.runtime === 'php'}
+                    firstCounts={site.runtime === 'rust'}
                     onClose={() => setPasting(null)}
                 />
             )}
