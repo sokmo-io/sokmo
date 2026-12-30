@@ -20,6 +20,7 @@ use sokmo_engine::provision::ProvisionRole;
 use sokmo_engine::{Arrival, SiteFile, SiteFiles, WebServer};
 
 mod database_certificates;
+mod files;
 mod guard;
 pub(crate) mod loading;
 pub(crate) mod mysql_config;
@@ -27,6 +28,9 @@ pub(crate) mod postgres_config;
 pub(crate) mod reboots;
 pub(crate) mod start_again;
 mod tuning;
+pub use files::change;
+use files::forget;
+pub(crate) use files::install_files;
 pub use guard::guard;
 use loading::change_and_load;
 pub use postgres_config::{peer, pending, restart};
@@ -313,6 +317,7 @@ fn ssh_policy(host: &impl Host) -> Result<String> {
         &[
             "-rlsiE",
             "--exclude=00-sokmo.conf",
+            "--exclude=.tmp-*",
             r"^[[:space:]]*PermitRootLogin[[:space:]]+no([[:space:]]|$)",
             "/etc/ssh/sshd_config",
             "/etc/ssh/sshd_config.d",
@@ -391,48 +396,6 @@ pub fn reboot_window(host: &impl Host, enabled: bool) -> Result<()> {
         );
         Ok(())
     })
-}
-
-/// Validate the whole set together. For example, every site shares one web server configuration.
-pub fn change<'a>(
-    host: &impl Host,
-    files: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
-    apply: impl FnOnce() -> Result<()>,
-) -> Result<()> {
-    install_files(host, files, |changed| if changed { apply() } else { Ok(()) })
-}
-
-pub(crate) fn install_files<'a>(
-    host: &impl Host,
-    files: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
-    apply: impl FnOnce(bool) -> Result<()>,
-) -> Result<()> {
-    let mut before = Vec::new();
-    let result = (|| {
-        for (path, next) in files {
-            let old = host.config(path)?;
-            if old.as_deref() != next {
-                before.push((path, old));
-                host.install(path, next)?;
-            }
-        }
-        apply(!before.is_empty())
-    })();
-    if let Err(error) = result {
-        // One that cannot go back must not keep the others from it.
-        let restore = |(path, old): (&str, Option<String>)| {
-            let failed = host.install(path, old.as_deref()).err()?;
-            Some(format!("{path} ({failed:#})"))
-        };
-        let failed: Vec<_> = before.into_iter().rev().filter_map(restore).collect();
-        ensure!(
-            failed.is_empty(),
-            "Failed to restore {} after {error:#}",
-            failed.join(", ")
-        );
-        return Err(error);
-    }
-    Ok(())
 }
 
 /// There while the web server may not have loaded its files that belong to no site. For a site, the record
@@ -586,11 +549,24 @@ pub(crate) fn install_site(
         let new = Some(&file.contents);
         old.get(&file.path) != new || before.installed.get(&file.path) != new
     });
+    let note = registry::path(record.site.id);
+    let id = record.site.id;
+    let mut noted = Vec::new();
+    for path in [note, registry::arrival_path(id), registry::horizon_path(id)] {
+        if let Some(text) = host.config(&path)? {
+            noted.push((path, text));
+        }
+    }
+    let forget_notes = || noted.iter().for_each(|(path, _)| forget(host, path));
     if changes {
         let mut begun = before.clone();
         begun.installed.extend(old.clone());
         begun.coming.clone_from(&record.installed);
-        begun.save(host)?;
+        let kept = noted.iter().try_for_each(|(path, _)| host.keep(path));
+        if let Err(error) = kept.and_then(|()| begun.save(host)) {
+            forget_notes();
+            return Err(error);
+        }
     }
     let managed = managed.iter().map(|f| (f.path.as_str(), Some(f.contents.as_str())));
     let result = install_files(host, managed.chain(cron.map(|path| (path, None))), |changed| {
@@ -611,7 +587,16 @@ pub(crate) fn install_site(
     });
     // Until this is saved, the next run takes any of these files and loads its own.
     if result.is_err() && undo().is_ok() && changes && on_disk().is_ok_and(|now| now == old) {
-        let _ = before.save(host);
+        // On a full disk only the copy can go back.
+        if before.save(host).is_err() {
+            // The record last: until then it says that a change is not done.
+            for (path, text) in noted.iter().rev() {
+                let _ = host.put_back(path, text);
+            }
+        }
+    }
+    if changes {
+        forget_notes();
     }
     result
 }

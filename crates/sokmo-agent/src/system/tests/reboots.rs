@@ -26,6 +26,16 @@ fn off_cancels_only_the_next_nightly_reboot() -> Result<()> {
 }
 
 #[test]
+fn off_works_on_a_full_disk() -> Result<()> {
+    let host = Machine::default();
+    reboot_window(&host, true)?;
+    host.room.set(Some(0));
+    reboot_window(&host, false)?;
+    assert!(!reboot_enabled(&host)?);
+    Ok(())
+}
+
+#[test]
 fn off_leaves_other_and_uncertain_plans_alone() -> Result<()> {
     for plan in [
         None,
