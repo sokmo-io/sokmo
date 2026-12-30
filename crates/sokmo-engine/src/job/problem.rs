@@ -69,6 +69,8 @@ pub enum JobProblem {
     PhpNotRestored,
     /// Storage said no to a part, and will say it again.
     UploadRefused,
+    /// Storage refused a part above the limit some services set for one upload.
+    UploadPartLimit,
     /// Storage could not be reached or had an error, also after several tries.
     UploadFailed,
     /// The backup needs more parts than the panel signed.
@@ -269,6 +271,24 @@ impl JobProblem {
         }
     }
 
+    /// What to tell a person about the way to storage or back.
+    fn message_for_storage(self) -> &'static str {
+        match self {
+            Self::UploadRefused => "The storage service refused the upload. Test the storage connection.",
+            Self::UploadPartLimit => {
+                "Storage refused a part. This storage may allow only 1,000 parts per upload. Choose storage that \
+                 allows 10,000 parts."
+            }
+            Self::UploadFailed => "The server could not send the backup to storage, also after several tries.",
+            Self::DownloadRefused => {
+                "The storage service did not give the backup. Check that the file is still in the bucket, and test \
+                 the storage connection."
+            }
+            Self::DownloadFailed => "The server could not read the backup from storage, also after several tries.",
+            _ => self.message(),
+        }
+    }
+
     /// What to tell a person. Where a program of databases has a name in it, that is PostgreSQL.
     pub fn message(self) -> &'static str {
         match self {
@@ -334,14 +354,12 @@ impl JobProblem {
                 "The site did not work on the new PHP version, and going back to the old one did not work either. \
                  Check the site now."
             }
-            Self::UploadRefused => "The storage service refused the upload. Test the storage connection.",
-            Self::UploadFailed => "The server could not send the backup to storage, also after several tries.",
+            Self::UploadRefused
+            | Self::UploadPartLimit
+            | Self::UploadFailed
+            | Self::DownloadRefused
+            | Self::DownloadFailed => self.message_for_storage(),
             Self::TooLarge => "The database grew too much during the backup. Try again.",
-            Self::DownloadRefused => {
-                "The storage service did not give the backup. Check that the file is still in the bucket, and test \
-                 the storage connection."
-            }
-            Self::DownloadFailed => "The server could not read the backup from storage, also after several tries.",
             Self::BackupDamaged => {
                 "The backup file is damaged or cut off, so it cannot be restored. Choose another one."
             }

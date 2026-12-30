@@ -9,7 +9,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, prelude::BASE64_STANDARD};
 use md5::{Digest, Md5};
-use sokmo_engine::job::{JobProblem, Upload};
+use sokmo_engine::job::{JobProblem, PREFERRED_PARTS, Upload};
 
 /// Seconds to wait before each new try of a part.
 const WAITS: &[u64] = &[1, 4, 15, 60];
@@ -53,7 +53,7 @@ impl<'a> Parts<'a> {
     fn send(&mut self) -> io::Result<()> {
         self.number += 1;
         let problem = match self.upload.part_url(self.number) {
-            Some(url) => self.put(&url),
+            Some(url) => put_with_retries(self.number, self.waits, || put(&url, &self.part)),
             None => Some(JobProblem::TooLarge),
         };
         if let Some(problem) = problem {
@@ -64,21 +64,28 @@ impl<'a> Parts<'a> {
         self.part.clear();
         Ok(())
     }
+}
 
-    fn put(&self, url: &str) -> Option<JobProblem> {
-        let mut waits = self.waits.iter();
-        loop {
-            match put(url, &self.part) {
-                Ok(200..=299) => return None,
-                // A redirect is another region's answer. The signature is only for this host.
-                Ok(300..=399 | 401 | 403 | 404) => return Some(JobProblem::UploadRefused),
-                _ => {}
-            }
-            let Some(seconds) = waits.next() else {
-                return Some(JobProblem::UploadFailed);
-            };
-            std::thread::sleep(Duration::from_secs(*seconds));
-        }
+fn put_with_retries(number: usize, waits: &[u64], mut put: impl FnMut() -> Result<u16>) -> Option<JobProblem> {
+    let mut waits = waits.iter();
+    loop {
+        let answer = put();
+        // If storage accepted part 1,001, a later refusal cannot mean a limit of 1,000.
+        let limited = number == PREFERRED_PARTS + 1
+            && matches!(answer, Ok(status @ 400..=499) if !matches!(status, 401 | 403 | 408 | 429));
+        let problem = match answer {
+            Ok(200..=299) => return None,
+            Ok(404) if limited => return Some(JobProblem::UploadPartLimit),
+            // A redirect is another region's answer. The signature is only for this host.
+            Ok(300..=399 | 401 | 403 | 404) => return Some(JobProblem::UploadRefused),
+            // Storage also says 400 when a part arrived too slowly or damaged, so it gets its tries.
+            _ if limited => JobProblem::UploadPartLimit,
+            _ => JobProblem::UploadFailed,
+        };
+        let Some(seconds) = waits.next() else {
+            return Some(problem);
+        };
+        std::thread::sleep(Duration::from_secs(*seconds));
     }
 }
 

@@ -76,6 +76,7 @@ impl Host for Server {
     fn run(&self, program: &str, args: &[&str], input: &[u8], _: &[i32]) -> Result<String> {
         self.calls.borrow_mut().push(format!("{program} {}", args.join(" ")));
         Ok(match (program, args[0]) {
+            ("/usr/bin/pg_lsclusters", "--no-header") => String::new(),
             (SYSTEMCTL, "show") if self.state.get() == "unavailable" => bail!("No answer from systemd"),
             (SYSTEMCTL, "show") => format!("{}\n", self.state.get()),
             (SYSTEMCTL, "is-system-running") => {
@@ -1202,6 +1203,16 @@ fn a_public_key_with_a_typing_mistake_starts_nothing() {
     let start = fixture.jobs().start(&serde_json::to_vec(&request).unwrap());
     assert_eq!(start.unwrap_err().to_string(), "Invalid public key");
     assert_eq!((fixture.started(), fixture.kept()), (0, String::new()));
+}
+
+#[test]
+fn a_postgresql_dump_asks_only_postgresql() {
+    let fixture = Fixture::new();
+    let mut status = restore::tests::status(&id(NEW, 1));
+    status.kind = JobKind::MeasureDump;
+    let result = fixture.jobs().dump(&mut status, &database(), None).unwrap();
+    assert_eq!(result, Some(JobProblem::DumpFailed));
+    assert_eq!(*fixture.server.calls.borrow(), ["/usr/bin/pg_lsclusters --no-header"]);
 }
 
 #[test]

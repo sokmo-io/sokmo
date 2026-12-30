@@ -5,6 +5,7 @@ mod support;
 
 mod after_restore;
 mod backup_nights;
+mod backup_parts;
 mod backup_plans;
 mod backup_retention;
 mod backup_seals;

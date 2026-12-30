@@ -5,6 +5,7 @@ pub mod app_key_files;
 pub mod app_readings;
 pub mod backup_coverage;
 pub mod backup_keys;
+mod backup_parts;
 pub mod backup_plans;
 pub mod backup_retention;
 pub mod backup_seals;

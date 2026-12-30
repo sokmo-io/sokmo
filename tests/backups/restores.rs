@@ -232,6 +232,52 @@ async fn a_running_restore_keeps_no_worker_between_two_looks(app: Application) -
 }
 
 #[laravel::test(app = local_storage)]
+async fn a_new_upload_replans_its_parts_and_restores_as_one_file(app: Application) -> laravel::Result<()> {
+    let world = Box::pin(World::ready(app)).await?;
+    let mut backup = world.request().await?;
+    // An earlier worker opened the upload and stopped before it sent the job.
+    super::backup_parts::measure(&world, 1);
+    assert!(world.start(&backup).await?.1);
+    backup = world.latest().await?;
+    let first = backup.upload_id.clone();
+    assert_eq!(backup.part_mib, Some(16));
+    update!(backup {
+        status: BackupStatus::Queued,
+        job_id: None::<laravel::str::Uuid>,
+        started_at: None::<laravel::time::Timestamp>,
+        claimed_at: None::<laravel::time::Timestamp>,
+    })
+    .await?;
+
+    super::backup_parts::measure(&world, 10);
+    let (runner, started) = world.start(&backup).await?;
+    assert!(started);
+    let upload = upload(&runner);
+    assert_eq!(upload.part_mib, 32);
+    let file = work(&upload, &dump());
+    let running = world.latest().await?;
+    assert_ne!(running.upload_id, first);
+    assert_eq!(running.part_mib, Some(32));
+    let (backup, _) = world
+        .follow(&running, job(&running, "succeeded", file.len(), "null"))
+        .await?;
+    assert_eq!(backup.status, BackupStatus::Succeeded);
+
+    let it = Restores {
+        world,
+        job: Mutex::default(),
+        backup,
+        file,
+    };
+    Box::pin(it.requested()).await?;
+    let request = Box::pin(it.sent()).await?;
+    let (from, _) = download(&request);
+    assert_eq!(from.bytes, it.file.len() as u64);
+    assert_eq!(send("GET", &from.url, b""), (200, it.file));
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
 async fn a_restore_makes_a_second_database_and_a_person_switches(app: Application) -> laravel::Result<()> {
     let it = Box::pin(Restores::new(app)).await?;
     let restore = Box::pin(it.requested()).await?;

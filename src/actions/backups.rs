@@ -15,16 +15,18 @@ use laravel::time::{Timestamp, ZonedDateTime};
 use laravel::validation::invalid;
 use serde_json::{Value, json};
 use sokmo_engine::database::DatabaseKind;
-use sokmo_engine::job::{BACKUP_AGENT, JobAnswer, JobProblem, JobState, MAX_PARTS, Upload, plain_line};
+use sokmo_engine::job::{BACKUP_AGENT, JobAnswer, JobProblem, JobRequest, JobState, Upload, plain_line};
 use sokmo_engine::mysql::{agent_for, main_version};
 use tokio::time::timeout;
 
 use super::status_report::array;
 use super::{
-    agent_updates, backup_plans,
+    agent_updates,
+    backup_parts::{Parts, assemble},
+    backup_plans,
     backup_seals::{self, File},
     backup_storage::turn_at_storage,
-    claims, database_programs, php_versions, restore_tests, restores, server_builds, site_changes, site_data, storage,
+    claims, database_programs, php_versions, restore_tests, restores, server_builds, site_changes, storage,
 };
 use crate::jobs::{FollowBackup, StartBackup};
 use crate::models::{
@@ -61,35 +63,6 @@ const STOPPED_BY_DEPLOY: &str = "A deploy stopped it, because deploys go first. 
 /// The agent names no more tables than this.
 const MAX_UNSTEADY: usize = 20;
 
-const MIB: u64 = 1024 * 1024;
-
-/// How to cut an upload into parts.
-#[derive(Debug, PartialEq, Eq)]
-struct Parts {
-    mib: u32,
-    count: usize,
-}
-
-impl Parts {
-    /// Enough for twice the database, which is far more than its compressed dump. Unused
-    /// signatures cost nothing. Parts are equal because some services demand it.
-    fn for_database(bytes: Option<u64>) -> Self {
-        let Some(bytes) = bytes else {
-            return Self { mib: 16, count: 1_000 };
-        };
-        let needed = bytes.saturating_mul(2);
-        let mib = [16, 32, 64]
-            .into_iter()
-            .find(|mib| needed <= u64::from(*mib) * MIB * MAX_PARTS as u64)
-            .unwrap_or(128);
-        let count = usize::try_from(needed.div_ceil(u64::from(mib) * MIB)).unwrap_or(MAX_PARTS);
-        Self {
-            mib,
-            count: count.clamp(64, MAX_PARTS),
-        }
-    }
-}
-
 impl BackupPart {
     /// Where a failed backup stopped. The row keeps only the reason, and some reasons can come up
     /// anywhere: then nobody knows.
@@ -111,6 +84,7 @@ impl BackupPart {
             Some(Self::Database)
         } else if is(&[
             JobProblem::UploadRefused,
+            JobProblem::UploadPartLimit,
             JobProblem::UploadFailed,
             JobProblem::TooLarge,
         ]) || ["torage", "bucket"].iter().any(|word| reason.contains(word))
@@ -553,30 +527,8 @@ async fn launch(remote: &dyn Remote, resolver: &Resolver, backup: &mut Backup) -
     if !ssh.agent() {
         return Err(backup_plans::needs_agent(&[server.name]));
     }
-    let enough = match backup.program() {
-        DatabaseKind::Postgresql => BACKUP_AGENT,
-        kind => agent_for(kind),
-    };
-    let version = Box::pin(agent_updates::keep_current_now(&ssh, &mut server, enough))
-        .await
-        .map_err(unexpected)?;
-    if version.is_none_or(|version| version < enough) {
-        if let Some(newer) = server.newer_agent() {
-            return Err(newer);
-        }
-        let (major, minor, patch) = enough;
-        return Err(format!(
-            "Backups need sokmo-agent {major}.{minor}.{patch} on {}, and it could not be updated. Its server page says why.",
-            server.name
-        ));
-    }
-
-    // Only a guide for the number of parts, so a backup goes on without it.
-    let bytes = Box::pin(site_data::database(&site, true))
-        .await
-        .ok()
-        .map(|data| data.bytes());
-    let parts = Parts::for_database(bytes);
+    let version = Box::pin(backup_agent(&ssh, &mut server, backup.program(), unexpected)).await?;
+    let parts = Box::pin(Parts::for_site(&site, version)).await;
     let bucket = storage::open(&connection, resolver)
         .await
         .map_err(|error| error.to_string())?;
@@ -590,6 +542,7 @@ async fn launch(remote: &dyn Remote, resolver: &Resolver, backup: &mut Backup) -
     // Saved before the upload exists: if the panel stops now, the clean-up finds it by this name.
     update!(backup {
         object_key: Some(key.clone()),
+        part_mib: Some(i32::try_from(parts.mib).unwrap_or(i32::MAX)),
         upload_open: true,
         upload_id: None::<String>,
     })
@@ -602,7 +555,6 @@ async fn launch(remote: &dyn Remote, resolver: &Resolver, backup: &mut Backup) -
         upload_open: true,
         clean_up_at: Some(laravel::now().timestamp()),
         upload_id: Some(upload.clone()),
-        part_mib: Some(i32::try_from(parts.mib).unwrap_or(i32::MAX)),
     })
     .await
     .map_err(unexpected)?;
@@ -619,6 +571,43 @@ async fn launch(remote: &dyn Remote, resolver: &Resolver, backup: &mut Backup) -
         },
     );
 
+    Box::pin(start_job(&ssh, resolver, id, &server.name, &request, unexpected)).await
+}
+
+async fn backup_agent(
+    ssh: &Connection,
+    server: &mut Server,
+    program: DatabaseKind,
+    unexpected: impl Fn(laravel::Error) -> String,
+) -> Result<(u64, u64, u64), String> {
+    let enough = match program {
+        DatabaseKind::Postgresql => BACKUP_AGENT,
+        kind => agent_for(kind),
+    };
+    let version = Box::pin(agent_updates::keep_current_now(ssh, server, enough))
+        .await
+        .map_err(unexpected)?;
+    if let Some(version) = version.filter(|version| *version >= enough) {
+        return Ok(version);
+    }
+    if let Some(newer) = server.newer_agent() {
+        return Err(newer);
+    }
+    let (major, minor, patch) = enough;
+    Err(format!(
+        "Backups need sokmo-agent {major}.{minor}.{patch} on {}, and it could not be updated. Its server page says why.",
+        server.name
+    ))
+}
+
+async fn start_job(
+    ssh: &Connection,
+    resolver: &Resolver,
+    id: u64,
+    server_name: &str,
+    request: &JobRequest,
+    unexpected: impl Fn(laravel::Error) -> String + Copy,
+) -> Result<(), String> {
     // Saved before it is sent: after a lost connection, the ID is how the panel finds the job.
     let job_id: Uuid = request.id.parse().map_err(|_| "Could not name the job.".to_owned())?;
     // Either this is first and a stop finds the ID, or the stop is first and nothing is sent.
@@ -649,12 +638,22 @@ async fn launch(remote: &dyn Remote, resolver: &Resolver, backup: &mut Backup) -
         clean_up(resolver, id).await.map_err(unexpected)?;
         return Ok(());
     }
-    let answer = match jobs::start(&ssh, &request).await {
+    Box::pin(send_job(ssh, resolver, id, server_name, request)).await
+}
+
+async fn send_job(
+    ssh: &Connection,
+    resolver: &Resolver,
+    id: u64,
+    server_name: &str,
+    request: &JobRequest,
+) -> Result<(), String> {
+    let answer = match jobs::start(ssh, request).await {
         Ok(answer) => answer,
         Err(error) => {
             tracing::warn!(backup_id = id, %error, "the server did not confirm the backup job");
             // The connection can break after the server took the job.
-            match jobs::status(&ssh, &request.id).await {
+            match jobs::status(ssh, &request.id).await {
                 // It can still be on its way there. The minute's check knows when that is over.
                 Ok(JobAnswer::Unknown) if jobs::newer(&error) => return Ok(()),
                 Ok(answer) => answer,
@@ -666,20 +665,18 @@ async fn launch(remote: &dyn Remote, resolver: &Resolver, backup: &mut Backup) -
         JobAnswer::Job(_) => {}
         JobAnswer::Busy { .. } => {
             return Err(format!(
-                "{} is still busy with another job. Try again later.",
-                server.name
+                "{server_name} is still busy with another job. Try again later."
             ));
         }
         JobAnswer::Unknown => {
             return Err(format!(
-                "{} did not accept the backup. Check the server and try again.",
-                server.name
+                "{server_name} did not accept the backup. Check the server and try again."
             ));
         }
     }
     // The server works from here on. Trouble in the panel does not end that, and the minute's check
     // finds the job by its ID.
-    if let Err(error) = Box::pin(stop_unwanted(&ssh, resolver, id, &request.id)).await {
+    if let Err(error) = Box::pin(stop_unwanted(ssh, resolver, id, &request.id)).await {
         tracing::error!(backup_id = id, %error, "could not look at a backup after its job began");
     }
     Ok(())
@@ -979,25 +976,6 @@ async fn store(resolver: &Resolver, backup: &Backup) -> Result<Result<(), String
         Some(_) => Err("The file in storage does not have the size of the backup, so Sokmo threw it away.".to_owned()),
         None => Err("The backup is not in storage. A clean-up rule of the bucket can remove uploads.".to_owned()),
     })
-}
-
-async fn assemble(
-    bucket: &Bucket<'_>,
-    key: &str,
-    upload: &str,
-    bytes: u64,
-    part_mib: Option<i32>,
-) -> Result<bool, StorageError> {
-    let parts = bucket.parts(key, upload).await?;
-    let size = part_mib.and_then(|mib| u64::try_from(mib).ok()).unwrap_or_default() * MIB;
-    let whole = !parts.is_empty()
-        && parts.iter().zip(1..).all(|(part, number)| part.number == number)
-        && parts[..parts.len() - 1].iter().all(|part| part.bytes == size)
-        && parts.iter().map(|part| part.bytes).sum::<u64>() == bytes;
-    if whole {
-        bucket.complete(key, upload, &parts).await?;
-    }
-    Ok(whole)
 }
 
 /// Ends a backup once. Later news about it changes nothing.
@@ -1543,23 +1521,6 @@ async fn note_delete(user: &User, backup: &Backup, result: &str, keep_file: bool
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn parts_hold_twice_the_database_within_the_limits_of_s3() {
-        const GIB: u64 = 1024 * MIB;
-        for (bytes, mib, count) in [
-            (Some(0), 16, 64),
-            (Some(8 * MIB), 16, 64),
-            (Some(GIB), 16, 128),
-            (Some(100 * GIB), 32, 6400),
-            (Some(300 * GIB), 64, 9600),
-            (Some(600 * GIB), 128, 9600),
-            (Some(u64::MAX), 128, 10_000),
-            (None, 16, 1000),
-        ] {
-            assert_eq!(Parts::for_database(bytes), Parts { mib, count }, "{bytes:?}");
-        }
-    }
 
     #[test]
     fn a_domain_cannot_leave_its_folder() {
