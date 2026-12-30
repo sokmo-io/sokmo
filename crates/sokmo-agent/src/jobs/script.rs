@@ -11,6 +11,18 @@ use sokmo_engine::database::DatabaseKind;
 /// Longer than anything that this looks for. The rest of a line passes without being held.
 const START: usize = 1024;
 
+/// How a statement in a block begins that names an account. A line of a body can have such words further on.
+const NAMES_ACCOUNT: [&[u8]; 4] = [
+    b"CREATE DEFINER=",
+    b"/*!50003 CREATE*/ /*!50017 DEFINER=",
+    // `mysqldump` writes a trigger like this when `SHOW CREATE TRIGGER` fails.
+    b"/*!50003 CREATE */ /*!50017 DEFINER=",
+    b"/*!50106 CREATE*/ /*!50117 DEFINER=",
+];
+
+/// The same for a view, which has no block.
+const VIEW_NAMES_ACCOUNT: &[u8] = b"/*!50013 DEFINER=";
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Use {
     Keep,
@@ -138,8 +150,8 @@ impl<W: Write> Script<W> {
                 self.event = test && line.starts_with(b"/*!50106 CREATE");
                 if line == b"DELIMITER ;" {
                     self.block = false;
-                } else if !test {
-                    without_account(&mut line);
+                } else if !test && let Some(start) = NAMES_ACCOUNT.iter().find(|start| line.starts_with(start)) {
+                    without_account(&mut line, start.len());
                 }
             }
         } else if line == b"DELIMITER ;;" {
@@ -148,8 +160,8 @@ impl<W: Write> Script<W> {
         } else if test {
             self.event = line.starts_with(b"/*!50106 DROP EVENT ");
             self.tables += usize::from(line.starts_with(b"CREATE TABLE "));
-        } else if line.starts_with(b"/*!50013 DEFINER=") {
-            without_account(&mut line);
+        } else if line.starts_with(VIEW_NAMES_ACCOUNT) {
+            without_account(&mut line, VIEW_NAMES_ACCOUNT.len());
         } else if line.starts_with(b"ALTER DATABASE `") {
             without_database(&mut line);
         }
@@ -193,22 +205,18 @@ fn quoted(text: &[u8]) -> Option<usize> {
     }
 }
 
-/// Takes ``DEFINER=`shop`@`127.0.0.1` `` out of the start of a statement.
-fn without_account(line: &mut Vec<u8>) {
-    const WORD: &[u8] = b"DEFINER=";
-    // Only comments of MySQL and `CREATE` stand before it.
-    let Some(from) = line.windows(WORD.len()).take(48).position(|text| text == WORD) else {
-        return;
-    };
-    let account = &line[from + WORD.len()..];
+/// Takes ``DEFINER=`shop`@`127.0.0.1` `` out of a statement. The account begins at `at`, after the `=`.
+fn without_account(line: &mut Vec<u8>, at: usize) {
+    const WORD: usize = b"DEFINER=".len();
+    let account = &line[at..];
     let end = quoted(account)
         .filter(|user| account.get(*user) == Some(&b'@'))
         .and_then(|user| {
             let host = quoted(account.get(user + 1..)?)?;
-            Some(from + WORD.len() + user + 1 + host)
+            Some(at + user + 1 + host)
         });
     if let Some(end) = end {
-        line.drain(from..end);
+        line.drain(at - WORD..end);
     }
 }
 
@@ -296,6 +304,13 @@ begin
 CREATE DEFINER=`kept`@`text` is a line of the body
 end ;;
 DELIMITER ;
+DELIMITER ;;
+CREATE DEFINER=`shop`@`127.0.0.1` PROCEDURE `note`()
+begin
+  -- old way ;;
+  set @text = 'DEFINER=`shop`@`localhost` made this';
+end ;;
+DELIMITER ;
 /*!50001 CREATE ALGORITHM=UNDEFINED */
 /*!50013 DEFINER=`shop`@`127.0.0.1` SQL SECURITY DEFINER */
 /*!50001 VIEW `rich` AS select `orders`.`id` AS `id` from `orders` */;
@@ -331,6 +346,30 @@ DELIMITER ;
         // What only looks like it, in a row and in a body, stays.
         assert!(kept.contains("CREATE DEFINER=`a`@`b` FUNCTION"));
         assert!(kept.contains("CREATE DEFINER=`kept`@`text`"));
+        assert!(kept.contains("\n  set @text = 'DEFINER=`shop`@`localhost` made this';\n"));
+    }
+
+    /// As `client/mysqldump.cc` of MySQL 8.4.13 and 9.7.4 and of MariaDB 11.8.10 and 12.3.4 writes them
+    /// around what the server says.
+    #[test]
+    fn every_kind_of_statement_loses_its_account() {
+        for statement in [
+            "/*!50003 CREATE*/ /*!50017 DEFINER=`shop`@`%`*/ /*!50003 TRIGGER `a` BEFORE INSERT ON `b` FOR EACH ROW set @a = 1 */;;",
+            // MySQL's, when the server does not say how the trigger was made.
+            "/*!50003 SET SESSION SQL_MODE=\"\" */;;\n/*!50003 CREATE */ /*!50017 DEFINER=`shop`@`%` */ /*!50003 TRIGGER `a` BEFORE INSERT ON `b` FOR EACH ROW set @a = 1 */;;",
+            "/*!50003 SET time_zone             = 'SYSTEM' */ ;;\n/*!50106 CREATE*/ /*!50117 DEFINER=`shop`@`%`*/ /*!50106 EVENT `a` ON SCHEDULE EVERY 1 DAY DO set @a = 1 */ ;;",
+            "CREATE DEFINER=`shop`@`%` PROCEDURE `a`()\nset @a = 1 ;;",
+            "CREATE DEFINER=`shop`@`%` FUNCTION `a`() RETURNS int\n    DETERMINISTIC\nreturn 1 ;;",
+            // MariaDB ends them on a line of its own.
+            "/*!50003 CREATE*/ /*!50017 DEFINER=`shop`@`%`*/ /*!50003 trigger a before insert on b for each row set @a = 1 \n*/;;",
+            "/*!50106 CREATE*/ /*!50117 DEFINER=`shop`@`%`*/ /*!50106 EVENT `a` ON SCHEDULE EVERY 1 DAY DO set @a = 1 \n*/ ;;",
+            "CREATE DEFINER=`shop`@`%` AGGREGATE FUNCTION `a`(x int) RETURNS int\nreturn 1\n;;",
+        ] {
+            let dump = format!("DELIMITER ;;\n{statement}\nDELIMITER ;\n");
+            let expected = dump.replace("DEFINER=`shop`@`%`", "");
+            assert_ne!(dump, expected);
+            assert_eq!(through(Script::keep, &dump).0, expected);
+        }
     }
 
     #[test]

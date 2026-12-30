@@ -279,6 +279,8 @@ fn a_backup_comes_back_with_every_row() {
     let dump = fixture.back_up();
     // The test leaves the event out, but the backup has it.
     assert!(text(&dump).contains("EVENT `tick`"));
+    // Nor does it name who made the view, the routines, the trigger and the event.
+    assert!(!text(&dump).contains("DEFINER="));
 
     let (problem, status, copy) = fixture.read(&dump);
     assert_eq!(problem, None);

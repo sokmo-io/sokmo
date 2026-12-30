@@ -2690,6 +2690,9 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
   another site cannot be read.
 - Removing a site checks first whether another site that answers visitors is being removed, before it stops
   anything.
+- A backup of MySQL or MariaDB could change a line inside a stored procedure, function, trigger or event. This needed a
+  line that ends in `;;` and the text `DEFINER=` with an account near the start of the next one. The agent now leaves
+  such a line as it is ([#584](https://github.com/sokmo-io/sokmo/issues/584)).
 
 ### 0.21.0 — 2026-12-30
 
