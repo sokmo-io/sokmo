@@ -629,11 +629,13 @@ fn damaged_neighbour_reserves_its_names_whatever_is_wrong_with_its_other_setting
     ] {
         damage_spec(&host, field)?;
     }
-    let names: Vec<_> = registry::reservations(&host, Some(1))?
+    let mut reserved: Vec<_> = registry::reservations(&host, Some(1))?
         .iter()
         .map(|record| record.site.id)
         .collect();
-    assert_eq!(names, [2, 3]);
+    // A folder lists its files in no order.
+    reserved.sort_unstable();
+    assert_eq!(reserved, [2, 3]);
     Ok(())
 }
 

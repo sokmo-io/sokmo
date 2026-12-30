@@ -17,7 +17,7 @@ use anyhow::{Context, Result, ensure};
 use flate2::read::GzDecoder;
 use sokmo_engine::agent::DatabaseIdentity;
 use sokmo_engine::database::DatabaseKind;
-use sokmo_engine::job::{JobProblem, JobStatus, JobStep, plain_line};
+use sokmo_engine::job::{JobLimits, JobProblem, JobStatus, JobStep, plain_line};
 use sokmo_engine::laravel_php::MAX_MISSING;
 use sokmo_engine::mysql::{all_tables, fresh_sizes, main_version, sizes_sql};
 use sokmo_engine::restore::{Download, Restored, Space};
@@ -201,9 +201,23 @@ GRANT SHOW_ROUTINE ON *.* TO '{account}'@'localhost';
         command
     }
 
+    fn allow_slow_reader(&self) -> Result<()> {
+        let seconds = JobLimits::STREAMED_DUMP.seconds;
+        let current = ask(self.host, "SELECT @@GLOBAL.net_write_timeout;")?;
+        if current.trim().parse::<u32>()? < seconds {
+            // Leave it raised so another dump starting now inherits the longer wait too.
+            ask(self.host, &format!("SET GLOBAL net_write_timeout = {seconds};"))?;
+        }
+        Ok(())
+    }
+
     /// Reads all tables as they were at one moment and locks none, one row at a time.
     pub fn dump(&self) -> Result<Command> {
         let program = Program::of(self.database.kind)?;
+        if self.mariadb() {
+            // The dump can do without it. Only a slow upload is then a risk.
+            let _ = self.allow_slow_reader();
+        }
         let mut command = self.command(program, program.dump);
         command
             .args(["--single-transaction", "--skip-lock-tables", "--quick"])

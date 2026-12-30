@@ -26,6 +26,11 @@ Where you write the policy of the key yourself, it needs these rights:
 
 The test of a connection opens a small upload in parts and throws it away. When a right is missing, it says so and what to change.
 
+Some storage allows only 1,000 parts in one upload, and the test cannot find that out. For databases up to about
+31 GB, Sokmo plans at most 1,000 parts. For larger databases, choose storage that allows 10,000 parts.
+On MariaDB, update sokmo-agent to 0.22.0 or later to use this plan. Earlier agents can need more than 1,000 parts
+above about 8 GB.
+
 If your service supports it, also add a rule to the bucket that removes unfinished uploads after a few days. Sokmo removes its own, but it cannot do that when the panel is gone.
 
 ## The files in your bucket
@@ -182,6 +187,10 @@ A database in MySQL or MariaDB has the same backups, on the site's own server or
 - **Bringing it back** is by hand for now. Sokmo tests the copies, but it cannot put one in the place of the database yet. **Restore by hand** on the page shows the steps.
 - **The test** reads it with a login that can only reach the temporary database, so nothing in a backup can change another one. Events are left out of a test, because the program would run them.
 - **The version** stands on each copy, such as MySQL 9.7.4 or MariaDB 12.3.2. A backup of 9.7 cannot be tested on a server with 8.4, and one of 12.3 not on a server with 11.8. A backup of one program is never read by the other.
+- **Slow uploads.** From sokmo-agent 0.22.0, before starting `mariadb-dump` the agent raises MariaDB's global
+  `net_write_timeout` to 21,600 seconds (six hours) if it is lower. New connections inherit the setting.
+  The agent leaves it raised so another dump starting at the same time gets the longer wait too.
+  If it cannot read or change the setting, it starts the dump anyway. A slow upload can then interrupt it.
 - **Old rows** of tables with system versioning are in a backup of MariaDB too.
 - **Room for a test:** as much as the database has now, or 8 times the backup if that is more, and 0.5 GB.
 

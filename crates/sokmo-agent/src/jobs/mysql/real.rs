@@ -75,6 +75,13 @@ fn said(args: &[String], sql: &str) -> String {
 }
 
 impl Real {
+    fn new() -> Self {
+        Self(
+            std::env::var("SOKMO_TEST_MYSQL_BIN").expect("SOKMO_TEST_MYSQL_BIN"),
+            RefCell::default(),
+        )
+    }
+
     fn kind(&self) -> DatabaseKind {
         if PathBuf::from(&self.0).join("mariadb").exists() {
             DatabaseKind::Mariadb
@@ -120,10 +127,7 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         static ALONE: Mutex<()> = Mutex::new(());
-        let host = Real(
-            std::env::var("SOKMO_TEST_MYSQL_BIN").expect("SOKMO_TEST_MYSQL_BIN"),
-            RefCell::default(),
-        );
+        let host = Real::new();
         let kind = host.kind();
         let more = if kind == DatabaseKind::Mariadb {
             MORE_OF_MARIADB
@@ -566,4 +570,53 @@ fn what_is_there_beside_the_database_is_not_known() {
     fixture.sql(&format!("DROP USER '{}'@'localhost';", account(ID)));
     crate::database::sites::revoke(&fixture.host, &site, true).unwrap();
     assert!(look(&site).is_err());
+}
+
+/// The database must still be sending rows when the reader stops.
+fn paused_dump(mut command: Command) -> (bool, bool, usize) {
+    let mut child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut start = vec![0; 1024 * 1024];
+    child.stdout.as_mut().unwrap().read_exact(&mut start).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(5));
+    let end = child.wait_with_output().unwrap();
+    let mut script = Script::keep(io::sink());
+    script.write_all(&start).unwrap();
+    script.write_all(&end.stdout).unwrap();
+    let payload_bytes = start.iter().chain(&end.stdout).filter(|&&byte| byte == b'~').count();
+    (end.status.success(), script.whole(), payload_bytes)
+}
+
+#[test]
+#[ignore = "needs a real MariaDB"]
+fn mariadb_finishes_a_dump_when_the_reader_pauses_longer_than_the_old_limit() {
+    if Real::new().kind() != DatabaseKind::Mariadb {
+        return;
+    }
+    let fixture = Fixture::new();
+    fixture.sql(&format!(
+        "USE {SHOP};
+         CREATE TABLE payload (id INT PRIMARY KEY, body TEXT);
+         INSERT INTO payload SELECT id, REPEAT('~', 16384) FROM orders;"
+    ));
+    let mysql = fixture.mysql();
+    mysql.prepare().unwrap();
+
+    struct Reset<'a>(&'a Fixture, u32);
+    impl Drop for Reset<'_> {
+        fn drop(&mut self) {
+            self.0.sql(&format!("SET GLOBAL net_write_timeout = {};", self.1));
+            clean(&self.0.host, DatabaseKind::Mariadb).unwrap();
+        }
+    }
+    let read = "SELECT @@GLOBAL.net_write_timeout;";
+    let _reset = Reset(&fixture, fixture.sql(read).parse().unwrap());
+    // Build the same command, then override the limit before its connection opens.
+    let without = mysql.dump().unwrap();
+    fixture.sql("SET GLOBAL net_write_timeout = 2;");
+    let (success, whole, payload_bytes) = paused_dump(without);
+    assert!(!success && !whole && payload_bytes < 900 * 16384);
+    assert_eq!(fixture.sql(read), "2");
+    let with = mysql.dump().unwrap();
+    assert_eq!(fixture.sql(read), "21600");
+    assert_eq!(paused_dump(with), (true, true, 900 * 16384));
 }

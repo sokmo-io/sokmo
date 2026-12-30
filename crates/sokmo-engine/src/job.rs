@@ -47,6 +47,9 @@ pub const CHANGE_PHP_AGENT: (u64, u64, u64) = (0, 14, 0);
 /// The first sokmo-agent whose [`JobWork::ChangePhp`] takes settings.
 pub const PHP_SETTINGS_AGENT: (u64, u64, u64) = (0, 15, 0);
 
+/// Some storage services refuse any part above this number.
+pub const PREFERRED_PARTS: usize = 1_000;
+
 /// The most parts one upload can have, by the rules of S3.
 pub const MAX_PARTS: usize = 10_000;
 
@@ -1046,6 +1049,9 @@ mod tests {
                 ..request()
             })
         };
+        backup(|u| u.part_mib = 32).unwrap();
+        backup(|u| u.part_mib = 64).unwrap();
+        backup(|u| u.part_mib = 128).unwrap();
         let largest = backup(|u| u.url += &"a".repeat(4000)).unwrap().stdin.unwrap();
         assert!(largest.len() < START_LIMIT, "{}", largest.len());
 

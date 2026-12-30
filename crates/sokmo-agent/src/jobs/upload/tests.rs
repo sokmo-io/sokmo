@@ -162,6 +162,71 @@ fn a_part_is_tried_again_after_a_fault() {
 }
 
 #[test]
+fn a_refusal_is_judged_by_the_number_sent_to_storage() {
+    for (number, problem) in [(1_001, JobProblem::UploadPartLimit), (1_002, JobProblem::UploadFailed)] {
+        let storage = Storage::new([Act::Answer(400)]);
+        let upload = storage.upload("", number);
+        let sent = Sent::default();
+        let mut parts = Parts::new(&upload, &sent);
+        parts.waits = &[];
+        parts.number = number - 1;
+        parts.write_all(b"last").unwrap();
+        assert!(parts.finish().is_err());
+        assert!(storage.asked.lock().unwrap()[0].contains(&format!("&partNumber={number}&")));
+        assert_eq!(sent.problem.get(), Some(problem));
+    }
+}
+
+#[test]
+fn only_a_refusal_of_part_1001_suggests_a_part_limit() {
+    let limit = "Storage refused a part. This storage may allow only 1,000 parts per upload. \
+                 Choose storage that allows 10,000 parts.";
+    for (number, status, expected) in [
+        (1_000, 400, JobProblem::UploadFailed.message()),
+        (1_000, 404, JobProblem::UploadRefused.message()),
+        (1_001, 200, ""),
+        (1_001, 307, JobProblem::UploadRefused.message()),
+        (1_001, 401, JobProblem::UploadRefused.message()),
+        (1_001, 403, JobProblem::UploadRefused.message()),
+        (1_001, 408, JobProblem::UploadFailed.message()),
+        (1_001, 429, JobProblem::UploadFailed.message()),
+        (1_001, 500, JobProblem::UploadFailed.message()),
+        (1_001, 0, JobProblem::UploadFailed.message()),
+        (1_001, 400, limit),
+        (1_001, 404, limit),
+        (1_001, 422, limit),
+        (1_002, 422, JobProblem::UploadFailed.message()),
+        (5_000, 400, JobProblem::UploadFailed.message()),
+        (5_000, 404, JobProblem::UploadRefused.message()),
+        (10_000, 499, JobProblem::UploadFailed.message()),
+    ] {
+        let problem = put_with_retries(number, &[], || Ok(status));
+        assert_eq!(problem.map_or("", JobProblem::message), expected, "{number} {status}");
+    }
+}
+
+#[test]
+fn only_a_refusal_after_a_lost_connection_suggests_a_limit() {
+    let mut answers = [Err(io::Error::from(ErrorKind::BrokenPipe).into()), Ok(200)].into_iter();
+    assert_eq!(put_with_retries(1_001, &[0], || answers.next().unwrap()), None);
+    let lost = || Err(io::Error::from(ErrorKind::BrokenPipe).into());
+    assert_eq!(put_with_retries(1_001, &[], lost), Some(JobProblem::UploadFailed));
+    let mut answers = [lost(), Ok(400)].into_iter();
+    let problem = put_with_retries(1_001, &[0], || answers.next().unwrap()).unwrap();
+    assert!(problem.message().contains("1,000 parts"));
+}
+
+#[test]
+fn a_part_above_1000_that_arrived_damaged_is_sent_again() {
+    let mut answers = [400, 400, 200].into_iter();
+    assert_eq!(put_with_retries(1_500, &[0, 0], || Ok(answers.next().unwrap())), None);
+    // The last answer decides.
+    let mut answers = [400, 503].into_iter();
+    let problem = put_with_retries(1_500, &[0], || Ok(answers.next().unwrap()));
+    assert_eq!(problem, Some(JobProblem::UploadFailed));
+}
+
+#[test]
 fn an_upload_that_cannot_work_ends_with_its_reason() {
     for (acts, tries, problem) in [
         (vec![Act::Answer(403)], 1, JobProblem::UploadRefused),
