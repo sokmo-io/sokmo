@@ -1086,3 +1086,44 @@ async fn a_forgotten_site_leaves_the_number_of_its_test(app: Application) -> lar
     assert_eq!((Some(rows[0].job_id), rows[0].server_id), (test.job_id, host.id));
     Ok(())
 }
+
+#[laravel::test(app = local_storage)]
+async fn a_lost_database_server_allows_replacement_without_guessing_the_switch(
+    app: Application,
+) -> laravel::Result<()> {
+    let it = Box::pin(Restores::new(app)).await?;
+    let mut site = Site::find_or_fail(it.world.site.id).await?;
+    let mut host = Box::pin(database_server(&it)).await?;
+    update!(site {
+        database: "server",
+        database_server_id: Some(host.id)
+    })
+    .await?;
+    let ready = Box::pin(it.ready()).await?;
+    Box::pin(it.switch(&ready)).await.assert_redirect();
+    Box::pin(it.sent()).await?;
+    it.world.app.travel(2.hours());
+    update!(host {
+        metrics_failed_at: Some(laravel::now().timestamp()),
+        metrics_failures: 2
+    })
+    .await?;
+    assert!(restores::switching(&site).await?);
+    assert!(!restores::wait_for_switch(&site).await?);
+    assert!(restores::before_removal(&site, true).await?.is_some());
+    let login = json!({ "site": site.public_id, "domain": site.domain, "server": host.name });
+    let body = json!({ "confirmation": site.name, "drop_database": false, "forget": false, "logins": [login] });
+    Box::pin(it.delete_with(&format!("/sites/{}", site.public_id), body))
+        .await
+        .assert_redirect();
+    let runner = server(NEW);
+    assert!(Box::pin(it.removal_job(&runner)).await?.is_none());
+    assert!(!runner.keys().iter().any(|key| key == "database.revoke"));
+    Box::pin(restores::move_along()).await?;
+    let gone = BackupRestore::find_or_fail(ready.id).await?;
+    assert_eq!((gone.site_id, gone.status), (None, RestoreStatus::Removed));
+    let replacement = crate::support::backups::site(&it.world.team).await?;
+    assert!(!restores::switching(&replacement).await?);
+    assert!(restores::wait_for_switch(&replacement).await?);
+    Ok(())
+}

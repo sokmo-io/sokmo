@@ -18,12 +18,12 @@ use sokmo_engine::job::{JobProblem, JobStatus, JobStep};
 use sokmo_engine::laravel_php::MAX_MISSING;
 use sokmo_engine::restore::{Download, Restored, Space};
 
-use super::PROGRESS;
 use super::download::{Got, Object, Plain, open};
+use super::{Cleanup, PROGRESS};
 use crate::copies::{FINISHED, Unfinished, working_sql};
 use crate::host::Host;
 use crate::logins;
-use crate::remote_db::{query, random, safely, signed_in};
+use crate::remote_db::{query, query_for, random, safely, signed_in};
 
 /// Far more than the list of a very large database.
 const LIST_LIMIT: usize = 64 * 1024 * 1024;
@@ -296,7 +296,7 @@ impl<H: Host> Restore<'_, H> {
     /// server. A database that never checked its text can hold some that is not UTF-8, and its backup still has to come
     /// back.
     fn create(&self, special: &[String]) -> Result<String> {
-        clean(self.host, self.id)?;
+        clean(self.host, self.id, Cleanup::Work)?;
         let password = random()?;
         let (name, site) = (temporary(self.id), &self.database.name);
         let sql = format!(
@@ -397,7 +397,7 @@ REVOKE ALL ON DATABASE "{name}" FROM PUBLIC;
     fn complete(&self, keep_as: Option<&str>) -> Result<()> {
         let name = temporary(self.id);
         let Some(keep_as) = keep_as else {
-            return clean(self.host, self.id);
+            return clean(self.host, self.id, Cleanup::Work);
         };
         let sql = format!(
             "BEGIN;\nALTER DATABASE \"{name}\" RENAME TO \"{keep_as}\";\n\
@@ -457,7 +457,7 @@ REVOKE ALL ON DATABASE "{name}" FROM PUBLIC;
             let result = query(self.host, "postgres", &sql);
             closer.wait()?;
             // PostgreSQL can have done it although the answer was lost.
-            if result.is_ok() || switch_happened(self.host, self.id)? {
+            if result.is_ok() || switch_happened(self.host, self.id, Cleanup::Unit)? {
                 return Ok(None);
             }
         }
@@ -668,13 +668,13 @@ fn end_work_sql(id: &str) -> String {
 /// PostgreSQL goes on with a statement after the program that asked for it is gone. This ends what it
 /// still does for a job, and waits for it. A commit cannot be ended, and on a slow disk it can take longer
 /// than the wait: then this is an error, and what the job did is not known yet.
-fn end_work(host: &impl Host, id: &str) -> Result<()> {
+fn end_work(host: &impl Host, id: &str, cleanup: Cleanup) -> Result<()> {
     let sql = format!(
         "{}SELECT count(*) FROM pg_stat_activity WHERE application_name = '{}';\n",
         end_work_sql(id),
         temporary(id)
     );
-    let left = query(host, "postgres", &sql)?;
+    let left = query_for(host, &cleanup.seconds()?, "postgres", &sql)?;
     ensure!(
         left.lines().last().map(str::trim) == Some("0"),
         "PostgreSQL still works on this job"
@@ -683,7 +683,7 @@ fn end_work(host: &impl Host, id: &str) -> Result<()> {
 }
 
 /// Removes everything this restore made, also when it was complete.
-pub fn clean(host: &impl Host, id: &str) -> Result<()> {
+pub fn clean(host: &impl Host, id: &str, cleanup: Cleanup) -> Result<()> {
     let name = temporary(id);
     // Nobody sees a new database before it is complete.
     let sql = format!(
@@ -693,7 +693,8 @@ pub fn clean(host: &impl Host, id: &str) -> Result<()> {
          DROP ROLE IF EXISTS \"{name}\";\n",
         end_work_sql(id),
     );
-    query(host, "postgres", &sql).context("PostgreSQL could not remove an unfinished restore")?;
+    query_for(host, &cleanup.seconds()?, "postgres", &sql)
+        .context("PostgreSQL could not remove an unfinished restore")?;
     Ok(())
 }
 
@@ -740,6 +741,7 @@ impl Leftover {
 /// works, and everything without the mark of that job stays, whatever its name is.
 pub fn clear(host: &impl Host, id: &str, site: &DatabaseIdentity) -> Result<Cleared> {
     let name = temporary(id);
+    let cleanup = Cleanup::locked();
     let Leftover {
         database,
         proof: Unfinished {
@@ -753,7 +755,7 @@ pub fn clear(host: &impl Host, id: &str, site: &DatabaseIdentity) -> Result<Clea
             "SELECT json_build_object('database', (SELECT {of_site} {database}), \
              'login', (SELECT {of_login} FROM pg_roles login WHERE login.rolname = '{name}'), 'working', {working});\n"
         );
-        let said = query(host, "postgres", &sql)?;
+        let said = query_for(host, &cleanup.seconds()?, "postgres", &sql)?;
         let left: Left = serde_json::from_str(said.trim()).context("Unexpected answer of PostgreSQL")?;
         Ok(match (left.database, left.login) {
             (Some(false), _) | (_, Some(false)) => Some(Cleared::Unproven),
@@ -771,7 +773,8 @@ pub fn clear(host: &impl Host, id: &str, site: &DatabaseIdentity) -> Result<Clea
          SELECT format('DROP ROLE %I', login.rolname) FROM pg_roles login WHERE login.rolname = '{name}' AND {of_login} \
          AND NOT EXISTS (SELECT {database}) AND NOT {working} \\gexec\n"
     );
-    let removed = query(host, "postgres", &sql).context("PostgreSQL could not remove an unfinished restore");
+    let removed = query_for(host, &cleanup.seconds()?, "postgres", &sql)
+        .context("PostgreSQL could not remove an unfinished restore");
     match look()? {
         Some(state) => Ok(state),
         // Something began and ended meanwhile.
@@ -780,16 +783,20 @@ pub fn clear(host: &impl Host, id: &str, site: &DatabaseIdentity) -> Result<Clea
 }
 
 /// Whether this switch happened, once nothing works on it any more. An error means that nobody knows.
-pub fn switch_happened(host: &impl Host, id: &str) -> Result<bool> {
-    end_work(host, id)?;
-    switched(host, id)
+pub fn switch_happened(host: &impl Host, id: &str, cleanup: Cleanup) -> Result<bool> {
+    end_work(host, id, cleanup)?;
+    switched(host, id, cleanup)
 }
 
 /// The mark is written in the same transaction as the names.
-fn switched(host: &impl Host, id: &str) -> Result<bool> {
+fn switched(host: &impl Host, id: &str, cleanup: Cleanup) -> Result<bool> {
     let sql =
         format!("SELECT count(*) FROM pg_database WHERE shobj_description(oid, 'pg_database') LIKE 'sokmo:%:{id}';");
-    Ok(query(host, "postgres", &sql)?.trim() == "1")
+    match query_for(host, &cleanup.seconds()?, "postgres", &sql)?.trim() {
+        "0" => Ok(false),
+        "1" => Ok(true),
+        _ => anyhow::bail!("Unexpected switch count from PostgreSQL"),
+    }
 }
 
 fn is_extension(name: &str) -> bool {

@@ -19,19 +19,19 @@ const TRIES: u32 = 100;
 /// A report never waits longer, in seconds.
 const REPORT: &str = "12";
 
-fn find(host: &impl Host, site: &DatabaseIdentity) -> Result<Found> {
+fn find(host: &impl Host, site: &DatabaseIdentity, seconds: &str) -> Result<Found> {
     let program = site.kind.name();
     ensure!(
         other(host)? == Some(site.kind),
         "This server has no {program} from Sokmo"
     );
     let sql = find_sql(site.kind, &site.name).map_err(anyhow::Error::msg)?;
-    let answer = ask(host, &sql).with_context(|| format!("{program} does not answer"))?;
+    let answer = ask_for(host, &sql, seconds).with_context(|| format!("{program} does not answer"))?;
     Ok(Found::read(&answer, &site.owner))
 }
 
 fn own(host: &impl Host, site: &DatabaseIdentity) -> Result<Vec<String>> {
-    match find(host, site)? {
+    match find(host, site, "60")? {
         Found::Nothing => Ok(Vec::new()),
         Found::Own(hosts) => Ok(hosts),
         Found::Foreign => bail!(
@@ -101,24 +101,38 @@ pub fn revoke(host: &impl Host, site: &DatabaseIdentity, drop_database: bool) ->
 
 /// Closes the connections that `sql` finds. One stays open after its account is locked or gone.
 pub fn disconnect(host: &impl Host, program: DatabaseKind, sql: &str) -> Result<()> {
+    disconnect_with(host, program, sql, |sql| ask(host, sql))
+}
+
+pub fn disconnect_with(
+    host: &impl Host,
+    program: DatabaseKind,
+    sql: &str,
+    ask: impl Fn(&str) -> Result<String>,
+) -> Result<()> {
     for _ in 0..TRIES {
-        let open = ask(host, sql)?;
+        let open = ask(sql)?;
         if open.trim().is_empty() {
             return Ok(());
         }
         for id in open.split_whitespace() {
             let id: u64 = id.parse().context("Unexpected connection")?;
             // It can end by itself before this.
-            let _ = ask(host, &format!("KILL {id};"));
+            let _ = ask(&format!("KILL {id};"));
         }
         std::thread::sleep(host.session_poll_interval());
     }
     bail!("{} still has open connections", program.name())
 }
 
+/// A failed check must leave any clean-up request open, even after the site is removed.
+pub fn owns_for_job(host: &impl Host, site: &DatabaseIdentity) -> Result<bool> {
+    Ok(matches!(find(host, site, super::BUSY)?, Found::Own(_)))
+}
+
 /// Refuses everything that does not have the mark of this site.
 pub fn known(host: &impl Host, site: &DatabaseIdentity) -> Result<()> {
-    ensure!(matches!(find(host, site)?, Found::Own(_)), "Unknown database");
+    ensure!(matches!(find(host, site, "60")?, Found::Own(_)), "Unknown database");
     Ok(())
 }
 

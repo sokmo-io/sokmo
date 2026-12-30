@@ -353,8 +353,32 @@ async fn a_deploy_never_migrates_while_the_databases_change_places(app: Applicat
     let deployment = Deployment::find_or_fail(deployment.id).await?;
     assert_eq!(deployment.status, DeploymentStatus::Failed);
     let first = steps(&deployment).await?.remove(0);
-    assert!(first.output.contains("still being switched"), "{}", first.output);
+    assert!(
+        first.output.contains("is being switched. Try again"),
+        "{}",
+        first.output
+    );
     assert_eq!(Site::find_or_fail(site.id).await?.status, SiteStatus::Up);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_deploy_does_not_wait_for_a_switch_that_takes_too_long(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let (site, _, deployment, _) = queued_deploy(&app).await?;
+    let mut restore = databases_change_places(&site).await?;
+    let sent_at = laravel::now().minus(2.hours());
+    update!(restore { sent_at }).await?;
+
+    app.job(RunDeployment {
+        deployment: deployment.clone(),
+    })
+    .await
+    .assert_succeeded();
+
+    assert!(runner.keys().is_empty(), "{:?}", runner.keys());
+    let first = steps(&deployment).await?.remove(0);
+    assert!(first.output.contains("Check PostgreSQL"), "{}", first.output);
     Ok(())
 }
 

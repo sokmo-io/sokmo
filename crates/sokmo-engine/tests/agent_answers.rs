@@ -279,3 +279,32 @@ fn a_new_way_to_full_rights_still_names_the_user() {
     assert_eq!(users[1].through.len(), 3);
     assert_eq!(users[1].through[2], Through::Group("sudo".into()));
 }
+
+#[test]
+fn a_pending_restore_explains_the_refusal_and_a_future_reason_stays_readable() {
+    let mut answer: Value = serde_json::from_str(include_str!("agent-answers/0.21.0/job-status.failed.json")).unwrap();
+    for (word, program) in [
+        ("restore_cleanup", DatabaseKind::Postgresql),
+        ("restore_cleanup", DatabaseKind::Mysql),
+        ("restore_cleanup", DatabaseKind::Mariadb),
+        ("switch_pending", DatabaseKind::Postgresql),
+        ("future_problem", DatabaseKind::Postgresql),
+    ] {
+        answer["problem"] = word.into();
+        answer["database"] = program.key().into();
+        let JobAnswer::Job(status) = JobAnswer::parse(&answer.to_string()).unwrap() else {
+            panic!("missing job");
+        };
+        assert_eq!(status.state, JobState::Failed);
+        let problem = status.problem.unwrap();
+        if word == "future_problem" {
+            assert_eq!(problem, sokmo_engine::job::JobProblem::Unknown);
+        } else {
+            let message = problem.message_for(status.database);
+            assert!(
+                message.contains(program.name()) && message.contains("try again"),
+                "{message}"
+            );
+        }
+    }
+}

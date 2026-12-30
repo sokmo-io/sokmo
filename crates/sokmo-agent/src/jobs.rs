@@ -16,6 +16,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use finish::Cleanup;
 use flate2::{Compression, write::GzEncoder};
 use mysql::Mysql;
 use restore::{Programs, Restore};
@@ -24,8 +25,8 @@ use sokmo_engine::agent::DatabaseIdentity;
 use sokmo_engine::copies::{ClearJob, Cleared, JobCleared, NO_SUCH_DATABASE};
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::job::{
-    JOB_ID_VALID, JobAnswer, JobKind, JobOutput, JobProblem, JobRequest, JobState, JobStatus, JobStep, JobWork,
-    SWITCH_NOT_KNOWN, Upload, job_id_time,
+    JOB_ID_VALID, JobAnswer, JobKind, JobOutput, JobProblem, JobRequest, JobState, JobStatus, JobStep, JobWork, Upload,
+    job_id_time,
 };
 use upload::{Parts, Sent};
 
@@ -35,11 +36,12 @@ use crate::database;
 use crate::host::{self, Host, System, private_dir};
 use crate::php::{self, Php, extensions};
 use crate::redis;
-use crate::remote_db::query;
+use crate::remote_db::query_for;
 use crate::system::postgres_config::version;
 
 pub mod build;
 mod download;
+mod finish;
 mod mysql;
 mod restore;
 mod script;
@@ -97,7 +99,18 @@ pub fn works(host: &impl Host, id: &str) -> Result<bool> {
 }
 
 fn unit_works(host: &impl Host, unit: &str) -> Result<bool> {
-    let state = host.exec(SYSTEMCTL, &["show", "--property=ActiveState", "--value", unit])?;
+    let state = host.exec(
+        "/usr/bin/timeout",
+        &[
+            "--kill-after=2",
+            "5",
+            SYSTEMCTL,
+            "show",
+            "--property=ActiveState",
+            "--value",
+            unit,
+        ],
+    )?;
     Ok(!matches!(state.trim(), "inactive" | "failed"))
 }
 
@@ -184,7 +197,8 @@ impl<H: Host> Jobs<'_, H> {
             "Another command starts this"
         );
         let _lock = host::lock(&self.lock)?;
-        if let Some(known) = self.settled(&request.id)? {
+        let cleanup = Cleanup::locked();
+        if let Some(known) = self.settled(&request.id, cleanup)? {
             return Ok(JobAnswer::Job(known));
         }
         let now = now();
@@ -193,11 +207,6 @@ impl<H: Host> Jobs<'_, H> {
             now.abs_diff(made) <= JOB_ID_VALID,
             "The job ID is not from the last 24 hours. Check the clocks of the panel and this server."
         );
-        if let Some(running) = self.sweep(now)? {
-            return Ok(JobAnswer::Busy { running });
-        }
-        self.check(&request.work)?;
-
         let mut status = JobStatus {
             id: request.id.clone(),
             kind: request.work.kind(),
@@ -228,34 +237,23 @@ impl<H: Host> Jobs<'_, H> {
             redis: None,
             redis_jobs: None,
         };
+        match self.sweep(now, &request.work, cleanup)? {
+            sweep::Admission::Busy(running) => return Ok(JobAnswer::Busy { running }),
+            sweep::Admission::Refused(problem) => {
+                // No unit ran. Cleaning up this request would touch the previous restore again.
+                self.record(&mut status, JobState::Failed, Some(problem))?;
+                return Ok(JobAnswer::Job(status));
+            }
+            sweep::Admission::Ready => self.check(&request.work)?,
+        }
         self.write(&mut status)?;
         if self.launch(&request, data).is_err() {
             self.stop_unit(&request.id)?;
-            self.end(&mut status, JobState::Failed, Some(JobProblem::NotStarted))?;
+            self.end_with(&mut status, JobState::Failed, Some(JobProblem::NotStarted), cleanup)?;
         }
-        Ok(self.settled(&request.id)?.map_or(JobAnswer::Unknown, JobAnswer::Job))
-    }
-
-    fn status(&self, id: &str) -> Result<JobAnswer> {
-        let mut status = self.read(id)?;
-        if status.as_ref().is_some_and(|s| s.state == JobState::Running) && !self.alive(id)? {
-            // It may have ended, or `start` may still be on its way to the unit.
-            let _lock = host::lock(&self.lock)?;
-            status = self.settled(id)?;
-        }
-        Ok(status.map_or(JobAnswer::Unknown, JobAnswer::Job))
-    }
-
-    fn stop(&self, id: &str) -> Result<JobAnswer> {
-        if self.read(id)?.is_none() {
-            return Ok(JobAnswer::Unknown);
-        }
-        let _lock = host::lock(&self.lock)?;
-        if self.settled(id)?.is_some_and(|s| s.state == JobState::Running) {
-            host::replace(self.stopping(id), b"", 0o600)?;
-            self.stop_unit(id)?;
-        }
-        Ok(self.settled(id)?.map_or(JobAnswer::Unknown, JobAnswer::Job))
+        Ok(self
+            .settled(&request.id, cleanup)?
+            .map_or(JobAnswer::Unknown, JobAnswer::Job))
     }
 
     /// Removes the temporary database and login of a job that is over, for a record that nobody can read. It
@@ -564,7 +562,12 @@ impl<H: Host> Jobs<'_, H> {
         });
         let problem = match result {
             Ok(problem) => problem,
-            Err(_) if status.kind == JobKind::SwitchDatabase && restore::switch_happened(self.host, &id)? => None,
+            Err(_)
+                if status.kind == JobKind::SwitchDatabase
+                    && restore::switch_happened(self.host, &id, Cleanup::Unit)? =>
+            {
+                None
+            }
             Err(_) => Some(otherwise),
         };
         if problem.is_some() {
@@ -575,83 +578,6 @@ impl<H: Host> Jobs<'_, H> {
         Ok(problem)
     }
 
-    /// systemd calls this after the unit ended for any reason, with its own word for it.
-    fn finish(&self, id: &str, result: &str) -> Result<()> {
-        self.inside(id)?;
-        let Some(mut status) = self.read(id)? else {
-            return Ok(());
-        };
-        if status.state != JobState::Running {
-            return Ok(());
-        }
-        // Visitors come first: apt can wait.
-        // While the server stops, the files go back and the next start does the rest.
-        if status.kind == JobKind::ChangePhp {
-            match change::repair_readable(self.host) {
-                // Without a marker the live site was not touched yet, but a trial of it can be left.
-                Ok(unreadable) => unreadable.iter().for_each(|why| eprintln!("Not looked at: {why}")),
-                Err(_) if change::server_stops(self.host) => {}
-                Err(_) => return self.end(&mut status, JobState::Failed, Some(JobProblem::PhpNotRestored)),
-            }
-        }
-        self.repair(&status);
-        let of_build = match self.lane {
-            Lane::Jobs => None,
-            Lane::Builds => build::out_of_memory(self.host)?,
-        };
-        self.cut_off(
-            &mut status,
-            match result {
-                "timeout" => JobProblem::TimeLimit,
-                _ if of_build == Some(true) => JobProblem::MemoryLimit,
-                _ if of_build == Some(false) => JobProblem::ServerMemory,
-                _ if self.out_of_memory(id)? => JobProblem::MemoryLimit,
-                _ => JobProblem::Interrupted,
-            },
-        )
-    }
-
-    /// The kernel may end only the dump or apt, which then looks like an error of their own.
-    fn cause(&self, status: &JobStatus, problem: Option<JobProblem>) -> Result<Option<JobProblem>> {
-        // In a change, only apt runs in this unit. PHP has units of its own.
-        let own = status.kind != JobKind::ChangePhp || status.step == JobStep::Installing;
-        if problem.is_some() && own && self.out_of_memory(&status.id)? {
-            self.repair(status);
-            return Ok(Some(JobProblem::MemoryLimit));
-        }
-        // At a shutdown, systemd ends such a job before PostgreSQL, but not before MySQL or MariaDB.
-        let hurt = matches!(
-            status.kind,
-            JobKind::ChangePhp | JobKind::SetRedis | JobKind::RemoveRedis
-        ) || status.database != DatabaseKind::Postgresql
-            || self.lane == Lane::Builds;
-        if problem.is_some() && hurt && change::server_stops(self.host) {
-            return Ok(Some(JobProblem::Interrupted));
-        }
-        Ok(problem)
-    }
-
-    /// A killed dpkg leaves apt broken. The result matters more than the repair, which the next PHP
-    /// job tries again.
-    fn repair(&self, status: &JobStatus) {
-        let begun = status.kind != JobKind::ChangePhp || status.step == JobStep::Installing;
-        if status.kind.changes_packages() && begun {
-            if status.kind == JobKind::InstallDatabase && database::repair(self.host).is_err() {
-                return;
-            }
-            let _ = Php::new(self.host, Duration::ZERO).repair();
-        }
-    }
-
-    /// Whether the kernel ended a process of this unit because the unit reached its limit.
-    fn out_of_memory(&self, id: &str) -> Result<bool> {
-        let path = format!("/sys/fs/cgroup/system.slice/{}/memory.events", self.lane.unit(id));
-        let events = self.host.config(&path)?.unwrap_or_default();
-        Ok(events
-            .lines()
-            .any(|line| line.strip_prefix("oom_kill ").is_some_and(|count| count != "0")))
-    }
-
     /// Only the job's own unit has its limits, and only it may write a result.
     fn inside(&self, id: &str) -> Result<()> {
         let group = self.host.config("/proc/self/cgroup")?.unwrap_or_default();
@@ -660,19 +586,6 @@ impl<H: Host> Jobs<'_, H> {
             "Runs only inside its unit"
         );
         Ok(())
-    }
-
-    /// The status, corrected if the unit ended without a result. The caller holds the lock.
-    fn settled(&self, id: &str) -> Result<Option<JobStatus>> {
-        if !self.read(id)?.is_some_and(|s| s.state == JobState::Running) || self.alive(id)? {
-            return self.read(id);
-        }
-        // The unit can have written its result between the two checks.
-        let mut status = self.read(id)?;
-        if let Some(status) = status.as_mut().filter(|s| s.state == JobState::Running) {
-            self.cut_off(status, JobProblem::Interrupted)?;
-        }
-        Ok(status)
     }
 
     fn check(&self, work: &JobWork) -> Result<()> {
@@ -706,7 +619,8 @@ impl<H: Host> Jobs<'_, H> {
     /// The same mark that guards a site's database everywhere else.
     fn known(&self, database: &DatabaseIdentity) -> Result<()> {
         if database.kind != DatabaseKind::Postgresql {
-            return database::sites::known(self.host, database).context(NO_SUCH_DATABASE);
+            ensure!(database::sites::owns_for_job(self.host, database)?, NO_SUCH_DATABASE);
+            return Ok(());
         }
         let DatabaseIdentity { name, owner, .. } = database;
         let sql = format!(
@@ -714,7 +628,12 @@ impl<H: Host> Jobs<'_, H> {
              WHERE d.datname = '{name}' AND r.rolname = '{name}' \
              AND shobj_description(r.oid, 'pg_authid') = 'sokmo:{owner}';"
         );
-        ensure!(query(self.host, "postgres", &sql)?.trim() == "1", NO_SUCH_DATABASE);
+        let count = query_for(self.host, database::BUSY, "postgres", &sql)?;
+        ensure!(
+            matches!(count.trim(), "0" | "1"),
+            "Unexpected database count from PostgreSQL"
+        );
+        ensure!(count.trim() == "1", NO_SUCH_DATABASE);
         Ok(())
     }
 
@@ -765,60 +684,6 @@ impl<H: Host> Jobs<'_, H> {
         // 5: the unit is already gone.
         self.host.run(SYSTEMCTL, &["stop", &self.lane.unit(id)], &[], &[0, 5])?;
         Ok(())
-    }
-
-    fn cut_off(&self, status: &mut JobStatus, problem: JobProblem) -> Result<()> {
-        if matches!(status.kind, JobKind::SetRedis | JobKind::RemoveRedis)
-            && let Err(error) = redis::settle(self.host)
-        {
-            eprintln!("Cannot look at the Redis of the sites: {error:#}");
-        }
-        // It can have happened just before the end.
-        let done = match status.kind {
-            JobKind::SwitchDatabase => {
-                restore::switch_happened(self.host, &status.id).map_err(|_| anyhow!(SWITCH_NOT_KNOWN))?
-            }
-            JobKind::SetComposer => build::composer_changed(self.host, self.root(), status),
-            _ => false,
-        };
-        if done {
-            self.end(status, JobState::Succeeded, None)
-        } else if self.stopping(&status.id).exists() {
-            self.end(status, JobState::Stopped, None)
-        } else {
-            self.end(status, JobState::Failed, Some(problem))
-        }
-    }
-
-    fn end(&self, status: &mut JobStatus, state: JobState, problem: Option<JobProblem>) -> Result<()> {
-        // Before the result: without one, this is tried again.
-        if state != JobState::Succeeded {
-            match (status.kind, status.database) {
-                (JobKind::RestoreDatabase, DatabaseKind::Postgresql) => restore::clean(self.host, &status.id)?,
-                (_, DatabaseKind::Postgresql) => {}
-                (JobKind::RestoreDatabase, program) => mysql::clean(self.host, program)?,
-                // An account that can only read is no reason to keep the result back.
-                (_, program) => drop(mysql::clean(self.host, program)),
-            }
-        }
-        if self.lane == Lane::Builds {
-            build::clean(self.host, self.root())?;
-            if state != JobState::Succeeded {
-                build::drop_release(self.root(), &status.id)?;
-            }
-            // No reason to lose what is made. The next build tries it again.
-            if let Err(error) = build::tidy(self.host, self.root()) {
-                build::note(
-                    self.root(),
-                    status,
-                    &format!("Could not clean up the kept packages: {error:#}"),
-                );
-            }
-        }
-        status.state = state;
-        status.problem = problem;
-        status.finished_at = Some(now().as_secs());
-        self.write(status)
     }
 
     fn write(&self, status: &mut JobStatus) -> Result<()> {
@@ -878,6 +743,10 @@ fn problem(result: Result<()>) -> Result<Option<JobProblem>> {
 }
 
 fn now() -> Duration {
+    #[cfg(test)]
+    if let Some(time) = tests::CLOCK.get() {
+        return time;
+    }
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default()
 }
 

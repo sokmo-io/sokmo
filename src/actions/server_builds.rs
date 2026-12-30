@@ -546,8 +546,8 @@ async fn place(server: &Server, mut site: Site, want: Want<'_>) -> laravel::Resu
     if changing || deployments::site_taken(server, &site) || deployments::active(&site).await? {
         return Err(SiteBusy::Work.into());
     }
-    if super::restores::switching(&site).await? {
-        return Err(SiteBusy::Switch.into());
+    if let Some(switch) = super::restores::held_by_switch(&site).await? {
+        return Err(switch.into());
     }
     deployments::check_set_up(&site)?;
 

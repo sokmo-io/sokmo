@@ -1,7 +1,6 @@
 {
     "lines": {
         "crates/sokmo-agent/src/change.rs": 1300,
-        "crates/sokmo-agent/src/jobs.rs": 1200,
         "crates/sokmo-agent/src/main.rs": 1900,
         "crates/sokmo-agent/src/main.rs > apply": 140,
         "crates/sokmo-agent/src/main.rs > main": 370,
@@ -15,7 +14,6 @@
         "crates/sokmo-engine/src/deploy.rs > Scripts::download": 120,
         "crates/sokmo-engine/src/deploy.rs > run_deploy": 260,
         "crates/sokmo-engine/src/deploy.rs > run_rollback": 130,
-        "crates/sokmo-engine/src/job/problem.rs > JobProblem::message": 140,
         "crates/sokmo-engine/src/security/rules.rs": 1400,
         "crates/sokmo-engine/src/security/rules.rs > ports": 110,
         "crates/sokmo-engine/src/site.rs > SitePlan::new": 190,
@@ -60,7 +58,7 @@
         "src/actions/php_versions.rs > send": 110,
         "src/actions/php_versions.rs > settle": 110,
         "src/actions/protection_sums.rs > count": 110,
-        "src/actions/restores.rs": 1900,
+        "src/actions/restores.rs": 1800,
         "src/actions/restores.rs > prepare": 110,
         "src/actions/restores.rs > send": 140,
         "src/actions/server_agents.rs > enroll": 110,

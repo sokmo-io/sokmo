@@ -170,6 +170,10 @@ pub enum JobProblem {
     MemoryLimit,
     /// It ended without a result, as when the server restarts.
     Interrupted,
+    /// The previous restore still needs its database program to clean up.
+    RestoreCleanup,
+    /// PostgreSQL has not confirmed the result of a previous switch.
+    SwitchPending,
     /// A word from a newer agent.
     #[serde(other)]
     Unknown,
@@ -179,6 +183,12 @@ impl JobProblem {
     /// What to tell a person about a job with a database in this program.
     pub fn message_for(self, program: DatabaseKind) -> &'static str {
         match (self, program) {
+            (Self::RestoreCleanup, DatabaseKind::Mysql) => {
+                "Sokmo could not clean up the last restore. Check that MySQL is running, then try again."
+            }
+            (Self::RestoreCleanup, DatabaseKind::Mariadb) => {
+                "Sokmo could not clean up the last restore. Check that MariaDB is running, then try again."
+            }
             (Self::DumpFailed, DatabaseKind::Mysql) => "mysqldump stopped with an error. Check that MySQL is running.",
             (Self::OlderPostgres, DatabaseKind::Mysql) => {
                 "The backup comes from a newer MySQL than this server has. Restore it on a newer server."
@@ -289,15 +299,8 @@ impl JobProblem {
         }
     }
 
-    /// What to tell a person. Where a program of databases has a name in it, that is PostgreSQL.
-    pub fn message(self) -> &'static str {
+    fn message_for_packages(self) -> &'static str {
         match self {
-            Self::NotStarted => "The server could not start the job.",
-            Self::DumpFailed => "pg_dump stopped with an error. Check that PostgreSQL is running.",
-            Self::TableLocked => "A table stayed locked by another session, such as a migration.",
-            Self::TableChanged => {
-                "A table was changed while the backup ran, such as by a migration. Try again when that is done."
-            }
             Self::WrongKey => "The signing key for the packages is not the expected one. Nothing was changed.",
             Self::PackageSource => {
                 "The server could not read the source of the packages. Check its internet connection, and that no \
@@ -354,6 +357,23 @@ impl JobProblem {
                 "The site did not work on the new PHP version, and going back to the old one did not work either. \
                  Check the site now."
             }
+            _ => self.message(),
+        }
+    }
+
+    fn message_for_backup(self) -> &'static str {
+        match self {
+            Self::RestoreCleanup => {
+                "Sokmo could not clean up the last restore. Check that PostgreSQL is running, then try again."
+            }
+            Self::SwitchPending => {
+                "PostgreSQL has not confirmed which database is live. Check that PostgreSQL is running, then try again."
+            }
+            Self::DumpFailed => "pg_dump stopped with an error. Check that PostgreSQL is running.",
+            Self::TableLocked => "A table stayed locked by another session, such as a migration.",
+            Self::TableChanged => {
+                "A table was changed while the backup ran, such as by a migration. Try again when that is done."
+            }
             Self::UploadRefused
             | Self::UploadPartLimit
             | Self::UploadFailed
@@ -388,6 +408,62 @@ impl JobProblem {
             }
             Self::CopyMissing => "This copy of the database is no longer on the server.",
             Self::RemoveFailed => "PostgreSQL could not remove the copy. Try again.",
+            _ => self.message(),
+        }
+    }
+
+    /// What to tell a person. Where a program of databases has a name in it, that is PostgreSQL.
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::NotStarted => "The server could not start the job.",
+            Self::WrongKey
+            | Self::PackageSource
+            | Self::PackagesBusy
+            | Self::PackagesFailed
+            | Self::OtherDatabaseProgram
+            | Self::OtherDatabaseVersion
+            | Self::ForeignDatabase
+            | Self::NoPackagesForProcessor
+            | Self::ServerTooSmall
+            | Self::PostgresRefused
+            | Self::PhpInUse
+            | Self::PhpInTerminal
+            | Self::OtherPackages
+            | Self::SiteBusy
+            | Self::SiteChanged
+            | Self::SiteUnhealthy
+            | Self::NeedsNewerPhp
+            | Self::MissingExtensions
+            | Self::ExtensionsUnavailable
+            | Self::ExtensionsNotLoaded
+            | Self::CheckFailed
+            | Self::TrialNotStarted
+            | Self::TrialFailed
+            | Self::PhpUndone
+            | Self::PhpNotRestored => self.message_for_packages(),
+            Self::RestoreCleanup
+            | Self::SwitchPending
+            | Self::DumpFailed
+            | Self::TableLocked
+            | Self::TableChanged
+            | Self::UploadRefused
+            | Self::UploadPartLimit
+            | Self::UploadFailed
+            | Self::DownloadRefused
+            | Self::DownloadFailed
+            | Self::TooLarge
+            | Self::BackupDamaged
+            | Self::BackupKey
+            | Self::OlderPostgres
+            | Self::MissingDatabaseExtensions
+            | Self::ExtensionsNotAllowed
+            | Self::DiskSpace
+            | Self::DiskFiles
+            | Self::RestoreFailed
+            | Self::RestoreIncomplete
+            | Self::SwitchFailed
+            | Self::CopyMissing
+            | Self::RemoveFailed => self.message_for_backup(),
             Self::CodeRefused
             | Self::CodeFailed
             | Self::CodeTooLarge

@@ -1591,3 +1591,25 @@ async fn a_test_of_mariadb_needs_an_agent_that_knows_it(app: Application) -> lar
     assert!(!asked.iter().any(|command| command.key == "site.database.status"));
     Ok(())
 }
+
+#[laravel::test(app = local_storage)]
+async fn a_test_still_waits_for_cleanup_after_a_day(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Tests::new(app)).await?;
+    Box::pin(it.due()).await?;
+    Box::pin(it.sent()).await?;
+    it.world.app.travel(25.hours());
+    for kind in DatabaseKind::ALL {
+        let reason = sokmo_engine::job::JobProblem::RestoreCleanup.message_for(kind);
+        let waiting = Box::pin(it.told(FakeResponse::exit(1).stderr(reason))).await?;
+        assert_eq!(waiting.status, RestoreStatus::Restoring);
+        assert!(waiting.finished_at.is_none());
+        let note = waiting.error.unwrap();
+        assert!(
+            note.contains(kind.name()) && note.contains("clean up") && note.contains("keeps asking"),
+            "{note}"
+        );
+    }
+    let done = Box::pin(it.told(answer("succeeded", "counting_rows", RESTORED))).await?;
+    assert_eq!(done.status, RestoreStatus::Passed);
+    Ok(())
+}
