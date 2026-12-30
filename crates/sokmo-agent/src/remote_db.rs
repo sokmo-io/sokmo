@@ -34,6 +34,17 @@ SET pg_stat_statements.track = 'none';
 SET password_encryption = 'scram-sha-256';
 ";
 
+mod listen_addresses;
+use listen_addresses::remove_listener;
+pub use listen_addresses::{keep_listening, listener_problem, renew_certificate};
+pub(crate) use listen_addresses::{listens, public_listener};
+
+/// Both steps, as the server takes them.
+#[cfg(test)]
+pub fn configure(host: &impl Host) -> Result<()> {
+    keep_listening(host).and(renew_certificate(host))
+}
+
 const STATE: &str = "/var/lib/sokmo/databases.json";
 const LISTENER: &str = "/var/lib/sokmo/public-listener";
 const UFW: &str = "/usr/sbin/ufw";
@@ -216,7 +227,8 @@ pub fn only_reads(data: &[u8]) -> bool {
 }
 
 fn registry(host: &impl Host) -> Result<Vec<Grant>> {
-    let grants: Vec<Grant> = serde_json::from_str(host.config(STATE)?.as_deref().unwrap_or("[]"))?;
+    let grants: Vec<Grant> = serde_json::from_str(host.config(STATE)?.as_deref().unwrap_or("[]"))
+        .map_err(|_| anyhow::anyhow!("Invalid database registry. Check databases.json."))?;
     for grant in &grants {
         ensure!(
             is_identifier(&grant.site.name)
@@ -229,10 +241,15 @@ fn registry(host: &impl Host) -> Result<Vec<Grant>> {
     Ok(grants)
 }
 
+fn active(grants: &[Grant], kind: DatabaseKind) -> impl Iterator<Item = &Grant> {
+    grants
+        .iter()
+        .filter(move |g| g.site.kind == kind && g.access == Access::Active)
+}
+
 /// Where sites come in over the internet.
 fn public(grants: &[Grant], kind: DatabaseKind) -> impl Iterator<Item = IpAddr> {
-    let is_used = move |g: &&Grant| g.site.kind == kind && g.public && g.access == Access::Active;
-    grants.iter().filter(is_used).map(|grant| grant.address)
+    active(grants, kind).filter(|g| g.public).map(|g| g.address)
 }
 
 pub fn public_programs(host: &impl Host) -> Result<Vec<DatabaseKind>> {
@@ -261,20 +278,9 @@ pub fn certificate_is_used(host: &impl Host, kind: DatabaseKind) -> Result<()> {
     host.install(&format!("{}.old", certificate_file(kind)), None)
 }
 
-pub fn configure(host: &impl Host) -> Result<()> {
-    if let Some(address) = public(&registry(host)?, DatabaseKind::Postgresql).next() {
-        public_listener(host, address)?;
-    }
-    Ok(())
-}
-
 /// Where the sites on other servers reach a program.
 pub fn addresses(host: &impl Host, kind: DatabaseKind) -> Result<Vec<IpAddr>> {
-    let grants = registry(host)?;
-    let active = grants
-        .iter()
-        .filter(|g| g.site.kind == kind && g.access == Access::Active);
-    Ok(active.map(|g| g.address).collect())
+    Ok(active(&registry(host)?, kind).map(|g| g.address).collect())
 }
 
 /// Whether a site on the server with this address has its database in a program here.
@@ -685,87 +691,10 @@ pub(crate) fn query_for(host: &impl Host, seconds: &str, db: &str, sql: &str) ->
 /// A little more than the report gives itself.
 const REPORT: &str = "14";
 
-/// Whether PostgreSQL has this address in its settings.
-pub(crate) fn listens(host: &impl Host, address: IpAddr) -> Result<bool> {
-    let listen = query(host, "postgres", "SHOW listen_addresses;")?;
-    Ok(listen
-        .trim()
-        .split(',')
-        .any(|one| one.trim() == "*" || one.trim().parse() == Ok(address)))
-}
-
-/// Adds the addresses that active sites use, because the files can lack some while PostgreSQL still has them.
-fn keep_used(host: &impl Host, next: &mut Vec<String>) -> Result<()> {
-    for one in addresses(host, DatabaseKind::Postgresql)? {
-        let one = one.to_string();
-        if !next.contains(&one) {
-            next.push(one);
-        }
-    }
-    Ok(())
-}
-
 const ISSUE: &str = include_str!("postgres-tls.sh");
 const TLS: &str = "conf.d/90-sokmo-tls.conf";
 
-/// The addresses that PostgreSQL has after its next start. A mistake in its files hides some of them, and then
-/// the ones that it has now count. A row without a file is no mistake: that setting was taken out.
-const NEXT_ADDRESSES: &str = "SELECT CASE WHEN EXISTS (SELECT FROM pg_file_settings
-        WHERE name IS NULL AND sourcefile IS NOT NULL)
-    THEN current_setting('listen_addresses')
-    ELSE coalesce((SELECT setting FROM pg_file_settings WHERE lower(name) = 'listen_addresses'
-        ORDER BY seqno DESC LIMIT 1), (SELECT boot_val FROM pg_settings WHERE name = 'listen_addresses')) END;";
-
-fn listeners(host: &impl Host, sql: &str) -> Result<Vec<String>> {
-    let listen = query(host, "postgres", sql)?;
-    let parts = listen.trim().split(',').map(str::trim);
-    parts
-        .map(|part| {
-            if part != "localhost" {
-                let ip = part.parse::<IpAddr>().context("Unexpected PostgreSQL listener")?;
-                ensure!(ip.is_loopback() || valid_endpoint(ip), "Invalid PostgreSQL listener");
-            }
-            Ok(part.to_owned())
-        })
-        .collect()
-}
-
-pub(crate) fn public_listener(host: &impl Host, address: IpAddr) -> Result<String> {
-    let now = listeners(host, "SHOW listen_addresses;")?;
-    let mut next = listeners(host, NEXT_ADDRESSES)?;
-    let mut names = vec![address.to_string()];
-    for ip in now.iter().filter_map(|part| part.parse::<IpAddr>().ok()) {
-        if !ip.is_loopback() && ip != address {
-            names.push(ip.to_string());
-        }
-    }
-    let bound = now.contains(&address.to_string());
-    let v = version(host)?;
-    let (ca, changed) = install_tls(host, &v, &names)?;
-    let had = next.len();
-    let absent = !next.contains(&address.to_string());
-    keep_used(host, &mut next)?;
-    if absent {
-        host.save(LISTENER, address.to_string().as_bytes())?;
-        if !next.contains(&address.to_string()) {
-            next.push(address.to_string());
-        }
-    }
-    let missing = next.len() > had;
-    if missing {
-        postgres(
-            host,
-            &format!("ALTER SYSTEM SET listen_addresses = '{}';", next.join(",")),
-        )?;
-    }
-    // It only restarts for a setting that it has read.
-    if missing || changed || !bound {
-        host.exec("/usr/bin/pg_ctlcluster", &[&v, "main", "reload"])?;
-    }
-    ensure!(
-        bound,
-        "Restart PostgreSQL on the database server to bind its public address, then try again."
-    );
+fn check_tls(host: &impl Host, v: &str, address: IpAddr) -> Result<()> {
     // A reload can succeed while PostgreSQL keeps serving its previous certificate.
     let check = r#"for attempt in 1 2 3; do
         if chain=$(timeout 4 openssl s_client -starttls postgres -connect localhost:5432 -noservername \
@@ -778,10 +707,9 @@ pub(crate) fn public_listener(host: &impl Host, address: IpAddr) -> Result<Strin
         sleep 1
     done
     exit 1"#;
-    host.exec("/usr/bin/dash", &["-c", check, "pg-check", &address.to_string(), &v])
+    host.exec("/usr/bin/dash", &["-c", check, "pg-check", &address.to_string(), v])
         .context("PostgreSQL TLS verification failed")?;
-    certificate_is_used(host, DatabaseKind::Postgresql)?;
-    Ok(ca)
+    certificate_is_used(host, DatabaseKind::Postgresql)
 }
 
 /// Makes `<server>.pem` and its key in Sokmo's own directory, or renews them.
@@ -883,22 +811,6 @@ fn later_sql(cert: &str, key: &str) -> String {
              WHEN 'ssl_cert_file' THEN setting <> '{cert}' WHEN 'ssl_key_file' THEN setting <> '{key}'
              ELSE false END ORDER BY 1;"
     )
-}
-
-fn remove_listener(host: &impl Host, address: IpAddr) -> Result<()> {
-    if host.config(LISTENER)?.as_deref() != Some(&address.to_string()) {
-        return Ok(());
-    }
-    let mut keep = listeners(host, NEXT_ADDRESSES)?;
-    keep.retain(|one| *one != address.to_string());
-    ensure!(keep.iter().any(|one| one == "localhost"), "Unexpected listener");
-    keep_used(host, &mut keep)?;
-    postgres(
-        host,
-        &format!("ALTER SYSTEM SET listen_addresses = '{}';", keep.join(",")),
-    )?;
-    host.exec("/usr/bin/pg_ctlcluster", &[&version(host)?, "main", "reload"])?;
-    host.save(LISTENER, format!("retiring {address}").as_bytes())
 }
 
 fn close(host: &impl Host, remaining: &[Grant], site: &DatabaseIdentity, source: IpAddr) -> Result<()> {

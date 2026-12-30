@@ -767,11 +767,13 @@ impl Host for Machine {
                     "LISTEN 0 244 127.0.0.1:5432 0.0.0.0:*\nLISTEN 0 244 10.8.2.8:5432 0.0.0.0:*\n"
                 }
             }
-            ("/usr/sbin/ip", "-json") => r#"[{"addr_info":[{"local":"10.8.2.8"},{"local":"203.0.113.9"}]}]"#,
+            ("/usr/sbin/ip", "-json") => {
+                r#"[{"addr_info":[{"local":"10.8.2.8"},{"local":"203.0.113.9"},{"local":"2001:db8::8"}]}]"#
+            }
             (SYSTEMCTL, _) if args.contains(&"sokmo-openings.timer") => "",
             ("/usr/sbin/ufw", "status") => "Status: active",
             ("/usr/sbin/ufw", "allow" | "--force") => "",
-            ("/usr/sbin/runuser", _) if args.contains(&"-XAtqw") => {
+            ("/usr/sbin/runuser", _) if args.contains(&"-XAtqw") && !input.starts_with(b"ALTER SYSTEM") => {
                 let sql = std::str::from_utf8(input)?;
                 self.calls.borrow_mut().push(sql.into());
                 match sql {
@@ -786,7 +788,7 @@ impl Host for Machine {
 
                     _ if sql.contains("= 'listen_addresses'") => {
                         let next = self.next_listen.borrow().clone();
-                        return Ok(next.unwrap_or(self.listen.get().into()));
+                        return Ok(format!("{}\n", next.as_deref().unwrap_or(self.listen.get())));
                     }
                     // The certificate of now, and files that come after Sokmo's.
                     _ if sql.contains("boot_val") => "ssl = 'on'",
@@ -2905,6 +2907,7 @@ mod database_certificates {
         for kind in DatabaseKind::ALL {
             let host = server(kind)?;
             let public = access(kind, "shop");
+            host.listen.set("localhost,10.8.2.8,203.0.113.9");
             let mut private = public.clone();
             private["public"] = false.into();
             private["address"] = "10.8.2.8".into();
@@ -3463,28 +3466,7 @@ fn public_access_waits_for_a_listener_and_requires_tls() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn postgresql_that_started_before_its_address_waits_for_a_restart() -> Result<()> {
-    let host = Machine::default();
-    host.listen.set("localhost,10.8.2.8");
-    host.preload.set("pg_stat_statements");
-    host.early.set(true);
-    // Nobody comes over the address.
-    assert!(!pending(&host)?);
-    remote(&host, grant("shop"))?;
-    // Its settings name the address, so for PostgreSQL itself nothing waits.
-    host.pending.set(false);
-    assert!(pending(&host)?);
-    restart(&host)?;
-    assert!(!pending(&host)?);
-    assert!(
-        restart(&host)
-            .unwrap_err()
-            .to_string()
-            .contains("No PostgreSQL restart")
-    );
-    Ok(())
-}
+mod listeners;
 
 #[test]
 fn postgresql_of_other_servers_waits_for_the_network() {
@@ -3622,7 +3604,7 @@ fn a_public_address_that_is_there_brings_back_the_private_one() -> Result<()> {
     host.next_listen.replace(Some(lost.into()));
     host.calls.take();
     crate::remote_db::configure(&host)?;
-    assert_eq!(next(), whole);
+    assert_eq!(next(), host.listen.get(), "the text that runs needs no restart");
     let changes = || {
         let calls = host.calls.take();
         let change = |call: &&String| call.contains("ALTER SYSTEM") || call.ends_with("main reload");
