@@ -43,8 +43,8 @@ pub use escalation::{OutageEscalation, escalate_outages};
 pub(crate) use events::{
     AgentRepair, FailedBackups, agent_recovered, agent_silent, backups_failed, backups_missing, backups_recovered,
     check_refuses_much, database_down, database_recovered, database_unchecked, metric_notice, panel_copy_failed,
-    panel_copy_missing, panel_copy_works, panel_security, restore_tests_failed, restore_tests_passed, scheduler_status,
-    server_down, server_recovered, services_stopped, sites_stopped, watch_over,
+    panel_copy_missing, panel_copy_works, panel_security, redis_has_room, redis_nearly_full, restore_tests_failed,
+    restore_tests_passed, scheduler_status, server_down, server_recovered, services_stopped, sites_stopped, watch_over,
 };
 pub use events::{
     SeenOutage, database_password_stuck, environment_failure, provision_finished, site_down, site_recovered,
@@ -104,6 +104,8 @@ pub enum EventType {
     RestoreTestFailed,
     /// A limit refuses far more than usual, or the days of Watch are over.
     SiteProtection,
+    /// The Redis of a site is nearly full, or has room again.
+    RedisFull,
     /// A new version of the panel closes a security problem that this one has.
     PanelSecurity,
     /// A message sent from the Notifications page to check a channel. Nothing subscribes to it.
@@ -118,7 +120,7 @@ pub enum EventType {
 
 impl EventType {
     /// The events a channel may subscribe to, in the order the Notifications page lists them.
-    pub const SUBSCRIBABLE: [EventType; 27] = [
+    pub const SUBSCRIBABLE: [EventType; 28] = [
         Self::SiteDown,
         Self::SiteRecovered,
         Self::SchedulerStopped,
@@ -145,6 +147,7 @@ impl EventType {
         Self::BackupMissing,
         Self::RestoreTestFailed,
         Self::SiteProtection,
+        Self::RedisFull,
         Self::PanelSecurity,
     ];
 
@@ -179,6 +182,7 @@ impl EventType {
             Self::BackupMissing => "No recent backup",
             Self::RestoreTestFailed => "Restore test failed",
             Self::SiteProtection => "Protection of a site",
+            Self::RedisFull => "Redis nearly full",
             Self::PanelSecurity => "Security update for Sokmo",
             Self::Test => "Test message",
             Self::StillDown => "Still down",
@@ -222,6 +226,7 @@ impl EventType {
             Self::BackupMissing => "A site with a schedule has no good backup for 2 days, or has one again.",
             Self::RestoreTestFailed => "The weekly test could not restore a backup, or it can restore it again.",
             Self::SiteProtection => "Protection refuses far more than usual, or its watch period is over.",
+            Self::RedisFull => "The Redis of a site is 80% full, or has room again.",
             Self::PanelSecurity => {
                 "A new version fixes a security problem in yours. Only the team of the panel's owner is told."
             }

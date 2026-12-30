@@ -5,6 +5,7 @@
 
 mod doubt;
 mod environment;
+mod full;
 mod lines;
 mod link;
 mod live;
@@ -34,6 +35,8 @@ use crate::services::remote::Remote;
 use crate::support::writes::boxed_transaction;
 
 pub use doubt::note_all;
+pub(crate) use full::Fullness;
+pub use full::watch;
 use live::Live;
 pub use new_site::{Offer, after_setup, plan};
 pub use room::{Room, kept_free};

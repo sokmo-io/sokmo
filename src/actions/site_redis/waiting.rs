@@ -11,7 +11,7 @@ use super::live::Live;
 use super::{App, AppNeeds};
 use crate::models::{Server, Site};
 use crate::services::commands::capture_data;
-use crate::services::remote::Remote;
+use crate::services::remote::{Connection, Remote};
 use crate::support::counted;
 
 /// With these an app can keep its jobs in another table or database than the one that Sokmo counts.
@@ -238,7 +238,11 @@ async fn in_redis(remote: &dyn Remote, site: &Site, server: &Server) -> Waiting 
 
 /// How the Redis of a site is now, as its server says it.
 pub async fn status(remote: &dyn Remote, site: &Site, server: &Server) -> laravel::Result<RedisStatus> {
-    let connection = remote.connect_for_poll(server).await?;
+    status_on(&remote.connect_for_poll(server).await?, site).await
+}
+
+/// The same over a connection that is there.
+pub(super) async fn status_on(connection: &Connection, site: &Site) -> laravel::Result<RedisStatus> {
     let command = redis::status(site.id);
     let answer = capture_data(&*connection.runner, &command).await?;
     if !answer.succeeded {

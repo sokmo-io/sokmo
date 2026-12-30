@@ -2,10 +2,12 @@
 
 mod agent;
 mod changes;
+mod redis;
 
 pub(crate) use agent::{AgentRepair, agent_recovered, agent_silent};
 use changes::about_change;
 pub(crate) use changes::{services_stopped, sites_stopped};
+pub(crate) use redis::{redis_has_room, redis_nearly_full};
 use std::time::Duration;
 
 use laravel::str::Uuid;

@@ -36,7 +36,8 @@ impl MinSeverity {
             | EventType::CpuRecovered
             | EventType::MemoryRecovered
             | EventType::DiskRecovered
-            | EventType::SchedulerStopped => Self::Warning,
+            | EventType::SchedulerStopped
+            | EventType::RedisFull => Self::Warning,
             _ => match severity {
                 Severity::Info | Severity::Success => Self::All,
                 Severity::Warning => Self::Warning,
@@ -54,7 +55,8 @@ impl MinSeverity {
             | EventType::CpuRecovered
             | EventType::MemoryRecovered
             | EventType::DiskRecovered
-            | EventType::SchedulerStopped => Self::Warning,
+            | EventType::SchedulerStopped
+            | EventType::RedisFull => Self::Warning,
             _ => Self::Danger,
         }
     }

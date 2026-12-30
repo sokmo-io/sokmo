@@ -109,8 +109,8 @@ pub(crate) struct MissedVersions {
     checks: u8,
 }
 
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
-pub(crate) struct MetricAlert {
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, laravel::db::Json)]
+pub struct MetricAlert {
     // None inherits the panel default. Zero explicitly turns the alert off.
     limit: Option<u8>,
     pub last: Option<Timestamp>,

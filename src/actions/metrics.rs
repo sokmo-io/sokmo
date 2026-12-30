@@ -136,6 +136,7 @@ pub async fn collect(server: &Server, remote: &dyn Remote, config: &Sokmo) -> la
         tracing::warn!(server_id = server.id, %error, "could not check site schedulers");
     }
 
+    Box::pin(actions::site_redis::watch(&connection, server, &sites)).await;
     // An address that does not answer takes a few seconds.
     if let Some(report) = &reboot
         && let Err(error) = Box::pin(actions::server_addresses::follow(server, report, remote)).await

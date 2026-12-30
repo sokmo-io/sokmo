@@ -6,7 +6,7 @@ use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::models::Site;
+use crate::models::{MetricAlert, Site};
 
 /// The Redis of a site, as the server last confirmed it, or one that may be there.
 #[model(table = "site_redis")]
@@ -19,6 +19,9 @@ pub struct SiteRedis {
     #[default]
     pub unsure: bool,
     pub version: Option<String>,
+    /// Whether the team was told that it is nearly full.
+    #[serde(skip)]
+    pub memory_alert: Option<MetricAlert>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
