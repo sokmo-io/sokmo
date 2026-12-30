@@ -2734,6 +2734,8 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 
 ### 0.22.0 — not published
 
+- The database and debug mode checks now leave out comments after values in `.env`. On Rust sites, `off` and `no`
+  also mean debug mode is off ([#1287](https://github.com/sokmo-io/sokmo/issues/1287)).
 - Changing or removing a site no longer holds up the other sites while a worker finishes its job, which can take
   150 seconds. They still wait when the removed site shares its account with another site
   ([#685](https://github.com/sokmo-io/sokmo/issues/685)).

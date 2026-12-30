@@ -47,6 +47,8 @@ Type a value on the **Environment** tab as it is, without quotes around it and w
 
 When a key appears twice in the site’s `.env`, Laravel for Rust reads the first line. PHP and Go read the last. The **Environment** tab, **Reveal** and the import preview use that same line. The panel can only show what is in the file. A value already set in the server environment can take precedence. A new value goes into every copy. The value that is there already, saved again, leaves them as they are.
 
+From 0.22.0 the agent leaves out comments in `.env` before it fills in references for the database and debug mode checks. A `#` inside quotes stays. In `name#part`, only PHP starts a comment. In `"name"#part`, PHP and Go start a comment. Without a recorded runtime, the agent keeps `name#part` and reads `"name"#part` as `name`. It reads `APP_DEBUG=off` and `APP_DEBUG=no` as false only when it knows the site runs on Rust.
+
 Sokmo writes typed and pasted values bare when that is safe, else in double quotes. Saving the same text as Config keeps a line written for the loader, such as `pa\$word`, or a pasted literal such as `it's ${NAME}`. This applies only if the key was already Config. A new Secret means what you type.
 
 PHP can take `TITLE='a="'` or even `TITLE='#a="'` for the start of a value that continues on the next line. Saving or pasting the key again repairs it. For example, Sokmo writes `TITLE="a=\""`. The same rule applies to a pending database address.

@@ -903,6 +903,41 @@ fn only_the_word_after_app_debug_counts() {
 }
 
 #[test]
+fn a_comment_after_app_debug_does_not_turn_debug_on() {
+    use crate::Runtime;
+    for runtime in [Some(Runtime::Php), Some(Runtime::Go), Some(Runtime::Rust), None] {
+        assert_eq!(debug_mode("APP_DEBUG=false # only locally", runtime), Some(false));
+    }
+}
+
+#[test]
+fn only_rust_reads_off_and_no_as_false() {
+    use crate::Runtime;
+    for word in ["off", "no", "OFF", "No"] {
+        let file = format!("APP_DEBUG={word}");
+        assert_eq!(debug_mode(&file, Some(Runtime::Rust)), Some(false));
+        for runtime in [Some(Runtime::Php), Some(Runtime::Go), None] {
+            assert_eq!(debug_mode(&file, runtime), Some(true));
+        }
+    }
+}
+
+/// PHP leaves such a name as it stands, and a text that is not empty turns debug on.
+#[test]
+fn a_name_that_php_does_not_find_leaves_debug_on() {
+    use crate::Runtime;
+    for file in [
+        "APP_DEBUG=${MISSING}",
+        "APP_DEBUG=${MISSING} # note",
+        "APP_DEBUG=false\u{a0}# note",
+    ] {
+        assert_eq!(debug_mode(file, Some(Runtime::Php)), Some(true), "{file}");
+        assert_eq!(debug_mode(file, Some(Runtime::Go)), Some(false), "{file}");
+        assert_eq!(debug_mode(file, Some(Runtime::Rust)), Some(false), "{file}");
+    }
+}
+
+#[test]
 fn only_the_debug_of_the_app_counts_in_the_settings_of_laravel() {
     let config = |app: &str| {
         format!(
