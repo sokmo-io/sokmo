@@ -11,6 +11,8 @@ pub enum SiteBusy {
         "Sokmo does not know which database this site uses. Check PostgreSQL, then look at the restore under Backups."
     )]
     SwitchUnknown,
+    #[error("This version of Sokmo cannot read an unfinished restore of this site. Update Sokmo, then deploy again.")]
+    RestoreUnknown,
 }
 
 /// The site has no release yet and its first setup is not done, so a deploy has nothing to run on.

@@ -1,5 +1,5 @@
 use laravel::auth::{Access, policy};
-use laravel::db::{Builder, Json};
+use laravel::db::{Builder, Condition, Json};
 use laravel::model::{BelongsTo, model};
 use laravel::prelude::*;
 use laravel::str::Uuid;
@@ -210,19 +210,48 @@ impl RestoreStatus {
 }
 
 impl BackupRestore {
-    /// Until it ends, a restore with a name from a newer panel may still need the file.
-    pub(crate) fn reading() -> Builder<Self> {
-        const READING: [RestoreStatus; 2] = [RestoreStatus::Queued, RestoreStatus::Restoring];
-        let purposes = [
+    const READING: [RestoreStatus; 2] = [RestoreStatus::Queued, RestoreStatus::Restoring];
+
+    fn known_purpose() -> Condition {
+        Self::purpose.is_in([
             RestorePurpose::Keep,
             RestorePurpose::WeeklyTest,
             RestorePurpose::TestNow,
-        ];
-        let unknown_stop = Self::stopping.is_not_null() & !Self::stopping.is_in([StopCause::Deploy, StopCause::Person]);
-        let is_unknown = !Self::status.is_in(READING.into_iter().chain(RestoreStatus::DONE_READING))
-            | !Self::purpose.is_in(purposes)
-            | unknown_stop;
-        Self::query().filter(Self::status.is_in(READING) | (Self::finished_at.is_null() & is_unknown))
+        ])
+    }
+
+    pub(crate) fn known_names() -> Condition {
+        Self::status.is_in(Self::READING.into_iter().chain(RestoreStatus::DONE_READING))
+            & Self::known_purpose()
+            & (Self::stopping.is_null() | Self::stopping.is_in([StopCause::Deploy, StopCause::Person]))
+    }
+
+    pub(crate) fn known() -> Builder<Self> {
+        Self::query().filter(Self::known_names())
+    }
+
+    pub(crate) fn unknown() -> Builder<Self> {
+        Self::query().filter(Self::finished_at.is_null() & !Self::known_names())
+    }
+
+    pub(crate) fn unknown_on(site: &Site) -> Builder<Self> {
+        Self::unknown().filter(Self::site_id.eq(site.id))
+    }
+
+    /// Only a test with known names can make way for a person.
+    pub(crate) fn working(since: Timestamp, lost: Timestamp, person: bool) -> Builder<Self> {
+        let running = Self::job_id.is_not_null() & Self::sent_at.gt(since) & Self::unsure_since.is_null();
+        let moving = Self::status.is_in(RestoreStatus::MOVING) | !Self::known_names();
+        let working = Self::query().filter(moving & (running | Self::claimed_at.gt(lost)));
+        if person {
+            return working.filter(Self::purpose.eq(RestorePurpose::Keep) | !Self::known_names());
+        }
+        working
+    }
+
+    /// Until it ends, a restore with a name from a newer panel may still need the file.
+    pub(crate) fn reading() -> Builder<Self> {
+        Self::query().filter(Self::status.is_in(Self::READING) | (Self::finished_at.is_null() & !Self::known_names()))
     }
 
     /// What it was before the current job, and is again when that job fails.

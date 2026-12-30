@@ -516,6 +516,21 @@ async fn everything_else_on_the_server_goes_first(app: Application) -> laravel::
     Ok(())
 }
 
+#[laravel::test(app = local_storage)]
+async fn an_unfamiliar_restore_does_not_hold_up_another_sites_weekly_test(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Tests::new(app)).await?;
+    let mut other = site(&it.world.team).await?;
+    update!(other {
+        server_id: it.world.site.server_id
+    })
+    .await?;
+    super::restore_names::unfamiliar_restore(&other).await?;
+
+    Box::pin(it.due()).await?;
+    Box::pin(it.sent()).await?;
+    Ok(())
+}
+
 /// Another site's switch on this server, whose end nobody can tell.
 #[laravel::test(app = local_storage)]
 async fn a_switch_without_an_end_does_not_hold_a_test_back(app: Application) -> laravel::Result<()> {
@@ -927,6 +942,24 @@ async fn one_test_that_cannot_be_stopped_does_not_keep_the_others(app: Applicati
     };
     assert_eq!(status(silent).await?, RestoreStatus::Restoring);
     assert_eq!(status(stopped).await?, RestoreStatus::Queued);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn an_unfamiliar_test_cannot_make_way_for_an_installation(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Tests::new(app)).await?;
+    let id = i64::try_from(Box::pin(it.due()).await?.id)?;
+    Box::pin(it.sent()).await?;
+    for (status, stopping) in [("new_status", None), ("restoring", Some("new_cause"))] {
+        laravel::db::query!("UPDATE backup_restores SET status = {status}, stopping = {stopping} WHERE id = {id}")
+            .update()
+            .await?;
+        assert!(Box::pin(installs(&it)).await.is_err());
+    }
+    laravel::db::query!("UPDATE backup_restores SET stopping = NULL WHERE id = {id}")
+        .update()
+        .await?;
+    Box::pin(installs(&it)).await?;
     Ok(())
 }
 

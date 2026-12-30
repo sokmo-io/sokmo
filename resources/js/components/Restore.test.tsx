@@ -99,7 +99,7 @@ afterEach(() => {
     vi.unstubAllGlobals();
 });
 
-function show(restore: Restore | null, more: Partial<SiteBackups> = {}) {
+function show(restore: Restore | null, more: Partial<SiteBackups> = {}, unknownRestore = false) {
     const rows = more.rows ?? [saved];
     const backups: SiteBackups = {
         plan: null,
@@ -108,6 +108,7 @@ function show(restore: Restore | null, more: Partial<SiteBackups> = {}) {
         total: rows.length,
         nights: [],
         tests: {
+            unknown_restore: unknownRestore,
             passed: null,
             last: null,
             failed: null,
@@ -414,4 +415,22 @@ it('shows five of many backups first', () => {
     expect(text()).toContain('These are the newest 60 of 360.');
     act(() => buttons('Show 55 more copies')[0].click());
     expect(rows()).toBe(60);
+});
+
+it('keeps restore and test starts closed while this version cannot read an unfinished restore', () => {
+    const failed = { ...ready, status: 'failed', finished_at: at } as const;
+    const title = 'Update Sokmo before starting another restore or test.';
+    show(failed, {}, true);
+    expect(text()).toContain('This version of Sokmo cannot read an unfinished restore.');
+    expect(buttons('Back up now')[0].disabled).toBe(false);
+    expect(text()).not.toContain('Press Test now');
+    for (const label of ['Restore', 'Test now', 'Try again']) {
+        expect(buttons(label)[0]).toMatchObject({ disabled: true, title });
+    }
+    act(() => document.querySelector<HTMLButtonElement>('li[aria-label="Backup of shop.example.com"] button')!.click());
+    expect(inDialog('Restore')).toMatchObject({ disabled: true, title });
+    show(failed);
+    expect(buttons('Try again')[0].disabled).toBe(false);
+    expect(buttons('Restore')[0].disabled).toBe(false);
+    expect(buttons('Test now')[0].disabled).toBe(false);
 });

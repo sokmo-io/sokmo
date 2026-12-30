@@ -161,11 +161,13 @@ export function RestoreCard({
     siteName,
     disk,
     canManage,
+    retryBlocked,
 }: {
     restore: Restore;
     siteName: string;
     disk: BackupDisk | null;
     canManage: boolean;
+    retryBlocked?: string;
 }) {
     const [asking, setAsking] = useState<'switch' | 'back' | null>(null);
     /** The restore as it was when a person asked to remove its copy. */
@@ -263,6 +265,8 @@ export function RestoreCard({
                                 variant="default"
                                 loading={busy}
                                 loadingText="Starting"
+                                disabled={Boolean(retryBlocked)}
+                                title={retryBlocked}
                                 onClick={() => router.post(`/backups/${restore.backup_id}/restore`, {}, visit())}
                             >
                                 Try again

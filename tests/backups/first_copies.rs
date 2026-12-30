@@ -741,6 +741,20 @@ async fn the_first_copy_is_opened_after_a_test_of_an_older_one(app: Application)
 }
 
 #[laravel::test(app = local_storage)]
+async fn a_test_held_by_an_unfamiliar_restore_lets_the_next_site_back_up(app: Application) -> laravel::Result<()> {
+    let world = world(app).await?;
+    let second = neighbour(&world).await?;
+    on(&world, &[&world.site, &second]).await?;
+    succeed(&world, &backups_of(&world.site).await?.remove(0)).await?;
+    let next = backups_of(&second).await?.remove(0);
+    assert!(!Box::pin(world.start(&next)).await?.1);
+
+    super::restore_names::unfamiliar_restore(&world.site).await?;
+    assert!(Box::pin(world.start(&next)).await?.1);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
 async fn a_first_copy_waits_for_the_test_of_the_one_before_it(app: Application) -> laravel::Result<()> {
     let world = world(app).await?;
     let second = neighbour(&world).await?;

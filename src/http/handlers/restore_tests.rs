@@ -89,6 +89,7 @@ pub struct Week {
 
 #[derive(Serialize)]
 pub struct RestoreTests {
+    unknown_restore: bool,
     passed: Option<Passed>,
     /// The newest test, when it did not pass.
     last: Option<Ended>,
@@ -123,7 +124,7 @@ impl RestoreTests {
             .minus(((WEEKS - 1) * 7).days())
             .to_zoned_datetime(zone.clone())?
             .timestamp();
-        let of_site = || newest_of(BackupRestore::query(), BackupRestore::site_id, site.id);
+        let of_site = || newest_of(BackupRestore::known(), BackupRestore::site_id, site.id);
         // One that did not restore stands until the copies open again, however old it is.
         let failures =
             BackupRestore::status.eq(RestoreStatus::Failed) & BackupRestore::purpose.ne(RestorePurpose::Keep);
@@ -156,6 +157,7 @@ impl RestoreTests {
         };
 
         Ok(Self {
+            unknown_restore: BackupRestore::unknown_on(site).exists().await?,
             last: last.map(|test| Ended::of(test, newest)),
             failed,
             running: running.map(|test| Running {

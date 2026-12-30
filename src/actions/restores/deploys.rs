@@ -12,13 +12,13 @@ const WAIT_MINUTES: i64 = 2;
 
 /// Even an ended job can leave the names in doubt. Migrations need a known destination.
 fn unresolved(site: &Site) -> db::Builder<BackupRestore> {
-    BackupRestore::query()
+    BackupRestore::known()
         .filter(BackupRestore::site_id.eq(site.id) & BackupRestore::status.is_in(RestoreStatus::SWITCHES))
 }
 
 /// Whether a switch holds up a new deploy, including when the last check got no answer.
 pub async fn switching(site: &Site) -> laravel::Result<bool> {
-    unresolved(site).exists().await
+    Ok(BackupRestore::unknown_on(site).exists().await? || unresolved(site).exists().await?)
 }
 
 pub(crate) fn overdue_switch(restore: &BackupRestore) -> bool {
@@ -30,6 +30,9 @@ pub(crate) fn overdue_switch(restore: &BackupRestore) -> bool {
 
 /// The same, with the words for the person who asked. A switch of a few seconds is no reason to look at PostgreSQL.
 pub async fn held_by_switch(site: &Site) -> laravel::Result<Option<SiteBusy>> {
+    if BackupRestore::unknown_on(site).exists().await? {
+        return Ok(Some(SiteBusy::RestoreUnknown));
+    }
     let restore = unresolved(site).first().await?;
     Ok(restore.map(|restore| {
         if overdue_switch(&restore) || restore.unseen_switch() || restore.unsure_switch() {
@@ -45,11 +48,16 @@ pub async fn held_by_switch(site: &Site) -> laravel::Result<Option<SiteBusy>> {
 pub async fn wait_for_switch(site: &Site) -> laravel::Result<bool> {
     let until = laravel::now().plus(WAIT_MINUTES.minutes());
     // Even before the first check after a long outage, age alone cannot clear a deploy to run migrations.
-    while let Some(restore) = unresolved(site).first().await? {
+    loop {
+        if BackupRestore::unknown_on(site).exists().await? {
+            return Ok(false);
+        }
+        let Some(restore) = unresolved(site).first().await? else {
+            return Ok(true);
+        };
         if overdue_switch(&restore) || restore.unsure_switch() || laravel::now() >= until {
             return Ok(false);
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
-    Ok(true)
 }

@@ -11,6 +11,11 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 understands, the clean-up of old backups could delete the file before the restore was done
 ([#1280](https://github.com/sokmo-io/sokmo/issues/1280)).
 
+**After an update rolls back, one restore no longer stops all others.** A restore that only the newer version understands
+stopped the restores and restore tests of every team, and the Backups page did not open. Now only its own site waits: no
+deploy and no other restore starts there until it is over
+([#1280](https://github.com/sokmo-io/sokmo/issues/1280)).
+
 **After an update rolls back, a build that failed for a reason only the newer version knows no longer breaks its deploy
 page or stops the next push** ([#1280](https://github.com/sokmo-io/sokmo/issues/1280)).
 

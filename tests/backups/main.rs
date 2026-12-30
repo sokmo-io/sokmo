@@ -15,6 +15,7 @@ mod cut_off_starts;
 mod first_copies;
 mod panel_copies;
 mod panel_way_back;
+mod restore_names;
 mod restore_tests;
 mod restores;
 mod storage_connections;

@@ -626,7 +626,7 @@ made safe, so a new name there needs step 2 first.
 | Status of a backup or a copy of the panel | Busy. Its file stays | Open |
 | Kind or trigger of a backup | Leaves that backup alone and goes on with the others | Open |
 | Backup of a restore whose status, purpose or stop cause is unknown | Stays until `finished_at` is set | Done |
-| Status or purpose of a restore | Busy until `finished_at` is set, and the other restores go on | Open |
+| Status, purpose or stop cause in the restore loop and weekly tests | Leaves the row alone. The site waits until `finished_at` is set. The server waits up to 13 hours for a sent job or 90 seconds after the last claim. Backups shows only the restores it can read | Done |
 | Step, kind or state of a change of Redis, a password, PHP, a domain, a server's settings or a pair | Busy until it has ended | Open |
 | Status of a site | Shows it as unknown. The health check does not change it and sends no message | Open |
 | Setup status of a site | Busy. The site is not set up again | Open |

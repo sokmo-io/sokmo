@@ -98,6 +98,9 @@ pub async fn request(user: &User, backup: &Backup) -> laravel::Result<(Site, Bac
         if !server.on_agent() {
             invalid!(restore => backup_plans::needs_agent(&[server.name]));
         }
+        if BackupRestore::unknown_on(&site).exists().await? {
+            invalid!(restore => "This version of Sokmo cannot read an unfinished restore. Update Sokmo first.");
+        }
         if current(&site).await?.is_some() {
             invalid!(restore => "This site already has a restored database. Finish that one first.");
         }
@@ -128,7 +131,7 @@ pub async fn request(user: &User, backup: &Backup) -> laravel::Result<(Site, Bac
 
 /// The restore that has a copy of the site's database, or is on its way to one.
 pub async fn current(site: &Site) -> laravel::Result<Option<BackupRestore>> {
-    BackupRestore::query()
+    BackupRestore::known()
         .filter(BackupRestore::site_id.eq(site.id) & BackupRestore::finished_at.is_null())
         .filter(BackupRestore::purpose.eq(RestorePurpose::Keep))
         .first()
@@ -143,7 +146,7 @@ pub async fn with_copy(site: &Site) -> laravel::Result<Option<BackupRestore>> {
 
 /// The restores that a person asked for, newest first.
 pub async fn asked_for(site: &Site) -> laravel::Result<Vec<BackupRestore>> {
-    BackupRestore::query()
+    BackupRestore::known()
         .filter(BackupRestore::site_id.eq(site.id) & BackupRestore::purpose.eq(RestorePurpose::Keep))
         .order_by(BackupRestore::id.desc())
         .get()
@@ -283,28 +286,19 @@ async fn migrated_since(site_id: u64, from: Timestamp) -> laravel::Result<Vec<De
 /// Whether a server works for a restore or a test, so nothing else may start there. A server runs one
 /// job.
 pub(super) async fn busy(server_id: u64, except: Option<u64>) -> laravel::Result<bool> {
-    at_work(server_id, except).exists().await
+    at_work(server_id, except, false).exists().await
 }
 
 /// The same without the tests, which make way for what a person asks for.
 pub(super) async fn busy_for_a_person(server_id: u64, except: Option<u64>) -> laravel::Result<bool> {
-    at_work(server_id, except)
-        .filter(BackupRestore::purpose.eq(RestorePurpose::Keep))
-        .exists()
-        .await
+    at_work(server_id, except, true).exists().await
 }
 
-fn at_work(server_id: u64, except: Option<u64>) -> db::Builder<BackupRestore> {
-    BackupRestore::query()
+fn at_work(server_id: u64, except: Option<u64>, person: bool) -> db::Builder<BackupRestore> {
+    let since = ago(WORKS_AT_MOST_HOURS.hours());
+    BackupRestore::working(since, claims::lost(), person)
         .filter(BackupRestore::server_id.eq(server_id) & BackupRestore::finished_at.is_null())
         .filter(BackupRestore::id.ne(except.unwrap_or_default()))
-        .filter(BackupRestore::status.is_in(RestoreStatus::MOVING))
-        .filter(
-            (BackupRestore::job_id.is_not_null()
-                & BackupRestore::sent_at.gt(ago(WORKS_AT_MOST_HOURS.hours()))
-                & BackupRestore::unsure_since.is_null())
-                | BackupRestore::claimed_at.gt(claims::lost()),
-        )
 }
 
 pub(super) fn ago(time: Span) -> Timestamp {
@@ -413,6 +407,9 @@ pub async fn stop(user: &User, remote: &dyn Remote, restore: &BackupRestore) -> 
 /// does a switch that nobody can explain: both of its names are known. When the databases stay, so does what
 /// any other step may have left, and its name is known too.
 pub async fn before_removal(site: &Site, drop_database: bool) -> laravel::Result<Option<BackupRestore>> {
+    if BackupRestore::unknown_on(site).exists().await? {
+        invalid!(confirmation => "This version of Sokmo cannot read an unfinished restore. Update Sokmo first.");
+    }
     let moving = |restore: &BackupRestore| {
         let names_known = restore.unsure_switch() || (!drop_database && restore.unsure_since.is_some());
         RestoreStatus::MOVING.contains(&restore.status) && !names_known
@@ -445,7 +442,7 @@ pub fn removal_waits(restore: &BackupRestore) -> &'static str {
 /// Stops the site's restore and test before its database is removed. Its copies go with the database.
 /// What could not be stopped is found by [`before_removal`].
 pub async fn stop_for_removal(remote: &dyn Remote, site: &Site) -> laravel::Result<()> {
-    let open = BackupRestore::query()
+    let open = BackupRestore::known()
         .filter(BackupRestore::site_id.eq(site.id) & BackupRestore::finished_at.is_null())
         .get()
         .await?;
@@ -460,7 +457,7 @@ pub async fn stop_for_removal(remote: &dyn Remote, site: &Site) -> laravel::Resu
 /// Remembers the jobs of a site that leaves and that did not end in the panel: their server may not have answered.
 /// It hears of them later. Call it in the transaction that deletes the site.
 pub(crate) async fn note_open(site: &Site) -> laravel::Result<()> {
-    let open = BackupRestore::query()
+    let open = BackupRestore::known()
         .filter(BackupRestore::site_id.eq(site.id) & BackupRestore::finished_at.is_null())
         .filter(BackupRestore::status.eq(RestoreStatus::Restoring) & BackupRestore::job_id.is_not_null())
         .get()
@@ -532,7 +529,7 @@ async fn halt(remote: &dyn Remote, restore: &BackupRestore, reason: &str) -> lar
             return Ok(true);
         }
         // Its job was sent since the page was loaded, so that one has to stop.
-        match BackupRestore::query().find(restore.id).await? {
+        match BackupRestore::known().find(restore.id).await? {
             Some(now) if now.job_id != restore.job_id => restore = now,
             _ => return Ok(false),
         }
@@ -592,7 +589,7 @@ async fn refuse_when_busy(server: &Server, site: &Site, restore: &BackupRestore)
 
 /// The server, the site and the restore, locked in the order that deploys and backups use.
 async fn locked(id: u64) -> laravel::Result<Option<(Server, Site, BackupRestore)>> {
-    let known = BackupRestore::query().find(id).await?;
+    let known = BackupRestore::known().find(id).await?;
     let Some((server_id, site_id)) = known.and_then(|restore| Some((restore.server_id?, restore.site_id?))) else {
         return Ok(None);
     };
@@ -606,7 +603,7 @@ async fn locked(id: u64) -> laravel::Result<Option<(Server, Site, BackupRestore)
         .lock_for_update()
         .first()
         .await?;
-    let restore = BackupRestore::query()
+    let restore = BackupRestore::known()
         .filter(BackupRestore::id.eq(id))
         .lock_for_update()
         .first()
@@ -675,7 +672,7 @@ async fn audit(user: &User, restore: &BackupRestore, action: &str) -> laravel::R
 
 /// Every minute: sends what waits and asks about what runs.
 pub async fn move_along() -> laravel::Result<()> {
-    let open = BackupRestore::query()
+    let open = BackupRestore::known()
         .filter(BackupRestore::finished_at.is_null())
         .order_by(BackupRestore::id)
         .get()
@@ -722,7 +719,7 @@ async fn call_off_late_switch(restore: &BackupRestore) -> laravel::Result<bool> 
         return Ok(false);
     }
     db::transaction(async |_| {
-        let current = BackupRestore::query()
+        let current = BackupRestore::known()
             .filter(BackupRestore::id.eq(restore.id))
             .lock_for_update()
             .first()
@@ -739,17 +736,18 @@ async fn call_off_late_switch(restore: &BackupRestore) -> laravel::Result<bool> 
     .await
 }
 
-async fn forget(mut restore: BackupRestore) -> laravel::Result<()> {
-    update!(restore {
+async fn forget(restore: BackupRestore) -> laravel::Result<()> {
+    update!(still(&restore) {
         status: RestoreStatus::Removed,
         finished_at: Some(laravel::now().timestamp()),
     })
-    .await
+    .await?;
+    Ok(())
 }
 
 /// Sends the job of a restore, or asks how it is going. Returns whether to ask again soon.
 pub async fn advance(remote: &dyn Remote, resolver: &Resolver, id: u64) -> laravel::Result<bool> {
-    let restore = BackupRestore::query().find(id).await?;
+    let restore = BackupRestore::known().find(id).await?;
     let Some(restore) = restore.filter(|restore| RestoreStatus::MOVING.contains(&restore.status)) else {
         return Ok(false);
     };
@@ -820,7 +818,7 @@ impl claims::Claim for Mine {
             return Ok(false);
         }
         let now = Some(claims::time());
-        let waiting = BackupRestore::query().filter(BackupRestore::id.eq(self.id) & BackupRestore::job_id.is_null());
+        let waiting = BackupRestore::known().filter(BackupRestore::id.eq(self.id) & BackupRestore::job_id.is_null());
         let known = BackupRestore::claimed_at.eq(self.times.at) | BackupRestore::claimed_at.eq(self.times.sent);
         self.times.sent = now;
         let renewed = update!(waiting.clone().filter(known) {
@@ -871,6 +869,7 @@ async fn claim(id: u64) -> laravel::Result<Claim> {
             || (switches && super::tuning::address_waits(site.id).await?.is_some())
             || backups::busy(server.id).await?
             || busy(server.id, Some(id)).await?
+            || BackupRestore::unknown_on(&site).exists().await?
             || (restore.purpose.is_test() && restore_tests::in_the_way(server.id, &restore).await?);
         if in_the_way {
             return Ok(if switches {
@@ -1032,7 +1031,7 @@ async fn send(remote: &dyn Remote, resolver: &Resolver, restore: &mut BackupRest
 /// A second worker or a later request for the switch may have taken its place.
 async fn keep_job(restore: &mut BackupRestore, job: Uuid) -> laravel::Result<bool> {
     let id = restore.id;
-    let mut expected = BackupRestore::query()
+    let mut expected = BackupRestore::known()
         .filter(BackupRestore::id.eq(id) & BackupRestore::status.eq(restore.status) & BackupRestore::job_id.is_null());
     if RestoreStatus::SWITCHES.contains(&restore.status) {
         // It can have been called off meanwhile, and a person asked again.
@@ -1054,7 +1053,7 @@ async fn keep_job(restore: &mut BackupRestore, job: Uuid) -> laravel::Result<boo
     .await?;
     if !won(
         saved,
-        BackupRestore::query().filter(BackupRestore::id.eq(id) & BackupRestore::job_id.eq(job)),
+        BackupRestore::known().filter(BackupRestore::id.eq(id) & BackupRestore::job_id.eq(job)),
     )
     .await?
     {
@@ -1198,7 +1197,7 @@ async fn prepare(resolver: &Resolver, site: &Site, restore: &BackupRestore) -> R
         if made.is_some_and(|made| made > live.version()) || backup.newer_than(live.release()) {
             return Err(Why::of_backup(JobProblem::OlderPostgres.message_for(program)));
         }
-        update!(BackupRestore::query().filter(BackupRestore::id.eq(id)) {
+        update!(BackupRestore::known().filter(BackupRestore::id.eq(id)) {
             live_tables: i32::try_from(live.tables()).ok(),
             live_bytes: i64::try_from(live.bytes()).ok(),
         })
@@ -1505,7 +1504,7 @@ fn compare(restore: &BackupRestore, beside: &Beside, comes: Option<&str>, goes: 
 
 /// This restore, if nothing has changed about its job meanwhile, and it is no later switch of the same copy.
 fn still(restore: &BackupRestore) -> db::Builder<BackupRestore> {
-    BackupRestore::query().filter(
+    BackupRestore::known().filter(
         BackupRestore::id.eq(restore.id)
             & BackupRestore::status.eq(restore.status)
             & BackupRestore::job_id.eq(restore.job_id)
@@ -1582,7 +1581,7 @@ async fn settle(seen: &BackupRestore, end: End) -> laravel::Result<bool> {
         if let Some(site_id) = seen.site_id {
             backups::lock_sites(&[site_id]).await?;
         }
-        let current = BackupRestore::query()
+        let current = BackupRestore::known()
             .filter(BackupRestore::id.eq(seen.id))
             .lock_for_update()
             .first()

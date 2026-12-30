@@ -111,7 +111,7 @@ impl BackupRow {
             .collect();
         let mut counts = HashMap::new();
         if !tested.is_empty() {
-            let restores = BackupRestore::query()
+            let restores = BackupRestore::known()
                 .filter(BackupRestore::backup_id.is_in(tested) & BackupRestore::tables.is_not_null())
                 .order_by(BackupRestore::id)
                 .get()
