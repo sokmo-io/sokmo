@@ -489,17 +489,6 @@ function sentence(entry: AuditEntry): string {
     if (entry.action === 'site.database_login' && entry.meta?.how === 'copied') {
         return `copied the database login of ${target}.`;
     }
-    if (entry.action.startsWith('site.database_login.') && entry.meta?.login) {
-        const { login, access } = entry.meta;
-        if (entry.action === 'site.database_login.add') {
-            return kind === 'failed'
-                ? `couldn’t make a database login for ${login} on ${target}.`
-                : `made a login for ${login} to ${access === 'write' ? 'read and change' : 'read'} the database of ${target}.`;
-        }
-        return kind === 'failed'
-            ? `couldn’t remove the database login of ${login} from ${target}.`
-            : `removed the database login of ${login} from ${target}.`;
-    }
     if (entry.action === 'site.database_password') {
         if (entry.result === 'started') return `asked for a new database password for ${target}.`;
         return kind === 'failed'
