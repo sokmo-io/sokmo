@@ -1,5 +1,6 @@
 //! The login of a database on another server, when a setup failed and nobody knows whether it is open.
 
+mod new_address;
 mod people;
 mod reservations;
 mod way_back;

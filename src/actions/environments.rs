@@ -1,6 +1,7 @@
 //! A site's `.env`: the panel keeps the source copy (encrypted in `sites.environment`) and writes it
 //! to `shared/.env` on the server.
 
+mod database_address;
 mod queue;
 mod way_back;
 mod write;
@@ -37,6 +38,7 @@ use crate::support::dotenv::{self, Names, Reading};
 use crate::support::redact::worth_hiding;
 use crate::support::writes::{boxed_transaction, once};
 
+pub(crate) use database_address::{all_in_use, before_address, note_address};
 use queue::waits_for_restart;
 pub use queue::{Queue, failed_store, queue};
 pub(super) use queue::{is_blank, queue_in, uses_own_file, writes_to_own_database};
