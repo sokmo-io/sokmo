@@ -33,7 +33,7 @@ use crate::models::{
     ActorType, AuditLog, Backup, BackupKey, BackupKind, BackupPart, BackupStatus, BackupTrigger, Deployment, FirstTry,
     Server, ServerStatus, SetupStatus, Site, StopCause, StorageConnection, User, ending,
 };
-use crate::services::jobs;
+use crate::services::jobs::{self, Start};
 use crate::services::object_storage::{Bucket, StorageError};
 use crate::services::public_http::Resolver;
 use crate::services::remote::{Connection, Remote};
@@ -648,27 +648,15 @@ async fn send_job(
     server_name: &str,
     request: &JobRequest,
 ) -> Result<(), String> {
-    let answer = match jobs::start(ssh, request).await {
-        Ok(answer) => answer,
-        Err(error) => {
-            tracing::warn!(backup_id = id, %error, "the server did not confirm the backup job");
-            // The connection can break after the server took the job.
-            match jobs::status(ssh, &request.id).await {
-                // It can still be on its way there. The minute's check knows when that is over.
-                Ok(JobAnswer::Unknown) if jobs::newer(&error) => return Ok(()),
-                Ok(answer) => answer,
-                Err(_) => return Ok(()),
-            }
-        }
-    };
-    match answer {
-        JobAnswer::Job(_) => {}
-        JobAnswer::Busy { .. } => {
+    match jobs::start_and_check(ssh, request).await {
+        Start::Known => {}
+        Start::Arriving | Start::Silent => return Ok(()),
+        Start::Busy => {
             return Err(format!(
                 "{server_name} is still busy with another job. Try again later."
             ));
         }
-        JobAnswer::Unknown => {
+        Start::Unknown | Start::Refused(_) => {
             return Err(format!(
                 "{server_name} did not accept the backup. Check the server and try again."
             ));

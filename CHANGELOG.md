@@ -16,6 +16,10 @@ the switch and the log says which steps took longest ([#778](https://github.com/
 database cannot be checked for 10 minutes, its page says so and sites that are down send their own
 alert again ([#612](https://github.com/sokmo-io/sokmo/issues/612)).
 
+**Sokmo could give up a job while the server was still starting it.** If the first answer gets lost, Sokmo keeps
+the backup upload open, follows a database switch and retries the same PHP installation for a new site
+([#729](https://github.com/sokmo-io/sokmo/issues/729)).
+
 **A quiet database server could let its certificate expire.** Sokmo now checks it while sites use
 the public address. If renewal fails, the server's **Updates** shows the end date and the reason
 ([#591](https://github.com/sokmo-io/sokmo/issues/591)).

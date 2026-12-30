@@ -32,7 +32,7 @@ use crate::models::{
     ServerDatabaseReport, ServerMetric, ServerPair, ServerProgram, ServerStatus, SetupStatus, Site, User, second,
 };
 use crate::services::commands;
-use crate::services::jobs::{self, Next};
+use crate::services::jobs::{self, Next, Start};
 use crate::services::remote::{Connection, Remote};
 use crate::support::writes::won;
 
@@ -1014,24 +1014,16 @@ async fn send(remote: &dyn Remote, added: &mut ServerDatabase, mut server: Serve
     }
     (added.job_id, added.sent_at) = (Some(job), sent_at);
     let job = job.to_string();
-    match jobs::start(&connection, &jobs::install_database(&job, kind, &added.version)).await {
-        Ok(JobAnswer::Job(_)) => Ok(Next::Ask),
-        Ok(JobAnswer::Busy { .. }) if stand_in_line(added, &server).await.map_err(unexpected)? => Ok(Next::Over),
-        Ok(JobAnswer::Busy { .. }) => Err(format!(
+    match jobs::start_and_check(&connection, &jobs::install_database(&job, kind, &added.version)).await {
+        Start::Known | Start::Arriving => Ok(Next::Ask),
+        Start::Busy if stand_in_line(added, &server).await.map_err(unexpected)? => Ok(Next::Over),
+        Start::Busy => Err(format!(
             "{} is busy with another job. Nothing was changed. Try again when it is done.",
             server.name
         )),
-        Ok(JobAnswer::Unknown) => Err(format!("{} did not accept the job. Nothing was changed.", server.name)),
-        // The connection can break after the server took the job. Following it tells.
-        Err(error) => {
-            tracing::warn!(server_database_id = id, %error, "the server did not confirm an installation");
-            match jobs::status(&connection, &job).await {
-                Ok(JobAnswer::Unknown) if jobs::said_no(&error) => Err(error.to_string()),
-                // Also when it does not know the job yet: it writes that down only after its preparations.
-                Ok(_) => Ok(Next::Ask),
-                Err(_) => Ok(Next::Silent),
-            }
-        }
+        Start::Unknown => Err(format!("{} did not accept the job. Nothing was changed.", server.name)),
+        Start::Silent => Ok(Next::Silent),
+        Start::Refused(error) => Err(error.to_string()),
     }
 }
 

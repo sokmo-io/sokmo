@@ -237,6 +237,45 @@ async fn new_site(team: &Team) -> laravel::Result<Site> {
 }
 
 #[laravel::test]
+async fn setup_retries_the_same_php_installation_after_a_lost_start(app: Application) -> laravel::Result<()> {
+    let (_, team) = support::owner().await?;
+    let site = new_site(&team).await?;
+    let runner = support::FakeRemote::new().install(&app);
+    runner.on_key("agent.version", FakeResponse::ok().stdout(AGENT));
+    runner.on_key("site.database.sign_in", FakeResponse::ok().stdout("1"));
+    let checks = AtomicUsize::new(0);
+    runner.on(
+        move |command| command.key == "php.status" && checks.fetch_add(1, Ordering::Relaxed) == 0,
+        versions(&["8.5"], None),
+    );
+    runner.on_key("php.status", versions(&["8.4", "8.5"], None));
+    let starts = AtomicUsize::new(0);
+    runner.on(
+        move |command| command.key == "job.start" && starts.fetch_add(1, Ordering::Relaxed) == 0,
+        FakeResponse::exit(255),
+    );
+    runner.on_key("job.start", job("install_php", "running", "installing", json!({})));
+    runner.on_key("job.status", job("install_php", "succeeded", "installing", json!({})));
+
+    Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+        .await
+        .assert_succeeded();
+    let site = Site::find_or_fail(site.id).await?;
+    assert_eq!(site.setup_status, SetupStatus::Ok, "{:?}", site.setup_error);
+    let history = runner.history();
+    let starts: Vec<_> = history.iter().filter(|command| command.key == "job.start").collect();
+    assert_eq!(starts.len(), 2);
+    assert!(starts[0].stdin.is_some() && starts[0].stdin == starts[1].stdin);
+    let id = sent(&runner).id;
+    assert!(
+        history
+            .iter()
+            .any(|command| command.key == "job.status" && command.script.contains(&id))
+    );
+    Ok(())
+}
+
+#[laravel::test]
 async fn the_setup_installs_the_php_version_first_and_shows_it(app: Application) -> laravel::Result<()> {
     let (user, team) = support::owner().await?;
     let site = new_site(&team).await?;

@@ -11,13 +11,13 @@ use laravel::validation::invalid;
 use laravel::{cache, db};
 use serde_json::json;
 use sokmo_engine::build::{BUILD_AGENT, ComposerVersions, newest_composer};
-use sokmo_engine::job::{JobAnswer, JobProblem, JobState, JobStatus};
+use sokmo_engine::job::{JobProblem, JobState, JobStatus};
 
 use super::php_versions::{self, News};
 use super::{agent_updates, server_builds};
 use crate::jobs::ChangeComposer;
 use crate::models::{AuditLog, BuildState, Server, ServerComposer, SiteBuild, User};
-use crate::services::jobs::{self, Next};
+use crate::services::jobs::{self, Next, Start};
 use crate::services::remote::Remote;
 use crate::support::writes::won;
 
@@ -243,20 +243,15 @@ async fn send(remote: &dyn Remote, row: &ServerComposer, mut server: Server) -> 
         return Ok(Ok(Next::Ask));
     };
     let request = jobs::set_composer(&job.to_string(), version, row.confirmed("newest"));
-    match jobs::start(&connection, &request).await {
-        Ok(JobAnswer::Job(_)) => Ok(Ok(Next::Ask)),
-        Ok(JobAnswer::Busy { .. }) => wait_again(row, job, &server).await,
-        Ok(JobAnswer::Unknown) => Ok(Err((Some(job), format!("{} did not accept the job.", server.name)))),
-        // The connection can break after the server took the job. Asking it tells.
-        Err(error) => match jobs::build_status(&connection, &job.to_string()).await {
-            Ok(JobAnswer::Unknown) if matches!(error.downcast_ref(), Some(JobProblem::SiteBusy)) => {
-                wait_again(row, job, &server).await
-            }
-            Ok(JobAnswer::Unknown) if jobs::said_no(&error) => Ok(Err((Some(job), error.to_string()))),
-            // Also when it does not know the job yet: it writes that down only after its preparations.
-            Ok(_) => Ok(Ok(Next::Ask)),
-            Err(_) => Ok(Ok(Next::Silent)),
-        },
+    match jobs::start_and_check(&connection, &request).await {
+        Start::Known | Start::Arriving => Ok(Ok(Next::Ask)),
+        Start::Busy => wait_again(row, job, &server).await,
+        Start::Unknown => Ok(Err((Some(job), format!("{} did not accept the job.", server.name)))),
+        Start::Silent => Ok(Ok(Next::Silent)),
+        Start::Refused(error) if matches!(error.downcast_ref(), Some(JobProblem::SiteBusy)) => {
+            wait_again(row, job, &server).await
+        }
+        Start::Refused(error) => Ok(Err((Some(job), error.to_string()))),
     }
 }
 

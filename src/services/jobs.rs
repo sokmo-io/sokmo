@@ -298,6 +298,54 @@ pub async fn start(connection: &Connection, request: &JobRequest) -> laravel::Re
     send(connection, job::start(request)?).await
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct LostAnswer(String);
+
+/// Only a broken connection or a time limit calls for repeating a start during site setup.
+pub fn lost_answer(error: &laravel::Error) -> bool {
+    error.is::<LostAnswer>()
+        || matches!(
+            error.downcast_ref(),
+            Some(RunnerError::Timeout(_) | RunnerError::Wait(_) | RunnerError::Lost)
+        )
+}
+
+#[derive(Debug)]
+pub enum Start {
+    /// The regular check reads the progress or the result.
+    Known,
+    /// The agent checks the request before writing its first record.
+    Arriving,
+    Silent,
+    Busy,
+    /// The start itself answered unknown.
+    Unknown,
+    Refused(laravel::Error),
+}
+
+/// The caller saved the ID before sending. Only the regular check decides when it is too late to arrive.
+pub async fn start_and_check(connection: &Connection, request: &JobRequest) -> Start {
+    let error = match start(connection, request).await {
+        Ok(JobAnswer::Job(_)) => return Start::Known,
+        Ok(JobAnswer::Busy { .. }) => return Start::Busy,
+        Ok(JobAnswer::Unknown) => return Start::Unknown,
+        Err(error) => error,
+    };
+    tracing::warn!(job = %request.id, %error, "the server did not confirm the job");
+    let answer = if request.work.kind().builds() {
+        build_status(connection, &request.id).await
+    } else {
+        status(connection, &request.id).await
+    };
+    match answer {
+        Ok(JobAnswer::Job(_)) => Start::Known,
+        Ok(JobAnswer::Unknown) if said_no(&error) => Start::Refused(error),
+        Ok(JobAnswer::Unknown | JobAnswer::Busy { .. }) => Start::Arriving,
+        Err(_) => Start::Silent,
+    }
+}
+
 pub async fn status(connection: &Connection, id: &str) -> laravel::Result<JobAnswer> {
     send(connection, job::status(id)?).await
 }
@@ -365,6 +413,10 @@ async fn send(connection: &Connection, command: RemoteCommand) -> laravel::Resul
     }
     let result = commands::capture_data(&*connection.runner, &command).await?;
     if !result.succeeded {
+        let error = format!("{} failed ({}): {}", command.display, result.exit, result.last_line());
+        if result.disconnected || result.timed_out {
+            return Err(LostAnswer(error).into());
+        }
         // A database server's older agent has its own words for it.
         if ["Unknown operation", "Database server operation required"]
             .iter()
@@ -375,19 +427,14 @@ async fn send(connection: &Connection, command: RemoteCommand) -> laravel::Resul
         if result.last_line().contains(JobProblem::SiteBusy.message()) {
             return Err(JobProblem::SiteBusy.into());
         }
-        let error = format!("{} failed ({}): {}", command.display, result.exit, result.last_line());
         // The cause follows below it.
         let damaged = result.lines.iter().any(|line| line.contains("Damaged job status"));
-        return Err(if result.disconnected {
-            laravel::Error::msg(error)
-        } else {
-            UnreadableJob {
-                message: error,
-                damaged,
-                newer: false,
-            }
-            .into()
-        });
+        return Err(UnreadableJob {
+            message: error,
+            damaged,
+            newer: false,
+        }
+        .into());
     }
     JobAnswer::parse(&result.lines.join("\n")).map_err(|unread| {
         let newer = unread == Unread::Newer;
@@ -407,6 +454,105 @@ async fn send(connection: &Connection, command: RemoteCommand) -> laravel::Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::agent;
+    use sokmo_engine::{FakeResponse, FakeRunner};
+
+    #[tokio::test]
+    async fn a_start_that_times_out_is_no_refusal() {
+        let request = install_php(PhpVersion::V8_4);
+        for (exit, refused) in [(1, true), (255, false), (124, false)] {
+            let runner = FakeRunner::new();
+            runner.on_key("job.start", FakeResponse::exit(exit));
+            let error = start(&agent(&runner), &request).await.unwrap_err();
+            assert_eq!(said_no(&error), refused, "{error}");
+        }
+    }
+
+    /// The time limit of the panel itself ends the connection while the server may go on.
+    #[test]
+    fn a_command_that_the_panel_stopped_can_still_arrive() {
+        use std::time::Duration;
+
+        for error in [
+            RunnerError::Timeout(Duration::from_secs(90)),
+            RunnerError::Wait(std::io::Error::other("no status")),
+            RunnerError::Lost,
+        ] {
+            assert!(lost_answer(&error.into()));
+        }
+        assert!(!lost_answer(&RunnerError::Refused("Not now.".into()).into()));
+    }
+
+    #[tokio::test]
+    async fn an_unknown_job_preserves_the_refusal_but_waits_for_a_newer_agent() {
+        let request = install_php(PhpVersion::V8_4);
+        let check = async |start| {
+            let runner = FakeRunner::new();
+            runner.on_key("job.start", start);
+            runner.on_key("job.status", FakeResponse::ok().stdout(r#"{"answer":"unknown"}"#));
+            start_and_check(&agent(&runner), &request).await
+        };
+        let Start::Refused(error) = check(FakeResponse::exit(1).stderr("Disk is read-only")).await else {
+            panic!("the agent refused the start");
+        };
+        assert!(error.to_string().contains("Disk is read-only"));
+        let newer = FakeResponse::ok().stdout(r#"{"answer":"queued"}"#);
+        assert!(matches!(check(newer).await, Start::Arriving));
+        assert!(matches!(
+            check(FakeResponse::ok().stdout("cut off")).await,
+            Start::Refused(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn an_unknown_job_after_a_lost_start_keeps_its_id_on_either_lane() {
+        let php = install_php(PhpVersion::V8_4);
+        let composer = set_composer(&laravel::str::uuid7().to_string(), None, None);
+        for (request, lane) in [(php, "job"), (composer, "build")] {
+            for exit in [124, 255] {
+                let runner = FakeRunner::new();
+                runner.on_key(&format!("{lane}.start"), FakeResponse::exit(exit));
+                runner.on_key(
+                    &format!("{lane}.status"),
+                    FakeResponse::ok().stdout(r#"{"answer":"unknown"}"#),
+                );
+                assert!(matches!(
+                    start_and_check(&agent(&runner), &request).await,
+                    Start::Arriving
+                ));
+                let history = runner.history();
+                assert_eq!(history.len(), 2);
+                assert!(history[1].script.contains(&request.id));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_lost_start_can_be_followed_by_progress_a_result_or_silence() {
+        let request = install_php(PhpVersion::V8_4);
+        let after = async |answer| {
+            let runner = FakeRunner::new();
+            runner.on_key("job.start", FakeResponse::exit(255));
+            runner.on_key("job.status", answer);
+            start_and_check(&agent(&runner), &request).await
+        };
+        for state in ["running", "succeeded"] {
+            let answer = serde_json::json!({
+                "answer": "job", "id": request.id, "kind": "install_php", "state": state, "step": "installing",
+                "started_at": 1, "updated_at": 9, "finished_at": (state == "succeeded").then_some(9),
+                "bytes": 0, "problem": null
+            });
+            assert!(matches!(
+                after(FakeResponse::ok().stdout(answer.to_string())).await,
+                Start::Known
+            ));
+        }
+        assert!(matches!(after(FakeResponse::exit(255)).await, Start::Silent));
+        assert!(matches!(
+            after(FakeResponse::ok().stdout("cut off")).await,
+            Start::Silent
+        ));
+    }
 
     #[tokio::test(start_paused = true)]
     async fn only_two_silent_answers_in_a_row_end_the_looking() {

@@ -33,13 +33,11 @@ use crate::models::{
     ServerStatus, SetupStatus, Site, SiteDomainChange, SitePhpChange, User,
 };
 use crate::services::commands;
-use crate::services::jobs::{self, Next};
+use crate::services::jobs::{self, Next, Start};
 use crate::services::remote::{Connection, Remote};
 use crate::support::counted;
 use crate::support::writes::{boxed_transaction, won};
 
-/// How long a server may say that it does not know a job that was just sent.
-const ARRIVAL_MINUTES: i64 = 3;
 /// Longer than the job itself may take. After so long without an answer the panel no longer waits for one.
 pub(super) const GIVE_UP_MINUTES: i64 = 120;
 
@@ -229,8 +227,8 @@ fn output_key(site: &Site) -> String {
 }
 
 /// The output is only for the person who watches, so the setup goes on without it.
-async fn show(site: &Site, lines: &[PhpLine]) {
-    let _ = cache::put(&output_key(site), lines, 60.minutes()).await;
+async fn show(key: &str, lines: &[PhpLine]) {
+    let _ = cache::put(key, lines, 60.minutes()).await;
 }
 
 /// What the installation for this site said, while the setup runs and after it failed.
@@ -244,19 +242,45 @@ pub async fn install_output(site: &Site) -> Vec<PhpLine> {
 
 /// Installs a version for a site that is being set up, unless the server has it.
 pub async fn install(connection: &Connection, server: &str, site: &Site, version: PhpVersion) -> laravel::Result<()> {
+    let key = output_key(site);
     let mut lines = Vec::new();
-    show(site, &lines).await;
+    show(&key, &lines).await;
     if let Some(release) = ready(&status(connection).await?, version) {
         lines.push(PhpLine::new(
             LineTone::Good,
             format!("PHP {release} is on {server} already."),
         ));
-        show(site, &lines).await;
+        show(&key, &lines).await;
         return Ok(());
     }
     lines.push(step(format!("{server} does not have PHP {version} yet.")));
-    show(site, &lines).await;
+    show(&key, &lines).await;
 
+    let failed = |reason: String| laravel::Error::msg(format!("Could not install PHP {version}. {reason}"));
+    let begun = wait_for_install(connection, server, version, &key, &mut lines)
+        .await
+        .map_err(failed)?;
+    let Some(release) = ready(&status(connection).await?, version) else {
+        return Err(failed("The server still lacks a part of it. Try again.".into()));
+    };
+    lines.push(PhpLine::new(
+        LineTone::Good,
+        format!(
+            "PHP {release} is ready after {} seconds.",
+            begun.elapsed().as_secs().max(1)
+        ),
+    ));
+    show(&key, &lines).await;
+    Ok(())
+}
+
+async fn wait_for_install(
+    connection: &Connection,
+    server: &str,
+    version: PhpVersion,
+    key: &str,
+    lines: &mut Vec<PhpLine>,
+) -> Result<std::time::Instant, String> {
     let request = jobs::install_php(version);
     let begun = std::time::Instant::now();
     let mut lost = 0;
@@ -264,7 +288,6 @@ pub async fn install(connection: &Connection, server: &str, site: &Site, version
     let mut sent = false;
     // Since when the server may still write it down: its answer to the start was unknown.
     let mut arrives = None;
-    let failed = |reason: String| laravel::Error::msg(format!("Could not install PHP {version}. {reason}"));
     loop {
         let answer = if sent {
             jobs::status(connection, &request.id).await
@@ -278,13 +301,13 @@ pub async fn install(connection: &Connection, server: &str, site: &Site, version
                     lines.push(step(format!(
                         "Installing PHP {version} and the extensions Laravel needs, about 40 MB"
                     )));
-                    show(site, &lines).await;
+                    show(key, lines).await;
                 }
                 (sent, lost, arrives) = (true, 0, None);
                 let before = seen;
-                seen = hear(&mut lines, &job, seen);
+                seen = hear(lines, &job, seen);
                 if seen != before {
-                    show(site, &lines).await;
+                    show(key, lines).await;
                 }
                 if job.state == JobState::Succeeded {
                     break;
@@ -294,7 +317,7 @@ pub async fn install(connection: &Connection, server: &str, site: &Site, version
                         JobState::Stopped => "It was stopped on the server.".to_owned(),
                         _ => explain(&job),
                     };
-                    return Err(failed(reason));
+                    return Err(reason);
                 }
             }
             Ok(JobAnswer::Busy { .. }) => {
@@ -302,7 +325,7 @@ pub async fn install(connection: &Connection, server: &str, site: &Site, version
                 let text = format!("{server} is busy with another job. PHP comes after it.");
                 if lines.last().is_none_or(|last| last.text != text) {
                     lines.push(step(text));
-                    show(site, &lines).await;
+                    show(key, lines).await;
                 }
             }
             Ok(JobAnswer::Unknown)
@@ -313,47 +336,42 @@ pub async fn install(connection: &Connection, server: &str, site: &Site, version
                 lost = 0;
             }
             Ok(JobAnswer::Unknown) if sent && arrives.is_none() => {
-                return Err(failed("The server no longer knows the job. Try again.".into()));
+                return Err("The server no longer knows the job. Try again.".into());
             }
-            Ok(JobAnswer::Unknown) => return Err(failed("The server did not accept the job. Try again.".into())),
+            Ok(JobAnswer::Unknown) => return Err("The server did not accept the job. Try again.".into()),
             Err(error) if jobs::newer(&error) => {
                 arrives = (!sent).then(|| laravel::now().timestamp());
                 (sent, lost) = (true, 0);
                 let text = jobs::newer_note(server);
                 if lines.last().is_none_or(|last| last.text != text) {
                     lines.push(step(text));
-                    show(site, &lines).await;
+                    show(key, lines).await;
                 }
             }
             Err(error) => {
                 lost += 1;
-                if !sent || lost >= LOST_ANSWERS {
-                    return Err(failed(error.to_string()));
+                if !sent && !jobs::lost_answer(&error) {
+                    return Err(error.to_string());
+                }
+                if lost >= LOST_ANSWERS {
+                    tracing::warn!(server, %error, "no answer about the PHP installation");
+                    return Err(format!(
+                        "{server} did not answer. PHP may still be installing there. Check the server, then try the setup again."
+                    ));
                 }
             }
         }
         if begun.elapsed() > INSTALL_WAIT {
             let newer = jobs::newer_note(server);
-            return Err(failed(if lines.last().is_some_and(|last| last.text == newer) {
+            return Err(if lines.last().is_some_and(|last| last.text == newer) {
                 format!("{newer} Then try the setup again.")
             } else {
                 format!("{server} was not done after 15 minutes. Try the setup again later.")
-            }));
+            });
         }
         tokio::time::sleep(PAUSE).await;
     }
-    let Some(release) = ready(&status(connection).await?, version) else {
-        return Err(failed("The server still lacks a part of it. Try again.".into()));
-    };
-    lines.push(PhpLine::new(
-        LineTone::Good,
-        format!(
-            "PHP {release} is ready after {} seconds.",
-            begun.elapsed().as_secs().max(1)
-        ),
-    ));
-    show(site, &lines).await;
-    Ok(())
+    Ok(begun)
 }
 
 pub(super) fn explain(job: &JobStatus) -> String {
@@ -836,34 +854,25 @@ async fn send(remote: &dyn Remote, change: &SitePhpChange, site: &Site, mut serv
     {
         return Ok(Next::Ask);
     }
-    match jobs::start(
+    match jobs::start_and_check(
         &connection,
         &jobs::change_php(&job.to_string(), site, version, settings, extensions),
     )
     .await
     {
-        Ok(JobAnswer::Job(_)) => Ok(Next::Ask),
-        Ok(JobAnswer::Busy { .. }) => Err(format!(
+        Start::Known | Start::Arriving => Ok(Next::Ask),
+        Start::Busy => Err(format!(
             "{} is busy with another job. Nothing was changed. Try again when it is done.",
             server.name
         )),
-        Ok(JobAnswer::Unknown) => Err(format!("{} did not accept the job. Nothing was changed.", server.name)),
-        // The connection can break after the server took the job. Following it tells.
-        Err(error) => {
-            tracing::warn!(change_id = id, %error, "the server did not confirm the change of the PHP version");
-            match jobs::status(&connection, &job.to_string()).await {
-                Ok(JobAnswer::Unknown) if matches!(error.downcast_ref(), Some(JobProblem::SiteBusy)) => {
-                    wait_for_deploy(change, &server).await.map(|()| Next::Ask)
-                }
-                Ok(JobAnswer::Unknown) if jobs::said_no(&error) => {
-                    let ended = refused(&connection, change, site, error.to_string()).await;
-                    ended.map(|()| Next::Ask)
-                }
-                // Also when it does not know the job yet: it writes that down only after its preparations.
-                Ok(_) => Ok(Next::Ask),
-                Err(_) => Ok(Next::Silent),
-            }
+        Start::Unknown => Err(format!("{} did not accept the job. Nothing was changed.", server.name)),
+        Start::Silent => Ok(Next::Silent),
+        Start::Refused(error) if matches!(error.downcast_ref(), Some(JobProblem::SiteBusy)) => {
+            wait_for_deploy(change, &server).await.map(|()| Next::Ask)
         }
+        Start::Refused(error) => refused(&connection, change, site, error.to_string())
+            .await
+            .map(|()| Next::Ask),
     }
 }
 
@@ -1083,7 +1092,7 @@ async fn ask_with(
     let name = &server.name;
     let news = match answer {
         Ok(JobAnswer::Job(status)) => News::Job(Box::new(status)),
-        Ok(_) if sent > ago(ARRIVAL_MINUTES) => News::NotYet,
+        Ok(_) if sent > ago(jobs::ARRIVAL_MINUTES) => News::NotYet,
         Ok(_) => News::NeverStarted(format!("{name} does not know this job. It never started there.")),
         Err(error) => {
             tracing::warn!(%job, %error, "could not read a job");
@@ -1660,4 +1669,56 @@ fn still_old(old: OldPhp, from: &str) -> Option<String> {
 /// Whether a deploy or a change of version works on the site.
 pub async fn site_busy(site: &Site) -> laravel::Result<bool> {
     Ok(deployments::active(site).await? || site_changes::running(site.id).await?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::agent;
+    use sokmo_engine::{FakeResponse, FakeRunner};
+
+    #[laravel::test(app = crate::testing::in_memory)]
+    async fn setup_follows_the_repeated_start_until_php_is_installed(_app: laravel::Application) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        tokio::time::pause();
+        let runner = FakeRunner::new();
+        let first = AtomicBool::new(true);
+        runner.on(
+            move |cmd| cmd.key == "job.start" && first.swap(false, Ordering::Relaxed),
+            FakeResponse::exit(255),
+        );
+        for (key, state) in [("job.start", "running"), ("job.status", "succeeded")] {
+            let answer = json!({
+                "answer": "job", "id": "x", "kind": "install_php", "state": state, "step": "installing",
+                "started_at": 1, "updated_at": 9, "finished_at": (state == "succeeded").then_some(9),
+                "bytes": 0, "problem": null
+            });
+            runner.on_key(key, FakeResponse::ok().stdout(answer.to_string()));
+        }
+        wait_for_install(&agent(&runner), "web", PhpVersion::V8_4, "setup", &mut Vec::new())
+            .await
+            .unwrap();
+        assert_eq!(runner.keys(), ["job.start", "job.start", "job.status"]);
+        let history = runner.history();
+        assert!(history[0].stdin == history[1].stdin);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn setup_repeats_only_lost_starts_and_stops_at_the_limit() {
+        for (exit, attempts) in [(1, 1), (255, LOST_ANSWERS), (124, LOST_ANSWERS)] {
+            let runner = FakeRunner::new();
+            runner.on_key("job.start", FakeResponse::exit(exit));
+            let result = wait_for_install(&agent(&runner), "web", PhpVersion::V8_4, "setup", &mut Vec::new()).await;
+            let told = result.unwrap_err().contains("PHP may still be installing there");
+            assert_eq!(told, attempts > 1, "exit {exit}");
+            let history = runner.history();
+            assert_eq!(history.len(), attempts, "exit {exit}");
+            assert!(
+                history
+                    .iter()
+                    .all(|cmd| cmd.key == "job.start" && cmd.stdin == history[0].stdin)
+            );
+        }
+    }
 }

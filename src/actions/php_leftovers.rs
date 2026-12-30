@@ -8,13 +8,13 @@ use laravel::str::Uuid;
 use laravel::validation::invalid;
 use serde::Serialize;
 use serde_json::json;
-use sokmo_engine::job::{JobAnswer, JobState};
+use sokmo_engine::job::JobState;
 use sokmo_engine::php::PhpVersion;
 
 use super::php_versions::{self, News};
 use super::restore_tests;
 use crate::models::{ActorType, AuditLog, LineTone, PhpLeftover, PhpLine, Server, Site, SitePhpChange, User};
-use crate::services::jobs::{self, Next};
+use crate::services::jobs::{self, Next, Start};
 use crate::services::remote::Remote;
 use crate::support::writes::{boxed_transaction, won};
 
@@ -259,23 +259,15 @@ async fn send(remote: &dyn Remote, change: &SitePhpChange, site: &Site, server: 
         return Ok(Next::Ask);
     }
     let job = job.to_string();
-    match jobs::start(&connection, &jobs::remove_php(&job, version)).await {
-        Ok(JobAnswer::Job(_)) => Ok(Next::Ask),
-        Ok(JobAnswer::Busy { .. }) => Err(format!(
+    match jobs::start_and_check(&connection, &jobs::remove_php(&job, version)).await {
+        Start::Known | Start::Arriving => Ok(Next::Ask),
+        Start::Busy => Err(format!(
             "{} is busy with another job. Try again when it is done.",
             server.name
         )),
-        Ok(JobAnswer::Unknown) => Err(format!("{} did not accept the job.", server.name)),
-        // The connection can break after the server took the job. Following it tells.
-        Err(error) => {
-            tracing::warn!(change_id = id, %error, "the server did not confirm the removal of a PHP version");
-            match jobs::status(&connection, &job).await {
-                Ok(JobAnswer::Unknown) if jobs::said_no(&error) => Err(error.to_string()),
-                // Also when it does not know the job yet: it writes that down only after its preparations.
-                Ok(_) => Ok(Next::Ask),
-                Err(_) => Ok(Next::Silent),
-            }
-        }
+        Start::Unknown => Err(format!("{} did not accept the job.", server.name)),
+        Start::Silent => Ok(Next::Silent),
+        Start::Refused(error) => Err(error.to_string()),
     }
 }
 
