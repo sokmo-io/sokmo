@@ -200,6 +200,7 @@ impl Host for Server {
                     .chain(installed.iter().map(String::as_str));
                 all.map(|name| format!("{name}\n")).collect()
             }
+            ("/usr/bin/dpkg-query", _) if args.len() == 3 => "php-common\tok\n".into(),
             ("/usr/bin/dpkg-query", _) => self
                 .installed
                 .borrow()

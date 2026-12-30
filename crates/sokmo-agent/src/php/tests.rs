@@ -8,6 +8,7 @@ use crate::kept_answers::keep;
 use crate::tests::spec;
 
 mod purge;
+mod repair;
 
 const NOW: PhpVersion = PhpVersion::V8_4;
 
@@ -16,6 +17,7 @@ struct Server {
     files: RefCell<HashMap<String, String>>,
     packages: RefCell<BTreeSet<String>>,
     package_state: Cell<&'static str>,
+    flags: Cell<&'static str>,
     masked: Cell<bool>,
     own_fpm: Cell<&'static str>,
     fingerprint: Cell<&'static str>,
@@ -104,6 +106,13 @@ impl Host for Server {
                 self.masked.set(args[0] == "mask");
                 String::new()
             }
+            ("/usr/bin/dpkg-query", _) if args.len() == 3 => {
+                assert_eq!(
+                    args,
+                    ["-W", "-f", "${binary:Package}\t${db:Status-Want}\t${db:Status-Eflag}\n"]
+                );
+                self.flags.get().into()
+            }
             ("/usr/bin/dpkg-query", _) => self
                 .packages
                 .borrow()
@@ -167,6 +176,12 @@ impl Host for Server {
         if !self.broken.get().is_empty() && args.contains(&self.broken.get()) {
             return Ok((false, "E: planted-secret".into()));
         }
+        if args.contains(&"--reinstall") {
+            if self.broken.get() != "unavailable" {
+                self.flags.set("libc6:amd64\tinstall\tok\n");
+            }
+            return Ok((true, String::new()));
+        }
         let named = args.iter().filter(|arg| arg.starts_with("php8.4-"));
         if args.contains(&"install") && !args.contains(&"--download-only") && !args.contains(&"--fix-broken") {
             assert!(self.masked.get(), "FPM would start");
@@ -227,6 +242,7 @@ impl Fixture {
                 files: RefCell::new([("/usr/lib/os-release".into(), release.into())].into()),
                 packages: RefCell::default(),
                 package_state: Cell::new("installed"),
+                flags: Cell::new("libc6:amd64\tinstall\tok\n"),
                 masked: Cell::new(false),
                 own_fpm: Cell::new("inactive\n"),
                 fingerprint: Cell::new(FINGERPRINT),

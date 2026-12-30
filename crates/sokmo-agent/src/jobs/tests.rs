@@ -85,6 +85,7 @@ impl Host for Server {
         sweep::simulate_delay(program, args, input)?;
         self.calls.borrow_mut().push(format!("{program} {}", args.join(" ")));
         Ok(match (program, args[0]) {
+            ("/usr/bin/dpkg-query", "-W") => "php-common\tok\n".into(),
             ("/usr/bin/pg_lsclusters", "--no-header") => String::new(),
             ("/usr/bin/timeout", _) if args[2] == SYSTEMCTL => self.exec(SYSTEMCTL, &args[3..])?,
             (SYSTEMCTL, "show") if self.state.get() == "unavailable" => bail!("No answer from systemd"),

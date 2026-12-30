@@ -2647,6 +2647,8 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 - After a switch to restored data, the agent could keep closing the site's new connections for up
   to seven seconds. It now stops as soon as the databases change names
   ([#553](https://github.com/sokmo-io/sokmo/issues/553)).
+- A package that was cut off while it was unpacked could stop later installations. The agent now
+  installs it again first ([#895](https://github.com/sokmo-io/sokmo/issues/895)).
 - The agent puts back missing PostgreSQL addresses before the next restart, even when all sites
   connect over a private network ([#667](https://github.com/sokmo-io/sokmo/issues/667)).
 - If a connection check fails, the agent still reports a database as down when systemd says it failed
