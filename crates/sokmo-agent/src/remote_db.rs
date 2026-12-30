@@ -293,6 +293,102 @@ fn sizes(host: &impl Host, grants: &[Grant]) -> Result<()> {
     result
 }
 
+const STILL_GRANTED: &str = "Revoke the previous database grant first";
+
+/// Whether a new grant replaces closed grants of other sites. A retry of this site keeps its own grant.
+fn check_grants(host: &impl Host, grants: &[Grant], request: &Grant, current: Option<usize>) -> Result<bool> {
+    let site = &request.site;
+    let mut to_check = Vec::new();
+    for grant in grants {
+        if grant.site == *site {
+            ensure!(
+                grant.access != Access::Active
+                    || (grant.address == request.address
+                        && grant.source == request.source
+                        && grant.public == request.public),
+                STILL_GRANTED
+            );
+        } else if grant.site.owner == site.owner {
+            // The site can have kept data under another name.
+            ensure!(
+                grant.access == Access::Revoked && grant.site.name != site.name,
+                STILL_GRANTED
+            );
+        } else if grant.site.name == site.name {
+            ensure!(
+                current.is_none() && grant.access == Access::Revoked && grant.logins.is_empty(),
+                STILL_GRANTED
+            );
+            to_check.push(&grant.site);
+        }
+    }
+    if to_check.is_empty() {
+        return Ok(false);
+    }
+    ensure!(!grants.iter().any(|g| g.logins.contains(&site.name)), STILL_GRANTED);
+    let records = host.records().map_err(|_| anyhow::anyhow!(STILL_GRANTED))?;
+    ensure!(
+        !records
+            .iter()
+            .any(|r| r.user == site.name || r.site.database_name() == site.name),
+        STILL_GRANTED
+    );
+    // A different program must also confirm absence. Its ordinary ownership check can return no rows.
+    if !to_check.iter().any(|old| old.kind == site.kind) {
+        to_check.push(site);
+    }
+    for identity in to_check {
+        ensure!(
+            name_status(host, identity).is_ok_and(|answer| answer == "free\n"),
+            STILL_GRANTED
+        );
+    }
+    Ok(true)
+}
+
+/// One complete line from one catalogue snapshot. An empty or partial answer proves nothing.
+fn name_status(host: &impl Host, site: &DatabaseIdentity) -> Result<String> {
+    let DatabaseIdentity { name, owner, kind } = site;
+    if *kind == DatabaseKind::Postgresql {
+        let unfinished = sokmo_engine::copies::unfinished_mark(owner, "");
+        let sql = format!(
+            "SELECT CASE
+    WHEN EXISTS (SELECT FROM pg_database WHERE datname = '{name}'
+        OR datname ~ '^{name}(_before_|_restored_)[0-9]{{8}}_[0-9]{{6}}$'
+        OR starts_with(shobj_description(oid, 'pg_database'), 'sokmo:{owner}:')
+        OR starts_with(shobj_description(oid, 'pg_database'), '{unfinished}')) THEN 'database'
+    WHEN EXISTS (SELECT FROM pg_roles WHERE rolname = '{name}'
+        OR starts_with(shobj_description(oid, 'pg_authid'), 'sokmo:{owner}:login:')
+        OR starts_with(shobj_description(oid, 'pg_authid'), '{unfinished}')) THEN 'login'
+    ELSE 'free' END;"
+        );
+        return query_for(host, "5", "postgres", &sql);
+    }
+    ensure!(database::other(host)? == Some(*kind), STILL_GRANTED);
+    let accounts = if *kind == DatabaseKind::Mariadb {
+        "mysql.global_priv"
+    } else {
+        "mysql.user"
+    };
+    let sql = format!(
+        "SELECT CASE
+    WHEN EXISTS (SELECT 1 FROM information_schema.schemata WHERE schema_name = '{name}') THEN 'database'
+    WHEN EXISTS (SELECT 1 FROM {accounts} WHERE user = '{name}') THEN 'login'
+    ELSE 'free' END;"
+    );
+    database::look(host, &sql)
+}
+
+/// A matching comment alone cannot claim a pre-existing role.
+fn unused(host: &impl Host, site: &DatabaseIdentity) -> Result<()> {
+    if site.kind != DatabaseKind::Postgresql {
+        return sites::unused(host, site);
+    }
+    let mut preflight = unused_role_sql(&site.name).map_err(anyhow::Error::msg)?;
+    preflight.push_str(&ownership_sql(&site.name, &site.owner, false).map_err(anyhow::Error::msg)?);
+    postgres(host, &preflight)
+}
+
 fn grant(host: &impl Host, mut grants: Vec<Grant>, grant: Grant, password: &str) -> Result<()> {
     ensure!(password.len() == 32, "Expected a random database password");
     grant.validate()?;
@@ -305,15 +401,7 @@ fn grant(host: &impl Host, mut grants: Vec<Grant>, grant: Grant, password: &str)
         public,
         ..
     } = grant;
-    // A closed one of this site under another name is only kept data, and the site goes on with a new name.
-    let kept = |g: &Grant| g.access == Access::Revoked && g.site.owner == *owner && g.site.name != *name;
-    ensure!(
-        !grants.iter().any(|g| (g.site.owner == *owner || g.site.name == *name)
-            && !kept(g)
-            && (g.site != grant.site
-                || (g.access == Access::Active && (g.address != address || g.source != source || g.public != public)))),
-        "Revoke the previous database grant first"
-    );
+    let replacing = check_grants(host, &grants, &grant, current)?;
     let site = grant.site.clone();
     let postgresql = site.kind == DatabaseKind::Postgresql;
     let sql = database_sql(name, password, owner).map_err(anyhow::Error::msg)?;
@@ -331,13 +419,12 @@ fn grant(host: &impl Host, mut grants: Vec<Grant>, grant: Grant, password: &str)
         }
         i
     } else {
-        // A matching comment alone cannot claim a pre-existing role.
-        if postgresql {
-            let mut preflight = unused_role_sql(name).map_err(anyhow::Error::msg)?;
-            preflight.push_str(&ownership_sql(name, owner, false).map_err(anyhow::Error::msg)?);
-            postgres(host, &preflight)?;
+        if replacing {
+            unused(host, &site).map_err(|_| anyhow::anyhow!(STILL_GRANTED))?;
+            // The first save replaces every closed grant with the pending one, before creation.
+            grants.retain(|g| g.site.name != *name);
         } else {
-            sites::unused(host, &site)?;
+            unused(host, &site)?;
         }
         grants.push(grant);
         grants.len() - 1
@@ -853,444 +940,4 @@ fn hba(host: &impl Host, grants: &[Grant]) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::{os::unix::fs::PermissionsExt, process::Command};
-
-    #[test]
-    fn only_a_question_about_one_database_waits_for_nobody() {
-        let site = r#""site":{"name":"shop","owner":"owner-1"}"#;
-        assert!(only_reads(
-            format!(r#"{{"operation":"status",{site},"queue":true}}"#).as_bytes()
-        ));
-        for ask in [
-            r#"{"together":{}}"#,
-            r#"{"each":{"oldest":1,"newest":2}}"#,
-            r#"{"error":{"id":1}}"#,
-        ] {
-            assert!(
-                only_reads(format!(r#"{{"operation":"failures",{site},"ask":{ask}}}"#).as_bytes()),
-                "{ask}"
-            );
-        }
-        for other in [
-            format!(r#"{{"operation":"revoke",{site},"drop_database":false}}"#),
-            r#"{"operation":"status"}"#.into(),
-            format!(r#"{{"operation":"failures",{site},"ask":{{"error":{{"id":"1; DROP TABLE jobs"}}}}}}"#),
-            format!(r#"{{"operation":"failures",{site},"ask":{{"flush":{{}}}}}}"#),
-            "{}".into(),
-        ] {
-            assert!(serde_json::from_str::<serde_json::Value>(&other).is_ok());
-            assert!(!only_reads(other.as_bytes()), "{other}");
-        }
-    }
-
-    /// The certificate script targets OpenSSL 3 on Ubuntu (servers and CI), and works with 4 too. Other
-    /// builds, such as LibreSSL on macOS, cannot run it, so these tests are skipped there with a note.
-    fn openssl_3() -> bool {
-        let found = Command::new("openssl").arg("version").output().is_ok_and(|out| {
-            ["OpenSSL 3", "OpenSSL 4"]
-                .iter()
-                .any(|v| out.stdout.starts_with(v.as_bytes()))
-        });
-        if !found {
-            eprintln!("skipped: needs OpenSSL 3 on PATH, as on Ubuntu");
-        }
-        found
-    }
-
-    /// A PostgreSQL of its own, with its files where Ubuntu has them as far as the agent can tell. Of
-    /// what it saves, each statement and each file by itself, only the first ones happen.
-    struct Cluster {
-        dir: tempfile::TempDir,
-        bin: String,
-        port: String,
-        left: std::cell::Cell<usize>,
-    }
-
-    const CONFIG: &str = "/etc/postgresql/18/main";
-
-    impl Cluster {
-        fn new() -> Result<Self> {
-            let port = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
-            let cluster = Self {
-                dir: tempfile::tempdir()?,
-                bin: std::env::var("SOKMO_TEST_PG_BIN")?,
-                port: port.to_string(),
-                left: Default::default(),
-            };
-            let data = cluster.at("data");
-            cluster.program("initdb", &["-A", "trust", "-U", "postgres", "-N", "-D", &data])?;
-            for folder in ["etc/conf.d", "sokmo"] {
-                fs::create_dir_all(cluster.at(folder))?;
-            }
-            // As on Ubuntu: a certificate of the server's own, and the folder after it.
-            for name in ["own", "other"] {
-                let status = Command::new("openssl")
-                    .args(["req", "-new", "-x509", "-nodes", "-days", "9", "-newkey", "rsa:2048"])
-                    .args(["-subj", "/CN=own.example.com", "-keyout"])
-                    .arg(cluster.at(&format!("etc/{name}.key")))
-                    .arg("-out")
-                    .arg(cluster.at(&format!("etc/{name}.pem")))
-                    .stderr(std::process::Stdio::null())
-                    .status()?;
-                ensure!(status.success());
-                fs::set_permissions(
-                    cluster.at(&format!("etc/{name}.key")),
-                    fs::Permissions::from_mode(0o600),
-                )?;
-            }
-            let etc = cluster.at("etc");
-            fs::write(
-                cluster.at("etc/postgresql.conf"),
-                format!(
-                    "data_directory = '{data}'\nhba_file = '{data}/pg_hba.conf'\nident_file = '{data}/pg_ident.conf'
-port = {port}\nlisten_addresses = '127.0.0.1'\nunix_socket_directories = ''\nfsync = off
-ssl = on\nssl_cert_file = '{etc}/own.pem'\nssl_key_file = '{etc}/own.key'\ninclude_dir = 'conf.d'\n"
-                ),
-            )?;
-            Ok(cluster)
-        }
-
-        fn at(&self, name: &str) -> String {
-            format!("{}/{name}", self.dir.path().display())
-        }
-
-        fn program(&self, name: &str, args: &[&str]) -> Result<bool> {
-            let null = std::process::Stdio::null;
-            let mut command = Command::new(format!("{}/{name}", self.bin));
-            Ok(command.args(args).stdout(null()).stderr(null()).status()?.success())
-        }
-
-        fn restart(&self) -> Result<bool> {
-            let etc = self.at("etc");
-            self.program("pg_ctl", &["stop", "-w", "-m", "fast", "-D", &etc])?;
-            self.program("pg_ctl", &["start", "-w", "-D", &etc])
-        }
-
-        fn sql(&self, sql: &str) -> Result<String> {
-            let output = Command::new(format!("{}/psql", self.bin))
-                .args([
-                    "-XAtq",
-                    "-U",
-                    "postgres",
-                    "-p",
-                    &self.port,
-                    "-d",
-                    "postgres",
-                    "-v",
-                    "ON_ERROR_STOP=1",
-                ])
-                .args(["-c", &sql.replace(CONFIG, &self.at("etc"))])
-                .env("PGHOST", "127.0.0.1")
-                .output()?;
-            ensure!(
-                output.status.success(),
-                "{sql}: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            Ok(String::from_utf8(output.stdout)?.replace(&self.at("etc"), CONFIG))
-        }
-
-        fn save(&self) -> Result<()> {
-            self.left.set(self.left.get().checked_sub(1).context("no power")?);
-            Ok(())
-        }
-    }
-
-    impl Drop for Cluster {
-        fn drop(&mut self) {
-            let _ = self.program("pg_ctl", &["stop", "-m", "immediate", "-D", &self.at("etc")]);
-        }
-    }
-
-    impl Host for Cluster {
-        fn config(&self, path: &str) -> Result<Option<String>> {
-            Ok(fs::read_to_string(path.replace("/var/lib/sokmo", &self.at("sokmo"))).ok())
-        }
-
-        fn run(&self, _: &str, args: &[&str], input: &[u8], _: &[i32]) -> Result<String> {
-            let input = std::str::from_utf8(input)?;
-            if args.contains(&"pg-tls") {
-                let args: Vec<_> = args
-                    .iter()
-                    .map(|arg| arg.replace("/var/lib/sokmo", &self.at("sokmo")))
-                    .collect();
-                ensure!(Command::new("/bin/sh").args(args).status()?.success());
-            } else if args.contains(&"pg-pair") {
-                let args = args[4..].iter().map(|arg| {
-                    arg.replace(CONFIG, &self.at("etc"))
-                        .replace("/usr/lib/postgresql/18/bin", &self.bin)
-                });
-                let output = Command::new("/bin/sh").args(args).output()?;
-                return Ok(String::from_utf8(output.stdout)?);
-            } else if args.contains(&"pg-config") {
-                let path = self.at(&format!("etc/{}", args[9]));
-                if args[8] == "read" {
-                    let text = fs::read_to_string(&path).map(|text| text.replace(&self.at("etc"), CONFIG));
-                    return Ok(text.map_or(String::new(), |text| format!("+{text}")));
-                }
-                self.save()?;
-                if args[8] == "remove" {
-                    crate::host::remove(&path)?;
-                    return Ok(String::new());
-                }
-                crate::host::replace(&path, input.replace(CONFIG, &self.at("etc")).as_bytes(), 0o600)?;
-            } else {
-                let mut said = String::new();
-                for sql in input.split_inclusive(';').filter(|sql| !sql.trim().is_empty()) {
-                    if sql.contains("ALTER SYSTEM") {
-                        self.save()?;
-                    }
-                    said += &self.sql(sql)?;
-                }
-                return Ok(said);
-            }
-            Ok(String::new())
-        }
-    }
-
-    /// The power can go after each file and each setting that is saved.
-    #[test]
-    #[ignore = "needs the programs of a PostgreSQL"]
-    fn a_certificate_setup_that_is_cut_off_leaves_a_postgresql_that_starts() -> Result<()> {
-        use crate::system::postgres_config::check_pair;
-        ensure!(openssl_3());
-        let cluster = Cluster::new()?;
-        let auto = cluster.at("data/postgresql.auto.conf");
-        let ours = format!("on\n{CONFIG}/pg-server.pem\n{CONFIG}/pg-server.key\n");
-        let set = |name: &str, value: &str| format!("ssl_{name}_file = '{value}'\n");
-        let names = ["203.0.113.9".to_owned()];
-        let before = [
-            String::new(),
-            // From an older agent: all of it, and only the start.
-            set("cert", &cluster.at("etc/pg-server.pem"))
-                + &set("key", &cluster.at("etc/pg-server.key"))
-                + "ssl = 'on'\n",
-            set("cert", &cluster.at("etc/pg-server.pem")),
-            // From somebody else.
-            set("cert", &cluster.at("etc/other.pem")) + &set("key", &cluster.at("etc/other.key")),
-            "ssl = 'off'\n".into(),
-        ];
-        for (case, settings) in before.iter().enumerate() {
-            for steps in 0.. {
-                for name in ["pg-server.key", "pg-server.pem", TLS] {
-                    crate::host::remove(&cluster.at(&format!("etc/{name}")))?;
-                }
-                fs::write(&auto, "")?;
-                ensure!(cluster.restart()?, "PostgreSQL does not start by itself");
-                fs::write(&auto, settings)?;
-                if matches!(case, 1 | 2) {
-                    cluster.left.set(2);
-                    let _ = install_tls(&cluster, "18", &names);
-                    crate::host::remove(&cluster.at(&format!("etc/{TLS}")))?;
-                }
-
-                cluster.left.set(steps);
-                let done = install_tls(&cluster, "18", &names).is_ok();
-                let started = cluster.restart()?;
-                // What an older agent left halfway is repaired by the file, not before.
-                ensure!(
-                    started || (case == 2 && steps <= 1),
-                    "case {case}, cut off after {steps}"
-                );
-                // Apps that ask for TLS come in at every moment, unless somebody had turned it off.
-                ensure!(
-                    !started || case == 4 || cluster.sql("SHOW ssl")? == "on\n",
-                    "case {case}, cut off after {steps}: no TLS"
-                );
-                ensure!(
-                    check_pair(&cluster, "18").is_ok() == started,
-                    "case {case}, {steps}: the check is wrong"
-                );
-                if !started {
-                    continue;
-                }
-                cluster.left.set(usize::MAX);
-                install_tls(&cluster, "18", &names)?;
-                check_pair(&cluster, "18")?;
-                ensure!(
-                    !install_tls(&cluster, "18", &names)?.1,
-                    "it changes something each time"
-                );
-                if done {
-                    let settings = "SHOW ssl; SHOW ssl_cert_file; SHOW ssl_key_file";
-                    ensure!(cluster.restart()? && cluster.sql(settings)? == ours);
-                    println!("case {case}: {steps} steps");
-                    break;
-                }
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    #[ignore = "needs the programs of a PostgreSQL"]
-    fn the_addresses_after_the_next_start_come_from_the_files() -> Result<()> {
-        let cluster = Cluster::new()?;
-        ensure!(cluster.restart()?);
-        let conf = cluster.at("etc/postgresql.conf");
-        let whole = fs::read_to_string(&conf)?;
-        let line = "listen_addresses = '127.0.0.1'\n";
-        ensure!(whole.contains(line));
-        let next = || cluster.sql(NEXT_ADDRESSES);
-        assert_eq!(next()?, "127.0.0.1\n");
-        // Somebody took the setting away, and PostgreSQL still runs with it.
-        fs::write(&conf, whole.replace(line, ""))?;
-        assert_eq!(next()?, "localhost\n");
-        cluster.sql("ALTER SYSTEM SET listen_addresses = 'localhost,203.0.113.9'")?;
-        assert_eq!(next()?, "localhost,203.0.113.9\n");
-        // A mistake hides what the files have.
-        fs::write(&conf, whole.replace(line, "listen_addresses 'x' = y\n"))?;
-        assert_eq!(next()?, "127.0.0.1\n");
-        Ok(())
-    }
-
-    /// PostgreSQL reads the files of `conf.d` by their names, and the last one wins.
-    #[test]
-    #[ignore = "needs the programs of a PostgreSQL"]
-    fn a_later_file_with_another_certificate_stops_the_setup_before_it_changes_anything() -> Result<()> {
-        ensure!(openssl_3());
-        let cluster = Cluster::new()?;
-        let names = ["203.0.113.9".to_owned()];
-        let (later, tls) = (
-            cluster.at("etc/conf.d/99-local.conf"),
-            cluster.at(&format!("etc/{TLS}")),
-        );
-        fs::write(&later, format!("ssl_cert_file = '{}'\n", cluster.at("etc/own.pem")))?;
-        ensure!(cluster.restart()?);
-        cluster.left.set(usize::MAX);
-        let error = install_tls(&cluster, "18", &names).err().context("it went on")?;
-        assert!(error.to_string().contains("conf.d/99-local.conf"), "{error}");
-        assert!(!fs::exists(&tls)? && cluster.restart()?);
-        assert_eq!(cluster.sql("SHOW ssl")?, "on\n");
-
-        // A key with a password, which only PostgreSQL knows: nobody else can tell whether it is the right one.
-        let (key, locked) = (cluster.at("etc/own.key"), cluster.at("etc/locked.key"));
-        let status = Command::new("openssl")
-            .args([
-                "pkcs8",
-                "-topk8",
-                "-passout",
-                "pass:planted",
-                "-in",
-                &key,
-                "-out",
-                &locked,
-            ])
-            .status()?;
-        ensure!(status.success());
-        fs::write(&later, format!("ssl_key_file = '{locked}'\n"))?;
-        let error = crate::system::postgres_config::check_pair(&cluster, "18").err();
-        assert!(
-            error
-                .context("it was let through")?
-                .to_string()
-                .contains("has a password")
-        );
-
-        // One that wants the same is none of our business.
-        fs::write(&later, "ssl = yes\n")?;
-        install_tls(&cluster, "18", &names)?;
-        assert!(fs::exists(&tls)? && cluster.restart()?);
-        Ok(())
-    }
-
-    #[test]
-    fn site_trust_file_is_public_and_rejects_a_leaf_or_extra_data() -> Result<()> {
-        if !openssl_3() {
-            return Ok(());
-        }
-        let dir = tempfile::tempdir()?;
-        let path = dir.path();
-        let status = Command::new("/bin/sh")
-            .args(["-c", ISSUE, "pg-tls"])
-            .arg(path)
-            .args(["pg-server", "203.0.113.9"])
-            .status()?;
-        ensure!(status.success());
-        let ca = fs::read_to_string(path.join("pg-ca.pem"))?;
-        for bad in [
-            format!("{ca}{ca}"),
-            format!("{ca}extra"),
-            fs::read_to_string(path.join("pg-ca.key"))?,
-        ] {
-            assert!(!sokmo_engine::agent::valid_postgres_ca(&bad));
-        }
-        for (input, success) in [("pg-ca.pem", true), ("pg-server.pem", false)] {
-            let result = Command::new("/bin/sh")
-                .args(["-c", sokmo_engine::agent::INSTALL_DATABASE_CA, "pg-ca"])
-                .arg(path)
-                .arg("pg-ca.pem")
-                .stdin(fs::File::open(path.join(input))?)
-                .status()?;
-            assert_eq!(result.success(), success);
-            let installed = path.join("shared/pg-ca.pem");
-            assert_eq!(fs::read_to_string(&installed)?, ca);
-            assert_eq!(fs::metadata(installed)?.permissions().mode() & 0o777, 0o644);
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn certificates_cover_both_ips_and_only_the_leaf_renews() -> Result<()> {
-        if !openssl_3() {
-            return Ok(());
-        }
-        let dir = tempfile::tempdir()?;
-        let path = dir.path();
-        let issue = |script: &str| -> Result<()> {
-            let status = Command::new("/bin/sh")
-                .args(["-c", script, "pg-tls"])
-                .arg(path)
-                .args(["pg-server", "2001:db8::9", "10.8.2.8"])
-                .status()?;
-            ensure!(status.success());
-            Ok(())
-        };
-        let read = |name: &str| fs::read_to_string(path.join(name));
-        // Use real short-lived leaves on either side of the 90-day threshold.
-        issue(&ISSUE.replace("-days 730", "-days 91"))?;
-        let ca = read("pg-ca.pem")?;
-        let leaf = read("pg-server.pem")?;
-        assert!(sokmo_engine::agent::valid_postgres_ca(&ca));
-        for name in ["pg-ca.key", "pg-server.key", "pg-ca.pem", "pg-server.pem"] {
-            assert_eq!(fs::metadata(path.join(name))?.permissions().mode() & 0o777, 0o600);
-        }
-        issue(ISSUE)?;
-        assert_eq!(leaf, read("pg-server.pem")?);
-        for (ip, expected) in [("2001:db8::9", true), ("10.8.2.8", true), ("10.8.2.9", false)] {
-            let output = Command::new("openssl")
-                .current_dir(path)
-                .args(["verify", "-CAfile", "pg-ca.pem", "-verify_ip", ip, "pg-server.pem"])
-                .output()?;
-            assert_eq!(output.status.success(), expected);
-        }
-        fs::remove_file(path.join("pg-server.pem"))?;
-        issue(&ISSUE.replace("-days 730", "-days 89"))?;
-        let expiring = read("pg-server.pem")?;
-        issue(ISSUE)?;
-        let renewed = read("pg-server.pem")?;
-        assert_ne!(expiring, renewed);
-        issue(ISSUE)?;
-        assert_eq!(renewed, read("pg-server.pem")?);
-        assert_eq!(ca, read("pg-ca.pem")?);
-        for (cert, days) in [("pg-server.pem", 730), ("pg-ca.pem", 3650)] {
-            for (offset, ok) in [(-1, true), (1, false)] {
-                let output = Command::new("openssl")
-                    .current_dir(path)
-                    .args([
-                        "x509",
-                        "-in",
-                        cert,
-                        "-noout",
-                        "-checkend",
-                        &((days + offset) * 86400).to_string(),
-                    ])
-                    .output()?;
-                assert_eq!(output.status.success(), ok);
-            }
-        }
-        Ok(())
-    }
-}
+mod tests;

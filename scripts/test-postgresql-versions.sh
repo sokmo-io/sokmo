@@ -55,7 +55,7 @@ for version in "${versions[@]}"; do
         cargo test --locked -p sokmo-agent jobs::restore:: -- --ignored --nocapture || failed+=("$version restore")
     # On clusters of their own, with another certificate in their settings, as Ubuntu has one.
     SOKMO_TEST_PG_BIN=/usr/lib/postgresql/$version/bin \
-        cargo test --locked -p sokmo-agent remote_db:: -- --ignored || failed+=("$version certificate")
+        cargo test --locked -p sokmo-agent remote_db:: -- --ignored --skip mysql || failed+=("$version certificate")
     # The panel's own database, from a copy and the recovery file to one where every secret opens. The panel
     # itself needs version 16.
     if [ "$version" -ge 16 ]; then

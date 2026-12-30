@@ -146,6 +146,14 @@ for the next attempt.
 
 The JSON on standard input names one operation. Those for a site compare its name, owner and program with the grant that the agent keeps.
 
+When only closed grants of other sites reserve a name, the agent asks the database program whether the
+database and its login are both gone. If the new site uses a different program, both must confirm the
+name is free. A locked login still counts, on any host in MySQL and MariaDB. A removal that keeps the database
+leaves one, so dropping only the database by hand does not free the name. PostgreSQL restore copies
+and personal logins of the old site count too. If anything remains or the answer is unclear, the agent
+refuses the name and leaves the list alone. Once all checks pass, it replaces the closed grants with
+the new pending grant in one write under the same lock, before creating the database.
+
 When `grant` fails, the panel keeps the name if the database is there or the server cannot tell whether it was
 made. The agent uses the same words as in 0.15.0, “The database is there, but the server could not open it”.
 If a statement fails, the agent checks whether the database exists. If the connection breaks or the time runs
@@ -156,7 +164,7 @@ the database. A failed grant never deletes the database.
 | Operation | Called by | Changes | Checks first | Send twice |
 |---|---|---|---|---|
 | `sizes` | Panel | Nothing, it reads | Only databases with an active grant | Safe |
-| `grant` | Panel | Role, database and password, the listener, and the firewall for one address of an app server | Both addresses. That ufw is on. That the name is free or has the mark of this site. That no other way in is active for it | Safe with the same password. Another one takes its place. Another address is refused until `revoke` |
+| `grant` | Panel | The grant list, role, database and password, the listener, and the firewall for one address of an app server | Both addresses. That ufw is on. That the name is free or has the mark of this site. A closed grant of another site needs the checks above. That no other way in is active for it | Safe with the same password. Another one takes its place. Another address is refused until `revoke` |
 | `certificate` | Panel | Renews the certificate of the listener when needed, and prints the authority | An active grant over a public address | Safe |
 | `revoke` | Panel | Closes the way in and the login. With `drop_database` it deletes the database and its copies | The mark. For a delete, the list of copies that a person agreed to, before anything closes | Safe. Without a grant it changes nothing and ends well |
 | `open` | Panel | Opens the port of a database program for one address, for 10 minutes. The program may restart when nobody uses it | Both addresses, that this server has its own one, that ufw is on, and that the program is here | Safe. The 10 minutes begin again |
