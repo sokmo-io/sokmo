@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use super::*;
-use crate::usage;
+use crate::system::has_requests;
 
 /// There while PHP sites still have to follow in [`share_memory`].
 pub(super) const LEFT: &str = "/var/lib/sokmo/php-memory-left";
@@ -29,8 +29,6 @@ fn share(host: &impl Host, own: Option<u64>, is_try: bool) -> Result<()> {
     let mut failed = Vec::new();
     let mut sites = registry::readable(host, &mut failed)?;
     sites.retain(|record| record.site.php.is_some() && own != Some(record.site.id));
-    // One status timeout for the whole server while we hold its lock.
-    let limit = usage::STATUS / u32::try_from(sites.len().max(1))?;
     let mut tries = tries(host, &sites);
     let mut left = false;
     for record in &sites {
@@ -49,10 +47,8 @@ fn share(host: &impl Host, own: Option<u64>, is_try: bool) -> Result<()> {
             continue;
         }
         let previous = tries.get(&id).copied().unwrap_or_default();
-        match load_pool(host, record, |site| {
-            (!is_try || previous < MAX_DEFERRALS)
-                && usage::fpm(host, site.slug(), record, limit).is_some_and(|fpm| fpm.active > 0)
-        }) {
+        let may_wait = !is_try || previous < MAX_DEFERRALS;
+        match load_pool(host, record, || may_wait && has_requests(host, record, sites.len())) {
             Ok(true) => {
                 tries.remove(&id);
             }
@@ -93,13 +89,27 @@ pub fn share_left(host: &impl Host) -> Result<()> {
     share(host, None, true)
 }
 
-/// Repairing the site's own upload check cannot wait for visitors.
-pub fn share_with(host: &impl Host, record: &Record) -> Result<()> {
-    load_pool(host, record, |_| false).map(drop)
+/// Putting the check back in a working pool can wait. An interrupted write cannot.
+pub fn share_with(host: &impl Host, record: &Record, sites: usize, may_wait: bool) -> Result<bool> {
+    // The count runs share_left first. Do not ask again if it just deferred this pool.
+    if may_wait
+        && tries(host, std::slice::from_ref(record))
+            .get(&record.site.id)
+            .is_some_and(|count| *count > 0)
+    {
+        return Ok(false);
+    }
+    if load_pool(host, record, || may_wait && has_requests(host, record, sites))? {
+        return Ok(true);
+    }
+    // The count holds only this site's lock. Protect the note against another pass.
+    let _lock = host::configure_lock(host)?;
+    will_share(host)?;
+    Ok(false)
 }
 
 /// Returns false when the site keeps its old pool for another try.
-fn load_pool(host: &impl Host, record: &Record, defer: impl FnOnce(&SiteTarget) -> bool) -> Result<bool> {
+fn load_pool(host: &impl Host, record: &Record, defer: impl FnOnce() -> bool) -> Result<bool> {
     let site = record.site.target()?;
     let pool = registry::render(host, &site)?.php.context("Not a PHP site")?.pool;
     let live = host.config(&pool.path)?.unwrap_or_default();
@@ -111,7 +121,7 @@ fn load_pool(host: &impl Host, record: &Record, defer: impl FnOnce(&SiteTarget) 
         "Unmanaged or modified file {}",
         pool.path
     );
-    if defer(&site) {
+    if defer() {
         return Ok(false);
     }
     // As with a whole site: until the pool is loaded, the record knows both.

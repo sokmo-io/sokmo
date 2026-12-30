@@ -13,7 +13,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use crate::host::{Host, System, metadata, read, remove, replace, try_own_lock};
-use crate::{SYSTEMCTL, account, enable_site, php, postgres, registry};
+use crate::{SYSTEMCTL, account, enable_site, php, postgres, registry, usage};
 use sokmo_engine::database::ownership_sql;
 use sokmo_engine::job::JobProblem;
 use sokmo_engine::provision::ProvisionRole;
@@ -486,6 +486,34 @@ pub(crate) fn pool_stale(host: &impl Host, record: &registry::Record, files: &Si
     Ok(false)
 }
 
+/// PHP-FPM starts a process for the answer, which took up to 3 ms without other work. No answer means a reload, so
+/// a server with many sites must not ask for more than PHP can do.
+const LEAST_STATUS: Duration = Duration::from_millis(25);
+
+/// The sites share one status timeout, and from 40 on each has [`LEAST_STATUS`].
+pub(crate) fn has_requests(host: &impl Host, record: &registry::Record, sites: usize) -> bool {
+    let limit = usage::STATUS / u32::try_from(sites.max(1)).unwrap_or(u32::MAX);
+    usage::fpm(host, &record.site.slug, record, limit.max(LEAST_STATUS)).is_some_and(|fpm| fpm.active > 0)
+}
+
+fn keep_busy_pool(host: &impl Host, record: &registry::Record, files: &mut SiteFiles, sites: usize) -> Result<bool> {
+    let Some(php) = &mut files.php else { return Ok(false) };
+    let Some(old) = record.installed.get(&php.pool.path) else {
+        return Ok(false);
+    };
+    if !record.coming.is_empty()
+        || host.config(&php.pool.path)?.as_ref() != Some(old)
+        || crate::protection::files::changes_check(host, record, php, old)?
+        || !has_requests(host, record, sites)
+    {
+        return Ok(false);
+    }
+    crate::change::will_share(host)?;
+    // A deploy can reload before the next count. Keep the old text on disk and in the record.
+    php.pool.contents.clone_from(old);
+    Ok(true)
+}
+
 pub(crate) fn enabled(host: &impl Host, unit: &str) -> Result<bool> {
     Ok(host.run(SYSTEMCTL, &["is-enabled", unit], &[], &[0, 1, 4])?.trim() == "enabled")
 }
@@ -921,7 +949,7 @@ pub(crate) fn reconcile(
     let site = registry::validate(&record.site, records, port)?;
     account(host, &site.user, Some(record.uid), None, false)?;
     crate::upgrade_site_keys(host, record, records)?;
-    let files = registry::render_to_write(host, &site, Some(record))?;
+    let mut files = registry::render_to_write(host, &site, Some(record))?;
     let legacy = registry::check_files(host, &site, &files, registry::Access::Update(record, &files))?;
     if role(host)?.needs("postgresql") {
         postgres(
@@ -936,7 +964,7 @@ pub(crate) fn reconcile(
 
     let mut updated = record.clone();
     let front_changed = stale(host, record, &files.site)?;
-    let pool_changed = pool_stale(host, record, &files)?;
+    let pool_changed = pool_stale(host, record, &files)? && !keep_busy_pool(host, record, &mut files, records.len())?;
     let (reloaded, front_reloaded, pool_reloaded) = (Cell::new(false), Cell::new(false), Cell::new(false));
     let apply = |changed: bool| {
         if changed || pool_changed || !record.coming.is_empty() {
