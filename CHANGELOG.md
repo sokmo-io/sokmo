@@ -2606,10 +2606,11 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
   restart. Each site gets two seconds to answer. A later step remembers earlier stops. Regular checks
   can fill in missing results for an hour after the change
   ([#888](https://github.com/sokmo-io/sokmo/issues/888)).
-
 - If setup stops after writing the memory limit for all sites, the size limit for logs or an agent timer,
   the next run applies the limit or timer schedule without restarting any site ([#666](https://github.com/sokmo-io/sokmo/issues/666)).
-
+- A separate database server can give a new site a name that a closed grant still reserved.
+  It first checks that the old database, its copies and its logins are gone
+  ([#1212](https://github.com/sokmo-io/sokmo/issues/1212)).
 - The panel keeps the name of a database on a separate server when setup stops after creating it or the
   server cannot say whether it was made ([#1205](https://github.com/sokmo-io/sokmo/issues/1205)).
 - A damaged record or visitor setting no longer stops the services of other sites from being changed.

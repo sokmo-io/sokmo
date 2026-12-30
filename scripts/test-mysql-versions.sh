@@ -143,7 +143,8 @@ test_with() { # <program> <version…>
         echo "== $program $version"
         start "$program" "$version"
         SOKMO_TEST_MYSQL_BIN=$programs \
-            cargo test --locked -p sokmo-agent --bins jobs::mysql::real -- --ignored --nocapture --test-threads=1 ||
+            cargo test --locked -p sokmo-agent --bins -- jobs::mysql::real remote_db::tests::reuse::every_mysql \
+            --ignored --nocapture --test-threads=1 ||
             failed+=("$program $version")
         stop
     done
