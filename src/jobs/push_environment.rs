@@ -496,33 +496,42 @@ async fn write_database_url(
     let written = Box::pin(turn.put(connection, site, Some(seen), environments::with_pending_url));
     if let Err(failure) = written.await {
         // A scheduled command may already have read the new address.
-        if !matches!(failure, NotSaved::Unchanged(_)) {
-            return Err(
-                "Sokmo could not confirm the write to shared/.env. The app may already have read the new settings. \
-                 Retry the change of DATABASE_URL in a few minutes."
-                    .into(),
-            );
-        }
-        if matches!(previous, PreviousSwitch::None) {
-            outcome.old_url = true;
-        }
-        return Err(
-            "Could not write shared/.env. The app was not restarted and runs as before. Check the disk and the file \
-             permissions, then retry."
-                .into(),
-        );
+        outcome.old_url = matches!(failure, NotSaved::Unchanged(_)) && matches!(previous, PreviousSwitch::None);
+        return Err(database_write_failed(failure));
     }
     Ok(previous)
 }
 
-async fn put_back(connection: &Connection, site: &mut Site, turn: &mut sites::Turn) -> Result<(), &'static str> {
+fn database_write_failed(failure: NotSaved) -> String {
+    let (state, fallback) = if matches!(failure, NotSaved::Unchanged(_)) {
+        (
+            "Could not write shared/.env. The app was not restarted and runs as before.",
+            "Check the disk and the file permissions, then retry.",
+        )
+    } else {
+        (
+            "Sokmo could not confirm the write to shared/.env. The app may already have read the new settings.",
+            "Retry the change of DATABASE_URL in a few minutes.",
+        )
+    };
+    let reason = environments::told(&failure.into_error()).unwrap_or_else(|| fallback.to_owned());
+    format!("{state} {reason}")
+}
+
+async fn put_back(connection: &Connection, site: &mut Site, turn: &mut sites::Turn) -> Result<(), String> {
     // The health check can outlast the turn. Even the write must wait for the next one.
     turn.keep_or_wait(site).await.map_err(|_| SWITCH_BUSY)?;
     let old = |site: &Site| environments::contents(site).to_owned();
-    turn.put(connection, site, None, old).await.map_err(|_| {
-        "Sokmo could not put the old DATABASE_URL back, so the app may be without its database. Check the server \
-         and retry."
-    })
+    turn.put(connection, site, None, old).await.map_err(restore_failed)
+}
+
+fn restore_failed(failure: NotSaved) -> String {
+    // After a lost connection the "old" file is the one with the new address. Those words would mislead here.
+    let reason = Some(failure.into_error())
+        .filter(|error| !error.is::<environments::EnvCutOff>())
+        .and_then(|error| environments::told(&error))
+        .unwrap_or_else(|| "Check the server and retry.".to_owned());
+    format!("Sokmo could not put the old DATABASE_URL back, so the app may be without its database. {reason}")
 }
 
 async fn record(connection: &Connection, site: &Site, answer: Option<health::Answer>) {
@@ -538,7 +547,33 @@ async fn record(connection: &Connection, site: &Site, answer: Option<health::Ans
 
 #[cfg(test)]
 mod tests {
-    use super::Outcome;
+    use super::{NotSaved, Outcome, database_write_failed, environments, restore_failed};
+
+    #[test]
+    fn a_database_write_reports_a_known_app_key_problem_but_never_an_arbitrary_error() {
+        let before = "Could not write shared/.env. The app was not restarted and runs as before.";
+        let unknown = NotSaved::Unchanged(laravel::Error::msg("APP_KEY=private-output"));
+        assert_eq!(
+            database_write_failed(unknown),
+            format!("{before} Check the disk and the file permissions, then retry.")
+        );
+        let link = environments::NoAppKey::Link;
+        let expected = format!("{before} {link}");
+        assert_eq!(database_write_failed(NotSaved::Unchanged(link.into())), expected);
+    }
+
+    #[test]
+    fn a_failed_restore_keeps_the_database_warning_and_the_safe_reason() {
+        let warning = "Sokmo could not put the old DATABASE_URL back, so the app may be without its database.";
+        let unknown = NotSaved::Uncertain(laravel::Error::msg("APP_KEY=private-output"));
+        assert_eq!(
+            restore_failed(unknown),
+            format!("{warning} Check the server and retry.")
+        );
+        let link = environments::NoAppKey::Link;
+        let expected = format!("{warning} {link}");
+        assert_eq!(restore_failed(NotSaved::Unchanged(link.into())), expected);
+    }
 
     #[test]
     fn losing_the_restart_on_the_way_back_leaves_database_url_to_retry() {
