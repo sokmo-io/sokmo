@@ -488,7 +488,11 @@ impl Host for Server {
     }
 
     fn records(&self) -> Result<Vec<crate::registry::Record>> {
-        Ok(Vec::new())
+        self.entries()?.into_iter().map(|(_, record)| record).collect()
+    }
+
+    fn entries(&self) -> Result<Vec<(String, Result<crate::registry::Record>)>> {
+        crate::tests::three_entries(self)
     }
 
     fn check_directory(&self, _: &str) -> Result<()> {
@@ -2898,5 +2902,31 @@ fn database_exists_reads_only_the_catalogue_of_the_right_program() -> Result<()>
         let request = serde_json::to_vec(&serde_json::json!({"kind":"postgresql","name":name}))?;
         assert!(exists(&mysql, &request).is_err());
     }
+    Ok(())
+}
+
+#[test]
+fn damaged_neighbour_does_not_hide_other_database_sizes() -> Result<()> {
+    let server = Server::installed();
+    crate::tests::three_records(&server)?;
+    Host::install(&server, &crate::registry::path(2), Some("test-content"))?;
+    server
+        .databases
+        .borrow_mut()
+        .extend(["site_1".to_owned(), "site_3".to_owned()]);
+    let text = sites::local_sizes(&server)?;
+    assert!(text.lines().any(|line| line == "site_1|4096"));
+    assert!(text.lines().any(|line| line == "site_3|4096"));
+    assert!(text.contains("site 2") && text.contains("2.json") && !text.contains("test-content"));
+    assert_eq!(text.lines().filter(|line| line.contains('|')).count(), 2);
+    let warning: serde_json::Value = serde_json::from_str(text.lines().last().unwrap())?;
+    assert!(warning["record_errors"][0].as_str().unwrap().contains("2.json"));
+    assert_eq!(server.called("'site_2'"), 0);
+    crate::tests::three_records(&server)?;
+    Host::install(&server, &crate::registry::arrival_path(2), Some("{"))?;
+    server.databases.borrow_mut().insert("site_2".into());
+    let text = sites::local_sizes(&server)?;
+    assert!(text.contains("2.arrival") && text.contains("site_2|4096"));
+    assert_eq!(server.called("'site_2'"), 1);
     Ok(())
 }

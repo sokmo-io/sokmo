@@ -47,7 +47,7 @@ pub struct ServerChange {
     /// Sites that answered before the change and were checked afterwards.
     #[serde(default)]
     pub sites: u32,
-    /// How many more the agent had no time to check.
+    /// How many more the agent could not check: it ran out of time, or their record is damaged.
     #[serde(default, skip_serializing_if = "zero")]
     pub unchecked: u32,
     /// The ones of them that do not answer any more.

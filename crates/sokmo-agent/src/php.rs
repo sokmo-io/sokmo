@@ -67,14 +67,7 @@ pub fn execute(args: &[&str], data: &[u8]) -> Result<()> {
     ensure!(data.is_empty(), "Unexpected input");
     let php = Php::new(&System, Duration::ZERO);
     match args {
-        ["status"] => {
-            let records = if System.exists(registry::DIR)? {
-                registry::load()?
-            } else {
-                Vec::new()
-            };
-            crate::say(&php.status(&records)?)
-        }
+        ["status"] => crate::say(&php.inventory()?),
         ["count"] => {
             let counted = crate::usage::read(&System);
             // The count itself is right, whatever happens here.
@@ -381,6 +374,15 @@ impl<'a, H: Host> Php<'a, H> {
         Ok(differences)
     }
 
+    fn inventory(&self) -> Result<PhpStatus> {
+        let inventory = registry::inventory(self.host)?;
+        // An older panel could offer to remove a version if a site were missing.
+        ensure!(!inventory.missing, "{}", inventory.errors.join(" "));
+        let mut status = self.status(&inventory.records)?;
+        status.record_errors = inventory.errors;
+        Ok(status)
+    }
+
     fn status(&self, records: &[Record]) -> Result<PhpStatus> {
         let processes = self.processes()?;
         let mut versions = Vec::new();
@@ -392,6 +394,7 @@ impl<'a, H: Host> Php<'a, H> {
             }
             packages.insert(version, installed.iter().map(|package| package.name.clone()).collect());
             let units = self.units(version)?;
+            let sites = sites(records, &units, version)?;
             let ready = self.has_all(version, &installed)?;
             versions.push(InstalledPhp {
                 version,
@@ -400,8 +403,8 @@ impl<'a, H: Host> Php<'a, H> {
                     .find(|package| package.name.ends_with("-common"))
                     .and_then(|package| Some(package.release.split(['-', '+', '~']).next()?.into())),
                 ready,
-                sites: sites(records, &units)?,
-                in_use: !units.is_empty() || processes.contains(&version),
+                in_use: !sites.is_empty() || !units.is_empty() || processes.contains(&version),
+                sites,
                 differences: if ready { self.differences(version).ok() } else { None },
             });
         }
@@ -425,6 +428,7 @@ impl<'a, H: Host> Php<'a, H> {
                 .collect::<Vec<_>>()
                 .into(),
             extensions: self.version_extensions(&packages)?.into(),
+            record_errors: Vec::new(),
             site_extensions: self.site_extensions(records)?.into(),
         })
     }
@@ -687,12 +691,14 @@ fn own_unit(version: PhpVersion) -> String {
     format!("php{version}-fpm.service")
 }
 
-fn sites(records: &[Record], units: &[String]) -> Result<Vec<u64>> {
+fn sites(records: &[Record], units: &[String], version: PhpVersion) -> Result<Vec<u64>> {
     let mut ids = Vec::new();
     for record in records {
         let site = record.site.target()?;
         let own = [site.web_unit(), site.worker_template_unit(), site.scheduler_unit()];
-        if units.contains(&registry::path(site.id)) || own.iter().any(|name| units.contains(&format!("{UNITS}/{name}")))
+        if site.php == Some(version)
+            || units.contains(&registry::path(site.id))
+            || own.iter().any(|name| units.contains(&format!("{UNITS}/{name}")))
         {
             ids.push(site.id);
         }

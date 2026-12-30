@@ -60,6 +60,9 @@ pub struct UpdatesStatus {
     pub agent_held: bool,
     /// What still runs files that an update replaced.
     pub old_files: Known<OldFiles>,
+    /// Site files the agent could not read, with the reason and what to check.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub record_errors: Vec<String>,
     /// What changed by itself. `None` from an agent before 0.15.0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changes: Option<ServerChanges>,
@@ -401,6 +404,7 @@ mod tests {
             sources: vec![source(SourceKind::Ubuntu, Some(1)), source(SourceKind::Php, Some(2))].into(),
             waiting: Some(Known::default()),
             agent_held: false,
+            record_errors: Vec::new(),
             old_files: Known::default(),
             changes: None,
         }

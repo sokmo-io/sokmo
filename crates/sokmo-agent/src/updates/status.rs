@@ -22,7 +22,11 @@ impl<H: Host> Updates<'_, H> {
         Ok(Some(state))
     }
 
-    pub(super) fn status(&self, records: &[Record]) -> Result<UpdatesStatus> {
+    pub(super) fn report(&self) -> Result<UpdatesStatus> {
+        self.status(registry::inventory(self.host)?)
+    }
+
+    pub(super) fn status(&self, inventory: registry::Inventory) -> Result<UpdatesStatus> {
         let state = self.recount(false)?.unwrap_or_default();
         let mut sources: Vec<UpdateSource> = state.sources.into_iter().map(|read| read.source).collect();
         // Someone can empty the folder between two looks. Then nothing waits, as far as apt knows.
@@ -38,7 +42,8 @@ impl<H: Host> Updates<'_, H> {
             sources: sources.into(),
             waiting: state.waiting.map(Known::from),
             agent_held: state.agent_held,
-            old_files: self.old_files(records)?.into(),
+            old_files: self.old_files(&inventory)?.into(),
+            record_errors: inventory.errors,
             changes: None,
         })
     }

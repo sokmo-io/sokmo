@@ -262,7 +262,7 @@ impl ServerChange {
 
     pub(crate) fn unchecked_sites(&self) -> Option<String> {
         let count = usize::try_from(self.unchecked).ok()?;
-        (count > 0).then(|| format!("The check right after it had no time for {}", site_count(count)))
+        (count > 0).then(|| format!("The check right after it missed {}", site_count(count)))
     }
 
     /// "All 12 sites answered". `None` when there was no site to ask.

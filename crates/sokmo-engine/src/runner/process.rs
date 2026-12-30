@@ -294,6 +294,7 @@ mod tests {
                 .collect::<Vec<_>>()
                 .into(),
             extensions: Vec::new().into(),
+            record_errors: Vec::new(),
             site_extensions: sites
                 .clone()
                 .map(|site| SiteExtensions {

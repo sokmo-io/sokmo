@@ -622,10 +622,10 @@ async fn a_site_the_agent_missed_can_be_in_the_same_alert(app: Application) -> l
     assert_eq!(fleet.events().await?, [SiteDown]);
     let sent = fleet.sent().await?;
     assert_eq!(sent[0].message.title, "3 sites on web-1 are down");
-    assert!(!sent[0].message.text.contains("no time"));
+    assert!(!sent[0].message.text.contains("missed"));
     assert_eq!(
         fleet.changes().await?[0].said_sites().as_deref(),
-        Some("3 sites stopped answering. The check right after it had no time for 1 site")
+        Some("3 sites stopped answering. The check right after it missed 1 site")
     );
 
     app.travel(11.minutes());
@@ -699,7 +699,7 @@ async fn the_diary_records_what_is_known_an_hour_after_the_change(app: Applicati
     assert_eq!(diary.len(), 1);
     assert_eq!(
         diary[0].meta.as_ref().unwrap()["answered"],
-        "The check right after it had no time for 1 site"
+        "The check right after it missed 1 site"
     );
     assert!(fleet.sent().await?.is_empty());
     Ok(())

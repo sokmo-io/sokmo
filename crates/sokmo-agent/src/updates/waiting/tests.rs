@@ -269,6 +269,7 @@ fn many_holds_fit_in_the_panels_answer_and_still_wait_for_a_person() {
         sources: Default::default(),
         waiting: Some(updates.into()),
         agent_held: true,
+        record_errors: Vec::new(),
         old_files: Default::default(),
         changes: None,
     };

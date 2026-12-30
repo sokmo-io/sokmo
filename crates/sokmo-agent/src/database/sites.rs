@@ -182,3 +182,27 @@ pub fn sizes(host: &impl Host, names: &[&str]) -> Result<String> {
     let sql = sizes_sql(program, names).map_err(anyhow::Error::msg)?;
     Ok(ask_for(host, &sql, SIZES)?.replace('\t', "|"))
 }
+
+pub fn local_sizes(host: &impl Host) -> Result<String> {
+    let inventory = crate::registry::inventory(host)?;
+    let names: Vec<_> = inventory
+        .records
+        .into_iter()
+        .map(|record| record.site)
+        .filter(|site| site.database_kind != DatabaseKind::Postgresql)
+        .map(|site| site.database_name())
+        .collect();
+    let mut answer = String::new();
+    if !names.is_empty() {
+        answer = sizes(host, &names.iter().map(String::as_str).collect::<Vec<_>>())?;
+    }
+    if !inventory.errors.is_empty() {
+        // Older panels take only lines of name|bytes.
+        if !answer.is_empty() && !answer.ends_with('\n') {
+            answer.push('\n');
+        }
+        answer.push_str(&serde_json::json!({ "record_errors": inventory.errors }).to_string());
+        answer.push('\n');
+    }
+    Ok(answer)
+}

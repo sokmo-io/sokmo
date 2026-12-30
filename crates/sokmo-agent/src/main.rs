@@ -229,15 +229,7 @@ fn main() -> Result<()> {
             System.check_directory("/var/lib/sokmo")?;
             System.check_directory(registry::DIR)?;
             registry::check_parents()?;
-            let sites = registry::load()?.into_iter().map(|record| record.site);
-            let names: Vec<_> = sites
-                .filter(|site| site.database_kind != DatabaseKind::Postgresql)
-                .map(|site| site.database_name())
-                .collect();
-            if !names.is_empty() {
-                let names: Vec<_> = names.iter().map(String::as_str).collect();
-                print!("{}", database::sites::sizes(&System, &names)?);
-            }
+            print!("{}", database::sites::local_sizes(&System)?);
             return Ok(());
         }
         // These only count and answer. They have a lock of their own.
@@ -444,7 +436,9 @@ fn main() -> Result<()> {
     }
     if args[0] == "db" {
         return match args {
-            ["db", "login", _, verb] => logins::execute(&System, &record.site.database_identity(), verb, &data),
+            ["db", "login", _, verb] => {
+                logins::execute(&System, &record.site.database_identity(), &records, verb, &data)
+            }
             _ => create_database(&System, record, &data),
         };
     }

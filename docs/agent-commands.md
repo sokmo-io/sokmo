@@ -41,6 +41,17 @@ file. The agent checks the number against the filename and the account against t
 It can read these even if the saved copies of installed files or the separate visitor setting are
 damaged. It still refuses a specification it cannot validate.
 
+For a build, `db create` or `db login`, the agent reads the whole record of the named site. From
+the others it checks only the site number, owner, account and numeric user ID, database name, slug,
+port and all hostnames, including redirects and the matching www name. A broken worker setting on
+another site can wait, but a misspelt or unknown setting name cannot: it might be the database name. If a name or port might be taken, the command stops before making a change.
+
+The answers to `php status` and `updates status` can include `record_errors`, a list of messages
+naming the sites and files to check. The same field comes in a separate JSON line after the
+`name|bytes` lines of `db sizes`, even when there are no sizes to give. Older panels ignore it.
+The field is absent when every record was readable. A warning can still come with a result for
+that site when its registration gives all the information the report needs.
+
 | Work | What the agent needs from other sites and what happens when a file cannot be read |
 |---|---|
 | Services, journal, owner, removal status, diagnosis, health, deploy commands and database certificates | These use the site's existing account, files, ports and sockets. They can continue without another site's record. PHP also needs a memory budget, described below. |
@@ -53,10 +64,11 @@ damaged. It still refuses a specification it cannot validate.
 | PHP settings, pools and deploys | A change or trial reads its own site. The memory budget leaves room for a pool when nobody can tell whether a site has PHP. Pool updates and repairs continue for readable sites, report the damaged ones and leave unfinished pool updates for the next count. A change that was cut off counts as put back unless a site with an unfinished change cannot be read or repaired. The two commands that let PHP start and finish reading uploads need only the main file and never save the record. |
 | Redis | Status, changes and recovery use the site's own record and socket. Memory limits come from the separate `.redis` files. An unreadable limit still stops a calculation that needs the total. |
 | Counts and reports | Usage and protection count the sites they can read. Usage keeps earlier numbers for unreadable entries. Asking for one site's refused requests requires its record. Security checks leave site files, keys and certificates unknown if the list fails and continue the independent checks. |
-| Databases and backups | Status, queue and failures read the named site. Creating a database or changing a login requires all registrations. The server-wide size list still needs all records. Backups, restores and copies check ownership in the database itself and do not scan site records. |
-| Builds and kept packages | The build checks the site and PHP version, and checks the build account against every user and database. These reads still require all records. Cleanup cannot declare a site gone from an incomplete list. |
-| PHP inventory and extensions | Status and extension maintenance still require the complete list of versions, settings and packages. A failed scan cannot free a package another site needs. |
-| Updates | The report on old files maps services to sites and PHP versions. The check after package changes compares the sites that answer. These scans still require all records. A restart may already have run before its report fails. |
+| Databases and backups | Status, queue and failures read the named site. Creating a database or changing a login checks the names above. A new login cannot take a reserved account or database name. The size list leaves out unknown databases. A missing size never means zero. Backups, restores and copies check ownership in the database itself and do not scan site records. |
+| Builds and kept packages | The build checks the site and its PHP version, and checks the build account against every user and database. Cleanup cannot declare a site gone from an incomplete list. |
+| PHP inventory and extensions | Status can use a registration without the saved files or visitor setting. It stops if a registration is missing from the count. Otherwise the panel could offer to remove a version in use or assume default settings and no extensions. Extension maintenance still needs every full record. |
+| Updates | Status reports old files for known sites and services. If a registration is unreadable and a running site with old files cannot be identified, status stops. Leaving it out could make the server look up to date. A restart still needs every record for its final count and may already have run before its report fails. |
+| Checks after updates and restarts | The agent checks the readable sites and counts the others as `unchecked`. It remembers which ones answered before. For up to an hour a later check can finish the comparison. A site with no earlier answer stays unknown for that change. A file whose name is not a site number belongs to no site and stops the check. |
 | Configuration and tuning | After an update of the agent, the firewall and the database sign-in need every registration. Without one of them the setup of the server stays unfinished, and the panel waits with restarts, keys and removals there. Sharing memory with a new database program needs the same. The later steps for protection, keys, web server files and visitor pages need every full record. If one is damaged they are left out for all sites, and the report of the server names the file. |
 
 ## State of the server

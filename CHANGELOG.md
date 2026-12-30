@@ -11,6 +11,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 repairs. The tool runs only where Sokmo is developed and built, never in a panel or on your servers
 ([#1217](https://github.com/sokmo-io/sokmo/issues/1217), [#1219](https://github.com/sokmo-io/sokmo/issues/1219)).
 
+**A damaged site record could stop builds and database work for other sites.** They can now
+continue when the agent can check the names and ports. The check after an update counts the sites it
+missed ([#701](https://github.com/sokmo-io/sokmo/issues/701)).
+
 **A database name could stay reserved for good when the server did not answer.** Sokmo checks again
 and frees the name when the server says the database is gone. **Kept without a site** shows which
 databases the server confirmed ([#1207](https://github.com/sokmo-io/sokmo/issues/1207)).
@@ -2601,6 +2605,12 @@ is older than the version it needs and records each update in the Diary.
 Each published version is also a [release on GitHub](https://github.com/sokmo-io/sokmo/releases).
 
 ### 0.22.0 — not published
+
+- A new database login cannot take the account or database name of another site.
+- Builds, database creation and login changes can go ahead when another site has a broken setting
+  and the agent can still check who owns each name and port. Reports name the files to check.
+  A missed site counts as unchecked after an update or restart
+  ([#701](https://github.com/sokmo-io/sokmo/issues/701)).
 
 - The agent starts up to four site checks at once for a minute after updates or 90 seconds after a
   restart. Each site gets two seconds to answer. A later step remembers earlier stops. Regular checks

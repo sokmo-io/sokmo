@@ -1244,3 +1244,31 @@ fn a_long_restart_holds_up_only_its_own_site() {
         assert!(done.recv_timeout(soon).is_ok(), "{command} never began");
     }
 }
+
+pub(crate) fn three_entries(host: &impl Host) -> Result<Vec<(String, Result<Record>)>> {
+    Ok((1..=3)
+        .filter_map(|id| {
+            registry::one(host, id)
+                .transpose()
+                .map(|record| (registry::path(id), record))
+        })
+        .collect())
+}
+
+pub(crate) fn three_records(host: &impl Host) -> Result<()> {
+    for id in 1..=3 {
+        let mut site = spec(id);
+        site.database_kind = DatabaseKind::Mysql;
+        site.runtime = Some(sokmo_engine::Runtime::Php);
+        site.php = Some(sokmo_engine::php::PhpVersion::V8_4);
+        let record = Record {
+            site,
+            user: format!("site_{id}"),
+            uid: 1000,
+            installed: Default::default(),
+            coming: Default::default(),
+        };
+        host.install(&registry::path(id), Some(&serde_json::to_string(&record)?))?;
+    }
+    Ok(())
+}
