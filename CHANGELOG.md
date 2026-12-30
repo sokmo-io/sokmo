@@ -2668,6 +2668,8 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
   ([#1238](https://github.com/sokmo-io/sokmo/issues/1238)).
 - The restore test of a MySQL backup no longer fails when the database has two or more events
   ([#1248](https://github.com/sokmo-io/sokmo/issues/1248)).
+- A backup of MySQL no longer names its database beside an event that is older than a change of the
+  character set. A restore could fail there ([#1246](https://github.com/sokmo-io/sokmo/issues/1246)).
 - If a connection check fails, the agent still reports a database as down when systemd says it failed
   or stopped. Otherwise it reports the failed check separately. It refuses to restart a running
   database on a failed check. After a start it tries failed checks again, and says at once when
