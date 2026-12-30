@@ -67,7 +67,6 @@
         "src/actions/server_agents.rs > enroll": 110,
         "src/actions/server_builds.rs": 1800,
         "src/actions/server_builds.rs > explain": 120,
-        "src/actions/server_changes.rs > save": 130,
         "src/actions/site_protection.rs": 1100,
         "src/actions/sites.rs": 1200,
         "src/actions/sites.rs > remove": 150,
@@ -95,7 +94,6 @@
         "src/mcp/new_sites.rs > fill_in": 170,
         "src/notifications/digest.rs > day": 200,
         "src/notifications/digest.rs > digest": 140,
-        "src/notifications/events.rs": 1100,
         "src/notifications/monitor.rs > record": 120,
         "src/routes/web.rs > routes": 550
     },

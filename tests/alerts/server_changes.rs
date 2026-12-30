@@ -599,3 +599,108 @@ async fn nothing_old_wakes_anybody(app: Application) -> laravel::Result<()> {
     assert_eq!(fleet.diary().await?.len(), 1);
     Ok(())
 }
+
+#[laravel::test]
+async fn a_site_the_agent_missed_can_be_in_the_same_alert(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let mut fleet = Fleet::new(&app, 3, "0.22.0").await?;
+    let mut change = record(
+        7,
+        20,
+        json!({
+            "programs": nginx(), "sites": 2, "unchecked": 1,
+            "stopped": [fleet.sites[0].id, fleet.sites[1].id],
+        }),
+    );
+    fleet.answer = answer(false, json!([change]));
+    for _ in 0..5 {
+        fleet.minute(&app, 502).await?;
+    }
+    let page = server_changes::ServerInstalls::for_server(&fleet.server).await?;
+    assert_eq!(json!(page)["list"][0]["unchecked"], 1);
+    assert_eq!(page.list[0].stopped.len(), 3);
+    assert_eq!(fleet.events().await?, [SiteDown]);
+    let sent = fleet.sent().await?;
+    assert_eq!(sent[0].message.title, "3 sites on web-1 are down");
+    assert!(!sent[0].message.text.contains("no time"));
+    assert_eq!(
+        fleet.changes().await?[0].said_sites().as_deref(),
+        Some("3 sites stopped answering. The check right after it had no time for 1 site")
+    );
+
+    app.travel(11.minutes());
+    let status: UpdatesStatus = serde_json::from_value(answer(false, json!([change])).unwrap())?;
+    server_changes::keep(&fleet.server, &status).await?;
+    assert!(fleet.diary().await?.is_empty());
+
+    // The next look finishes the same check without moving the time of the restart or update.
+    change["sites"] = json!(3);
+    change["stopped"] = json!(fleet.sites.iter().map(|site| site.id).collect::<Vec<_>>());
+    change.as_object_mut().unwrap().remove("unchecked");
+    let status: UpdatesStatus = serde_json::from_value(answer(false, json!([change])).unwrap())?;
+    server_changes::keep(&fleet.server, &status).await?;
+    let page = server_changes::ServerInstalls::for_server(&fleet.server).await?;
+    assert!(json!(page)["list"][0].get("unchecked").is_none());
+    server_changes::keep(&fleet.server, &status).await?;
+    let diary = fleet.diary().await?;
+    assert_eq!(diary.len(), 1);
+    assert_eq!(
+        diary[0].meta.as_ref().unwrap()["answered"],
+        "All 3 sites stopped answering"
+    );
+    assert_eq!(fleet.events().await?, [SiteDown]);
+    Ok(())
+}
+
+/// Agent 0.21.0 lets a step join within ten minutes of the last check, however long the run takes.
+#[laravel::test]
+async fn the_diary_waits_for_the_last_step_of_a_long_run(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let fleet = Fleet::new(&app, 3, "0.21.0").await?;
+    let now = laravel::now().timestamp().as_second() - BEHIND;
+    let mut change = record(7, 65 * 60, json!({"programs": nginx(), "checked_at": now - 60}));
+    let keep = async |change: &serde_json::Value| {
+        let status: UpdatesStatus = serde_json::from_value(answer(false, json!([change])).unwrap())?;
+        server_changes::keep(&fleet.server, &status).await
+    };
+    keep(&change).await?;
+    assert!(fleet.diary().await?.is_empty());
+
+    app.travel(5.minutes());
+    change["checked_at"] = json!(now + 240);
+    change["stopped"] = json!([fleet.sites[0].id]);
+    keep(&change).await?;
+    app.travel(11.minutes());
+    keep(&change).await?;
+    let diary = fleet.diary().await?;
+    assert_eq!(diary.len(), 1);
+    assert_eq!(
+        diary[0].meta.as_ref().unwrap()["answered"],
+        "1 of 3 sites stopped answering"
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_diary_records_what_is_known_an_hour_after_the_change(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let fleet = Fleet::new(&app, 1, "0.22.0").await?;
+    let change = record(7, 3599, json!({"restarted": true, "sites": 0, "unchecked": 1}));
+    let keep = async || {
+        let status: UpdatesStatus = serde_json::from_value(answer(false, json!([change])).unwrap())?;
+        server_changes::keep(&fleet.server, &status).await
+    };
+    keep().await?;
+    assert!(fleet.diary().await?.is_empty());
+    app.travel(1.second());
+    keep().await?;
+    keep().await?;
+    let diary = fleet.diary().await?;
+    assert_eq!(diary.len(), 1);
+    assert_eq!(
+        diary[0].meta.as_ref().unwrap()["answered"],
+        "The check right after it had no time for 1 site"
+    );
+    assert!(fleet.sent().await?.is_empty());
+    Ok(())
+}

@@ -116,7 +116,8 @@ async fn an_ai_client_reads_the_same_and_a_limited_one_only_its_sites(app: Appli
     .await?;
     let server = Server::find_or_fail(site.server_id).await?;
     let now = laravel::now().timestamp();
-    note(&server, 1, now, &[&site, &hidden]).await?;
+    let mut change = note(&server, 1, now, &[&site, &hidden]).await?;
+    update!(change { unchecked: 2 }).await?;
     let everything = AccessToken::issue(&owner, "all", TokenScope::Read).await?;
     let mut limited = AccessToken::issue(&owner, "one", TokenScope::Read).await?;
     limited.token.limit_to_sites(&[site.id]).await?;
@@ -140,9 +141,11 @@ async fn an_ai_client_reads_the_same_and_a_limited_one_only_its_sites(app: Appli
     let all = ask(&everything.plain_text).await;
     assert_eq!(all["programs"][0]["name"], "PHP 8.4");
     assert_eq!(all["sites"], 3);
+    assert_eq!(all["unchecked"], 2);
     assert_eq!(all["stopped_sites"].as_array().unwrap().len(), 2);
     let one = ask(&limited.plain_text).await;
     assert_eq!(one["sites"], Value::Null);
+    assert_eq!(one["unchecked"], Value::Null);
     assert_eq!(one["stopped_sites"], json!([site.name]));
     assert!(!one.to_string().contains(&hidden.name));
     Ok(())

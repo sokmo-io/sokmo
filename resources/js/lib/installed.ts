@@ -35,6 +35,9 @@ export function logoOf(one: ServerInstall): string | null {
 export function answered(one: ServerInstall): { bad: boolean; text: string; short: string } | null {
     const stopped = stoppedCount(one);
     if (stopped > 0) {
+        if (one.unchecked) {
+            return { bad: true, text: `${plural(stopped, 'site')} stopped answering`, short: `${stopped} stopped` };
+        }
         const sites = Math.max(one.sites, stopped);
         if (sites === 1) return { bad: true, text: 'Its site stopped answering', short: 'Its site stopped' };
         const who = stopped === sites ? `All ${sites}` : `${stopped} of ${sites}`;
@@ -45,6 +48,9 @@ export function answered(one: ServerInstall): { bad: boolean; text: string; shor
         return { bad: true, text: `${who} did not come back`, short: `${who} down` };
     }
     if (one.sites === 0) return null;
+    if (one.unchecked) {
+        return { bad: false, text: `${plural(one.sites, 'site')} answered`, short: `${one.sites} answered` };
+    }
     if (one.sites === 1) return { bad: false, text: 'Its site answered', short: 'Its site answered' };
     return { bad: false, text: `All ${one.sites} sites answered`, short: `All ${one.sites} answered` };
 }

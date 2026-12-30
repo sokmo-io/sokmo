@@ -57,6 +57,10 @@ fn short(text: &str, most: usize) -> String {
     text.chars().filter(|c| !c.is_control()).take(most).collect()
 }
 
+fn number(value: u32) -> i32 {
+    i32::try_from(value).unwrap_or(i32::MAX)
+}
+
 /// Saves the records of an answer. One that the panel has already costs nothing.
 pub async fn keep(server: &Server, status: &UpdatesStatus) -> laravel::Result<()> {
     let Some(found) = &status.changes else { return Ok(()) };
@@ -74,7 +78,9 @@ pub async fn keep(server: &Server, status: &UpdatesStatus) -> laravel::Result<()
         let row = known.iter().find(|row| row.record == record.id);
         let closed = record.closed(status.now);
         if row.is_some_and(|row| {
-            row.checked_by_server == record.checked_at && (row.logged_at.is_some() || !closed || !tells(record))
+            row.checked_by_server == record.checked_at
+                && row.unchecked == number(record.unchecked)
+                && (row.logged_at.is_some() || !closed || !tells(record))
         }) {
             continue;
         }
@@ -95,12 +101,10 @@ fn tells(record: &changes::ServerChange) -> bool {
     record.restarted || !record.programs.is_empty()
 }
 
-async fn save(
+async fn stopped_on(
     server: &Server,
     record: &changes::ServerChange,
-    (happened_at, checked_at): (Timestamp, Timestamp),
-    closed: bool,
-) -> laravel::Result<()> {
+) -> laravel::Result<(Vec<StoppedSite>, Vec<LostService>)> {
     let ids: Vec<u64> = record
         .stopped
         .iter()
@@ -136,6 +140,16 @@ async fn save(
             site: names.iter().find(|site| Some(site.id) == service.site).cloned(),
         })
         .collect();
+    Ok((stopped, services))
+}
+
+async fn save(
+    server: &Server,
+    record: &changes::ServerChange,
+    (happened_at, checked_at): (Timestamp, Timestamp),
+    closed: bool,
+) -> laravel::Result<()> {
+    let (stopped, services) = stopped_on(server, record).await?;
     let programs: Vec<ProgramChange> = record
         .ranked()
         .into_iter()
@@ -146,7 +160,6 @@ async fn save(
             packages: program.packages,
         })
         .collect();
-    let number = |value: u32| i32::try_from(value).unwrap_or(i32::MAX);
 
     db::transaction(async |_| {
         let row = ServerChange::query()
@@ -167,6 +180,7 @@ async fn save(
                     programs: Json(programs),
                     more_programs: number(record.more_programs),
                     sites: number(record.sites),
+                    unchecked: number(record.unchecked),
                     stopped: Json(stopped),
                     more_stopped: number(record.more_stopped),
                     services: Json(services),
@@ -186,6 +200,7 @@ async fn save(
                     programs: Json(programs),
                     more_programs: number(record.more_programs),
                     sites: number(record.sites),
+                    unchecked: number(record.unchecked),
                     stopped: Json(stopped),
                     more_stopped: number(record.more_stopped),
                     services: Json(services),
@@ -226,6 +241,11 @@ async fn save(
     .await
 }
 
+fn site_count(count: usize) -> String {
+    let noun = if count == 1 { "site" } else { "sites" };
+    format!("{count} {noun}")
+}
+
 impl ServerChange {
     /// "Nginx was updated from 1.30.1 to 1.30.2". `None` for a restart without packages.
     pub fn said_programs(&self) -> Option<String> {
@@ -240,6 +260,11 @@ impl ServerChange {
         })
     }
 
+    pub(crate) fn unchecked_sites(&self) -> Option<String> {
+        let count = usize::try_from(self.unchecked).ok()?;
+        (count > 0).then(|| format!("The check right after it had no time for {}", site_count(count)))
+    }
+
     /// "All 12 sites answered". `None` when there was no site to ask.
     pub fn said_sites(&self) -> Option<String> {
         let stopped = self.stopped_sites();
@@ -247,12 +272,20 @@ impl ServerChange {
         let sites = usize::try_from(self.sites).unwrap_or(0).max(stopped);
         let mut said = match (sites, stopped) {
             (0, 0) => None,
+            (sites, 0) if self.unchecked > 0 => Some(format!("{} answered", site_count(sites))),
+            (_, stopped) if self.unchecked > 0 => Some(format!("{} stopped answering", site_count(stopped))),
             (1, 0) => Some("Its site answered".to_owned()),
             (sites, 0) => Some(format!("All {sites} sites answered")),
             (1, _) => Some("Its site stopped answering".to_owned()),
             (sites, stopped) if sites == stopped => Some(format!("All {sites} sites stopped answering")),
             (sites, stopped) => Some(format!("{stopped} of {sites} sites stopped answering")),
         };
+        if let Some(missed) = self.unchecked_sites() {
+            said = Some(match said {
+                Some(text) => format!("{text}. {missed}"),
+                None => missed,
+            });
+        }
         if !self.services.0.is_empty() {
             let lost = match self.services.0.as_slice() {
                 [one] => format!("{} did not come back", capital(&one.name())),
@@ -652,6 +685,8 @@ pub struct Installed {
     pub sites: i32,
     pub stopped: Vec<InstalledSite>,
     pub more_stopped: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unchecked: Option<i32>,
     /// The services that did not come back.
     pub services: Vec<String>,
 }
@@ -724,6 +759,7 @@ impl ServerInstalls {
                         .collect(),
                     more_programs: row.more_programs,
                     sites: row.sites,
+                    unchecked: (row.unchecked > 0).then_some(row.unchecked),
                     stopped: row
                         .stopped_list()
                         .into_iter()

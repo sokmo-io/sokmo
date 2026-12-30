@@ -959,12 +959,7 @@ fn nothing_reloads_while_dpkg_works() {
     fixture.process(50, &format!("{SLICE}/shop-web.service"), ssl);
     fixture.server.mains.set("MainPID=50\nId=shop-web.service\n");
     let updates = fixture.updates();
-    let changes = Changes::in_folder(
-        &fixture.server,
-        fixture.dir.path(),
-        updates.dpkg_lock.clone(),
-        Duration::ZERO,
-    );
+    let changes = Changes::in_folder(&System, fixture.dir.path(), updates.dpkg_lock.clone(), Duration::ZERO);
 
     let dpkg = fs::File::create(&updates.dpkg_lock).unwrap();
     dpkg_works(&dpkg, true);
