@@ -7,9 +7,18 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**Three weaknesses became known in the tool that builds Sokmo's pages.** It now uses `vite-plus` 1.11.1, which has the
+repairs. The tool runs only where Sokmo is developed and built, never in a panel or on your servers
+([#1217](https://github.com/sokmo-io/sokmo/issues/1217)).
+
 **A database name could stay reserved for good when the server did not answer.** Sokmo checks again
 and frees the name when the server says the database is gone. **Kept without a site** shows which
 databases the server confirmed ([#1207](https://github.com/sokmo-io/sokmo/issues/1207)).
+
+**The Updates page and MCP show how many sites the server missed after an update or restart.**
+The panel’s own checks can find those sites down, so the alert about stopped sites leaves out that count.
+The Diary waits up to an hour from the change for the missing results
+([#888](https://github.com/sokmo-io/sokmo/issues/888)).
 
 **A setup retry could lose the old database name or list a deleted restore copy again.** When a name
 clashes on the app server, Sokmo keeps the old name if the database may still be there. If a later step
@@ -2593,6 +2602,10 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 
 ### 0.22.0 — not published
 
+- The agent starts up to four site checks at once for a minute after updates or 90 seconds after a
+  restart. Each site gets two seconds to answer. A later step remembers earlier stops. Regular checks
+  can fill in missing results for an hour after the change
+  ([#888](https://github.com/sokmo-io/sokmo/issues/888)).
 - If setup stops after writing the memory limit for all sites, the size limit for logs or an agent timer,
   the next run applies the limit or timer schedule without restarting any site ([#666](https://github.com/sokmo-io/sokmo/issues/666)).
 - A separate database server can give a new site a name that a closed grant still reserved.

@@ -14,6 +14,7 @@ const SECRET: &str = "s3cret-word";
 struct Server {
     says: RefCell<HashMap<&'static str, Option<String>>>,
     status: Cell<Option<u16>>,
+    page_limit: Cell<Duration>,
     calls: RefCell<Vec<String>>,
     given: RefCell<Vec<String>>,
     config: HashMap<&'static str, String>,
@@ -44,6 +45,7 @@ impl Server {
         Self {
             says: RefCell::new(says.map(|(program, said)| (program, Some(said))).into()),
             status: Cell::new(Some(200)),
+            page_limit: Cell::default(),
             calls: RefCell::default(),
             given: RefCell::default(),
             config: HashMap::new(),
@@ -108,7 +110,8 @@ impl Host for Server {
         Ok(())
     }
 
-    fn page(&self, socket: &str, owner: Option<u32>, page: &Page, _: Duration) -> Result<u16> {
+    fn page(&self, socket: &str, owner: Option<u32>, page: &Page, limit: Duration) -> Result<u16> {
+        self.page_limit.set(limit);
         assert_eq!((socket, owner), ("/run/app-1-web.sock", None));
         assert_eq!(
             page.release,
@@ -444,6 +447,15 @@ fn a_page_on_a_port_gives_its_status_or_nothing() {
     assert_eq!(ask(b"SSH-2.0-OpenSSH 9.9 here").0, None);
     assert_eq!(ask(b"HTTP/1.1").0, None);
     assert!(web_page(1, "shop.example.com", "/up", ANSWER).is_err());
+}
+
+#[test]
+fn finding_the_php_release_takes_none_of_the_time_to_answer() {
+    let server = Server::new();
+    server.look(php());
+    assert_eq!(server.page_limit.get(), ANSWER);
+    health(&server, &[record(php())], 1, "/up").unwrap();
+    assert_eq!(server.page_limit.get(), HEALTH);
 }
 
 #[test]
