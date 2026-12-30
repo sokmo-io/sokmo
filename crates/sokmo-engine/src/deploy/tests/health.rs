@@ -1,5 +1,24 @@
 use super::*;
 
+#[tokio::test(start_paused = true)]
+async fn a_redirect_on_the_first_deploy_names_the_page_and_its_answer() {
+    let mut site = site(Runtime::Php);
+    site.health_path = "/".into();
+    let plan = DeployPlan::new(&server("sokmo"), site, release(NEW), asking(false)).unwrap();
+    let runner = FakeRunner::new();
+    runner.on_key(
+        "deploy.switch",
+        FakeResponse::ok().stdout("sokmo:previous=").stdout("sokmo:switched"),
+    );
+    runner.on_key("site.answer", FakeResponse::ok().stdout("302"));
+    runner.on_key("site.diagnose", FakeResponse::ok().stdout(HEALTHY));
+    let outcome = run_deploy(&plan, &runner, &FakeHealthChecker::always(200), &mut |_| {}).await;
+    let DeployOutcome::Failed { cause, .. } = outcome else {
+        panic!("expected a failed check: {outcome:?}");
+    };
+    assert_eq!(cause.findings()[0].message, "/ answered 302");
+}
+
 async fn public_failure(ask_app: bool, answer: FakeHealth) -> Finding {
     let runner = fake_server();
     runner.on_key("site.answer", FakeResponse::ok().stdout("200"));

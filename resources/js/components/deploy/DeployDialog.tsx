@@ -9,6 +9,7 @@ import { MissingBuild } from '@/components/FirstBuild';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { Skeleton } from '@/components/Skeleton';
 import { Time } from '@/components/Time';
+import { deployCheck } from '@/lib/findings';
 import { stepName } from '@/lib/status';
 import type { BuildsOn } from '@/types/models';
 import { panelConnected, panelUnavailable } from '@/lib/panelConnection';
@@ -18,6 +19,7 @@ import { DomainAway } from './DomainAway';
 interface Plan {
     name: string;
     site: string;
+    health_path: string;
     server: string;
     branch: string;
     repository?: string;
@@ -41,16 +43,26 @@ interface Plan {
     tries_first: boolean;
 }
 
+function releaseSummary(plan: Plan): string {
+    if (plan.redeploy) return 'This redeploys the live release.';
+    if (plan.rebuild) return 'This builds the live commit again, into a new release.';
+    if (plan.live_sha) return 'This replaces the live release.';
+    if (plan.release_unknown) return 'The live release is unknown. Check the server before deploying.';
+    return 'This is the first deploy. An app that you move here needs its old APP_KEY first. Other keys can wait.';
+}
+
 /** What happens before visitors get the release. A small server has no room for the trial. */
 function beforeTheSwitch(plan: Plan): string {
+    const check = plan.live_sha || plan.release_unknown ? undefined : deployCheck(plan.health_path);
+    const after = check ? ` ${check}` : '';
     if (plan.builds_on !== 'server') {
         return plan.tries_first
-            ? 'Sokmo tries the release first, if the server has room for that.'
-            : 'Sokmo switches releases before checking health.';
+            ? `Sokmo tries the release first, if the server has room for that.${after}`
+            : (check ?? 'Sokmo switches releases before checking health.');
     }
     const visitors = plan.live_sha ? ' Visitors stay on the live release until then.' : '';
     const trial = plan.tries_first ? ' Then Sokmo tries the release, if the server has room for that.' : '';
-    return `${plan.server} builds it first.${visitors}${trial}`;
+    return `${plan.server} builds it first.${visitors}${trial}${after}`;
 }
 
 const eventName = 'sokmo:preview-deploy';
@@ -185,16 +197,7 @@ export function DeployDialog() {
                         )
                     )}
                     <p className="text-fg-muted">
-                        {plan.redeploy
-                            ? 'This redeploys the live release.'
-                            : plan.rebuild
-                              ? 'This builds the live commit again, into a new release.'
-                              : plan.live_sha
-                                ? 'This replaces the live release.'
-                                : plan.release_unknown
-                                  ? 'The live release is unknown. Check the server before deploying.'
-                                  : 'This is the first deploy. An app that you move here needs its old APP_KEY first. Other keys can wait.'}{' '}
-                        {beforeTheSwitch(plan)}
+                        {releaseSummary(plan)} {beforeTheSwitch(plan)}
                     </p>
                 </div>
             ) : (

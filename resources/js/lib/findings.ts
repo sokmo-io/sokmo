@@ -1,4 +1,5 @@
 import type { BuildFile } from '@/lib/buildFile';
+import { checkPath } from '@/lib/validate';
 import type { Runtime } from '@/types/models';
 
 export type Certainty = 'found' | 'guessed' | 'not_found';
@@ -412,6 +413,15 @@ export function phpNeeds(php: PhpFindings, chosen: string | null, detection?: De
 /** Laravel answers on `/up` from version 11. An older app has only its own pages. */
 export function healthPath(project: Project | null | undefined): string {
     return (project?.laravel_major ?? 11) < 11 ? '/' : '/up';
+}
+
+export function deployCheck(path: string, project?: Project): string | undefined {
+    if (path === '/up' || checkPath(path)) return;
+    const reason =
+        project?.laravel.certainty === 'found' && path === healthPath(project)
+            ? ` because Laravel ${project.laravel_major} has no /up`
+            : '';
+    return `Sokmo checks the page ${path} after each deploy${reason}. It has to open without sign-in.`;
 }
 
 /** How many names in `.env.example` only a person can fill in. */

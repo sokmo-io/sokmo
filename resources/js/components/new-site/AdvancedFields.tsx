@@ -57,6 +57,7 @@ export function AdvancedFields({ site }: { site: NewSite }) {
                     >
                         {({ id, describedBy, invalid }) => (
                             <TextInput
+                                ref={opened.healthField}
                                 id={id}
                                 mono
                                 aria-describedby={describedBy}
