@@ -41,10 +41,10 @@ pub(crate) use email::framed;
 pub use email::{AlertEmail, Check, DayPicture, Need, OutagePicture, Picture, Row, Step};
 pub use escalation::{OutageEscalation, escalate_outages};
 pub(crate) use events::{
-    FailedBackups, backups_failed, backups_missing, backups_recovered, check_refuses_much, database_down,
-    database_recovered, database_unchecked, metric_notice, panel_copy_failed, panel_copy_missing, panel_copy_works,
-    panel_security, restore_tests_failed, restore_tests_passed, scheduler_status, server_down, server_recovered,
-    services_stopped, sites_stopped, watch_over,
+    AgentRepair, FailedBackups, agent_recovered, agent_silent, backups_failed, backups_missing, backups_recovered,
+    check_refuses_much, database_down, database_recovered, database_unchecked, metric_notice, panel_copy_failed,
+    panel_copy_missing, panel_copy_works, panel_security, restore_tests_failed, restore_tests_passed, scheduler_status,
+    server_down, server_recovered, services_stopped, sites_stopped, watch_over,
 };
 pub use events::{
     SeenOutage, database_password_stuck, environment_failure, provision_finished, site_down, site_recovered,
@@ -78,6 +78,9 @@ pub enum EventType {
     ProvisionFailed,
     ServerDown,
     ServerRecovered,
+    /// The server answers over SSH, independently of its agent.
+    AgentSilent,
+    AgentRecovered,
     /// Services did not come back after the server installed updates or was started again.
     ServiceStopped,
     /// A database program that sites use takes no connections, or does again.
@@ -159,6 +162,8 @@ impl EventType {
             Self::ProvisionFailed => "Server setup failed",
             Self::ServerDown => "Server unreachable",
             Self::ServerRecovered => "Server reachable again",
+            Self::AgentSilent => "Agent not answering",
+            Self::AgentRecovered => "Agent answering again",
             Self::ServiceStopped => "Service did not start again",
             Self::DatabaseDown => "Database stopped",
             Self::DatabaseUnchecked => "Database check failed",
@@ -195,9 +200,11 @@ impl EventType {
             Self::ProvisionSucceeded => "A server is set up and ready for sites.",
             Self::ProvisionFailed => "The setup of a server stopped at a step.",
             Self::ServerDown => {
-                "Sokmo cannot reach a server over SSH. One alert, which also covers the sites that went down with it."
+                "Sokmo cannot reach a server over SSH. This also covers sites that went down with it, or an agent that has not answered for an hour."
             }
-            Self::ServerRecovered => "Sokmo can reach the server again.",
+            Self::ServerRecovered => "Sokmo can reach the server again. This also covers an agent that answers again.",
+            Self::AgentSilent => "The agent has not answered for an hour while SSH works.",
+            Self::AgentRecovered => "The agent answers again.",
             Self::ServiceStopped => "A service did not start again after updates or a restart of the server.",
             Self::DatabaseDown => {
                 "PostgreSQL, MySQL or MariaDB accepts no connections for several checks in a row. This also warns you if Sokmo cannot check it for 10 minutes."

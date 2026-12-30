@@ -105,11 +105,7 @@ async fn digest(channel: &Channel, now: &ZonedDateTime) -> laravel::Result<Messa
         .order_by(Server::name)
         .get()
         .await?;
-    let alerts: Vec<(&Server, String)> = servers
-        .iter()
-        .filter(|server| !server.metric_alerts.open().is_empty())
-        .map(|server| (server, server.metric_alerts.open().join(", ")))
-        .collect();
+    let alerts: Vec<_> = servers.iter().filter_map(server_alert).collect();
 
     // They also hold what the checks of a site saw while its server or database got the alert, or before the team
     // heard of it.
@@ -201,6 +197,21 @@ async fn digest(channel: &Channel, now: &ZonedDateTime) -> laravel::Result<Messa
         facts,
         picture,
     })
+}
+
+fn server_alert(server: &Server) -> Option<(&Server, String)> {
+    let mut alerts = server.metric_alerts.open();
+    if server.agent_silent() {
+        alerts.push(EventType::AgentSilent.label());
+    }
+    (!alerts.is_empty()).then(|| (server, alerts.join(", ")))
+}
+
+fn needs_a_look(server: &Server) -> String {
+    let metrics = server.metric_alerts.open();
+    let metrics = (!metrics.is_empty()).then(|| format!("{} alert", metrics.join(", ")));
+    let agent = server.agent_silent().then(|| EventType::AgentSilent.label().to_owned());
+    metrics.into_iter().chain(agent).collect::<Vec<_>>().join(", ")
 }
 
 /// What answers again counts as over, also while Sokmo makes sure that it stays: when it does, its end is before
@@ -343,12 +354,12 @@ async fn day(channel: &Channel, seen: Seen<'_>, since: Timestamp, now: Timestamp
             },
         ));
     }
-    for (server, what) in alerts {
+    for (server, _) in alerts {
         needs.push((
             About::Server(server.id),
             Need {
                 name: server.name.clone(),
-                what: format!("{what} alert"),
+                what: needs_a_look(server),
                 bad: false,
             },
         ));

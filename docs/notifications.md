@@ -64,6 +64,23 @@ sends one message when it begins and one when it has stayed well. The page of th
 - The same goes for a server and for a database. A database that you start on the page of its server is back at once.
 - When only the server was away at first and its sites go down with it later, channels that follow only sites hear it then.
 
+## When the agent does not answer
+
+**Sokmo's agent on web has not answered for over an hour** is the warning for a server named web.
+Channels that follow **Server unreachable** get it once. The same warning appears under **Access**
+on the server page. The daily summary lists **Agent not answering** under **Needs a look**.
+
+SSH works, but Sokmo cannot deploy or change anything on this server. This does not stop your sites.
+To reinstall the agent, run this command as root on the server.
+
+```sh
+cd "$(mktemp -d)" && apt-get update && apt-get download sokmo-agent && dpkg -i sokmo-agent_*.deb
+```
+
+Sokmo keeps asking for the version. It warns after at least three failed checks spanning an hour.
+A gap of more than 90 minutes restarts the count. An SSH outage has its own alert.
+Channels that follow **Server reachable again** hear once when **Sokmo's agent on web answers again**.
+
 ## After an update or a restart of a server
 
 A server installs security updates by itself. When sites stop answering at that moment, they share one message, with the

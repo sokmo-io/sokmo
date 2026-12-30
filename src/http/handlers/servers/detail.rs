@@ -14,6 +14,7 @@ use crate::actions::found_programs::FoundRow;
 use crate::models::{
     Droplet, DropletProblem, DropletState, Provider, Server, ServerProgram, ServerRole, ServerStatus, User, WebServer,
 };
+use crate::notifications::AgentRepair;
 use crate::services::digitalocean::SCOPES;
 
 /// The droplet Sokmo creates or created for this server.
@@ -132,6 +133,8 @@ pub(super) struct ServerDetail {
     agent_version: Option<String>,
     /// Why the last agent update failed.
     agent_update_error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agent_repair: Option<AgentRepair>,
     /// Its agent speaks a newer protocol than this panel.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     agent_too_new: bool,
@@ -177,6 +180,7 @@ impl ServerDetail {
             server.found_rows()
         };
         Ok(Self {
+            agent_repair: (open.shows(ServerTab::Access) && server.agent_silent()).then(|| AgentRepair::on(&server)),
             found: (!programs_there.is_empty()).then(|| FoundDetail {
                 asks: server.needs_an_answer(),
                 programs: programs_there,
