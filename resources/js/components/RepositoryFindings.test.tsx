@@ -216,6 +216,7 @@ const php = (suggested: string, refused: string[] = []): PhpFindings => ({
 const laravel = (version: string, rest: PhpFindings): Detection => ({
     ...rust,
     runtime: 'php',
+    workflow_php: null,
     binary: null,
     project: {
         ...rust.project!,
@@ -226,6 +227,91 @@ const laravel = (version: string, rest: PhpFindings): Detection => ({
     },
 });
 const radio = (value: string) => box.querySelector<HTMLInputElement>(`input[type=radio][value="${value}"]`)!;
+
+function changePath(input: HTMLInputElement, path: string) {
+    act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, path);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+}
+
+it('explains the page for Laravel 10 and takes a person to the existing field to change it', () => {
+    mock.detection = (branch: string) => laravel(branch === 'main' ? '10.4.0' : '11.0.0', php('8.4'));
+    draw();
+    expect(box.textContent).toContain('Sokmo checks the page / after each deploy because Laravel 10 has no /up.');
+    expect(button('See details')).toBeDefined();
+    press('Change the page Sokmo checks');
+    const input = document.activeElement as HTMLInputElement;
+    expect(input.closest('details')?.open).toBe(true);
+    expect(input.value).toBe('/');
+    changePath(input, '/ready');
+    expect(box.textContent).toContain('Sokmo checks the page /ready after each deploy.');
+    expect(box.textContent).not.toContain('has no /up');
+    changePath(input, '/ready?now=1');
+    expect(box.textContent).not.toContain('Sokmo checks');
+    changePath(input, '/');
+    expect(box.textContent).toContain('Sokmo checks the page / after each deploy. It has to open without sign-in.');
+    changePath(input, '/ready');
+    pick('Branch', 'next');
+    expect(box.textContent).toContain('Sokmo checks the page /ready after each deploy.');
+    changePath(input, '/up');
+    expect(box.textContent).not.toContain('Sokmo checks');
+});
+
+it('opens the settings again when they were folded over another mistake', () => {
+    mock.detection = rust;
+    draw();
+    const health = [...box.querySelectorAll('input')].find((one) => one.value === '/up')!;
+    const section = health.closest('details')!;
+    act(() => section.querySelector('summary')!.click());
+    changePath(health, '/ready');
+    changePath(section.querySelector<HTMLInputElement>('input[type=number]')!, '80');
+    press('Create site');
+    expect(section.textContent).toContain('Needs a fix');
+    act(() => section.querySelector('summary')!.click());
+    expect(section.open).toBe(false);
+    press('Change the page Sokmo checks');
+    expect(section.open).toBe(true);
+    expect(document.activeElement).toBe(health);
+});
+
+it('gives no Laravel reason once a person picks another kind of app', () => {
+    mock.detection = laravel('10.4.0', php('8.4'));
+    draw();
+    expect(box.textContent).toContain('has no /up');
+    press('See details');
+    press('Change the app');
+    act(() => radio('rust').click());
+    expect(box.textContent).not.toContain('has no /up');
+});
+
+it('says nothing about the usual page for Laravel 11', () => {
+    mock.detection = laravel('11.0.0', php('8.4'));
+    draw();
+    expect(box.textContent).not.toContain('Sokmo checks');
+    expect(button('Change the page Sokmo checks')).toBeUndefined();
+});
+
+it('does not claim a Laravel version when only a range is known', () => {
+    const app = laravel('10.4.0', php('8.4'));
+    const laravelRange = { value: '>=10.0 <12', certainty: 'guessed', file: 'composer.json' };
+    mock.detection = { ...app, project: { ...app.project, laravel: laravelRange } };
+    draw();
+    expect(box.textContent).toContain('Sokmo checks the page / after each deploy.');
+    expect(box.textContent).not.toContain('has no /up');
+});
+
+it('names a chosen page without guessing a missing Laravel version', () => {
+    const app = laravel('11.0.0', php('8.4'));
+    mock.detection = { ...app, project: { ...app.project, laravel: missing, laravel_major: null } };
+    draw();
+    expect(box.textContent).not.toContain('Sokmo checks');
+    const input = [...box.querySelectorAll('input')].find((one) => one.value === '/up')!;
+    act(() => input.closest('details')!.querySelector('summary')!.click());
+    changePath(input, '/');
+    expect(box.textContent).toContain('Sokmo checks the page / after each deploy.');
+    expect(box.textContent).not.toContain('has no /up');
+});
 
 it('keeps what a person typed on another branch, and says what the branch changed', () => {
     mock.detection = (branch: string) =>

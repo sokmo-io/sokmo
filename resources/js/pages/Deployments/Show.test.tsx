@@ -162,6 +162,46 @@ it('opens the log at a step of the build, which comes before the first one', () 
 });
 
 it.each([
+    { health_path: '/', live_sha: null, release_unknown: false, shown: true },
+    { health_path: '/ready', live_sha: null, release_unknown: false, shown: true },
+    { health_path: '/up', live_sha: null, release_unknown: false, shown: false },
+    { health_path: '/', live_sha: '4c1f9aa', release_unknown: false, shown: false },
+    { health_path: '/', live_sha: null, release_unknown: true, shown: false },
+])(
+    'names an unusual page only before the first deploy %o',
+    async ({ health_path, live_sha, release_unknown, shown }) => {
+        panelJson.mockResolvedValue({
+            name: site.name,
+            site: site.domain,
+            sha: deployment.full_sha,
+            health_path,
+            live_sha,
+            release_unknown,
+        });
+        act(() => root.render(<DeployDialog />));
+        await act(async () => previewDeploy('shop'));
+        expect(text()).toContain('Deploy shop?');
+        if (shown) {
+            expect(text()).toContain(`Sokmo checks the page ${health_path} after each deploy.`);
+            expect(text()).not.toContain('checking health');
+        } else expect(text()).not.toContain('Sokmo checks');
+        expect(text()).not.toContain('Laravel 10');
+    },
+);
+
+it.each([
+    ['github', true, 'Sokmo tries the release first, if the server has room for that.'],
+    ['server', true, 'fra-app-1 builds it first. Then Sokmo tries the release, if the server has room for that.'],
+    ['server', false, 'fra-app-1 builds it first.'],
+])('names the page beside how the release starts: %s %s', async (builds_on, tries_first, before) => {
+    const sha = deployment.full_sha;
+    panelJson.mockResolvedValue({ name: 'shop', server: 'fra-app-1', sha, health_path: '/', builds_on, tries_first });
+    act(() => root.render(<DeployDialog />));
+    await act(async () => previewDeploy('shop'));
+    expect(text()).toContain(`${before} Sokmo checks the page / after each deploy.`);
+});
+
+it.each([
     [true, 'Sokmo tries the release first, if the server has room for that.'],
     [false, 'Sokmo switches releases before checking health.'],
 ])('says whether a release is tried before visitors get it: %s', async (tries_first, sentence) => {
