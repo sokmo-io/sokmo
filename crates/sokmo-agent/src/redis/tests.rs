@@ -58,6 +58,8 @@ struct Server {
     started_by_hand: Cell<bool>,
     /// At this look for the locks somebody starts Redis, the app gets an OK for a job, and Redis is stopped again.
     used_by_hand: Cell<usize>,
+    /// Somebody restarts Redis while its removal waits for the locks of all sites.
+    restarted_by_hand: Cell<bool>,
     shuts_down: Cell<bool>,
     /// How often a Redis started.
     starts: Cell<u32>,
@@ -69,6 +71,8 @@ struct Server {
     fails: Cell<&'static str>,
     /// The first call with this text fails, and the agent ends there: nothing after it happens.
     cut: Cell<&'static str>,
+    /// The same for the call with this number, from 1.
+    cut_at: Cell<usize>,
     dead: Cell<bool>,
     /// Its second look at all names comes too late.
     slow: Cell<bool>,
@@ -105,12 +109,14 @@ impl Server {
             stop_takes: Cell::new(Duration::ZERO),
             started_by_hand: Cell::new(false),
             used_by_hand: Cell::new(0),
+            restarted_by_hand: Cell::new(false),
             shuts_down: Cell::new(false),
             starts: Cell::new(0),
             silent: Cell::new(""),
             killed: Cell::new(""),
             fails: Cell::new(""),
             cut: Cell::new(""),
+            cut_at: Cell::new(0),
             dead: Cell::new(false),
             slow: Cell::new(false),
             again: Cell::new(false),
@@ -220,7 +226,7 @@ impl Server {
         let fails = self.fails.get();
         ensure!(fails.is_empty() || !call.contains(fails), "no: {call}");
         let cut = self.cut.get();
-        if !cut.is_empty() && call.contains(cut) {
+        if !cut.is_empty() && call.contains(cut) || self.calls.borrow().len() == self.cut_at.get() {
             self.dead.set(true);
             bail!("cut off at {call}");
         }
@@ -229,6 +235,7 @@ impl Server {
 
     fn revive(&self) {
         self.cut.set("");
+        self.cut_at.set(0);
         self.killed.set("");
         self.dead.set(false);
         // It ends by itself.
@@ -476,6 +483,10 @@ impl Host for Server {
         if left == 1 && self.start(&unit).is_ok() {
             self.keys.borrow_mut().insert("queues:late".into(), ("list", 1));
             self.stop(&unit).unwrap();
+        }
+        if self.restarted_by_hand.get() && self.live.borrow().contains_key(&unit) {
+            self.restarted_by_hand.set(false);
+            self.start(&unit).unwrap();
         }
         self.locks.path().into()
     }
@@ -975,6 +986,105 @@ fn a_late_request_to_go_on_with_a_removal_leaves_a_new_redis_alone() {
     assert_eq!(server.file(&redis::given_up(&server.slug(1))), None);
     // The removal had taken it out of the start of the server.
     assert!(server.enabled.borrow().contains(&server.unit(1)));
+}
+
+/// A removal that was cut off after its mark, with the data still there.
+fn marked() -> Server {
+    let server = Server::new();
+    server.set(1, 64).unwrap();
+    server.cut.set("/usr/bin/mv");
+    assert!(server.remove(1).0.is_err());
+    server.revive();
+    assert!(server.status(1).removing);
+    server.calls.take();
+    server
+}
+
+#[test]
+fn a_removal_goes_on_after_a_cut_at_any_step_of_its_second_count() {
+    let whole = marked();
+    whole.go_on_removing(1).unwrap();
+    let steps = whole.calls.take();
+    let start = steps.iter().position(|step| step.contains("enable --now")).unwrap();
+    let mut stayed = Vec::new();
+    for at in 1..=steps.len() {
+        let server = marked();
+        server.cut_at.set(at);
+        let _ = server.go_on_removing(1);
+        assert!(server.dead.get(), "{}", steps[at - 1]);
+        server.revive();
+        server.go_on_removing(1).unwrap();
+        if server.status(1) != RedisStatus::default() {
+            assert!(server.status(1).running && !server.status(1).removing);
+            stayed.push(at - 1);
+        }
+    }
+    // Without its note, it can be a start of somebody else.
+    assert_eq!(stayed, [start + 1, start + 2], "{steps:#?}");
+}
+
+#[test]
+fn a_redis_that_somebody_starts_after_a_cut_count_is_left_alone() {
+    let server = marked();
+    server.killed.set("CLIENT PAUSE");
+    assert!(server.go_on_removing(1).is_err());
+    server.revive();
+    let unit = server.unit(1);
+    server.stop(&unit).unwrap();
+    server.start(&unit).unwrap();
+    server.calls.take();
+    server.go_on_removing(1).unwrap();
+    assert!(!server.called("CLIENT PAUSE") && !server.called("systemctl stop"));
+    let status = server.status(1);
+    assert!(status.running && !status.removing);
+}
+
+/// The first look at the jobs is over, and the second one waits for the locks of all sites.
+#[test]
+fn a_redis_that_somebody_restarts_during_the_second_count_is_left_alone() {
+    let server = marked();
+    server.restarted_by_hand.set(true);
+    assert_eq!(problem(server.go_on_removing(1)), JobProblem::RedisInUse);
+    assert!(!server.called("CLIENT PAUSE") && !server.called("systemctl stop"));
+    let status = server.status(1);
+    assert!(status.running && !status.removing);
+}
+
+#[test]
+fn a_count_without_an_answer_is_not_tried_for_ever() {
+    let server = marked();
+    server.silent.set("now");
+    assert!(server.go_on_removing(1).is_err());
+    assert!(server.status(1).running);
+    server.go_on_removing(1).unwrap();
+    let status = server.status(1);
+    assert!(status.running && !status.removing);
+}
+
+#[test]
+fn a_start_that_cannot_be_read_calls_nothing_off() {
+    let server = marked();
+    server.killed.set("CLIENT PAUSE");
+    assert!(server.go_on_removing(1).is_err());
+    server.revive();
+    server.fails.set("--property=ExecMainStartTimestampMonotonic");
+    assert!(server.go_on_removing(1).is_err());
+    server.fails.set("");
+    server.go_on_removing(1).unwrap();
+    assert_eq!(server.status(1), RedisStatus::default());
+}
+
+#[test]
+fn a_job_that_came_after_a_cut_count_keeps_redis() {
+    let server = marked();
+    server.killed.set("CLIENT PAUSE");
+    assert!(server.go_on_removing(1).is_err());
+    server.revive();
+    server.app.set(Some(0));
+    server.work();
+    assert_eq!(problem(server.go_on_removing(1)), JobProblem::RedisInUse);
+    let status = server.status(1);
+    assert_eq!((status.running, status.removing, status.jobs), (true, false, Some(1)));
 }
 
 /// Somebody started Redis between two tries, the app wrote a job, and it is down again. No mark tells of that.

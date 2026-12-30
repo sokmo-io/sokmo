@@ -2639,6 +2639,8 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 
 ### 0.22.0 — not published
 
+- When the agent was stopped while it counted the jobs of a Redis a second time, the next try called the removal off. It
+  now knows its own start of Redis and goes on ([#1141](https://github.com/sokmo-io/sokmo/issues/1141)).
 - A long list of warnings could stall a restore or a restore test. The agent now reads them as they
   arrive and checks free disk space every five seconds even while the database is busy
   ([#554](https://github.com/sokmo-io/sokmo/issues/554)).
