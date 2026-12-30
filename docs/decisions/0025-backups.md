@@ -14,7 +14,11 @@
 
 - **The run.** The panel opens a multipart upload and sends a job with the signatures over SSH, on standard input. Data never passes through the panel or touches the server's disk.
 - **Secrets.** Storage keys never reach a server. The agent hands the job to its unit through a named pipe in `/run`, and URLs to `curl` through another pipe, so neither is in a file, an argument, a unit or a log. URLs end after 24 hours.
-- **Parts** are 16 MiB, or larger for a big database, and equal, as Cloudflare R2 requires. S3 allows 10,000. The panel signs enough for twice the database's size.
+- **Parts** are equal except for the last one. For databases up to about 31 GB, the panel fits twice the
+  measured size into 1,000 parts by choosing the smallest of 16, 32 and 64 MiB that works. The agent holds one
+  part in memory, so the panel keeps 64 MiB for larger backups until 10,000 parts are too few, then uses 128 MiB.
+  For MariaDB on agents before 0.22.0, the panel increases the part size only when 10,000 parts would be too few.
+  Each new upload gets a fresh plan. The panel saves the part size to check the upload before completing it.
 - **A job outlives its connection.** The agent runs it as a temporary systemd unit and writes its state to `/var/lib/sokmo/jobs/<id>.json`. The panel reads that each minute. An ID runs once: a known ID only gets its status back, and one older than a day is refused.
 - **What a job may say.** The state file and the agent's answers hold only the job's ID, times, sizes and words from a fixed list. No URL, key, part of the dump or error text of another program fits in them, and a test checks it. The cost: the panel shows our own reason, not PostgreSQL's words. A job for PHP packages also passes on known lines of apt and dpkg ([architecture](../architecture.md#jobs-on-a-server)); it handles no data of a site.
 

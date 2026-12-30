@@ -19,6 +19,9 @@ repairs. The tool runs only where Sokmo is developed and built, never in a panel
 continue when the agent can check the names and ports. The check after an update counts the sites it
 missed ([#701](https://github.com/sokmo-io/sokmo/issues/701)).
 
+**Large backups could stop at part 1,001.** Sokmo now plans at most 1,000 parts for databases up to about 31 GB.
+MariaDB needs sokmo-agent 0.22.0 for the larger parts ([#882](https://github.com/sokmo-io/sokmo/issues/882)).
+
 **A database name could stay reserved for good when the server did not answer.** Sokmo checks again
 and frees the name when the server says the database is gone. **Kept without a site** shows which
 databases the server confirmed ([#1207](https://github.com/sokmo-io/sokmo/issues/1207)).
@@ -2620,6 +2623,10 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
   restart. Each site gets two seconds to answer. A later step remembers earlier stops. Regular checks
   can fill in missing results for an hour after the change
   ([#888](https://github.com/sokmo-io/sokmo/issues/888)).
+- Slow uploads could interrupt a MariaDB backup. Before a dump, the agent raises the server's write timeout
+  to six hours if it is shorter and leaves it raised ([#1222](https://github.com/sokmo-io/sokmo/issues/1222)).
+- When storage refuses part 1,001 of a backup, the agent explains the possible limit and suggests
+  storage that allows 10,000 parts per upload ([#882](https://github.com/sokmo-io/sokmo/issues/882)).
 - If setup stops after writing the memory limit for all sites, the size limit for logs or an agent timer,
   the next run applies the limit or timer schedule without restarting any site ([#666](https://github.com/sokmo-io/sokmo/issues/666)).
 - A separate database server can give a new site a name that a closed grant still reserved.

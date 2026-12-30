@@ -27,6 +27,8 @@ struct Server {
     /// The connections that are still open, one answer each time.
     open: RefCell<Vec<&'static str>>,
     counts: &'static str,
+    write_timeout: Option<&'static str>,
+    refuse_change: bool,
 }
 
 impl Server {
@@ -64,7 +66,24 @@ impl Host for Server {
         let user = args.iter().find_map(|arg| arg.strip_prefix("--user=")).unwrap();
         let sql = String::from_utf8(input.to_vec()).unwrap();
         self.asked.borrow_mut().push((user.to_owned(), sql.clone()));
-        Ok(if sql.starts_with("SELECT 'account'") {
+        match sql.as_str() {
+            "SELECT @@GLOBAL.net_write_timeout;" => Ok(self.write_timeout.context("read failed")?.into()),
+            "SET GLOBAL net_write_timeout = 21600;" => {
+                ensure!(!self.refuse_change, "change failed");
+                Ok(String::new())
+            }
+            _ => Ok(self.answer(&sql)),
+        }
+    }
+
+    fn session_poll_interval(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
+}
+
+impl Server {
+    fn answer(&self, sql: &str) -> String {
+        if sql.starts_with("SELECT 'account'") {
             self.left.borrow().clone()
         } else if sql.starts_with("CREATE") || sql.starts_with("DROP") || sql.starts_with("ALTER") {
             if sql.starts_with("DROP") {
@@ -95,11 +114,7 @@ impl Host for Server {
             "114688\n".into()
         } else {
             panic!("unexpected {sql}")
-        })
-    }
-
-    fn session_poll_interval(&self) -> std::time::Duration {
-        std::time::Duration::ZERO
+        }
     }
 }
 
@@ -112,6 +127,8 @@ fn server() -> Server {
         left: RefCell::default(),
         open: RefCell::default(),
         counts: "3\n",
+        write_timeout: Some("60\n"),
+        refuse_change: false,
     }
 }
 
@@ -374,6 +391,7 @@ fn a_dump_reads_with_an_account_that_can_change_nothing() {
 
     let command = mysql.dump().unwrap();
     assert_eq!(command.get_program(), "/usr/bin/mysqldump");
+    assert!(!all(&server, "root").contains("net_write_timeout"));
     let args: Vec<_> = command.get_args().map(|arg| arg.to_str().unwrap()).collect();
     assert_eq!(args[0], "--no-defaults");
     assert_eq!(args.last(), Some(&"shop"));
@@ -458,5 +476,38 @@ fn a_dump_of_mariadb_has_the_old_rows_and_no_right_on_the_whole_server() {
         "--local-infile=0",
     ] {
         assert!(args.contains(&option), "{option}");
+    }
+}
+
+#[test]
+fn mariadb_checks_the_wait_before_the_dump_even_when_it_cannot_change_it() {
+    let read = "SELECT @@GLOBAL.net_write_timeout;";
+    let raise = "SET GLOBAL net_write_timeout = 21600;";
+    for (write_timeout, refuse_change, expected) in [
+        (Some("60\n"), false, vec![read, raise]),
+        (Some("21600"), false, vec![read]),
+        (Some("86400"), false, vec![read]),
+        (None, false, vec![read]),
+        (Some("unknown"), false, vec![read]),
+        (Some("2"), true, vec![read, raise]),
+    ] {
+        let server = Server {
+            write_timeout,
+            refuse_change,
+            ..mariadb()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mysql = Mysql {
+            host: &server,
+            bin: dir.path().to_str().unwrap(),
+            id: ID,
+            database: &server.site(),
+        };
+        sokmo_engine::runner::write_program(dir.path().join("mariadb-dump"), "#!/bin/sh\necho started\n").unwrap();
+        let mut command = mysql.dump().unwrap();
+        let asked = server.asked.borrow();
+        let calls: Vec<_> = asked.iter().map(|(who, sql)| (who.as_str(), sql.as_str())).collect();
+        assert_eq!(calls, expected.into_iter().map(|sql| ("root", sql)).collect::<Vec<_>>());
+        assert_eq!(command.output().unwrap().stdout, b"started\n");
     }
 }
