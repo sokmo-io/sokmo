@@ -1,11 +1,11 @@
 import { expect, it } from 'vite-plus/test';
 
+import { siteDetail } from './siteTesting';
 import type { HorizonNow } from '@/types/horizon';
-import type { SiteDetail } from '@/types/models';
 
 import { horizonNews, MEMORY, usualWorkers } from './horizon';
 
-const site = { id: 'shop', name: 'shop', server_name: 'fra-app-1', horizon: true, setup_status: 'ok' } as SiteDetail;
+const site = siteDetail({ server_name: 'fra-app-1', horizon: true, runtime: 'php' });
 const can = { in_app: true, missing: null };
 const now = (more: Partial<HorizonNow> = {}): HorizonNow => ({
     redis: 'answers',
@@ -65,7 +65,7 @@ it('calls a Redis stopped only when the server says it', () => {
 });
 
 it('says after a failed setup what the server really has', () => {
-    const failed = { ...site, setup_status: 'failed' } as SiteDetail;
+    const failed = { ...site, setup_status: 'failed' as const };
     const workers = now({ there: false, runs: 'nothing', processes: 0, queues: [] });
     expect(words(failed, can, workers)).toBe(
         'warn | Horizon is not on the server yet. | The last setup failed, so fra-app-1 still has the usual workers. Retry the setup.',
@@ -94,7 +94,7 @@ it('knows whose list of queues counts', () => {
 it('tells what is missing, and who does the jobs meanwhile', () => {
     expect(words(site, can, undefined)).toBeNull();
     expect(words(site, can, null)).toMatch(/^neutral \| fra-app-1 does not say now how Horizon is/);
-    const waits = { ...site, setup_waiting: true } as SiteDetail;
+    const waits = { ...site, setup_waiting: true };
     expect(words(waits, can, now({ there: false, runs: 'nothing' }))).toBe(
         'busy | Horizon is not on the server yet. | The change is on its way. Until then, fra-app-1 has the usual workers.',
     );
@@ -105,7 +105,7 @@ it('tells what is missing, and who does the jobs meanwhile', () => {
         /^warn \| The live release has no Horizon. \| One usual worker does the jobs/,
     );
     // The server was cut off before it restarted the workers.
-    const failed = { ...site, setup_status: 'failed' } as SiteDetail;
+    const failed = { ...site, setup_status: 'failed' as const };
     expect(words(failed, can, now({ runs: 'usual_worker', processes: 0 }))).toMatch(
         /^warn \| Horizon did not start yet. .*Retry the setup.$/,
     );

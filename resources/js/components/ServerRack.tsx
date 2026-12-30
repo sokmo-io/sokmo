@@ -684,11 +684,12 @@ export function useServerGroups(servers: RackServer[], byProject = true): Server
         groups.set(server.project_id, group);
     }
     let start = 0;
-    return Array.from(groups, ([id, items]) => {
-        const group = { project: projects.find((project) => project.id === id), servers: items, start };
+    const result: ServerGroup[] = [];
+    for (const [id, items] of groups) {
+        result.push({ project: projects.find((project) => project.id === id), servers: items, start });
         start += items.length;
-        return group;
-    });
+    }
+    return result;
 }
 
 /** More about the state of a server, in a few words. */

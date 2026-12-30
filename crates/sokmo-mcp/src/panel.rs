@@ -17,9 +17,11 @@ use crate::scope::Scope;
 
 mod builds;
 mod deployments;
+mod failed_store;
 
 pub use builds::{Build, BuildFrontend, BuildsOn, ChosenManager, FailedBuild, LastBuild, SetBuild};
 pub use deployments::{Deployment, Finding};
+pub use failed_store::FailedStore;
 
 /// Who is calling: the team and token behind a verified Bearer token.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -207,19 +209,6 @@ impl QueueDriver {
     pub const fn has_workers(self) -> bool {
         !matches!(self, Self::Sync | Self::Deferred | Self::Background | Self::Discard)
     }
-}
-
-/// Where the app records its failed jobs, as far as its environment says it. The surest stands last.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum FailedStore {
-    /// In the table `failed_jobs` of the site's database, which is what Sokmo reads.
-    Here,
-    /// Only the app can tell.
-    #[default]
-    Unknown,
-    /// In another table, another database or no database.
-    Elsewhere,
 }
 
 /// A place that a retry puts a failed job back into.

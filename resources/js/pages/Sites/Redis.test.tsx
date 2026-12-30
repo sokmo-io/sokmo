@@ -3,7 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
-import type { SiteDetail } from '@/types/models';
+import { siteDetail } from '@/lib/siteTesting';
 import type { RedisChange, RedisNow, SiteRedis } from '@/types/redis';
 
 import { RedisPanel } from './Redis';
@@ -28,14 +28,12 @@ afterEach(() => {
 });
 
 const MIB = 1024 * 1024;
-const site = {
-    id: 'shop',
-    name: 'shop',
+const site = siteDetail({
     server_name: 'fra-app-1',
     server_ip: '203.0.113.10',
     runtime: 'php',
     database_kind: 'mysql',
-} as SiteDetail;
+});
 const line = (key: string, now: string | null, value: string | null, why: 'your_value' | null = null) => ({
     key,
     now,
@@ -372,7 +370,7 @@ it('takes no key of the settings for the name of a queue', () => {
 
 it('names a queue that no worker looks at before the removal too', () => {
     const page = { ...works, places: { cache: true, queue: true, sessions: false } };
-    const mails = { ...site, queues: ['mails'] } as SiteDetail;
+    const mails = { ...site, queues: ['mails'] };
     show({ ...page, unwatched: 'emails' }, { site: mails });
     press('Remove Redis');
     expect(text()).toContain('Your app puts new jobs in the queue emails, and your workers look only at mails.');

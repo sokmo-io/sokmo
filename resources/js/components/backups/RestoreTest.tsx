@@ -121,7 +121,7 @@ function verdictOf(tests: RestoreTests, planned: boolean, blocked: boolean): Ver
             look: 'bad',
             title: 'Restore test failed',
             lines: [
-                <span className="text-danger-fg">
+                <span key="failure" className="text-danger-fg">
                     The copy from <Time at={failed.backup_at} mode="near" /> did not restore. {failed.reason}
                 </span>,
                 unwell,

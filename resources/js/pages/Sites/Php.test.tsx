@@ -3,7 +3,9 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
-import type { PhpUsed, PhpValues, SiteDetail, SitePhp } from '@/types/models';
+import { siteDetail } from '@/lib/siteTesting';
+import { clearToasts, getToasts } from '@/lib/toasts';
+import type { PhpUsed, PhpValues, SitePhp } from '@/types/models';
 
 import { PhpPanel } from './Php';
 
@@ -22,11 +24,12 @@ beforeEach(() => {
 });
 afterEach(() => {
     act(() => root.unmount());
+    clearToasts();
     document.body.replaceChildren();
     vi.unstubAllGlobals();
 });
 
-const site = { id: 'shop', name: 'shop', server_name: 'web-1', health_path: '/up' } as SiteDetail;
+const site = siteDetail({ runtime: 'php' });
 const php: SitePhp = { version: '8.4', state: 'supported', choices: [] };
 const values: PhpValues = {
     chosen: {},
@@ -83,6 +86,32 @@ const button = (name: string) =>
         (one.getAttribute('aria-label') ?? one.textContent ?? '').startsWith(name),
     );
 const press = (name: string) => act(() => button(name)!.click());
+
+it('reports the last PHP change when another one started between polls', () => {
+    const change = {
+        from: '8.4',
+        to: '8.4',
+        state: 'running',
+        settings: true,
+        log: [],
+        error: null,
+        started_at: '2026-12-24T09:00:00Z',
+        finished_at: null,
+    } satisfies NonNullable<SitePhp['change']>;
+    show({}, true, { ...php, change });
+    show({}, true, {
+        ...php,
+        change: {
+            ...change,
+            settings: false,
+            started_at: '2026-12-24T09:01:00Z',
+            extensions: { added: ['imagick'], removed: [] },
+        },
+    });
+    expect(getToasts()).toHaveLength(0);
+    show();
+    expect(getToasts().map((item) => item.message)).toEqual(['shop has imagick']);
+});
 
 it('says nothing about saving until a value differs', () => {
     show();

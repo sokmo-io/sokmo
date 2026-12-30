@@ -1,7 +1,7 @@
 import { databaseNames, type AppDatabase, type Project } from '@/lib/findings';
 import { formatGigabytes, formatList, plural } from '@/lib/format';
-import type { DatabaseHost, DatabaseRefusals, HostProgram, Runtime } from '@/types/models';
-import type { NewProgram, ServerMemory } from '@/types/pages';
+import type { DatabaseHost, DatabaseRefusals, HostProgram, Runtime, ServerMemory } from '@/types/models';
+import type { NewProgram } from '@/types/pages';
 
 import { memoryWith } from './databasePrograms';
 

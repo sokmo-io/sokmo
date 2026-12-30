@@ -5,7 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
 import { DeployDialog, previewDeploy } from '@/components/deploy/DeployDialog';
 import DeploymentShow from '@/pages/Deployments/Show';
-import type { DeploymentBuild, DeploymentDetail, DeploymentStep, SiteDetail } from '@/types/models';
+import { siteDetail } from '@/lib/siteTesting';
+import type { DeploymentBuild, DeploymentDetail, DeploymentStep } from '@/types/models';
 import type { DeploymentShowPageProps } from '@/types/pages';
 
 const mock = vi.hoisted(() => ({
@@ -31,18 +32,13 @@ vi.mock('@inertiajs/react', () => ({
 }));
 
 const at = '2026-12-25T10:00:00Z';
-const site = {
-    id: 'shop',
-    name: 'shop',
-    slug: 'shop',
-    domain: 'shop.example.com',
+const site = siteDetail({
     runtime: 'php',
+    builds_on: 'server',
     server_name: 'fra-app-1',
-    health_path: '/up',
-    status: 'up',
     release_id: 1,
     release_sha: '4c1f9aa',
-} as SiteDetail;
+});
 const deployment = {
     id: 'run',
     release_id: null,

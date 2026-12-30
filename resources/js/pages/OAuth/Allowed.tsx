@@ -1,7 +1,7 @@
 import { tile } from '@/components/Tile';
 import { cn } from '@/lib/cn';
 import { router } from '@inertiajs/react';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { ActionBar } from '@/components/ActionBar';
 import { AuthFrame } from '@/components/AuthFrame';
@@ -35,7 +35,7 @@ function Leaving({ app }: { app: AllowedApp }) {
     const sent = useRef(false);
     const access = SCOPES.find((option) => option.value === app.scope)!;
 
-    function leave() {
+    const leave = useCallback(() => {
         if (sent.current) return;
         sent.current = true;
         setBusy(true);
@@ -52,12 +52,13 @@ function Leaving({ app }: { app: AllowedApp }) {
             { nonce: app.nonce },
             { onError: stay, onHttpException: stay, onNetworkError: stay },
         );
-    }
+    }, [app.nonce]);
 
     useEffect(() => {
+        if (busy || failed) return;
         const timer = window.setTimeout(leave, LEAVE_AFTER_MS);
         return () => window.clearTimeout(timer);
-    }, []);
+    }, [busy, failed, leave]);
 
     return (
         <div className="flex flex-col gap-5 ui-enter">

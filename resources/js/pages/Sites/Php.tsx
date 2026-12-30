@@ -68,7 +68,7 @@ export function PhpPanel({
         moved.current = php.change;
         if (!last || moving || php.change?.state === 'failed' || last.state === 'failed') return;
         notify('success', done(site.name, last, php.version));
-    }, [moving]);
+    }, [moving, php.change, php.version, site.name]);
     const own = php.choices.find((choice) => choice.version === php.version);
     const ended = php.state === 'ended';
     return (

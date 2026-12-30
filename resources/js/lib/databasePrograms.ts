@@ -1,6 +1,5 @@
 import { partName } from '@/components/icons/Chips';
-import type { DatabaseKind, ServerProgram } from '@/types/models';
-import type { ProgramMemory, ServerMemory } from '@/types/pages';
+import type { DatabaseKind, ProgramMemory, ServerMemory, ServerProgram } from '@/types/models';
 
 import { formatGigabytes as gigabytes, formatList, pluralWord } from './format';
 

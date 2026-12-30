@@ -66,15 +66,16 @@ export function LogReader({
     );
 
     // Nothing is taken off the top while somebody reads: further up, or a part that they picked.
+    const picked = part !== null;
     const held = useRef(false);
     const hold = useCallback(
         (next: boolean) => {
             held.current = next;
-            onHold?.(next || part !== null);
+            onHold?.(next || picked);
         },
-        [onHold, part !== null],
+        [onHold, picked],
     );
-    useEffect(() => onHold?.(held.current || part !== null), [onHold, part !== null]);
+    useEffect(() => onHold?.(held.current || picked), [onHold, picked]);
 
     const show = useCallback(() => {
         const top = log.current?.getBoundingClientRect().top ?? 0;

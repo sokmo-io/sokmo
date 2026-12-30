@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vite-plus/test';
 
+import { siteDetail } from './siteTesting';
 import type { RedisChange, RedisNow, SiteRedis } from '@/types/redis';
 
 import {
@@ -70,7 +71,7 @@ const now = (used: number, more: Partial<NonNullable<RedisNow['status']>> = {}):
     },
     waiting: { state: 'none' },
 });
-const site = { name: 'shop', server_name: 'fra-app-1', database_kind: 'mariadb' as const };
+const site = siteDetail({ server_name: 'fra-app-1', database_kind: 'mariadb' });
 const clock = Date.parse('2026-12-28T12:00:00Z');
 const change = (more: Partial<RedisChange> = {}): RedisChange => ({
     id: 1,

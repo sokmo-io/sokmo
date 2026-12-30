@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
 import DeploymentShow from '@/pages/Deployments/Show';
+import { siteDetail } from '@/lib/siteTesting';
 import type { DeployChanges, DeploymentStep } from '@/types/models';
 import type { DeploymentShowPageProps } from '@/types/pages';
 
@@ -86,14 +87,7 @@ function show(props: Partial<DeploymentShowPageProps> = {}) {
             status: 'succeeded',
             created_at: t,
         },
-        site: {
-            id: 'shop',
-            name: 'shop',
-            domain: 'shop.example.com',
-            runtime: 'rust',
-            status: 'up',
-            repository: 'acme/shop',
-        },
+        site: siteDetail(),
         steps,
         log: [{ t: 1766311200, msg: 'Downloaded', kind: 'info', step: 1 }],
         newest: true,

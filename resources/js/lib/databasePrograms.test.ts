@@ -1,7 +1,6 @@
 import { expect, it } from 'vite-plus/test';
 
-import type { ServerProgram } from '@/types/models';
-import type { ServerMemory } from '@/types/pages';
+import type { ServerMemory, ServerProgram } from '@/types/models';
 
 import { hasSecondProgram, memoryLayers, memoryWith, programNames } from './databasePrograms';
 

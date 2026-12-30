@@ -23,6 +23,8 @@ export function ChangeExtensions({
     neighbours,
     until,
     change,
+    locked,
+    onStart,
     close,
 }: {
     site: SiteDetail;
@@ -32,6 +34,8 @@ export function ChangeExtensions({
     /** When the temporary ones that the site has end. */
     until?: string;
     change: Change;
+    locked: boolean;
+    onStart: () => void;
     close: (done: boolean) => void;
 }) {
     const adds = change.add !== undefined;
@@ -58,6 +62,7 @@ export function ChangeExtensions({
             {
                 preserveScroll: true,
                 onStart: () => {
+                    onStart();
                     setSending(true);
                     setErrors({});
                 },
@@ -68,23 +73,7 @@ export function ChangeExtensions({
         );
     }
 
-    const refused = stays ? (
-        <>
-            <b className="font-semibold">{stays} needs it.</b>{' '}
-            {all.list.some((one) => one.called === stays && one.on)
-                ? `Remove ${stays} first.`
-                : stays === 'composer.json'
-                  ? 'Take it out of composer.json and deploy. Then it can go.'
-                  : 'Take that package out of the app and deploy. Then it can go.'}
-        </>
-    ) : lacking.length > 0 ? (
-        <>
-            <b className="font-semibold">
-                {server} has no {formatChoice(lacking)} for PHP {version}.
-            </b>{' '}
-            Another PHP version can have it.
-        </>
-    ) : null;
+    const refused = whyNot(all, stays, lacking, server, version);
 
     return (
         <Dialog
@@ -134,7 +123,7 @@ export function ChangeExtensions({
                 <ActionBar cancel={() => close(false)} busy={sending} focusCancel={refused !== null}>
                     <Button
                         onClick={send}
-                        disabled={refused !== null}
+                        disabled={locked || refused !== null}
                         aria-describedby={refused ? why : undefined}
                         data-autofocus={refused ? undefined : ''}
                         loading={sending}
@@ -145,6 +134,37 @@ export function ChangeExtensions({
                 </ActionBar>
             </div>
         </Dialog>
+    );
+}
+
+/** The reason that the change cannot be made: something needs an extension, or the server has none of it. */
+function whyNot(
+    all: PhpExtensions,
+    stays: string | null | undefined,
+    lacking: string[],
+    server: string,
+    version: string,
+): ReactNode {
+    if (stays) {
+        const first = all.list.some((one) => one.called === stays && one.on)
+            ? `Remove ${stays} first.`
+            : stays === 'composer.json'
+              ? 'Take it out of composer.json and deploy. Then it can go.'
+              : 'Take that package out of the app and deploy. Then it can go.';
+        return (
+            <>
+                <b className="font-semibold">{stays} needs it.</b> {first}
+            </>
+        );
+    }
+    if (lacking.length === 0) return null;
+    return (
+        <>
+            <b className="font-semibold">
+                {server} has no {formatChoice(lacking)} for PHP {version}.
+            </b>{' '}
+            Another PHP version can have it.
+        </>
     );
 }
 

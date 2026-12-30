@@ -8,7 +8,8 @@ import { useCallback, useEffect, useState, type ContextType, type ReactNode } fr
 import { Help, Search } from '@/components/icons';
 
 import { DeployDialog } from '@/components/deploy/DeployDialog';
-import { AppSidebar, isMenuPage } from '@/components/AppSidebar';
+import { AppSidebar } from '@/components/AppSidebar';
+import { isMenuPage } from '@/components/navigation';
 import { settingsPage, settingsPages } from '@/components/SettingsNav';
 import { SettingsBackLink } from './SettingsLayout';
 import { CommandPalette, openPalette } from '@/components/CommandPalette';

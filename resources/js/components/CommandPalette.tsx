@@ -11,24 +11,10 @@ import {
     useSyncExternalStore,
     type KeyboardEvent,
     type ReactNode,
+    type Ref,
 } from 'react';
 
-import {
-    Clipboard,
-    CornerDownLeft,
-    LogOut,
-    Monitor,
-    Moon,
-    Plus,
-    Search,
-    SunMoon,
-    Sun,
-    Users,
-    X,
-    ArrowLeft,
-} from '@/components/icons';
-
-import { previewDeploy } from './deploy/DeployDialog';
+import { CornerDownLeft, Search, X, ArrowLeft } from '@/components/icons';
 import { useFleetCounts } from '@/hooks/useFleetCounts';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useTheme } from '@/hooks/useTheme';
@@ -37,37 +23,19 @@ import { firstLine } from '@/lib/commit';
 import { enterDialog, leaveDialog } from '@/lib/dialogStack';
 import { returnFocus, trapTab } from '@/lib/focus';
 import { plural, shortSha } from '@/lib/format';
-import {
-    actionScore,
-    helpFor,
-    hitsIn,
-    looseHits,
-    nameScore,
-    normalise,
-    serverParts,
-    siteParts,
-    typedWords,
-    vocabulary,
-    wordScore,
-    type Vocabulary,
-} from '@/lib/paletteWords';
+import { paletteResults, type Command, type Recent } from '@/lib/paletteResults';
 import { loadSearchIndex, startSearchIndex, useSearchIndex } from '@/lib/searchIndex';
-import { hasTab } from '@/lib/serverParts';
-import { listedLook } from '@/lib/serverState';
-import { lookFor, serverStatus, siteStatus, type Tone } from '@/lib/status';
-import type { PublicId, SiteStatus } from '@/types/models';
-import type { PaletteServer, PaletteSite } from '@/types/shared';
+import { lookFor, serverStatus, siteStatus } from '@/lib/status';
 
-import { menu, useConnectionPages } from './AppSidebar';
-import { Icon, type IconSource } from './Icon';
-import { copyText, sshCommand } from './Ident';
+import { useConnectionPages } from './navigation';
+import { Icon } from './Icon';
+import { copyText } from './Ident';
+import { deploySite, paletteCommands, rollBackSite } from './paletteCommands';
 import { Keys } from './Kbd';
 import { SearchStatus } from './SearchStatus';
 import { Skeleton } from './Skeleton';
-import { settingsPages } from './SettingsNav';
 import { SiteMark } from '@/components/SiteMark';
 import { StatusMark } from './StatusLed';
-import { notify } from './Toast';
 
 /*
  * Cmd/Ctrl+K: jump anywhere or run a verb. With nothing typed it shows what
@@ -78,54 +46,6 @@ import { notify } from './Toast';
  * With more than a few sites, "logs" or "restart" first asks which site.
  * Sites and servers come from the search index, which loads when this opens.
  */
-
-type Group =
-    | 'Recent'
-    | 'Needs a look'
-    | 'Go to'
-    | 'Sites'
-    | 'Servers'
-    | 'Actions'
-    | 'Which site?'
-    | 'Which server?'
-    | 'Nothing found';
-
-interface Command {
-    id: string;
-    group: Group;
-    label: string;
-    /** Shown after the label, e.g. the server a site runs on. */
-    hint?: string;
-    icon?: IconSource;
-    /** A status glyph instead of an icon. */
-    tone?: Tone;
-    /** Extra words that should find it, e.g. "home dashboard" for Overview. */
-    keywords?: string;
-    /** The G-then-X key or single key that does the same thing. */
-    shortcut?: string;
-    /** A site row: ⌘↵, ⌥↵ and ⇧↵ act on it. */
-    site?: PaletteSite;
-    /** Only listed once something is typed. */
-    typedOnly?: boolean;
-    /** It stays open and asks which site or server this is for. */
-    asks?: string;
-    run: () => void;
-}
-
-/** One thing to do or see, on each site or on each server. */
-interface PerItem {
-    key: string;
-    kind: 'site' | 'server';
-    group: 'Go to' | 'Actions';
-    /** "Restart the worker of": the name follows. */
-    label: string;
-    icon?: IconSource;
-    words: Vocabulary;
-    /** How many have it. */
-    count: number;
-    /** Its row for one of them. Made when it is shown: with 400 sites there would be thousands. */
-    row: (id: PublicId) => Command | undefined;
-}
 
 // ---------------------------------------------------------------- open state
 
@@ -169,15 +89,6 @@ export function useShortcutLabel(): string {
 }
 
 // ------------------------------------------------------------------ recents
-
-interface Recent {
-    key: string;
-    label: string;
-    hint?: string;
-    href: string;
-    kind: 'site' | 'server' | 'deployment';
-    tone?: Tone;
-}
 
 // This instance belongs to one authenticated user and team. Unmounting discards all metadata.
 function workspaceHistory() {
@@ -237,44 +148,6 @@ function workspaceHistory() {
     return { noteVisit, readRecents: () => history };
 }
 
-// ------------------------------------------------------------- matching
-
-/** A page, an action, a site or a server, ready to compare with what is typed. */
-interface Searchable {
-    command: Command;
-    words: Vocabulary;
-    /** Of a site or a server. */
-    named?: { id: PublicId; name: string; address: string };
-}
-
-/** How well a command fits every typed word; null when one of them finds nothing. */
-function score({ words, named }: Searchable, typed: string[]): number | null {
-    let total = 0;
-    for (const word of typed) {
-        const found = Math.max(wordScore(words, word), named ? nameScore(named.name, named.address, word) : 0);
-        if (found === 0) return null;
-        total += found;
-    }
-    return total;
-}
-
-/** The sites or servers with these words in their name, best first. */
-function called(items: Searchable[], typed: string[], loose: boolean): Array<{ id: PublicId; best: number }> {
-    return items
-        .flatMap(({ named }) => {
-            if (!named) return [];
-            let total = 0;
-            for (const word of typed) {
-                const found =
-                    nameScore(named.name, named.address, word) || (loose && looseHits(named.name, word) ? 0.5 : 0);
-                if (found === 0) return [];
-                total += found;
-            }
-            return { id: named.id, best: total };
-        })
-        .sort((a, b) => b.best - a.best);
-}
-
 function Highlighted({ text, hits }: { text: string; hits: Set<number> }) {
     if (hits.size === 0) {
         return <>{text}</>;
@@ -315,190 +188,6 @@ interface Modifiers {
     mod: boolean;
     alt: boolean;
     shift: boolean;
-}
-
-const groupOrder: Group[] = ['Recent', 'Needs a look', 'Go to', 'Sites', 'Servers', 'Actions'];
-/** With nothing typed, a long list of sites would bury the rest. */
-const IDLE_LIMIT = 5;
-/** Up to here each site gets its own row. With more, a row asks which one. */
-const FEW = 5;
-/** The visited sites under a row that asks. */
-const VISITED = 3;
-
-// ------------------------------------------------------------ site verbs
-
-function deploySite(site: PaletteSite): void {
-    previewDeploy(site.id);
-}
-
-/** Roll back through the site page's own confirm, which shows what will serve. */
-function rollBackSite(site: PaletteSite): void {
-    router.visit(`/sites/${site.id}?confirm=rollback`);
-}
-
-/** What can be done with, or seen of, each site or server. */
-interface Verb<T> {
-    key: string;
-    group: PerItem['group'];
-    /** The name follows. */
-    label: string;
-    icon: IconSource;
-    keywords: string;
-    hint?: (item: T) => string | undefined;
-    /** Not every one has it. */
-    has?: (item: T) => boolean;
-    who?: 'manage' | 'deploy';
-    run: (item: T) => void;
-}
-
-const siteVerbs: Array<Verb<PaletteSite>> = [
-    {
-        key: 'deploy',
-        group: 'Actions',
-        label: 'Deploy',
-        icon: 'deploy',
-        keywords: 'ship release',
-        who: 'deploy',
-        run: deploySite,
-    },
-    {
-        key: 'rollback',
-        group: 'Actions',
-        label: 'Roll back',
-        icon: 'rollback',
-        keywords: 'revert undo previous release',
-        who: 'deploy',
-        run: rollBackSite,
-    },
-    {
-        key: 'log',
-        group: 'Actions',
-        label: 'Open the last deploy of',
-        icon: 'logs',
-        keywords: 'log latest deployment',
-        run: ({ id }) => router.visit(`/sites/${id}?open=latest`),
-    },
-    {
-        key: 'restart-web',
-        group: 'Actions',
-        label: 'Restart the web server of',
-        icon: 'restart',
-        keywords: 'site app daemon process reboot',
-        who: 'deploy',
-        run: ({ id }) => router.visit(`/sites/${id}?confirm=restart-web`),
-    },
-    {
-        key: 'restart-worker',
-        group: 'Actions',
-        label: 'Restart the worker of',
-        icon: 'restart',
-        keywords: 'queue daemon process',
-        who: 'deploy',
-        run: ({ id }) => router.visit(`/sites/${id}?confirm=restart-worker`),
-    },
-    {
-        key: 'restart-all',
-        group: 'Actions',
-        label: 'Restart everything of',
-        icon: 'restart',
-        keywords: 'site web worker daemon processes all',
-        who: 'deploy',
-        run: ({ id }) => router.visit(`/sites/${id}?confirm=restart-all`),
-    },
-    {
-        key: 'env',
-        group: 'Actions',
-        label: 'Environment of',
-        icon: 'env',
-        keywords: 'env keys secrets variables',
-        run: ({ id }) => router.visit(`/sites/${id}/environment`),
-    },
-    {
-        key: 'copy-domain',
-        group: 'Actions',
-        label: 'Copy the domain of',
-        icon: Clipboard,
-        keywords: 'copy clipboard',
-        run: ({ domain }) => copyText(domain, domain),
-    },
-    {
-        key: 'copy-sha',
-        group: 'Actions',
-        label: 'Copy the SHA of',
-        icon: Clipboard,
-        keywords: 'copy clipboard commit release sha',
-        has: ({ release_sha }) => Boolean(release_sha),
-        hint: ({ domain, release_sha }) => `${domain} · ${shortSha(release_sha)}`,
-        run: ({ release_sha }) => copyText(release_sha ?? '', shortSha(release_sha)),
-    },
-    ...siteParts.map<Verb<PaletteSite>>(({ runtime, ...part }) => ({
-        ...part,
-        group: 'Go to',
-        has: runtime ? (site) => site.runtime === runtime : undefined,
-        run: ({ id }) => router.visit(`/sites/${id}${part.at}`),
-    })),
-];
-
-const serverVerbs: Array<Verb<PaletteServer>> = [
-    ...serverParts.map<Verb<PaletteServer>>(({ tab, manage, ...part }) => ({
-        ...part,
-        group: 'Go to',
-        has: tab && ((server) => hasTab(tab, server.lists)),
-        who: manage ? 'manage' : undefined,
-        run: ({ id }) => router.visit(`/servers/${id}${part.at}`),
-    })),
-    {
-        key: 'copy-ip',
-        group: 'Actions',
-        label: 'Copy the IP of',
-        icon: Clipboard,
-        keywords: 'clipboard address dns',
-        has: ({ ip_address }) => Boolean(ip_address),
-        run: ({ ip_address: ip = '' }) => copyText(ip, ip),
-    },
-    {
-        key: 'copy-ssh',
-        group: 'Actions',
-        label: 'Copy the SSH command for',
-        icon: Clipboard,
-        keywords: 'clipboard terminal shell',
-        has: ({ ip_address }) => Boolean(ip_address),
-        hint: ({ ip_address = '', ssh_port }) => sshCommand(ip_address, ssh_port),
-        run: ({ ip_address = '', ssh_port }) => copyText(sshCommand(ip_address, ssh_port), 'the SSH command'),
-    },
-];
-
-function perItemOf<T extends PaletteSite | PaletteServer>(
-    kind: PerItem['kind'],
-    verbs: Array<Verb<T>>,
-    items: Map<PublicId, T>,
-    allowed: (who: Verb<T>['who']) => boolean,
-    hintOf: (item: T) => string | undefined,
-): PerItem[] {
-    return verbs
-        .filter(({ who }) => allowed(who))
-        .map(({ key, group, label, icon, keywords, has, hint = hintOf, run }) => ({
-            key: `${kind}-${key}`,
-            kind,
-            group,
-            label,
-            icon,
-            words: vocabulary(label, `${key} ${keywords}`),
-            count: has ? [...items.values()].filter(has).length : items.size,
-            row: (id: PublicId) => {
-                const item = items.get(id);
-                if (!item || (has && !has(item))) return undefined;
-                return {
-                    id: `${key}-${id}`,
-                    group,
-                    label: `${label} ${item.name}`,
-                    hint: hint(item),
-                    icon,
-                    run: () => run(item),
-                };
-            },
-        }))
-        .filter(({ count }) => count > 0);
 }
 
 // ------------------------------------------------------------ component
@@ -590,472 +279,29 @@ export function CommandPalette() {
         [],
     );
 
-    const { commands, perItem } = useMemo<{ commands: Searchable[]; perItem: PerItem[] }>(() => {
-        if (!open) {
-            return { commands: [], perItem: [] };
-        }
-        const sites = new Map(index?.sites.map((site) => [site.id, site]));
-        const servers = new Map(index?.servers.map((server) => [server.id, server]));
+    const { commands, perItem } = useMemo(() => {
+        if (!open) return { commands: [], perItem: [] };
+        return paletteCommands({ index, setTheme, theme, recents, teams, team, projects, connectionPages });
+    }, [open, index, setTheme, theme, recents, teams, team, projects, connectionPages]);
 
-        const visit = (href: string) => () => router.visit(href);
-        const list: Command[] = [];
-
-        for (const recent of recents) {
-            const site = recent.kind === 'site' ? sites.get(recent.key.slice(5)) : undefined;
-            list.push({
-                id: `recent-${recent.key}`,
-                group: 'Recent',
-                label: site?.name ?? recent.label,
-                hint: site?.domain ?? recent.hint,
-                tone: recent.tone,
-                icon: recent.kind === 'deployment' ? 'deploy' : undefined,
-                site,
-                typedOnly: false,
-                run: visit(recent.href),
-            });
-        }
-
-        // Live: what is down first, then the servers nobody can reach, then what is on its way.
-        const lookAt = (status: SiteStatus) => {
-            for (const site of sites.values()) {
-                if (site.status !== status) continue;
-                const look = lookFor(siteStatus, status);
-                list.push({
-                    id: `look-site-${site.id}`,
-                    group: 'Needs a look',
-                    label: site.name,
-                    hint: [look.label.toLowerCase(), site.server_id && servers.get(site.server_id)?.name]
-                        .filter(Boolean)
-                        .join(' · '),
-                    tone: look.tone,
-                    site,
-                    run: visit(`/sites/${site.id}`),
-                });
-            }
-        };
-        lookAt('down');
-        for (const [hint, wanted] of [
-            ['does not answer', (server: PaletteServer) => server.unreachable],
-            ['setup failed', (server: PaletteServer) => server.status === 'failed'],
-        ] as const) {
-            for (const server of servers.values()) {
-                if (!wanted(server)) continue;
-                list.push({
-                    id: `look-server-${server.id}`,
-                    group: 'Needs a look',
-                    label: server.name,
-                    hint,
-                    tone: 'bad',
-                    run: visit(`/servers/${server.id}`),
-                });
-            }
-        }
-        lookAt('deploying');
-
-        list.push(
-            ...menu.map<Command>((link) => ({
-                id: `go-${link.href}`,
-                group: 'Go to',
-                label: link.label,
-                icon: link.icon,
-                keywords: link.keywords,
-                shortcut: link.keys,
-                run: visit(link.href),
-            })),
-            ...connectionPages.map<Command>((page) => ({
-                id: `go-${page.href}`,
-                group: 'Go to',
-                label: page.label,
-                icon: page.icon,
-                keywords: page.keywords,
-                shortcut: page.keys,
-                typedOnly: true,
-                run: visit(page.href),
-            })),
-            ...settingsPages.map<Command>((p) => ({
-                id: `go-${p.href}-settings`,
-                group: 'Go to',
-                label: `${p.label} settings`,
-                icon: p.icon,
-                keywords: `settings ${p.keywords}`,
-                typedOnly: true,
-                run: visit(p.href),
-            })),
-            {
-                id: 'new-server',
-                group: 'Actions',
-                label: 'Add a server',
-                icon: Plus,
-                keywords: 'new create provision',
-                run: visit('/servers/create'),
-            },
-            {
-                id: 'new-site',
-                group: 'Actions',
-                label: 'Create a site',
-                icon: Plus,
-                keywords: 'new add',
-                run: visit('/sites/create'),
-            },
-            {
-                id: 'new-token',
-                group: 'Actions',
-                label: 'Make a token for an AI client',
-                icon: 'ssh-key',
-                keywords: 'mcp api key new create agent',
-                typedOnly: true,
-                run: visit('/agents#make-title'),
-            },
-            {
-                id: 'add-channel',
-                group: 'Actions',
-                label: 'Add a notification channel',
-                icon: Plus,
-                keywords: 'alerts slack discord telegram email webhook notify',
-                typedOnly: true,
-                run: visit('/notifications#add-channel-title'),
-            },
-            {
-                id: 'two-factor',
-                group: 'Actions',
-                label: 'Set up two-factor sign-in',
-                icon: 'firewall',
-                keywords: '2fa totp authenticator security',
-                typedOnly: true,
-                run: visit('/settings/security'),
-            },
-            {
-                id: 'change-password',
-                group: 'Actions',
-                label: 'Change your password',
-                icon: 'https',
-                typedOnly: true,
-                run: visit('/settings/profile#password'),
-            },
-            {
-                id: 'invite',
-                group: 'Actions',
-                label: 'Invite someone',
-                icon: Users,
-                keywords: 'member user people team add new',
-                typedOnly: true,
-                run: visit('/settings/team'),
-            },
-        );
-
-        // With one project its name says nothing.
-        const projectNames = new Map(
-            projects && projects.length > 1 ? projects.map(({ id, name }) => [id as PublicId | undefined, name]) : [],
-        );
-        for (const site of sites.values()) {
-            const look = site.status ? lookFor(siteStatus, site.status) : null;
-            const serverName = (site.server_id && servers.get(site.server_id)?.name) ?? '';
-            list.push({
-                id: `site-${site.id}`,
-                group: 'Sites',
-                label: site.name,
-                hint: [projectNames.get(site.project_id), serverName].filter(Boolean).join(' · ') || site.domain,
-                tone: look?.tone ?? 'neutral',
-                keywords: `${projectNames.get(site.project_id) ?? ''} ${serverName} ${look?.label ?? ''} ${site.runtime ?? ''}`,
-                site,
-                run: visit(`/sites/${site.id}`),
-            });
-        }
-
-        for (const server of servers.values()) {
-            const look = server.unreachable || server.status ? listedLook(server) : null;
-            list.push({
-                id: `server-${server.id}`,
-                group: 'Servers',
-                label: server.name,
-                hint: [server.ip_address, look && look.tone !== 'ok' ? look.label.toLowerCase() : null]
-                    .filter(Boolean)
-                    .join(' · '),
-                tone: look?.tone ?? 'neutral',
-                run: visit(`/servers/${server.id}`),
-            });
-        }
-
-        const dark = document.documentElement.getAttribute('data-theme') === 'dark';
-        list.push(
-            {
-                id: 'theme-toggle',
-                group: 'Actions',
-                label: dark ? 'Switch to the light theme' : 'Switch to the dark theme',
-                icon: SunMoon,
-                keywords: 'theme toggle appearance colour color mode night',
-                run: () => setTheme(dark ? 'light' : 'dark'),
-            },
-            {
-                id: 'theme-light',
-                group: 'Actions',
-                label: 'Use the light theme',
-                icon: Sun,
-                keywords: 'theme appearance colour color mode',
-                typedOnly: true,
-                run: () => setTheme('light'),
-            },
-            {
-                id: 'theme-dark',
-                group: 'Actions',
-                label: 'Use the dark theme',
-                icon: Moon,
-                keywords: 'theme appearance colour color mode night',
-                typedOnly: true,
-                run: () => setTheme('dark'),
-            },
-            {
-                id: 'theme-system',
-                group: 'Actions',
-                label: 'Match the system theme',
-                icon: Monitor,
-                keywords: 'theme appearance colour color mode auto',
-                typedOnly: theme !== 'system',
-                run: () => setTheme('system'),
-            },
-        );
-        for (const other of teams) {
-            if (other.id === team?.id) {
-                continue;
-            }
-            list.push({
-                id: `team-${other.id}`,
-                group: 'Actions',
-                label: `Switch to the team ${other.name}`,
-                hint: other.role,
-                icon: Users,
-                keywords: 'team switch organisation organization workspace',
-                typedOnly: true,
-                run: () =>
-                    router.post(
-                        `/teams/${other.id}/switch`,
-                        {},
-                        {
-                            onError: (errors) => notify('error', Object.values(errors)[0] ?? 'Couldn’t switch teams.'),
-                        },
-                    ),
-            });
-        }
-        list.push({
-            id: 'logout',
-            group: 'Actions',
-            label: 'Log out',
-            icon: LogOut,
-            keywords: 'sign out logout',
-            typedOnly: true,
-            run: () => router.post('/logout'),
-        });
-        const allowed = ({ id }: Command) => {
-            return manage || !['new-server', 'new-site', 'new-token', 'add-channel', 'invite'].includes(id);
-        };
-        const may = (who?: 'manage' | 'deploy') => !who || (who === 'manage' ? manage : deploy);
-        return {
-            commands: list.filter(allowed).map((command) => {
-                const id =
-                    command.group === 'Sites' || command.group === 'Servers'
-                        ? command.id.slice(command.id.indexOf('-') + 1)
-                        : null;
-                const address = (id && (sites.get(id)?.domain ?? servers.get(id)?.ip_address)) || '';
-                return {
-                    command,
-                    // Of a site or a server, the words around the name count, not those in it.
-                    words: vocabulary(
-                        id ? '' : command.label,
-                        `${id ? '' : (command.hint ?? '')} ${command.keywords ?? ''}`,
-                    ),
-                    named: id ? { id, name: normalise(command.label), address: normalise(address) } : undefined,
-                };
+    const results = useMemo(
+        () =>
+            paletteResults({
+                commands,
+                perItem,
+                asking: asking?.key,
+                recents,
+                query,
+                manage,
+                deploy,
+                loaded: Boolean(index),
+                loading,
+                fleet,
+                visit: (href) => router.visit(href),
             }),
-            perItem: [
-                ...perItemOf('site', siteVerbs, sites, may, ({ domain }) => domain),
-                ...perItemOf('server', serverVerbs, servers, may, ({ ip_address }) => ip_address),
-            ],
-        };
-    }, [open, index, setTheme, theme, recents, teams, team, projects, manage, deploy, connectionPages]);
-
-    const asked = asking ? perItem.find(({ key }) => key === asking.key) : undefined;
-
-    const results = useMemo(() => {
-        const typed = query.trim();
-        const words = typedWords(typed);
-        const items = {
-            site: commands.filter(({ command }) => command.group === 'Sites'),
-            server: commands.filter(({ command }) => command.group === 'Servers'),
-        };
-        // Every page and action of a kind asks for the same names.
-        const calls = new Map<string, ReturnType<typeof called>>();
-        const calledOnce = (kind: PerItem['kind'], typed: string[], loose: boolean) => {
-            const key = [kind, loose, ...typed].join(' ');
-            let found = calls.get(key);
-            if (!found) calls.set(key, (found = called(items[kind], typed, loose)));
-            return found;
-        };
-        /** "server backups": the word says which kind, unless something is called that. */
-        const saysKind = (kind: PerItem['kind'], word: string) =>
-            (word === kind || word === `${kind}s`) && calledOnce(kind, [word], false).length === 0;
-        const visited = (kind: PerItem['kind']) =>
-            recents.filter((item) => item.kind === kind).map((item) => item.key.slice(kind.length + 1));
-
-        if (asked) {
-            const group = asked.kind === 'site' ? 'Which site?' : 'Which server?';
-            const all = items[asked.kind];
-            let found = called(all, words, false).map(({ id }) => id);
-            const loose = found.length === 0;
-            if (loose) found = called(all, words, true).map(({ id }) => id);
-            const order = words.length > 0 ? found : [...new Set([...visited(asked.kind), ...found])];
-            const plain = new Map(all.map(({ command, named }) => [named?.id, command]));
-            const choices = order.flatMap((id) => {
-                const [row, item] = [asked.row(id), plain.get(id)];
-                return row && item ? { ...item, id: `ask-${row.id}`, group, run: row.run } : [];
-            }) as Command[];
-            const shown = choices.slice(0, 50);
-            return {
-                sections: [
-                    { group: group as Group, items: shown, coming: 0, more: choices.length - shown.length, best: 0 },
-                ],
-                flat: shown,
-                hits: new Map(shown.map((item) => [item.id, hitsIn(item.label, words, loose)])),
-                help: [],
-            };
-        }
-
-        const troubled = fleet.down + fleet.serversUnreachable + fleet.serversFailed + fleet.deploying;
-        // What the idle list will hold once the sites are here: its rows are kept free, so nothing jumps.
-        const expected: Partial<Record<Group, number>> =
-            loading && !typed ? { 'Needs a look': troubled, Sites: fleet.sites, Servers: fleet.servers ?? 0 } : {};
-        const hits = new Map<string, Set<number>>();
-        const matched: Array<{ command: Command; best: number }> = [];
-        const add = (command: Command, best: number, loose = false) => {
-            matched.push({ command, best });
-            if (words.length > 0) hits.set(command.id, hitsIn(command.label, words, loose));
-        };
-
-        for (const entry of commands) {
-            const { command } = entry;
-            if (words.length === 0) {
-                if (!command.typedOnly) add(command, 1);
-                continue;
-            }
-            // They don't repeat what the full lists show when typing.
-            if (command.group === 'Recent' || command.group === 'Needs a look') continue;
-            const best = score(entry, words);
-            if (best !== null) add(command, best);
-        }
-
-        const addPerItem = (loose: boolean) => {
-            for (const entry of perItem) {
-                const { best, rest } = actionScore(entry.words, words, (word) => saysKind(entry.kind, word));
-                if (best === 0) continue;
-                if (rest.length > 0) {
-                    let shown = 0;
-                    for (const { id, best: name } of calledOnce(entry.kind, rest, loose)) {
-                        const row = entry.row(id);
-                        if (!row) continue;
-                        add(row, best + name, loose);
-                        if (++shown === FEW) break;
-                    }
-                } else if (entry.count <= FEW) {
-                    for (const { named } of items[entry.kind]) {
-                        const row = named && entry.row(named.id);
-                        if (row) add(row, best);
-                    }
-                } else {
-                    add(
-                        {
-                            id: `asks-${entry.key}`,
-                            group: entry.group,
-                            label: `${entry.label}…`,
-                            hint: entry.kind === 'site' ? 'choose a site' : 'choose a server',
-                            icon: entry.icon,
-                            asks: entry.key,
-                            run: () => {},
-                        },
-                        best,
-                    );
-                    for (const id of visited(entry.kind).slice(0, VISITED)) {
-                        const row = entry.row(id);
-                        if (row) add({ ...row, hint: 'opened before' }, best - 0.5);
-                    }
-                }
-            }
-        };
-        if (words.length > 0) {
-            addPerItem(false);
-            const [only, ...others] = matched;
-            const id =
-                only && others.length === 0 && commands.find(({ command }) => command === only.command)?.named?.id;
-            if (id) {
-                // The one site or server that is meant: also what can be done with it.
-                for (const entry of perItem) {
-                    const row = entry.row(id);
-                    if (row) add(row, 0);
-                }
-            }
-        }
-        const help = helpFor(words);
-        if (words.length > 0 && matched.length === 0 && help.length === 0) {
-            addPerItem(true);
-            for (const kind of ['site', 'server'] as const) {
-                const plain = new Map(items[kind].map(({ command, named }) => [named?.id, command]));
-                for (const { id, best } of calledOnce(kind, words, true)) add(plain.get(id)!, best, true);
-            }
-        }
-
-        let grouped = groupOrder
-            .map((group) => {
-                const items = matched.filter(({ command }) => command.group === group);
-                if (words.length > 0) items.sort((a, b) => b.best - a.best);
-                // Idle: recents, then a short "needs a look", then one row per area; long lists wait for typing.
-                const limit =
-                    words.length > 0
-                        ? 50
-                        : group === 'Go to' || group === 'Recent'
-                          ? items.length
-                          : group === 'Actions'
-                            ? 3
-                            : IDLE_LIMIT;
-                return {
-                    group,
-                    best: items[0]?.best ?? 0,
-                    items: items.slice(0, limit).map(({ command }) => command),
-                    coming: Math.min(expected[group] ?? 0, limit),
-                    more: Math.max((expected[group] ?? items.length) - limit, 0),
-                };
-            })
-            .filter((section) => section.items.length + section.coming > 0);
-        if (words.length > 0) grouped.sort((a, b) => b.best - a.best);
-
-        if (grouped.length === 0 && typed && index) {
-            const domainish = typed.toLowerCase().replace(/\s+/g, '');
-            const suggestSite = manage && /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(typed.toLowerCase());
-            const group = help.length > 0 ? 'Go to' : 'Nothing found';
-            grouped = [
-                {
-                    group,
-                    best: 0,
-                    coming: 0,
-                    more: 0,
-                    items: [
-                        suggestSite
-                            ? {
-                                  id: 'create-site-for',
-                                  group,
-                                  label: 'Create a site',
-                                  run: () => router.visit(`/sites/create?domain=${encodeURIComponent(domainish)}`),
-                              }
-                            : {
-                                  id: 'search-diary-for',
-                                  group,
-                                  label: help.length > 0 ? `Search the diary for “${typed}”` : 'Search the diary',
-                                  icon: 'diary',
-                                  run: () => router.visit(`/audit?q=${encodeURIComponent(typed)}`),
-                              },
-                    ],
-                },
-            ];
-        }
-        return { sections: grouped, flat: grouped.flatMap((section) => section.items), hits, help };
-    }, [commands, perItem, asked, recents, query, manage, index, loading, fleet]);
+        [commands, perItem, asking, recents, query, manage, deploy, index, loading, fleet],
+    );
+    const { asked } = results;
 
     const activeIndex = Math.max(
         results.flat.findIndex((command) => command.id === picked),
@@ -1137,7 +383,6 @@ export function CommandPalette() {
     }
 
     const optionId = (command: Command) => `${listId}-${command.id}`;
-    const mod = typeof navigator !== 'undefined' && isApple() ? '⌘' : 'Ctrl';
 
     return (
         <dialog
@@ -1216,178 +461,216 @@ export function CommandPalette() {
                         </div>
                     )}
 
-                    <div
-                        ref={listRef}
-                        id={listId}
-                        role="listbox"
-                        aria-label="Results"
-                        className="min-h-0 flex-auto overflow-y-auto overscroll-contain p-1.5"
-                    >
-                        {asked && results.flat.length === 0 && (
-                            <p className="px-2.5 py-6 text-center text-[13px] text-fg-muted">
-                                No {asked.kind} matches “{query.trim()}”.
-                            </p>
-                        )}
-                        {activeCommand?.id === 'search-diary-for' && <HelpLines lines={results.help} />}
-                        {activeCommand?.group === 'Nothing found' ? (
-                            <div
-                                id={optionId(activeCommand)}
-                                data-command={activeCommand.id}
-                                role="option"
-                                aria-selected="true"
-                                onClick={() => run(activeCommand)}
-                                className="cursor-pointer rounded-md bg-selected"
-                            >
-                                <EmptyState
-                                    bare
-                                    art="search"
-                                    title="Nothing found"
-                                    action={
-                                        <span className="px-2.5 text-xs font-medium text-fg-2 underline underline-offset-4">
-                                            {activeCommand.label}
-                                        </span>
-                                    }
-                                >
-                                    No results for “{query.trim()}”.
-                                </EmptyState>
-                            </div>
-                        ) : (
-                            results.sections.map((section) => (
-                                <div
-                                    key={section.group}
-                                    role="group"
-                                    aria-labelledby={`${listId}-${section.group}`}
-                                    className="pb-1"
-                                >
-                                    <div id={`${listId}-${section.group}`} className="lbl px-2.5 pt-3 pb-1.5">
-                                        {section.group}
-                                    </div>
-                                    {section.items.map((command) => {
-                                        const selected = command === activeCommand;
-                                        return (
-                                            <div
-                                                key={command.id}
-                                                id={optionId(command)}
-                                                data-command={command.id}
-                                                role="option"
-                                                aria-selected={selected}
-                                                onMouseMove={() => !selected && setPicked(command.id)}
-                                                onClick={(event) =>
-                                                    run(command, {
-                                                        mod: event.metaKey || event.ctrlKey,
-                                                        alt: event.altKey,
-                                                        shift: event.shiftKey,
-                                                    })
-                                                }
-                                                className={cn(
-                                                    'relative flex min-h-9 cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-1.5 pointer-coarse:min-h-11',
-                                                    selected && 'bg-selected',
-                                                )}
-                                            >
-                                                <span className="grid w-4 shrink-0 place-items-center">
-                                                    {command.tone ? (
-                                                        <StatusMark tone={command.tone} size={9} />
-                                                    ) : command.icon ? (
-                                                        <Icon
-                                                            name={command.icon}
-                                                            size={16}
-                                                            className={selected ? 'text-accent-fg' : 'text-fg-2'}
-                                                        />
-                                                    ) : null}
-                                                </span>
-                                                {command.site?.runtime && command.tone && (
-                                                    <SiteMark
-                                                        site={{
-                                                            runtime: command.site.runtime,
-                                                            favicon_url: command.site.favicon_url,
-                                                        }}
-                                                    />
-                                                )}
-                                                <span
-                                                    title={command.label}
-                                                    className="min-w-0 flex-auto truncate text-[13px]"
-                                                >
-                                                    <Highlighted
-                                                        text={command.label}
-                                                        hits={results.hits.get(command.id) ?? new Set()}
-                                                    />
-                                                </span>
-                                                {command.hint && (
-                                                    <span
-                                                        title={command.hint}
-                                                        className="max-w-[40%] shrink-0 truncate font-mono text-[11px] text-fg-subtle"
-                                                    >
-                                                        {command.hint}
-                                                    </span>
-                                                )}
-                                                {command.shortcut && <Keys keys={command.shortcut} />}
-                                                {selected && !command.shortcut && (
-                                                    <CornerDownLeft
-                                                        size={14}
-                                                        aria-hidden="true"
-                                                        className="shrink-0 text-fg-2"
-                                                    />
-                                                )}
-                                            </div>
-                                        );
-                                    })}
-                                    <ComingRows count={section.coming} />
-                                    {section.more > 0 && (
-                                        <p className="px-2.5 py-1 font-mono text-[11px] text-fg-subtle">
-                                            {section.more} more. Type to narrow them down.
-                                        </p>
-                                    )}
-                                </div>
-                            ))
-                        )}
-                        {activeCommand?.id !== 'search-diary-for' && <HelpLines lines={results.help} />}
-                        {loading && query.trim() && <ComingRows count={3} />}
-                    </div>
-
-                    <div
-                        id={`${listId}-keys`}
-                        className="max-lg:sr-only flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-line bg-sunken px-3.5 py-2 font-mono text-[11px] text-fg-subtle"
-                    >
-                        {activeCommand?.site && !asked ? (
-                            <>
-                                <span>
-                                    <kbd className={kbd}>↵</kbd> open
-                                </span>
-                                {deploy && (
-                                    <>
-                                        <span>
-                                            <kbd className={kbd}>{mod}↵</kbd> deploy
-                                        </span>
-                                        <span>
-                                            <kbd className={kbd}>⌥↵</kbd> roll back
-                                        </span>
-                                    </>
-                                )}
-                                <span>
-                                    <kbd className={kbd}>⇧↵</kbd> copy domain
-                                </span>
-                            </>
-                        ) : (
-                            <>
-                                <span>
-                                    <kbd className={kbd}>↑↓</kbd> move
-                                </span>
-                                <span>
-                                    <kbd className={kbd}>↵</kbd> open
-                                </span>
-                                <span>
-                                    <kbd className={kbd}>esc</kbd> {asked ? 'back' : 'close'}
-                                </span>
-                            </>
-                        )}
-                        <span className="ml-auto" role="status">
-                            {loading ? 'Loading sites and servers…' : plural(results.flat.length, 'result')}
-                            {results.help.length > 0 && <span className="sr-only">. {results.help.join(' ')}</span>}
-                        </span>
-                    </div>
+                    <PaletteList
+                        listRef={listRef}
+                        listId={listId}
+                        query={query}
+                        results={results}
+                        activeCommand={activeCommand}
+                        optionId={optionId}
+                        run={run}
+                        setPicked={setPicked}
+                        loading={loading}
+                    />
+                    <PaletteKeys
+                        listId={listId}
+                        results={results}
+                        activeCommand={activeCommand}
+                        deploy={deploy}
+                        loading={loading}
+                    />
                 </div>
             )}
         </dialog>
+    );
+}
+
+interface ResultProps {
+    listId: string;
+    results: ReturnType<typeof paletteResults>;
+    activeCommand: Command | undefined;
+    loading: boolean;
+}
+
+interface ListProps extends ResultProps {
+    listRef: Ref<HTMLDivElement>;
+    query: string;
+    optionId: (command: Command) => string;
+    run: (command: Command, modifiers?: Modifiers) => void;
+    setPicked: (id: string) => void;
+}
+
+function PaletteList({ listRef, listId, query, results, activeCommand, optionId, run, setPicked, loading }: ListProps) {
+    const { asked } = results;
+    return (
+        <div
+            ref={listRef}
+            id={listId}
+            role="listbox"
+            aria-label="Results"
+            className="min-h-0 flex-auto overflow-y-auto overscroll-contain p-1.5"
+        >
+            {asked && results.flat.length === 0 && (
+                <p className="px-2.5 py-6 text-center text-[13px] text-fg-muted">
+                    No {asked.kind} matches “{query.trim()}”.
+                </p>
+            )}
+            {activeCommand?.id === 'search-diary-for' && <HelpLines lines={results.help} />}
+            {activeCommand?.group === 'Nothing found' ? (
+                <div
+                    id={optionId(activeCommand)}
+                    data-command={activeCommand.id}
+                    role="option"
+                    aria-selected="true"
+                    onClick={() => run(activeCommand)}
+                    className="cursor-pointer rounded-md bg-selected"
+                >
+                    <EmptyState
+                        bare
+                        art="search"
+                        title="Nothing found"
+                        action={
+                            <span className="px-2.5 text-xs font-medium text-fg-2 underline underline-offset-4">
+                                {activeCommand.label}
+                            </span>
+                        }
+                    >
+                        No results for “{query.trim()}”.
+                    </EmptyState>
+                </div>
+            ) : (
+                results.sections.map((section) => (
+                    <div
+                        key={section.group}
+                        role="group"
+                        aria-labelledby={`${listId}-${section.group}`}
+                        className="pb-1"
+                    >
+                        <div id={`${listId}-${section.group}`} className="lbl px-2.5 pt-3 pb-1.5">
+                            {section.group}
+                        </div>
+                        {section.items.map((command) => {
+                            const selected = command === activeCommand;
+                            return (
+                                <div
+                                    key={command.id}
+                                    id={optionId(command)}
+                                    data-command={command.id}
+                                    role="option"
+                                    aria-selected={selected}
+                                    onMouseMove={() => !selected && setPicked(command.id)}
+                                    onClick={(event) =>
+                                        run(command, {
+                                            mod: event.metaKey || event.ctrlKey,
+                                            alt: event.altKey,
+                                            shift: event.shiftKey,
+                                        })
+                                    }
+                                    className={cn(
+                                        'relative flex min-h-9 cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-1.5 pointer-coarse:min-h-11',
+                                        selected && 'bg-selected',
+                                    )}
+                                >
+                                    <span className="grid w-4 shrink-0 place-items-center">
+                                        {command.tone ? (
+                                            <StatusMark tone={command.tone} size={9} />
+                                        ) : command.icon ? (
+                                            <Icon
+                                                name={command.icon}
+                                                size={16}
+                                                className={selected ? 'text-accent-fg' : 'text-fg-2'}
+                                            />
+                                        ) : null}
+                                    </span>
+                                    {command.site?.runtime && command.tone && (
+                                        <SiteMark
+                                            site={{
+                                                runtime: command.site.runtime,
+                                                favicon_url: command.site.favicon_url,
+                                            }}
+                                        />
+                                    )}
+                                    <span title={command.label} className="min-w-0 flex-auto truncate text-[13px]">
+                                        <Highlighted
+                                            text={command.label}
+                                            hits={results.hits.get(command.id) ?? new Set()}
+                                        />
+                                    </span>
+                                    {command.hint && (
+                                        <span
+                                            title={command.hint}
+                                            className="max-w-[40%] shrink-0 truncate font-mono text-[11px] text-fg-subtle"
+                                        >
+                                            {command.hint}
+                                        </span>
+                                    )}
+                                    {command.shortcut && <Keys keys={command.shortcut} />}
+                                    {selected && !command.shortcut && (
+                                        <CornerDownLeft size={14} aria-hidden="true" className="shrink-0 text-fg-2" />
+                                    )}
+                                </div>
+                            );
+                        })}
+                        <ComingRows count={section.coming} />
+                        {section.more > 0 && (
+                            <p className="px-2.5 py-1 font-mono text-[11px] text-fg-subtle">
+                                {section.more} more. Type to narrow them down.
+                            </p>
+                        )}
+                    </div>
+                ))
+            )}
+            {activeCommand?.id !== 'search-diary-for' && <HelpLines lines={results.help} />}
+            {loading && query.trim() && <ComingRows count={3} />}
+        </div>
+    );
+}
+
+function PaletteKeys({ listId, results, activeCommand, deploy, loading }: ResultProps & { deploy: boolean }) {
+    const { asked } = results;
+    const mod = typeof navigator !== 'undefined' && isApple() ? '⌘' : 'Ctrl';
+    return (
+        <div
+            id={`${listId}-keys`}
+            className="max-lg:sr-only flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-line bg-sunken px-3.5 py-2 font-mono text-[11px] text-fg-subtle"
+        >
+            {activeCommand?.site && !asked ? (
+                <>
+                    <span>
+                        <kbd className={kbd}>↵</kbd> open
+                    </span>
+                    {deploy && (
+                        <>
+                            <span>
+                                <kbd className={kbd}>{mod}↵</kbd> deploy
+                            </span>
+                            <span>
+                                <kbd className={kbd}>⌥↵</kbd> roll back
+                            </span>
+                        </>
+                    )}
+                    <span>
+                        <kbd className={kbd}>⇧↵</kbd> copy domain
+                    </span>
+                </>
+            ) : (
+                <>
+                    <span>
+                        <kbd className={kbd}>↑↓</kbd> move
+                    </span>
+                    <span>
+                        <kbd className={kbd}>↵</kbd> open
+                    </span>
+                    <span>
+                        <kbd className={kbd}>esc</kbd> {asked ? 'back' : 'close'}
+                    </span>
+                </>
+            )}
+            <span className="ml-auto" role="status">
+                {loading ? 'Loading sites and servers…' : plural(results.flat.length, 'result')}
+                {results.help.length > 0 && <span className="sr-only">. {results.help.join(' ')}</span>}
+            </span>
+        </div>
     );
 }
 

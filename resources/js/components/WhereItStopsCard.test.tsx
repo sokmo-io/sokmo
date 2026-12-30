@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import { WhatTheAppSays } from '@/components/WhatTheAppSays';
 import { WhereItStopsCard } from '@/components/WhereItStopsCard';
-import type { SiteDetail, StopPart, WhereItStops } from '@/types/models';
+import { siteDetail } from '@/lib/siteTesting';
+import type { StopPart, WhereItStops } from '@/types/models';
 
 vi.mock('@inertiajs/react', () => ({
     Link: ({ href, children }: { href: string; children: React.ReactNode }) => <a href={href}>{children}</a>,
@@ -36,7 +37,7 @@ const stops = (more: Partial<WhereItStops> = {}): WhereItStops => ({
     said: null,
     ...more,
 });
-const site = { server_id: 'w', server_name: 'shop-web-1' } as SiteDetail;
+const site = siteDetail({ server_id: 'w', server_name: 'shop-web-1' });
 
 let root: Root;
 let box: HTMLElement;

@@ -14,7 +14,7 @@ const { answers } = vi.hoisted(() => ({ answers: [] as object[] }));
 vi.mock('@/lib/panelHttp', () => ({ panelJson: () => Promise.resolve(answers) }));
 
 import { guideHref } from '@/lib/guides';
-import type { SiteDetail } from '@/types/models';
+import { siteDetail } from '@/lib/siteTesting';
 
 import { Banner as TroubleBanner } from './Banner';
 import { EmptyState } from './EmptyState';
@@ -128,7 +128,7 @@ it('is no part of what a dialog says about itself, and does not take the focus f
     ));
 
 describe('the domains of a site', () => {
-    const site = { id: 'one', name: 'shop', domain: 'shop.example.com', runtime: 'php' } as SiteDetail;
+    const site = siteDetail({ id: 'one', runtime: 'php' });
     const others = ['old.example.com', 'shop.example.net'].map((name) => ({ name, role: 'redirect' as const }));
     const check = (name: string, state: string) => ({
         name,

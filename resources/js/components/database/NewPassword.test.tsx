@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
+import { siteDetail } from '@/lib/siteTesting';
 import type { PasswordChange } from '@/types/pages';
 
 import { NewPassword, passwordMoves } from './NewPassword';
@@ -11,7 +12,7 @@ const mock = vi.hoisted(() => ({ post: vi.fn(), notify: vi.fn() }));
 vi.mock('@inertiajs/react', () => ({ Link: 'a', router: { post: mock.post } }));
 vi.mock('@/components/Toast', () => ({ notify: mock.notify, visitToast: () => ({}) }));
 
-const site = { id: 'shop', name: 'shop', runtime: 'php' as const };
+const site = siteDetail({ runtime: 'php' });
 const change = (state: PasswordChange['state'], more: Partial<PasswordChange> = {}): PasswordChange => ({
     id: 1,
     state,

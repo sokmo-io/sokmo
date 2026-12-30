@@ -1,6 +1,7 @@
 import { renderToStaticMarkup as render } from 'react-dom/server';
 import { expect, it, vi } from 'vite-plus/test';
 
+import { siteDetail } from '@/lib/siteTesting';
 import type { CertificateReason, DnsFacts, DomainCheck, SiteDetail, SiteDomains } from '@/types/models';
 
 import { CertificateTimes } from './CertificateReason';
@@ -14,16 +15,7 @@ vi.mock('@inertiajs/react', () => ({
     useForm: (data: object) => ({ data, errors: {} }),
 }));
 
-const site = {
-    id: 'one',
-    name: 'shop',
-    domain: 'shop.example.com',
-    runtime: 'rust',
-    repository: 'acme/shop',
-    branch: 'main',
-    binary_name: 'shop',
-    health_path: '/up',
-} as SiteDetail;
+const site = siteDetail({ id: 'one' });
 const plain: SiteDomains = { others: [], app_url: 'main', needs_agent: false };
 const change: NonNullable<SiteDomains['change']> = {
     from: 'shop.example.com',

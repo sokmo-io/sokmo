@@ -6,6 +6,7 @@ import Show from '@/pages/Sites/Show';
 import Deployment from '@/pages/Deployments/Show';
 import { QueuePanel } from '@/pages/Sites/Queue';
 import { siteTabHref } from '@/lib/siteParts';
+import { siteDetail } from '@/lib/siteTesting';
 import type { SiteQueue, QueueStatus, SiteShowPageProps, SiteTab } from '@/types/pages';
 
 const mock = vi.hoisted(() => ({
@@ -25,18 +26,14 @@ vi.mock('@inertiajs/react', () => ({
     useForm: (data: object) => ({ data, errors: {} }),
 }));
 
-const site = {
-    id: 'shop',
+const site = siteDetail({
     name: 'store',
-    slug: 'shop',
-    base_dir: '/home/app/shop',
     domain: 'shop.test',
     binary_name: 'store',
     runtime: 'go',
-    status: 'up',
     workers: 2,
     queues: ['high', 'default'],
-} as const;
+});
 const props: SiteShowPageProps = {
     tab: 'database',
     answers_day: {
@@ -47,7 +44,7 @@ const props: SiteShowPageProps = {
         steps: [],
         deploys: [],
     },
-    site: { ...site, queues: [...site.queues] },
+    site,
     deployments: [],
     releases_kept: 0,
     rollback_target: null,

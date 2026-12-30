@@ -156,8 +156,12 @@ export function StepChecklist({
         checks.length >= FOLD_FROM &&
         checks.every((item) => item.state === 'ok') &&
         items.some((item) => !item.check && item.state !== 'pending');
-    const total = durations.reduce((sum, value) => sum + value, 0);
-    let elapsed = 0;
+    const starts: number[] = [];
+    let total = 0;
+    for (const duration of durations) {
+        starts.push(total);
+        total += duration;
+    }
 
     return (
         <ol className={cn('flex flex-col', className)}>
@@ -176,8 +180,7 @@ export function StepChecklist({
                 </li>
             )}
             {items.map((item, index) => {
-                const start = elapsed;
-                elapsed += durations[index];
+                const start = starts[index];
                 const hasTime = item.state !== 'skipped' && item.duration_ms !== null && item.duration_ms !== undefined;
                 // A bar is at least 2px wide so a 20 ms step still shows where it sat.
                 const left = total > 0 ? (start / total) * 100 : 0;

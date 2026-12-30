@@ -3,6 +3,7 @@ import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 
+import { siteDetail } from '@/lib/siteTesting';
 import type { SiteDetail } from '@/types/models';
 
 import { FirstDeploy } from './FirstDeploy';
@@ -34,15 +35,7 @@ afterEach(() => {
     vi.clearAllMocks();
 });
 
-const site = {
-    id: 'shop',
-    name: 'shop',
-    domain: 'shop.example.com',
-    branch: 'main',
-    server_name: 'web-1',
-    server_ip: '203.0.113.7',
-    setup_status: 'ok',
-} as SiteDetail;
+const site = siteDetail();
 const list = (changes: Partial<SiteDetail> = {}, rest = {}) => (
     <FirstDeploy
         site={{ ...site, ...changes }}

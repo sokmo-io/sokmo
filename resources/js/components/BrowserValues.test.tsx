@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import { buildFileLines } from '@/components/BrowserValues';
 import { defaultType, maybePrivate } from '@/lib/envSecrets';
+import { siteDetail } from '@/lib/siteTesting';
 import type { LeftOut } from '@/types/models';
 import { EnvironmentPanel } from '@/pages/Sites/Environment';
 import goFile from '../../../ops/github-actions/deploy-go.yml?raw';
@@ -18,17 +19,7 @@ vi.mock('@inertiajs/react', async (original) => ({
 }));
 
 let root: Root;
-const base = {
-    id: 'shop',
-    name: 'shop',
-    slug: 'shop',
-    base_dir: '/home/app/shop',
-    domain: 'shop.test',
-    status: 'up',
-    release_sha: 'abc1234',
-    repository: 'acme/shop',
-    branch: 'feature/new shop',
-} as const;
+const base = siteDetail({ domain: 'shop.test', release_sha: 'abc1234', branch: 'feature/new shop' });
 
 beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);

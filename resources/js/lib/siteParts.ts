@@ -202,19 +202,13 @@ export function siteTabVisit(tab: SiteTab): Pick<InertiaLinkProps, 'component' |
 
 /** The parts of a site's page, settings last. Each has an address of its own. */
 export function siteParts(site: SiteDetail): PlacePart<SiteTab>[] {
-    const {
-        deploy = false,
-        backup = false,
-        restore_test = false,
-        worker = false,
-        protection = false,
-    } = site.to_look_at ?? {};
+    const look = site.to_look_at;
     const problems: Partial<Record<SiteTab, number>> = {
-        deployments: Number(deploy),
+        deployments: Number(look?.deploy ?? false),
         environment: Number(site.environment_status === 'failed') + Number(site.app_key_kept ?? false),
-        backups: Number(backup) + Number(restore_test),
-        queue: Number(worker),
-        protection: Number(protection),
+        backups: Number(look?.backup ?? false) + Number(look?.restore_test ?? false),
+        queue: Number(look?.worker ?? false),
+        protection: Number(look?.protection ?? false),
     };
     return order
         .filter((tab) => tab !== 'build')

@@ -1,17 +1,19 @@
 // @vitest-environment happy-dom
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
 import { siteParts, siteTabVisit } from '@/lib/siteParts';
-import type { SiteDetail } from '@/types/models';
+import { siteDetail } from '@/lib/siteTesting';
 
 import { PartPicker } from './PartPicker';
 
 const router = vi.hoisted(() => ({ visit: vi.fn() }));
 vi.mock('@inertiajs/react', () => ({ router }));
 
-const site = { id: 'shop', name: 'shop', to_look_at: { backup: true, worker: true } } as SiteDetail;
+const site = siteDetail({
+    to_look_at: { deploy: false, backup: true, restore_test: false, worker: true, protection: false },
+});
 
 let host: HTMLElement;
 let root: Root;

@@ -5,6 +5,7 @@ import Create from '@/pages/Sites/Create';
 import Show from '@/pages/Sites/Show';
 import { DatabasePanel } from '@/pages/Sites/Database';
 import { DnsAnswer, RepositoryRows, temporaryAddress, RecordsToAdd, type Answer } from './SiteSource';
+import { siteDetail } from '@/lib/siteTesting';
 import type { Detection } from '@/lib/findings';
 import type { ServerOption } from '@/types/models';
 
@@ -384,7 +385,7 @@ it('has the name and state of a site once, and its address beside the menu', () 
                 steps: [],
                 deploys: [],
             }}
-            site={{
+            site={siteDetail({
                 id: 'shop',
                 name: 'storefront',
                 slug: 'legacy',
@@ -393,7 +394,7 @@ it('has the name and state of a site once, and its address beside the menu', () 
                 runtime: 'rust',
                 server_name: 'web-1',
                 status: 'up',
-            }}
+            })}
             deployments={[]}
             daemons={[]}
             pulse={[]}
@@ -463,7 +464,7 @@ it('shows the remote tunnel only for a developer with a site grant', () => {
         available: [],
         shared_sites: ['other.test'],
     };
-    const site = { id: 'shop', name: 'store', runtime: 'rust' as const };
+    const site = siteDetail({ name: 'store' });
     const hint = render(<DatabasePanel site={site} host={host} access={access} />);
     expect(hint).toContain('href="/servers/db"');
     expect(hint).toContain('db-1');

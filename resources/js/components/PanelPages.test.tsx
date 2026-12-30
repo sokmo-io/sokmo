@@ -18,6 +18,7 @@ import { DeployDialog, previewDeploy } from './deploy/DeployDialog';
 import { RepositoryPicker } from './SiteSource';
 import { guideHref } from '@/lib/guides';
 import { siteTabAt } from '@/lib/siteParts';
+import { siteDetail } from '@/lib/siteTesting';
 import type { SiteShowPageProps } from '@/types/pages';
 import { pick } from './pickerTesting';
 
@@ -362,7 +363,7 @@ function renderSite(
                     steps: [],
                     deploys: [],
                 }}
-                site={{
+                site={siteDetail({
                     ...state,
                     id: 'shop',
                     name: 'Store',
@@ -372,7 +373,7 @@ function renderSite(
                     runtime: 'go',
                     status: state.release_unknown ? 'down' : 'up',
                     port: 8101,
-                }}
+                })}
                 can_manage
                 can_deploy
                 deployments={[]}
@@ -409,7 +410,7 @@ it('shows an unknown release until a failed deploy has a confirmed target', () =
         act(() =>
             root.render(
                 <DeploymentShow
-                    site={{
+                    site={siteDetail({
                         id: 'shop',
                         name: 'Store',
                         slug: 'shop',
@@ -421,7 +422,7 @@ it('shows an unknown release until a failed deploy has a confirmed target', () =
                         release_sha: release,
                         release_id: release === 'abc1234' ? 42 : 41,
                         repeated_releases: repeated ? [41, 42] : [],
-                    }}
+                    })}
                     deployment={{
                         id: 'run',
                         sha: 'abc1234',
@@ -693,7 +694,7 @@ it('says what stays when a site or its database server does not answer', () => {
     renderSite('local', { server_unreachable: true });
     click('Delete site');
     let dialog = document.querySelector('dialog[open]')!;
-    expect(dialog.textContent).toContain('Left on Its serverThe site and its files, if the server still runs');
+    expect(dialog.textContent).toContain('Left on web-1The site and its files, if the server still runs');
     expect(dialog.querySelector('input[type=checkbox]')).toBeNull();
     expect(dialog.textContent).not.toContain('it stops working');
     const host = { id: 'db', name: 'db-1', database: 'site_1', network: 'private' as const, restart_required: false };

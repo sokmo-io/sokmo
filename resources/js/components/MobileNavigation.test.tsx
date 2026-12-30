@@ -149,8 +149,8 @@ it.each([390, 430, 1024])('uses a full-width bottom sheet only below desktop at 
 });
 
 it.each([
-    ['More', <MobileNavigation />],
-    ['Settings', <SettingsNav />],
+    ['More', <MobileNavigation key="MobileNavigation" />],
+    ['Settings', <SettingsNav key="SettingsNav" />],
 ] as const)('dismisses %s on swipe, backdrop or Escape and restores focus', (title, navigation) => {
     act(() => root.render(navigation));
     const trigger = document.querySelector<HTMLButtonElement>('nav button')!;

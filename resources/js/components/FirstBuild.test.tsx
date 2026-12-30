@@ -3,6 +3,7 @@ import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
+import { siteDetail } from '@/lib/siteTesting';
 import type { SiteDetail } from '@/types/models';
 
 import { DeployDialog, previewDeploy } from './deploy/DeployDialog';
@@ -23,7 +24,7 @@ const missing: FirstBuild = {
 };
 const there: FirstBuild = { ...missing, state: 'no_run', file: 'sokmo.yml', build_file: null };
 const run = 'https://github.com/acme/shop/actions/runs/702';
-const site = { id: 'shop', name: 'shop', domain: 'shop.example.com', branch: 'main', setup_status: 'ok' } as SiteDetail;
+const site = siteDetail();
 
 /** What the panel says about the build. An error is a GitHub that does not answer. */
 let answer: FirstBuild | null | Error;

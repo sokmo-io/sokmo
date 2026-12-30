@@ -3,6 +3,7 @@ import { http, router } from '@inertiajs/react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
+import { siteDetail } from '@/lib/siteTesting';
 import { EnvironmentPanel as Environment } from '@/pages/Sites/Environment';
 
 vi.mock('@inertiajs/react', async (original) => ({
@@ -11,15 +12,7 @@ vi.mock('@inertiajs/react', async (original) => ({
 }));
 
 let root: Root;
-const site = {
-    id: 'site',
-    name: 'demo',
-    slug: 'demo',
-    base_dir: '/home/app/demo',
-    domain: 'demo.test',
-    runtime: 'rust',
-    status: 'up',
-} as const;
+const site = siteDetail({ id: 'site', name: 'demo', slug: 'demo', base_dir: '/home/app/demo', domain: 'demo.test' });
 const config = { key: 'APP_ENV', type: 'config' } as const;
 const secret = { key: 'LEGACY', type: 'secret' } as const;
 const response = { status: 200, headers: {}, data: JSON.stringify({ value: 'staging-private' }) };

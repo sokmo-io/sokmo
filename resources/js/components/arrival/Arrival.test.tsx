@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
 import { SiteDomainsCard } from '@/components/SiteDomains';
+import { siteDetail } from '@/lib/siteTesting';
 import type { DomainCheck, InFront, SiteArrival, SiteDetail } from '@/types/models';
 
 vi.mock('@inertiajs/react', async (original) => ({
@@ -13,16 +14,7 @@ vi.mock('@inertiajs/react', async (original) => ({
     usePage: () => ({ url: '/sites/one', props: {} }),
 }));
 
-const site = {
-    id: 'one',
-    name: 'shop',
-    domain: 'shop.example.com',
-    runtime: 'php',
-    server_id: 'srv',
-    server_name: 'fra-app-1',
-    setup_status: 'ok',
-    setup_waiting: false,
-} as SiteDetail;
+const site = siteDetail({ id: 'one', runtime: 'php', server_id: 'srv', server_name: 'fra-app-1' });
 const names = ['shop.example.com', 'www.shop.example.com', 'shop.example.net'];
 /** The page of a site whose domains have this in front. */
 function arrival(behind: (InFront | null)[], more: Partial<SiteArrival> = {}): SiteArrival {

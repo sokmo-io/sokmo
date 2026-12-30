@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vite-plus/test';
 
+import { siteDetail } from './siteTesting';
 import type {
     Daemon,
     DeploymentDetail,
@@ -12,19 +13,7 @@ import type {
 
 import { deployStory, errorLine, missingEnvKey, siteStory } from './siteStory';
 
-const site: SiteDetail = {
-    id: 'shop',
-    name: 'shop',
-    slug: 'shop',
-    base_dir: '/home/app/shop',
-    domain: 'shop.example.com',
-    runtime: 'rust',
-    status: 'up',
-    server_id: 'sg-1',
-    server_name: 'sg-prod-1',
-    release_id: 1,
-    release_sha: 'b7e21d0',
-};
+const site = siteDetail({ server_id: 'sg-1', server_name: 'sg-prod-1', release_id: 1, release_sha: 'b7e21d0' });
 const down: SiteDetail = { ...site, status: 'down' };
 const failed: DeploymentRow = {
     id: 'run',

@@ -12,18 +12,20 @@ export default defineConfig(({ isSsrBuild }) => ({
     lint: {
         ignorePatterns: [...outsideFrontend, 'public/**', 'bootstrap/ssr/**', 'storage/**', 'target/**'],
         options: { denyWarnings: true, typeAware: true, typeCheck: true },
-        plugins: ['oxc', 'typescript', 'unicorn', 'react'],
+        plugins: ['oxc', 'typescript', 'unicorn', 'react', 'import'],
         rules: {
             // A hook after an early return stops the page when that return no longer happens.
             'react/rules-of-hooks': 'error',
+            'import/no-cycle': 'error',
+            // Some effects deliberately run only on opening a page. See docs/research/hook-dependencies.md.
             'react/exhaustive-deps': 'off',
             'react/globals': 'off',
-            'react/immutability': 'off',
-            'react/jsx-key': 'off',
+            'react/immutability': 'error',
+            'react/jsx-key': 'error',
             'react/purity': 'off',
             'react/refs': 'off',
             'react/set-state-in-effect': 'off',
-            'react/use-memo': 'off',
+            'react/use-memo': 'error',
         },
     },
     fmt: {

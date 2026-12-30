@@ -7,8 +7,9 @@ import { Processes } from '@/components/site/Processes';
 import { StateLine } from '@/components/StateLine';
 import { QueuePanel } from '@/pages/Sites/Queue';
 import { SettingsPanel } from '@/pages/Sites/Settings';
+import { siteDetail } from '@/lib/siteTesting';
 import type { HorizonChoice, HorizonNow } from '@/types/horizon';
-import type { Daemon, SiteDetail } from '@/types/models';
+import type { Daemon } from '@/types/models';
 import type { QueueStatus } from '@/types/pages';
 
 const sent = vi.hoisted(() => ({ put: vi.fn(), reload: vi.fn() }));
@@ -43,17 +44,7 @@ afterEach(() => {
     vi.unstubAllGlobals();
 });
 
-const site = {
-    id: 'shop',
-    name: 'shop',
-    slug: 'shop',
-    domain: 'shop.example.com',
-    server_name: 'fra-app-1',
-    runtime: 'php',
-    workers: 3,
-    queues: ['default', 'mail'],
-    setup_status: 'ok',
-} as unknown as SiteDetail;
+const site = siteDetail({ server_name: 'fra-app-1', runtime: 'php', workers: 3, queues: ['default', 'mail'] });
 const worker = { kind: 'worker', unit_name: 'shop-worker@.service', status: 'active' } as Daemon;
 const text = () => (document.body.textContent ?? '').replaceAll('\u00A0', ' ');
 const can: HorizonChoice = { in_app: true, missing: null };

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
 import { SitePlace } from '@/components/SitePlace';
 import { SiteRunsCard } from '@/components/SiteRuns';
+import { siteDetail } from '@/lib/siteTesting';
 import type { SiteBuild, SiteDetail } from '@/types/models';
 
 import { BuildPanel, BuildSummary } from './BuildPanel';
@@ -20,16 +21,7 @@ vi.mock('@inertiajs/react', async (original) => ({
     usePage: () => ({ url: '/sites/shop/build', props: {}, flash: {} }),
 }));
 
-const site = {
-    id: 'shop',
-    name: 'shop',
-    domain: 'shop.example.com',
-    runtime: 'php',
-    repository: 'acme/shop',
-    branch: 'main',
-    server_name: 'fra-app-1',
-    builds_on: 'server',
-} as SiteDetail;
+const site = siteDetail({ runtime: 'php', server_name: 'fra-app-1', builds_on: 'server' });
 const none = { value: null, suggestion: null, custom: false };
 const build: SiteBuild = {
     builds_on: 'server',
@@ -343,7 +335,7 @@ it('is reached from Settings, only for a PHP site', () => {
     runs({});
     expect(text()).toContain('On its server');
     expect(named('Open Build')!.getAttribute('href')).toBe('/sites/shop/build');
-    runs({ builds_on: undefined });
+    runs({ builds_on: 'github' });
     expect(text()).toContain('GitHub Actions');
     runs({ runtime: 'rust' });
     expect(named('Open Build')).toBeUndefined();

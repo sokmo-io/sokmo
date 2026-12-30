@@ -8,6 +8,7 @@ import { LatestDeploys } from '@/components/project/Side';
 import DeploymentsIndex from '@/pages/Deployments/Index';
 import DeploymentShow from '@/pages/Deployments/Show';
 import SiteShow from '@/pages/Sites/Show';
+import { siteDetail } from '@/lib/siteTesting';
 import type { DeploymentStep, FailedBuild } from '@/types/models';
 import type { SiteShowPageProps } from '@/types/pages';
 
@@ -33,17 +34,7 @@ vi.mock('@inertiajs/react', () => ({
 }));
 
 const t = '2026-12-21T10:00:00Z';
-const site = {
-    id: 'shop',
-    name: 'shop',
-    slug: 'shop',
-    base_dir: '/home/app/shop',
-    domain: 'shop.example.com',
-    runtime: 'rust',
-    status: 'down',
-    release_id: 2,
-    release_sha: 'e19c3f4',
-} as const;
+const site = siteDetail({ status: 'down', release_id: 2, release_sha: 'e19c3f4' });
 const steps: DeploymentStep[] = [
     { position: 1, key: 'download', label: 'Download the release', status: 'ok', duration_ms: 1200 },
     { position: 2, key: 'health_check', label: 'Check the site is up', status: 'failed', duration_ms: 900 },
@@ -328,7 +319,7 @@ it.each([390, 1440])('links the last deploy and release without taking over the 
     checkCommit('[aria-labelledby="last-deploy-title"]');
     checkCommit('[aria-labelledby="deploys-title"] [role="row"]');
     expect(named('Cache the cart')?.getAttribute('href')).toBe('/deployments/run');
-    showSite({ deployments: [{ ...deployment, sha }] });
+    showSite({ site: { ...site, repository: '' }, deployments: [{ ...deployment, sha }] });
     expect(document.body.textContent).toContain('a133255');
     expect(document.querySelector('a[href*="/commit/"]')).toBeNull();
 });
