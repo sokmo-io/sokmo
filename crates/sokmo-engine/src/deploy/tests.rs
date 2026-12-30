@@ -8,6 +8,7 @@ use crate::runner::{FakeResponse, FakeRunner, LocalRunner, OutputStream};
 use crate::step::{StepEvent, StepStatus};
 
 mod built;
+mod deadline;
 mod download;
 mod health;
 mod php;

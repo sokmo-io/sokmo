@@ -4,6 +4,9 @@ mod engine;
 mod ready;
 mod steps;
 
+use std::time::Duration;
+use tokio::time::Instant;
+
 use laravel::config::Section;
 use laravel::container::Inject;
 use laravel::model::update;
@@ -32,9 +35,14 @@ pub struct RunDeployment {
 }
 
 impl RunDeployment {
-    /// Each step may use all of its own time. With both commands of the site that is 94 minutes, and more when it
-    /// goes back after that. A deploy that ends here asks the server which release is live.
-    pub const TIMEOUT_MINUTES: i64 = 95;
+    /// Keep the previous 95 minutes available before the switch, even on a protected PHP site.
+    /// The full plan and the protection command are checked together in tests/deploys/deadline.rs.
+    pub const TIMEOUT_MINUTES: i64 = 150;
+
+    /// For reading the server and saving the result after the plan.
+    pub const REPORT_MINUTES: i64 = 5;
+
+    const PLAN: Duration = Duration::from_secs((Self::TIMEOUT_MINUTES - Self::REPORT_MINUTES).cast_unsigned() * 60);
 }
 
 #[job(name = "deployments.run", queue = "high", tries = 1, timeout = RunDeployment::TIMEOUT_MINUTES.minutes())]
@@ -47,10 +55,13 @@ impl RunDeployment {
         dns: Inject<dyn dns::Resolver>,
         config: Section<Sokmo>,
     ) -> laravel::Result<()> {
+        // A build and the wait in the queue can both predate this attempt.
+        let deadline = Instant::now() + Self::PLAN;
         if !self.claim().await? {
             return Ok(());
         }
         let services = Services {
+            deadline,
             remote: &*remote,
             github: &github,
             resolver: &resolver,
@@ -106,6 +117,7 @@ impl RunDeployment {
 
 /// What a run reaches outside the panel.
 struct Services<'a> {
+    deadline: Instant,
     remote: &'a dyn Remote,
     github: &'a GitHub,
     resolver: &'a Resolver,

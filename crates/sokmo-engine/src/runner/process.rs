@@ -15,7 +15,7 @@ const MAX_LINE_BYTES: usize = 16 * 1024;
 
 /// How long to wait for the output pipes to close after the process exits. A background process
 /// that kept the pipes open would otherwise hold the step forever.
-const DRAIN_GRACE: Duration = Duration::from_secs(5);
+pub(super) const DRAIN_GRACE: Duration = Duration::from_secs(5);
 
 /// What a started process gets on its standard input.
 pub(crate) enum Input {
