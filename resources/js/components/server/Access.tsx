@@ -5,7 +5,7 @@ import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
 import { Card, CardHeader, CardBody } from '@/components/Card';
 import { CommandBox } from '@/components/CommandBox';
-import { FormAlert } from '@/components/FormAlert';
+import { Banner, FormAlert } from '@/components/FormAlert';
 import { sshCommand } from '@/components/Ident';
 import type { ServerDetail } from '@/types/models';
 import type { ServerShowPageProps } from '@/types/pages';
@@ -53,23 +53,34 @@ function PanelAccess({ server, canManage }: { server: ServerDetail; canManage: b
                             Sokmo connects as <InlineCode>sokmo</InlineCode>. SSH uses keys only. Your server controls
                             root access.
                         </p>
-                        <p>
-                            Sokmo agent <InlineCode>{server.agent_version ?? 'not checked yet'}</InlineCode>
-                            {server.agent_too_new ? (
-                                '. Your sites go on, but Sokmo can change nothing on this server.'
-                            ) : server.agent_version && !server.agent_update_error ? (
-                                ', kept current from apt.sokmo.io.'
-                            ) : (
-                                <>
-                                    . Sokmo checks it every five minutes and updates it to at least{' '}
-                                    <InlineCode>{server.agent_required}</InlineCode>.
-                                </>
-                            )}
-                        </p>
-                        <FormAlert
-                            title={server.agent_too_new ? 'Update Sokmo' : 'Couldn’t update the agent'}
-                            messages={[server.agent_update_error]}
-                        />
+                        {server.agent_repair ? (
+                            <div className="flex w-full min-w-0 flex-col gap-3">
+                                <Banner tone="warning" role="status" title={server.agent_repair.title}>
+                                    {server.agent_repair.reason}
+                                </Banner>
+                                <CommandBox value={server.agent_repair.command} label="Copy" />
+                            </div>
+                        ) : (
+                            <>
+                                <p>
+                                    Sokmo agent <InlineCode>{server.agent_version ?? 'not checked yet'}</InlineCode>
+                                    {server.agent_too_new ? (
+                                        '. Your sites go on, but Sokmo can change nothing on this server.'
+                                    ) : server.agent_version && !server.agent_update_error ? (
+                                        ', kept current from apt.sokmo.io.'
+                                    ) : (
+                                        <>
+                                            . Sokmo checks it every five minutes and updates it to at least{' '}
+                                            <InlineCode>{server.agent_required}</InlineCode>.
+                                        </>
+                                    )}
+                                </p>
+                                <FormAlert
+                                    title={server.agent_too_new ? 'Update Sokmo' : 'Couldn’t update the agent'}
+                                    messages={[server.agent_update_error]}
+                                />
+                            </>
+                        )}
                     </>
                 ) : (
                     <>

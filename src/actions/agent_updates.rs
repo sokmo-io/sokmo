@@ -18,9 +18,10 @@ use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::protection::PROTECTION_AGENT;
 use sokmo_engine::redis::REDIS_AGENT;
 
+use super::agent_alerts;
 use crate::actions::site_protection::needs_agent;
 use crate::models::{ActorType, AuditLog, Runtime, Server, ServerDatabase, Site};
-use crate::services::commands::capture;
+use crate::services::commands::{Captured, capture, capture_data};
 use crate::services::remote::Connection;
 use crate::support::writes::once;
 
@@ -60,14 +61,21 @@ struct Reported {
     database_unreachable: Vec<(DatabaseKind, IpAddr)>,
 }
 
-async fn read(connection: &Connection) -> laravel::Result<Option<Reported>> {
-    let output = capture(&*connection.runner, &agent::version()).await?;
-    if !output.succeeded {
-        return Ok(None);
+async fn read(connection: &Connection, server: &mut Server) -> laravel::Result<Option<Reported>> {
+    let result = capture_data(&*connection.runner, &agent::version()).await.map(report);
+    if matches!(result, Ok(Some(_))) {
+        agent_alerts::answered(server).await;
+    } else if let Err(error) = Box::pin(agent_alerts::missed(server)).await {
+        tracing::warn!(server_id = server.id, %error, "could not record a missed agent check");
     }
+    result
+}
+
+fn report(output: Captured) -> Option<Reported> {
     let text = output.lines.join("\n");
+    let version = agent::parse_version(&text).filter(|_| output.succeeded)?;
     let flag = |key: &str| text.lines().find_map(|line| line.strip_prefix(key)?.parse().ok());
-    Ok(agent::parse_version(&text).map(|version| Reported {
+    Some(Reported {
         version,
         protocol: agent::parse_protocol(&text).map(|protocol| protocol.try_into().unwrap_or(i32::MAX)),
         configured: agent::is_configured(&text),
@@ -87,7 +95,7 @@ async fn read(connection: &Connection) -> laravel::Result<Option<Reported>> {
                 Some((DatabaseKind::from_key(kind)?, address.parse().ok()?))
             })
             .collect(),
-    }))
+    })
 }
 
 /// Every report goes through here before the next command: an agent with a newer protocol gets none.
@@ -112,7 +120,7 @@ async fn heard(connection: &Connection, server: &mut Server, found: &Reported) -
 }
 
 async fn ask(connection: &Connection, server: &mut Server) -> laravel::Result<Option<Reported>> {
-    let found = read(connection).await?;
+    let found = read(connection, server).await?;
     if let Some(found) = &found {
         heard(connection, server, found).await?;
     }
@@ -222,7 +230,7 @@ pub async fn note_version(connection: &Connection, server: &mut Server) -> larav
     if !connection.agent() {
         return Ok(());
     }
-    let found = read(connection).await.unwrap_or_else(|error| {
+    let found = read(connection, server).await.unwrap_or_else(|error| {
         tracing::warn!(server_id = server.id, %error, "could not read the version of the agent");
         None
     });
@@ -307,6 +315,10 @@ async fn look(connection: &Connection, server: &mut Server) -> laravel::Result<O
     Ok(Some(helper))
 }
 
+pub(super) fn update_lock(id: u64) -> laravel::Result<cache::Lock> {
+    cache::lock(&format!("server:{id}:agent-update"), 15.minutes())
+}
+
 /// Without `wait` a person asked, and an earlier try does not hold them back.
 async fn reconcile(
     connection: &Connection,
@@ -330,7 +342,7 @@ async fn reconcile(
     }
 
     // One job at a time. Without an answer the server may still be at it, so the lock then ends by itself.
-    let lock = cache::lock(&format!("server:{}:agent-update", server.id), 15.minutes())?;
+    let lock = update_lock(server.id)?;
     let patience = if wait.is_some() { 5.seconds() } else { 5.minutes() };
     let mine = match lock.block(patience).await {
         Ok(()) => true,

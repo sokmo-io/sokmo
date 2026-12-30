@@ -1,5 +1,5 @@
 use laravel::model::{BelongsTo, model};
-use laravel::time::Timestamp;
+use laravel::time::{Dates, Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
 
 use crate::models::Server;
@@ -98,6 +98,15 @@ pub struct MetricAlerts {
     pub(crate) cpu: MetricAlert,
     pub(crate) memory: MetricAlert,
     pub(crate) disk: MetricAlert,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) agent: Option<MissedVersions>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub(crate) struct MissedVersions {
+    since: Timestamp,
+    pub last: Timestamp,
+    checks: u8,
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
@@ -117,6 +126,37 @@ pub struct MetricLimits {
 }
 
 impl MetricAlerts {
+    pub(crate) fn agent_silent(&self) -> bool {
+        self.agent
+            .is_some_and(|run| run.checks >= 3 && run.last >= run.since.plus(1.hour()))
+    }
+
+    /// Count each SSH poll once. A long gap breaks the evidence, but never repeats an open warning.
+    pub(crate) fn missed_agent(&mut self, at: Timestamp) -> bool {
+        if self.agent_silent() || self.agent.is_some_and(|run| run.last >= at) {
+            return false;
+        }
+        self.agent = Some(match self.agent {
+            Some(run) if run.last >= at.minus(90.minutes()) => MissedVersions {
+                last: at,
+                checks: run.checks.saturating_add(1),
+                ..run
+            },
+            _ => MissedVersions {
+                since: at,
+                last: at,
+                checks: 1,
+            },
+        });
+        self.agent_silent()
+    }
+
+    pub(crate) fn heard_agent(&mut self) -> bool {
+        let told = self.agent_silent();
+        self.agent = None;
+        told
+    }
+
     pub fn limits(&self, disk_default: u8) -> MetricLimits {
         MetricLimits {
             cpu: self.cpu.limit.unwrap_or(90),
@@ -147,5 +187,50 @@ impl MetricAlerts {
             .into_iter()
             .filter_map(|(alert, label)| alert.open.then_some(label))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missed_agent_checks_need_an_hour_and_distinct_polls() {
+        let start = Timestamp::UNIX_EPOCH;
+        let mut alerts: MetricAlerts = serde_json::from_str("{}").unwrap();
+        for minutes in [0, 0, 30, 30, 59] {
+            assert!(!alerts.missed_agent(start.plus(minutes.minutes())));
+            assert!(!alerts.agent_silent());
+        }
+        assert!(alerts.missed_agent(start.plus(60.minutes())));
+        assert!(alerts.agent_silent());
+        assert!(!alerts.missed_agent(start.plus(60.minutes())));
+        assert!(!alerts.missed_agent(start.plus(4.hours())));
+        assert!(alerts.agent_silent());
+        assert!(alerts.heard_agent());
+        assert!(!alerts.heard_agent());
+        assert!(!alerts.agent_silent());
+    }
+
+    #[test]
+    fn two_checks_never_warn_and_ninety_minutes_still_counts() {
+        let start = Timestamp::UNIX_EPOCH;
+        let mut alerts = MetricAlerts::default();
+        assert!(!alerts.missed_agent(start));
+        assert!(!alerts.missed_agent(start.plus(90.minutes())));
+        assert!(alerts.missed_agent(start.plus(125.minutes())));
+    }
+
+    #[test]
+    fn a_gap_or_an_answer_breaks_the_run_before_a_warning() {
+        let mut alerts = MetricAlerts::default();
+        for minute in [0, 30, 121, 121, 151] {
+            assert!(!alerts.missed_agent(Timestamp::UNIX_EPOCH.plus(minute.minutes())));
+        }
+        assert!(!alerts.heard_agent());
+        for minute in [181, 211] {
+            assert!(!alerts.missed_agent(Timestamp::UNIX_EPOCH.plus(minute.minutes())));
+        }
+        assert!(alerts.missed_agent(Timestamp::UNIX_EPOCH.plus(241.minutes())));
     }
 }

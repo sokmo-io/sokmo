@@ -430,6 +430,21 @@ impl Server {
         self.ssh_user == sokmo_engine::agent::USER
     }
 
+    pub(crate) fn checks_agent(&self) -> bool {
+        self.status == ServerStatus::Ready
+            && self.on_agent()
+            && !self.switching_agent
+            && self.agent_phase.is_none()
+            && self.metrics_failures == 0
+            && self.metrics_error.is_none()
+            && self.down_alerted_at.is_none()
+    }
+
+    /// One failed SSH check does not end it. When SSH stays away, the alert of the server says more.
+    pub(crate) fn agent_silent(&self) -> bool {
+        self.on_agent() && self.down_alerted_at.is_none() && self.metric_alerts.agent_silent()
+    }
+
     /// What a person reads while the agent speaks a newer protocol than this panel: its answers can mean something
     /// else than the panel takes from them. Nothing but the version check goes to it then, see
     /// [`Connection`](crate::services::remote::Connection).
