@@ -52,6 +52,7 @@ const results: Array<{ value: DeploymentResult | 'all'; label: string }> = [
 
 const noFilters: Filters = { site: null, result: null };
 const listProps = [
+    'deploy_version',
     'project',
     'active',
     'failed_builds',
@@ -94,7 +95,18 @@ export default function DeploymentsIndex(props: DeploymentsIndexPageProps) {
     const shown = wanted ?? filters;
     const found = useSearchIndex().index?.sites.find((site) => site.id === shown.site);
 
-    useLivePoll(active.length > 0 && !leaving, 3000, [...listProps, 'fleet'], 'pause');
+    const refresh = [...listProps, 'fleet'];
+    useLivePoll(active.length > 0 && !leaving, 3000, refresh, 'pause');
+    useLivePoll<string>(
+        active.length === 0 && !leaving,
+        15_000,
+        {
+            prop: 'deploy_news',
+            changed: (version) => version !== props.deploy_version,
+            reload: refresh,
+        },
+        'pause',
+    );
 
     function filter(next: Filters) {
         setWanted(next);

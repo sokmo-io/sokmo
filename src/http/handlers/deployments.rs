@@ -98,7 +98,7 @@ struct AppliedFilters {
 const FEW_SITES: usize = 10;
 
 /// A site in the filter.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 struct SiteOption {
     id: Uuid,
     name: String,
@@ -228,21 +228,27 @@ enum LogKind {
     Ok,
 }
 
-pub async fn index(Authenticated(user): Authenticated<User>, Query(filters): Query<Filters>) -> laravel::Result<Page> {
+fn asks_only(request: &Request, component: &str, prop: &str) -> bool {
+    request.header("x-inertia").is_some()
+        && request.header("x-inertia-partial-component") == Some(component)
+        && request.header("x-inertia-partial-data") == Some(prop)
+}
+
+pub async fn index(
+    Authenticated(user): Authenticated<User>,
+    Query(filters): Query<Filters>,
+    request: Request,
+) -> laravel::Result<Page> {
     let team = Team::current(&user).await?;
-    let site = match filters.site {
-        Some(id) => {
-            Site::query()
-                .filter(Site::team_id.eq(team.id) & Site::public_id.eq(id))
-                .first()
-                .await?
-        }
-        None => None,
-    };
-    // A project the site is not in would leave an empty list, so the site wins.
-    let project = Project::chosen(team.id, filters.project)
-        .await?
-        .filter(|project| site.as_ref().is_none_or(|site| site.project_id == project.id));
+    let (site, project) = scope(team.id, &filters).await?;
+    let poll = asks_only(&request, "Deployments/Index", "deploy_news");
+    let (deploy_version, sites, many_sites) = site_options(team.id, project.as_ref(), site.as_ref(), poll).await?;
+    if poll {
+        return Ok(inertia::render(
+            "Deployments/Index",
+            props! { deploy_news => deploy_version },
+        ));
+    }
     let deployments = match &site {
         Some(site) => Deployment::query().filter(Deployment::site_id.eq(site.id)),
         None => Deployment::in_project(team.id, project.as_ref().map(|project| project.id)),
@@ -305,13 +311,13 @@ pub async fn index(Authenticated(user): Authenticated<User>, Query(filters): Que
         .map(|deployment| ListedDeployment::new(deployment, false, None))
         .collect();
     let finished = listed_deployments(&finished).await?;
-    let (sites, many_sites) = site_options(team.id, project.as_ref(), site.as_ref()).await?;
 
     head::merge(Head::new().title("Deploys"));
 
     Ok(inertia::render(
         "Deployments/Index",
         props! {
+            deploy_version,
             active,
             failed_builds,
             deployments => finished,
@@ -329,18 +335,60 @@ pub async fn index(Authenticated(user): Authenticated<User>, Query(filters): Que
     ))
 }
 
+async fn scope(team_id: u64, filters: &Filters) -> laravel::Result<(Option<Site>, Option<Project>)> {
+    let site = match filters.site {
+        Some(id) => {
+            Site::query()
+                .filter(Site::team_id.eq(team_id) & Site::public_id.eq(id))
+                .first()
+                .await?
+        }
+        None => None,
+    };
+    // A project the site is not in would leave an empty list, so the site wins.
+    let project = Project::chosen(team_id, filters.project)
+        .await?
+        .filter(|project| site.as_ref().is_none_or(|site| site.project_id == project.id));
+    Ok((site, project))
+}
+
+/// Read the version before the list so a push between the two reads is seen on the next poll.
+/// The index gives one deploy per site, however long its history. Only the page needs the picker.
 async fn site_options(
     team_id: u64,
     project: Option<&Project>,
     site: Option<&Site>,
-) -> laravel::Result<(Vec<SiteOption>, bool)> {
-    let few = Site::in_project(team_id, project.map(|project| project.id))
-        .order_by(Site::domain)
-        .limit(FEW_SITES as u64 + 1)
-        .get()
-        .await?;
-    let many_sites = few.len() > FEW_SITES;
-    let mut sites: Vec<_> = few.iter().filter(|_| !many_sites).map(SiteOption::from).collect();
+    poll: bool,
+) -> laravel::Result<(String, Vec<SiteOption>, bool)> {
+    let team = i64::try_from(team_id)?;
+    let project = project.map(|project| project.id.cast_signed());
+    let chosen = site.map(|site| site.id.cast_signed());
+    let limit = if poll { 0 } else { i64::try_from(FEW_SITES)? + 1 };
+    let (version, db::Json(mut sites)) = db::query!(
+        "WITH choices AS (
+            SELECT id, public_id, name, domain, current_release_id FROM sites
+            WHERE team_id = {team} AND ({project}::bigint IS NULL OR project_id = {project})
+         )
+         SELECT coalesce(bit_xor(hashtextextended(
+                    ROW(s.id, s.current_release_id, d.id, d.status, f.github_run_id, f.github_run_attempt)::text, 0
+                )), 0)::text,
+                (SELECT coalesce(jsonb_agg(picker ORDER BY domain), '[]'::jsonb) FROM (
+                    SELECT public_id AS id, name, domain FROM choices ORDER BY domain LIMIT {limit}
+                ) picker)
+         FROM choices s
+         LEFT JOIN LATERAL (
+            SELECT id, status FROM deployments WHERE site_id = s.id ORDER BY created_at DESC, id DESC LIMIT 1
+         ) d ON true
+         LEFT JOIN failed_builds f ON f.site_id = s.id
+         WHERE {chosen}::bigint IS NULL OR s.id = {chosen}"
+    )
+    .select_one_as::<(String, db::Json<Vec<SiteOption>>)>()
+    .await?
+    .or_abort(500)?;
+    let many_sites = sites.len() > FEW_SITES;
+    if many_sites {
+        sites.clear();
+    }
     if let Some(site) = site
         && !many_sites
         && !sites.iter().any(|option| option.id == site.public_id)
@@ -348,7 +396,7 @@ async fn site_options(
         sites.push(SiteOption::from(site));
     }
 
-    Ok((sites, many_sites))
+    Ok((version, sites, many_sites))
 }
 
 async fn listed_deployments(finished: &[Deployment]) -> laravel::Result<Vec<ListedDeployment>> {
@@ -394,6 +442,10 @@ pub async fn show(
         return Ok(page);
     }
     user.authorize(DeploymentPolicy::view, &deployment).await?;
+    if asks_only(&request, "Deployments/Show", "release_news") {
+        let release_news = DeployChanges::news(&deployment).await?;
+        return Ok(inertia::render("Deployments/Show", props! { release_news }));
+    }
 
     deployment
         .load((

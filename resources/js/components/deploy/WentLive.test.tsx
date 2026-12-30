@@ -11,6 +11,7 @@ const mock = vi.hoisted(() => ({
     post: vi.fn(),
     visit: vi.fn(),
     on: () => () => {},
+    reload: vi.fn(),
     start: vi.fn(),
     stop: vi.fn(),
 }));
@@ -22,7 +23,10 @@ vi.mock('@inertiajs/react', () => ({
         flash: {},
         props: { team: { id: 'acme' }, teams: [{ id: 'acme', name: 'Acme', role: 'owner' }] },
     }),
-    usePoll: () => mock,
+    usePoll: (interval: number, ask: () => object, options: object) => ({
+        start: () => mock.start(interval, ask(), options),
+        stop: () => mock.stop(interval),
+    }),
 }));
 
 const t = '2026-12-21T10:00:00Z';
@@ -182,4 +186,48 @@ it('keeps both destinations when the next deployment has no message', () => {
     expect(button('a133255')?.getAttribute('href')).toBe('/deployments/next');
     expect(document.querySelector('a[href="https://github.com/acme/shop/commit/a133255"]')).not.toBeNull();
     expect(document.querySelector('a a, button a')).toBeNull();
+});
+
+it('loads the comparison each minute while the release is live and stops when replaced', () => {
+    show();
+    expect(text()).toContain('Live for');
+    expect(mock.start).toHaveBeenCalledExactlyOnceWith(
+        60000,
+        expect.objectContaining({ only: ['changes', 'site', 'newest', 'rollback_sha'] }),
+        expect.objectContaining({ background: 'pause' }),
+    );
+    const side = { minutes: 5, checks: 5, failed: 0, ms: 100 };
+    show({ changes: { ...changes, health: { verdict: 'same', before: side, now: side } } });
+    expect(text()).toContain('Typical answer time');
+    mock.start.mockClear();
+    show({ changes: { ...changes, live: false, next: { id: 'new', sha: '9d0e1f2', message: 'Fix it' } } });
+    expect(text()).not.toContain('Live for');
+    expect(text()).toContain('took its place');
+    expect(mock.stop).toHaveBeenCalledWith(60000);
+    expect(mock.start).not.toHaveBeenCalled();
+});
+
+it('asks only whether the commits arrived while they are pending and leaves an open menu alone', () => {
+    show({ changes: { ...changes, source: 'pending' } });
+    expect(mock.start).toHaveBeenCalledExactlyOnceWith(
+        3000,
+        expect.objectContaining({ only: ['release_news'] }),
+        expect.objectContaining({ background: 'pause' }),
+    );
+    const ask = mock.start.mock.calls[0][1];
+    ask.onBeforeUpdate({ props: { release_news: { live: true, pending: true } } });
+    expect(mock.reload).not.toHaveBeenCalled();
+    act(() => document.querySelector<HTMLElement>('[aria-label="More deployment actions"]')!.click());
+    expect(document.querySelector('[role="menuitem"]')).not.toBeNull();
+    for (const news of [
+        { live: true, pending: false },
+        { live: false, pending: true },
+    ]) {
+        mock.reload.mockClear();
+        ask.onBeforeUpdate({ props: { release_news: news } });
+        expect(mock.reload.mock.lastCall![0].only).toContain('changes');
+    }
+    show();
+    expect(document.querySelector('[role="menuitem"]')).not.toBeNull();
+    expect(scrolled).not.toHaveBeenCalled();
 });

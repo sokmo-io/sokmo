@@ -100,7 +100,7 @@ pub struct OpenFailure {
     message: String,
     reason: BuildFailure,
     url: String,
-    failed_at: Timestamp,
+    pub(crate) failed_at: Timestamp,
     /// The commit that is live, which the failed build did not change.
     live_sha: Option<String>,
     live_unknown: bool,
