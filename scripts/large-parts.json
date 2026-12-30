@@ -38,8 +38,6 @@
         "src/actions/certificates.rs > CertificateReason::new": 140,
         "src/actions/connect.rs": 1100,
         "src/actions/connect.rs > record": 180,
-        "src/actions/database_programs.rs": 1200,
-        "src/actions/database_programs.rs > save": 150,
         "src/actions/databases.rs > create_on": 220,
         "src/actions/deployments.rs > enqueue": 180,
         "src/actions/environments.rs": 1800,

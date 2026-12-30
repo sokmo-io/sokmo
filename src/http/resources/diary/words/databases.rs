@@ -5,17 +5,7 @@ use super::Told;
 pub(super) fn words(told: &Told) -> Option<String> {
     let target = told.target;
     Some(match (told.action, told.result) {
-        ("server.database_install", result) => {
-            let what = match (told.text("program"), told.text("version")) {
-                (Some(program), Some(version)) => format!("{program} {version} on {target}"),
-                _ => format!("a database on {target}"),
-            };
-            match result {
-                "started" => format!("asked for {what}."),
-                "failed" => format!("couldn’t install {what}."),
-                _ => format!("installed {what}."),
-            }
-        }
+        ("server.database_install", _) => installation(told),
         ("database.revoke", result) => {
             let server = told.text("server").unwrap_or("its database server");
             if result == "failed" {
@@ -100,12 +90,80 @@ pub(super) fn words(told: &Told) -> Option<String> {
     })
 }
 
+fn installation(told: &Told) -> String {
+    let target = told.target;
+    let what = match (told.text("program"), told.text("version")) {
+        (Some(program), Some(version)) => format!("{program} {version} on {target}"),
+        _ => format!("a database on {target}"),
+    };
+    if let Some(requested) = told.text("requested_version") {
+        return format!("found {what} instead of the requested version {requested}.");
+    }
+    if let (Some(found), Some(version)) = (told.text("found_program"), told.text("found_version")) {
+        if told.is("program", found)
+            && let Some(asked) = told.text("version")
+        {
+            return format!(
+                "found that {target} refused {found} {asked} because {found} {version} was already there. Use that version."
+            );
+        }
+        return format!(
+            "couldn’t install {what}. {found} {version} is already there. Use {found} or choose another server."
+        );
+    }
+    match told.result {
+        "started" => format!("asked for {what}."),
+        "failed" => format!("couldn’t install {what}."),
+        _ => format!("installed {what}."),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::http::resources::AuditDetail;
     use crate::models::{ActorType, AuditLog};
     use laravel::time::Timestamp;
     use serde_json::json;
+
+    fn installation(found: &str, version: &str) -> AuditLog {
+        AuditLog {
+            id: 1,
+            team_id: 1,
+            actor_type: ActorType::Sokmo,
+            actor_name: "Sokmo".into(),
+            action: "server.database_install".into(),
+            target: "app-1".into(),
+            result: "failed".into(),
+            meta: Some(json!({
+                "program": "MariaDB", "version": "11.8", "found_program": found, "found_version": version,
+                "reason": "MySQL is on this server already."
+            })),
+            created_at: Timestamp::UNIX_EPOCH,
+            updated_at: Timestamp::UNIX_EPOCH,
+            team: Default::default(),
+            __connection: Default::default(),
+        }
+    }
+
+    #[test]
+    fn the_diary_names_the_other_program_on_the_server() {
+        let entry = installation("MySQL", "9.7");
+        let expected =
+            "couldn’t install MariaDB 11.8 on app-1. MySQL 9.7 is already there. Use MySQL or choose another server.";
+        assert_eq!(super::super::describe(&entry, true), expected);
+        let detail = AuditDetail::of(&entry, true).unwrap();
+        // The sentence says why already.
+        assert_eq!((detail.words.as_deref(), detail.reason), (Some(expected), None));
+    }
+
+    #[test]
+    fn the_diary_names_the_version_the_server_refused() {
+        let entry = installation("MariaDB", "12.3");
+        let expected =
+            "found that app-1 refused MariaDB 11.8 because MariaDB 12.3 was already there. Use that version.";
+        assert_eq!(super::super::describe(&entry, true), expected);
+        assert_eq!(AuditDetail::of(&entry, true).unwrap().words.as_deref(), Some(expected));
+    }
 
     #[test]
     fn an_unanswered_login_request_reads_the_same_in_the_overview_and_the_diary() {
