@@ -567,6 +567,14 @@ list of types or a table of rules may be long.
 
 ### Live logs
 
+The deploy, site and server logs share `LogViewer`. Beside it, `useLogFilter` picks the lines to show and
+counts the ones waiting. `useLogSearch` steps through matches in those lines. `useLogTail` holds new lines
+while someone reads further up, and `useLogScroll` keeps the same line in view. A link to a line opens the
+rows it needs before the viewer scrolls to it.
+
+Copy takes the selected text or, with no selection, the whole log. If the browser refuses, the viewer
+asks the reader to select the text and copy it by hand.
+
 `GET /sites/{site}/logs/stream` sends a site's log as server-sent events. It needs sokmo-agent 0.15.0; with an older agent the page reads `GET /sites/{site}/logs` every 3 seconds.
 
 `GET /servers/{server}/logs/stream` sends a log of the server itself in the same way: `web-server`, `postgresql`, `system` or `agent`. These too need sokmo-agent 0.15.0. A request names a log, and the agent knows what to read for each name; nothing else reaches a command. What each log holds, and what is left out of it, is in the [agent’s README](../ops/README.md#logs-of-the-server).

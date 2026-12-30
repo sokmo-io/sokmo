@@ -1,32 +1,34 @@
 import { Check, ChevronDown, ChevronUp, Clock, Copy, Download, Search, WrapText, X } from '@/components/icons';
-import { stripAnsi, tokensFor } from './logTokens';
-import { useLogMatches } from './useLogMatches';
 import {
     memo,
     useCallback,
     useEffect,
-    useLayoutEffect,
     useMemo,
     useRef,
     useState,
-    useSyncExternalStore,
-    type KeyboardEvent as ReactKeyboardEvent,
     type MouseEvent as ReactMouseEvent,
     type ReactNode,
+    type RefObject,
 } from 'react';
 
+import { useCopy } from '@/components/Ident';
 import { NewPill } from '@/components/NewPill';
-import { useLiveHold } from '@/hooks/useLiveHold';
 import { usePersistentChoice } from '@/hooks/usePersistentChoice';
-import { announce } from '@/lib/announce';
 import { cn } from '@/lib/cn';
-import { useHotkeysOn } from '@/hooks/useHotkeys';
 import { useRovingFocus } from '@/hooks/useRovingFocus';
-import { formatClock, plural, pluralWord } from '@/lib/format';
+import { formatClock, pluralWord } from '@/lib/format';
 import { ariaKeys } from '@/lib/hotkeys';
 import { sameKey } from '@/lib/logMessage';
-import { canMove, EASE_OUT } from '@/lib/motion';
 import type { LogKind, LogLine } from '@/types/models';
+
+import { goToLines, lineHash, lineNumber, LOG_LINES_EVENT, parseLineHash, type LineRange, type Row } from './logLines';
+import { stripAnsi, tokensFor } from './logTokens';
+import { useLogFilter, type Counts, type LogPick } from './useLogFilter';
+import { useLogRowHeight, useLogScroll, useLogTail, useLogViewport } from './useLogScroll';
+import { useLogMatchPosition, useLogSearch, useLogShortcut } from './useLogSearch';
+
+export { goToLines, lineHash, lineIndex, lineNumber, LOG_LINES_EVENT, parseLineHash, type LineRange } from './logLines';
+export type { LogPick } from './useLogFilter';
 
 /*
  * The deploy log as a tool: search, level filter, linkable line numbers,
@@ -34,71 +36,9 @@ import type { LogKind, LogLine } from '@/types/models';
  * lines folded into one row. Line numbers are 1-based everywhere a person
  * sees them (#L5); indices into `lines` are 0-based.
  */
-
-/** Fired with a LineRange when something outside the viewer points at lines of the full log. */
-export const LOG_LINES_EVENT = 'sokmo:log-lines';
-
-/** 1-based, inclusive. */
-export interface LineRange {
-    from: number;
-    to: number;
-}
-
-export function parseLineHash(hash: string): LineRange | null {
-    const match = /^#L(\d+)(?:-L?(\d+))?$/.exec(hash);
-    if (!match) {
-        return null;
-    }
-    const a = Number(match[1]);
-    const b = match[2] ? Number(match[2]) : a;
-    return { from: Math.min(a, b), to: Math.max(a, b) };
-}
-
-export function lineHash(range: LineRange): string {
-    return range.from === range.to ? `#L${range.from}` : `#L${range.from}-L${range.to}`;
-}
-
-/**
- * Points the address bar at lines of the full log and tells the viewer.
- * replaceState keeps Inertia's page state and makes no history entry or visit.
- */
-export function goToLines(range: LineRange): void {
-    window.history.replaceState(window.history.state, '', lineHash(range));
-    window.dispatchEvent(new CustomEvent<LineRange>(LOG_LINES_EVENT, { detail: range }));
-}
-
-/** The number a person sees for a line: the backend's `n`, else its place from 1. */
-export function lineNumber(lines: LogLine[], index: number): number {
-    return lines[index]?.n ?? index + 1;
-}
-
-/** The index of the line numbered `n`, or -1. */
-export function lineIndex(lines: LogLine[], n: number): number {
-    const guess = n - 1;
-    if (guess >= 0 && guess < lines.length && lineNumber(lines, guess) === n) {
-        return guess;
-    }
-    return lines.findIndex((line, index) => lineNumber(lines, index) === n);
-}
-
 const MIN_FOLD = 3;
-/** Above this many rows only the visible window is drawn, at a fixed row height. */
-const VIRTUAL_AFTER = 2000;
-// Virtual rows must match the line-number link's touch target after rotation too.
-const TOUCH_ROWS = '(width < 1024px), (any-pointer: coarse)';
-function watchRowHeight(update: () => void) {
-    const media = window.matchMedia(TOUCH_ROWS);
-    media.addEventListener('change', update);
-    return () => media.removeEventListener('change', update);
-}
-const OVERSCAN = 30;
-/** Within this many px of the bottom counts as "at the bottom" for follow mode. */
-const FOLLOW_SLACK = 40;
 /** Rows at the end are always laid out in full, so that following knows how tall the new ones are. */
 const TAIL = 40;
-const GLIDE_MS = 400;
-/** New lines are spoken together, at most this often. */
-const SPEAK_EVERY = 10_000;
 
 function sameLine(a: LogLine, b: LogLine): boolean {
     return a.n === b.n && a.msg === b.msg && a.kind === b.kind && a.t === b.t;
@@ -115,10 +55,6 @@ function useKeptLines(lines: LogLine[]): LogLine[] {
     }
     return kept.current;
 }
-
-type Row =
-    /** `run` is the unfolded run that this line is the first of. */
-    { type: 'line'; index: number; run?: number[] } | { type: 'fold'; indices: number[] };
 
 /** Rows for the given line indices, folding runs of 3+ unless expanded or holding a line that must show. */
 function buildRows(
@@ -153,10 +89,6 @@ function buildRows(
         i = j;
     }
     return rows;
-}
-
-function rowHas(row: Row, index: number): boolean {
-    return row.type === 'line' ? row.index === index : row.indices.includes(index);
 }
 
 /** The text with every match marked; `current` is the occurrence (0-based) that is the current match. */
@@ -418,36 +350,10 @@ function asText(lines: LogLine[]): string {
     return `${lines.map((line) => `${line.t}  ${stripAnsi(line.msg)}`).join('\n')}\n`;
 }
 
-function isTyping(target: EventTarget | null): boolean {
-    return (
-        target instanceof HTMLElement &&
-        Boolean(target.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"]'))
-    );
-}
-
-type Level = 'all' | 'warn' | 'err';
 const toggleChoices = ['on', 'off'] as const;
 
 const toolButton =
     'inline-flex size-8 shrink-0 items-center justify-center rounded-md text-code-muted transition-colors duration-100 hover:bg-code-line hover:text-code-fg disabled:pointer-events-none disabled:opacity-40 aria-pressed:bg-code-line aria-pressed:text-code-fg max-lg:size-11 pointer-coarse:size-11';
-
-/** Only a part of the lines, picked outside the viewer. It stands as a chip among the tools. */
-export interface LogPick {
-    /** The same while lines come and the label follows them. */
-    id: string;
-    /** The numbers of its lines. */
-    only: ReadonlySet<number>;
-    label: string;
-    /** They are all one message, so none of them is folded away. */
-    same: boolean;
-    clear: () => void;
-}
-
-interface Counts {
-    all: number;
-    warn: number;
-    err: number;
-}
 
 export interface LogViewerProps {
     lines: LogLine[];
@@ -471,202 +377,23 @@ export interface LogViewerProps {
     className?: string;
 }
 
-export const LogViewer = memo(function LogViewer({
-    lines: allLines,
-    live = false,
-    quiet = false,
-    onHold,
-    startAtEnd = live,
-    errorLine,
-    fileName,
-    label = 'Deploy log',
-    flush = false,
-    counts: known,
-    pick = null,
-    className,
-}: LogViewerProps) {
-    const rowHeight = useSyncExternalStore(
-        watchRowHeight,
-        () => (window.matchMedia(TOUCH_ROWS).matches ? 44 : 22),
-        () => 22,
-    );
-    const [query, setQuery] = useState('');
-    const [level, setLevel] = useState<Level>('all');
-    const tools = useRovingFocus(level);
-    const [wrap, setWrap] = usePersistentChoice('sokmo:log-wrap', toggleChoices, 'on');
-    const [times, setTimes] = usePersistentChoice('sokmo:log-times', toggleChoices, 'on');
-    const showTime = times === 'on';
-    const [expanded, setExpanded] = useState<Set<number>>(() => new Set());
+/** Selects linked lines and queues their scroll until the rows have opened. */
+function useLogSelection(
+    { held, release, pendingScroll }: ReturnType<typeof useLogTail>,
+    showRange: (range: LineRange) => void,
+) {
     const [selection, setSelection] = useState<LineRange | null>(null);
     const [anchor, setAnchor] = useState<number | null>(null);
-    const [matchIndex, setMatchIndex] = useState(0);
-    const [copied, setCopied] = useState<'all' | 'selection' | null>(null);
-    const [hasSelection, setHasSelection] = useState(false);
-    const [scrollTop, setScrollTop] = useState(0);
-    const [viewHeight, setViewHeight] = useState(560);
-
-    const root = useRef<HTMLDivElement>(null);
-    const scroller = useRef<HTMLDivElement>(null);
-    const search = useRef<HTMLInputElement>(null);
-    const pendingScroll = useRef<{ line: number; page: boolean } | null>(null);
-    const stopBringing = useRef<(() => void) | null>(null);
-    const glide = useRef<HTMLDivElement>(null);
-    const rowsBox = useRef<HTMLDivElement>(null);
-
-    const all = useKeptLines(allLines);
-    const lastNumber = lineNumber(all, all.length - 1);
-    /** Whether the box is at its end, as of the last scroll. */
-    const pinned = useRef(startAtEnd);
-    function atEnd() {
-        const box = scroller.current;
-        if (box) pinned.current = box.scrollHeight - box.scrollTop - box.clientHeight <= FOLLOW_SLACK;
-        return pinned.current;
-    }
-    const { held, check, release } = useLiveHold(all.length > 0 ? lastNumber : undefined, live, atEnd);
-    // Lines that arrive while someone reads further up wait outside the page, so that nothing there can change.
-    const lines = useMemo(() => {
-        if (held === null) return all;
-        let end = all.length;
-        while (end > 0 && lineNumber(all, end - 1) > held) end--;
-        return end === all.length ? all : all.slice(0, end);
-    }, [all, held]);
-    const following = live && held === null;
-    const waiting = useMemo(
-        () =>
-            all
-                .slice(lines.length)
-                .filter((line) => (level === 'all' || line.kind === level) && (!pick || pick.only.has(line.n ?? 0)))
-                .length,
-        [all, lines.length, level, pick],
-    );
-    useEffect(() => onHold?.(held !== null), [held !== null, onHold]);
-
-    const q = query.trim().toLowerCase();
-    const counted = useMemo(() => {
-        let warn = 0;
-        let err = 0;
-        for (const line of all) {
-            if (line.kind === 'warn') warn++;
-            if (line.kind === 'err') err++;
-        }
-        return { all: all.length, warn, err };
-    }, [all]);
-    const counts = known ?? counted;
-
-    const indices = useMemo(
-        () =>
-            lines.flatMap((line, index) =>
-                (level === 'all' || line.kind === level) && (!pick || pick.only.has(lineNumber(lines, index)))
-                    ? [index]
-                    : [],
-            ),
-        [lines, level, pick],
-    );
-
-    const { matches, matchesPerLine } = useLogMatches(lines, indices, q);
-    const currentIndex = Math.min(matchIndex, matches.length - 1);
-    const current = matches[currentIndex] ?? null;
-
-    const reveal = useMemo(() => {
-        const set = new Set<number>();
-        if (current) {
-            set.add(current.index);
-        }
-        if (selection) {
-            lines.forEach((_, index) => {
-                const n = lineNumber(lines, index);
-                if (n >= selection.from && n <= selection.to) {
-                    set.add(index);
-                }
-            });
-        }
-        return set;
-    }, [current, selection, lines]);
-
-    const rows = useMemo(
-        () => buildRows(lines, indices, expanded, reveal, !pick?.same),
-        [lines, indices, expanded, reveal, pick?.same],
-    );
-    const virtual = rows.length > VIRTUAL_AFTER;
-    const wrapped = wrap === 'on' && !virtual;
-    const digits = String(Math.max(lineNumber(lines, lines.length - 1), 1)).length;
-    const firstError = useMemo(() => {
-        const first = all.findIndex((line) => line.kind === 'err');
-        return errorLine ?? (first >= 0 ? lineNumber(all, first) : null);
-    }, [all, errorLine]);
-
-    /** Where the row that holds `line` (a number) is in the box's content. */
-    const placeOf = useCallback(
-        (line: number) => {
-            const box = scroller.current;
-            const target = lineIndex(lines, line);
-            const rowIndex = target === -1 ? -1 : rows.findIndex((row) => rowHas(row, target));
-            if (!box || rowIndex === -1) return null;
-            if (virtual) return { element: null, top: rowIndex * rowHeight + 8, height: rowHeight };
-            const row = rows[rowIndex];
-            const n = lineNumber(lines, row.type === 'line' ? row.index : row.indices[0]);
-            const element = box.querySelector<HTMLElement>(`[data-line="${n}"]`);
-            if (!element) return null;
-            const rect = element.getBoundingClientRect();
-            const top = rect.top - box.getBoundingClientRect().top - box.clientTop + box.scrollTop;
-            return { element, top, height: rect.height };
-        },
-        [rows, virtual, lines, rowHeight],
-    );
-
-    /** Scrolls the box; a virtual log draws the rows of the new place before the next paint. */
-    function scrollBox(top: number) {
-        const box = scroller.current;
-        if (!box) return;
-        box.scrollTop = top;
-        if (virtual) setScrollTop(box.scrollTop);
-    }
-
-    /** Scrolls the box so the row holding `line` (1-based) sits near its top; optionally brings the box on screen. */
-    function scrollToLine(line: number, page: boolean, center = false) {
-        const box = scroller.current;
-        const place = placeOf(line);
-        if (!box || !place) return;
-        scrollBox(center ? place.top - box.clientHeight / 2 + place.height / 2 : place.top - 8);
-        atEnd();
-        if (page) {
-            // After the first paint, so Inertia's own scroll restore on load can't undo it.
-            const bring = () => {
-                const target = place.element ?? root.current;
-                const rect = target?.getBoundingClientRect();
-                if (target && rect && (rect.top < 0 || rect.bottom > window.innerHeight)) {
-                    target.scrollIntoView({ block: 'center' });
-                }
-            };
-            stopBringing.current?.();
-            const frame = window.requestAnimationFrame(bring);
-            // Inertia restores the page's scroll once it has loaded; check again after it.
-            const timer = window.setTimeout(bring, 250);
-            stopBringing.current = () => {
-                window.cancelAnimationFrame(frame);
-                window.clearTimeout(timer);
-            };
-        }
-    }
-
     const showLines = useCallback(
         (range: LineRange) => {
             const clamped = { from: Math.max(1, range.from), to: Math.max(1, range.to) };
             setSelection(clamped);
             setAnchor(clamped.from);
-            // A line the level filter hides can't be shown, so the filter steps aside.
-            const hidden = all.some((line, index) => {
-                const n = lineNumber(all, index);
-                return n >= clamped.from && n <= clamped.to && level !== 'all' && line.kind !== level;
-            });
-            if (hidden) {
-                setLevel('all');
-            }
-            if (pick && !pick.only.has(clamped.from)) pick.clear();
+            showRange(clamped);
             if (held !== null && clamped.from > held) release();
             pendingScroll.current = { line: clamped.from, page: true };
         },
-        [all, level, held, release, pick],
+        [showRange, held, release, pendingScroll],
     );
 
     // #L5 or #L5-L9 on load, on hash changes, and from links elsewhere on the page.
@@ -695,207 +422,6 @@ export const LogViewer = memo(function LogViewer({
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
-    // What someone reads stays where it is on the screen when lines are added above it or the rows change size.
-    const reading = useRef<{ lines: LogLine[]; line: number; offset: number } | null>(null);
-    if (reading.current?.lines !== lines) {
-        const line = following && pinned.current ? null : firstInView(scroller.current, rowsBox.current);
-        reading.current = { lines, line: line?.line ?? -1, offset: line?.offset ?? 0 };
-    }
-    useLayoutEffect(() => {
-        const kept = reading.current;
-        const place = kept && kept.line !== -1 ? placeOf(kept.line) : null;
-        const box = scroller.current;
-        if (box && kept && place && Math.abs(place.top - box.scrollTop - kept.offset) >= 1) {
-            scrollBox(place.top - kept.offset);
-        }
-        // Only when the lines change: a filter or a search may move the rows.
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [lines]);
-
-    // At the live end the new lines push the others up in one move.
-    const tail = useRef({ last: lastNumber, following, at: 0 });
-    useLayoutEffect(() => {
-        const before = tail.current;
-        const now = performance.now();
-        const arrived = lastNumber > before.last;
-        tail.current = { last: lastNumber, following, at: arrived ? now : before.at };
-        const box = scroller.current;
-        if (!box || !following || pendingScroll.current) return;
-        if (!pinned.current) return;
-        scrollBox(box.scrollHeight);
-        // Lines that stream in faster than a move takes would never stand still.
-        if (!arrived || !before.following || now - before.at < GLIDE_MS + 50 || !canMove()) return;
-        const added = [...(rowsBox.current?.children ?? [])].filter(
-            (row) => Number((row as HTMLElement).dataset.line) > before.last,
-        );
-        const height = added.reduce((sum, row) => sum + row.getBoundingClientRect().height, 0);
-        if (height === 0 || height > box.clientHeight) return;
-        glide.current?.getAnimations().forEach((animation) => animation.cancel());
-        glide.current?.animate([{ transform: `translateY(${height}px)` }, { transform: 'none' }], {
-            duration: GLIDE_MS,
-            easing: EASE_OUT,
-        });
-        added.forEach((row, i) =>
-            row.animate([{ opacity: 0 }, { opacity: 1 }], {
-                duration: 300,
-                delay: Math.min(i * 30, 240),
-                easing: EASE_OUT,
-                fill: 'backwards',
-            }),
-        );
-    }, [lastNumber, following, virtual]);
-
-    // Rows get their real height when they are first drawn, which can be after the scroll to the end.
-    useEffect(() => {
-        const content = rowsBox.current;
-        const box = scroller.current;
-        if (!content || !box || !following) return;
-        const observer = new ResizeObserver(() => {
-            if (pinned.current) box.scrollTop = box.scrollHeight;
-        });
-        observer.observe(content);
-        return () => observer.disconnect();
-    }, [following, rows.length === 0]);
-
-    const spoken = useRef({ last: lastNumber, at: 0 });
-    useEffect(() => {
-        if (!live || quiet || lastNumber < spoken.current.last) {
-            spoken.current.last = lastNumber;
-            return;
-        }
-        if (lastNumber === spoken.current.last) return;
-        const timer = window.setTimeout(
-            () => {
-                const fresh = all.filter((_, index) => lineNumber(all, index) > spoken.current.last);
-                const errors = fresh.filter((line) => line.kind === 'err').length;
-                spoken.current = { last: lastNumber, at: Date.now() };
-                announce(`${plural(fresh.length, 'new log line')}${errors ? `, ${plural(errors, 'error')}` : ''}.`);
-            },
-            Math.max(0, spoken.current.at + SPEAK_EVERY - Date.now()),
-        );
-        return () => window.clearTimeout(timer);
-    }, [lastNumber, live, quiet, all]);
-
-    // A picked part starts at its first line. After it the reader is back at the live end.
-    const picked = useRef(pick?.id);
-    useLayoutEffect(() => {
-        if (picked.current === pick?.id) return;
-        picked.current = pick?.id;
-        if (pick?.same) setLevel('all');
-        if (pendingScroll.current) return;
-        scrollBox(pick ? 0 : (scroller.current?.scrollHeight ?? 0));
-        atEnd();
-        check();
-    }, [pick]);
-
-    useEffect(() => () => stopBringing.current?.(), []);
-
-    // Runs after the rows a scroll needs are on the page.
-    useLayoutEffect(() => {
-        const pending = pendingScroll.current;
-        if (pending) {
-            pendingScroll.current = null;
-            scrollToLine(pending.line, pending.page);
-        }
-    });
-
-    // The current match follows Enter and Shift+Enter.
-    useLayoutEffect(() => {
-        if (current) {
-            scrollToLine(lineNumber(lines, current.index), false, true);
-        }
-        // Scroll when the match moves, not on every row change.
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [current?.index, current?.nth, q]);
-
-    useEffect(() => setMatchIndex(0), [q, level]);
-
-    // Not when the part is given back: the reader is at the live end then, and a match would lead away from it.
-    useEffect(() => {
-        if (pick?.id !== undefined) setMatchIndex(0);
-    }, [pick?.id]);
-
-    // A tail opens at its newest line, unless the address points at one.
-    useLayoutEffect(() => {
-        if (startAtEnd && !parseLineHash(window.location.hash)) {
-            scrollBox(scroller.current?.scrollHeight ?? 0);
-        }
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, []);
-
-    useEffect(() => {
-        const box = scroller.current;
-        if (!box) {
-            return;
-        }
-        const observer = new ResizeObserver(() => setViewHeight(box.clientHeight));
-        observer.observe(box);
-        return () => observer.disconnect();
-    }, []);
-
-    // "/" focuses the search, as on GitHub; never while typing or with a dialog open.
-    const hotkeysOn = useHotkeysOn();
-    useEffect(() => {
-        if (!hotkeysOn) return;
-        const onKey = (event: KeyboardEvent) => {
-            if (event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented) {
-                return;
-            }
-            if (isTyping(event.target) || document.querySelector('dialog[open], [role="menu"]:not([inert])')) {
-                return;
-            }
-            event.preventDefault();
-            search.current?.focus();
-            search.current?.select();
-        };
-        window.addEventListener('keydown', onKey);
-        return () => window.removeEventListener('keydown', onKey);
-    }, [hotkeysOn]);
-
-    useEffect(() => {
-        const onSelection = () => {
-            const chosen = window.getSelection();
-            setHasSelection(
-                Boolean(
-                    chosen &&
-                    !chosen.isCollapsed &&
-                    chosen.anchorNode &&
-                    scroller.current?.contains(chosen.anchorNode) &&
-                    chosen.toString().trim(),
-                ),
-            );
-        };
-        document.addEventListener('selectionchange', onSelection);
-        return () => document.removeEventListener('selectionchange', onSelection);
-    }, []);
-
-    useEffect(() => {
-        if (!copied) {
-            return;
-        }
-        const timer = window.setTimeout(() => setCopied(null), 1500);
-        return () => window.clearTimeout(timer);
-    }, [copied]);
-
-    function onScroll() {
-        const box = scroller.current;
-        if (!box) {
-            return;
-        }
-        if (virtual) {
-            setScrollTop(box.scrollTop);
-        }
-        atEnd();
-        check();
-    }
-
-    function resume() {
-        pinned.current = true;
-        release();
-        // The pill goes away under the pointer or the focus.
-        scroller.current?.focus({ preventScroll: true });
-    }
-
     const anchorLine = useRef(anchor);
     anchorLine.current = anchor;
     const onGutter = useCallback<OnGutter>((event, line, to) => {
@@ -914,38 +440,67 @@ export const LogViewer = memo(function LogViewer({
             setAnchor(line);
         }
     }, []);
+    return { selection, onGutter };
+}
 
-    function step(delta: number) {
-        if (matches.length === 0) {
-            return;
-        }
-        setMatchIndex((currentIndex + delta + matches.length) % matches.length);
-    }
+/** Copies the reader’s text selection inside the log, or the whole log. */
+function useLogCopy(scroller: RefObject<HTMLDivElement | null>, all: LogLine[]) {
+    const [hasSelection, setHasSelection] = useState(false);
+    useEffect(() => {
+        const onSelection = () => {
+            const chosen = window.getSelection();
+            setHasSelection(
+                Boolean(
+                    chosen &&
+                    !chosen.isCollapsed &&
+                    chosen.anchorNode &&
+                    scroller.current?.contains(chosen.anchorNode) &&
+                    chosen.toString().trim(),
+                ),
+            );
+        };
+        document.addEventListener('selectionchange', onSelection);
+        return () => document.removeEventListener('selectionchange', onSelection);
+    }, []);
 
-    function onSearchKey(event: ReactKeyboardEvent<HTMLInputElement>) {
-        if (event.key === 'Enter') {
-            event.preventDefault();
-            step(event.shiftKey ? -1 : 1);
-        } else if (event.key === 'Escape') {
-            if (query) {
-                event.preventDefault();
-                setQuery('');
-            } else {
-                search.current?.blur();
-            }
-        }
-    }
-
+    const [copied, copyText] = useCopy(1500);
     function copy() {
-        if (!navigator.clipboard) {
-            return;
-        }
         const chosen = hasSelection ? (window.getSelection()?.toString() ?? '') : asText(all);
-        navigator.clipboard.writeText(chosen).then(
-            () => setCopied(hasSelection ? 'selection' : 'all'),
-            () => undefined,
-        );
+        copyText(chosen, hasSelection ? 'selection' : 'all');
     }
+
+    return { hasSelection, copied, copy };
+}
+
+/** Opens repeated lines for the current match, the selection or the reader’s own choice. */
+function useLogRows(
+    lines: LogLine[],
+    indices: number[],
+    current: { index: number } | null,
+    selection: LineRange | null,
+    pick: LogPick | null,
+) {
+    const [expanded, setExpanded] = useState<Set<number>>(() => new Set());
+    const reveal = useMemo(() => {
+        const set = new Set<number>();
+        if (current) {
+            set.add(current.index);
+        }
+        if (selection) {
+            lines.forEach((_, index) => {
+                const n = lineNumber(lines, index);
+                if (n >= selection.from && n <= selection.to) {
+                    set.add(index);
+                }
+            });
+        }
+        return set;
+    }, [current, selection, lines]);
+
+    const rows = useMemo(
+        () => buildRows(lines, indices, expanded, reveal, !pick?.same),
+        [lines, indices, expanded, reveal, pick?.same],
+    );
 
     const onToggle = useCallback<OnToggle>((from, to, open) => {
         setExpanded((previous) => {
@@ -957,6 +512,53 @@ export const LogViewer = memo(function LogViewer({
             return next;
         });
     }, []);
+
+    return { rows, onToggle };
+}
+
+export const LogViewer = memo(function LogViewer({
+    lines: allLines,
+    live = false,
+    quiet = false,
+    onHold,
+    startAtEnd = live,
+    errorLine,
+    fileName,
+    label = 'Deploy log',
+    flush = false,
+    counts: known,
+    pick = null,
+    className,
+}: LogViewerProps) {
+    const rowHeight = useLogRowHeight();
+    const [wrap, setWrap] = usePersistentChoice('sokmo:log-wrap', toggleChoices, 'on');
+    const [times, setTimes] = usePersistentChoice('sokmo:log-times', toggleChoices, 'on');
+    const showTime = times === 'on';
+    const all = useKeptLines(allLines);
+    const feed = useLogTail(all, { live, startAtEnd, quiet, onHold });
+    const { lines, held, resume } = feed;
+    const { level, setLevel, levels, counted, indices, waiting, firstError, showRange } = useLogFilter(
+        all,
+        lines,
+        pick,
+        known,
+        errorLine,
+    );
+    const tools = useRovingFocus(level);
+    const find = useLogSearch(lines, indices);
+    const { query, setQuery, search, q, current, matches, matchesPerLine, matchText, step, onSearchKey } = find;
+    const { selection, onGutter } = useLogSelection(feed, showRange);
+
+    const { rows, onToggle } = useLogRows(lines, indices, current, selection, pick);
+    const scroll = useLogScroll(feed, rows, rowHeight, pick, setLevel);
+    const { root, scroller, glide, rowsBox, virtual, onScroll } = scroll;
+    useLogMatchPosition(find, lines, level, pick?.id, scroll.scrollToLine);
+    const { start, shown } = useLogViewport(scroll);
+    const hotkeysOn = useLogShortcut(search);
+    const wrapped = wrap === 'on' && !virtual;
+    const digits = String(Math.max(lineNumber(lines, lines.length - 1), 1)).length;
+
+    const { hasSelection, copied, copy } = useLogCopy(scroller, all);
 
     const isSelected = (index: number) =>
         selection !== null && lineNumber(lines, index) >= selection.from && lineNumber(lines, index) <= selection.to;
@@ -1000,19 +602,6 @@ export const LogViewer = memo(function LogViewer({
             />
         );
     }
-
-    const start = virtual ? Math.max(0, Math.floor(scrollTop / rowHeight) - OVERSCAN) : 0;
-    const end = virtual
-        ? Math.min(rows.length, Math.ceil((scrollTop + viewHeight) / rowHeight) + OVERSCAN)
-        : rows.length;
-    const shown = rows.slice(start, end);
-
-    const matchText = q ? (current ? `${currentIndex + 1} of ${matches.length}` : 'No matches') : '';
-    const levels: { key: Level; label: string; count: number }[] = [
-        { key: 'all', label: 'All', count: counts.all },
-        { key: 'warn', label: 'Warnings', count: counts.warn },
-        { key: 'err', label: 'Errors', count: counts.err },
-    ];
 
     return (
         <div
@@ -1269,18 +858,3 @@ export const LogViewer = memo(function LogViewer({
         </div>
     );
 });
-
-/** The first row that is whole on the screen of a log, and how far it is below the top. */
-function firstInView(box: HTMLElement | null, rows: HTMLElement | null) {
-    if (!box || !rows) return null;
-    const top = box.getBoundingClientRect().top + box.clientTop;
-    let low = 0;
-    let high = rows.children.length;
-    while (low < high) {
-        const middle = (low + high) >> 1;
-        if (rows.children[middle].getBoundingClientRect().top < top) low = middle + 1;
-        else high = middle;
-    }
-    const row = rows.children[low] as HTMLElement | undefined;
-    return row ? { line: Number(row.dataset.line), offset: row.getBoundingClientRect().top - top } : null;
-}

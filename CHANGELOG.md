@@ -20,6 +20,9 @@ length, and the daily summary no longer repeats the same recovery
 **Sokmo now shows which page it checks when it isn’t `/up`.** You can change the page while creating
 the site and see it again before the first deploy ([#913](https://github.com/sokmo-io/sokmo/issues/913)).
 
+**Sokmo now tells you when the browser won’t copy a log.** Select the text and copy it by hand
+([#1032](https://github.com/sokmo-io/sokmo/issues/1032)).
+
 **Open deploy pages now pick up a push.** Deploys and a site’s Overview, Deployments and Build
 check every 15 seconds while idle. A live release gets its comparison when enough checks arrive.
 Its page shows when another deploy takes its place ([#924](https://github.com/sokmo-io/sokmo/issues/924)).

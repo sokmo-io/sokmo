@@ -11,17 +11,17 @@ import { notify } from './Toast';
 
 export type IdentKind = 'sha' | 'ip' | 'unit' | 'domain' | 'text';
 
-/** Copies text and reports `copied` for 1200 ms. */
-export function useCopy(): [string | null, (value: string, key?: string) => void] {
+/** Copies text and reports `copied` for 1200 ms by default. */
+export function useCopy(duration = 1200): [string | null, (value: string, key?: string) => void] {
     const [copied, setCopied] = useState<string | null>(null);
 
     useEffect(() => {
         if (copied === null) {
             return;
         }
-        const timer = window.setTimeout(() => setCopied(null), 1200);
+        const timer = window.setTimeout(() => setCopied(null), duration);
         return () => window.clearTimeout(timer);
-    }, [copied]);
+    }, [copied, duration]);
 
     const copy = useCallback((value: string, key = 'value') => {
         if (!navigator.clipboard) {
