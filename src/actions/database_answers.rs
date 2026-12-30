@@ -28,8 +28,8 @@ use super::log_sources::has_agent;
 use super::server_changes;
 use crate::models::{DatabaseMonitor, MissedChecks, Server, ServerStatus, Site, SiteStatus};
 use crate::notifications::{
-    Answered, NotificationSettings, SiteMonitor, Subject, database_down, database_recovered, database_unchecked,
-    notify, notify_with, outage_answered, outage_ended, outage_failed,
+    Answered, NotificationSettings, Outage, SiteMonitor, Subject, database_down, database_recovered,
+    database_unchecked, notify, notify_with, outage_answered, outage_ended, outage_failed,
 };
 use crate::services::commands::{Captured, capture_data};
 use crate::services::remote::{Connection, Remote};
@@ -95,7 +95,10 @@ pub async fn ask_all(remote: &dyn Remote) -> laravel::Result<()> {
     let servers: Vec<Server> = servers.into_iter().filter(supported).collect();
     let answers = task::map(servers, CONCURRENCY, async |server| {
         let answers = match remote.connect_for_poll(&server).await {
-            Ok(connection) => read(&connection).await,
+            Ok(connection) => {
+                let asked = laravel::now().timestamp();
+                read(&connection).await.map(|answers| (asked, answers))
+            }
             Err(error) => Err(error),
         };
         Ok::<_, laravel::Error>((server, answers))
@@ -103,7 +106,7 @@ pub async fn ask_all(remote: &dyn Remote) -> laravel::Result<()> {
     .await?;
     for (server, answers) in answers {
         let result = match answers {
-            Ok(answers) => record_all(&server, &answers, &used[&server.id]).await,
+            Ok((asked, answers)) => record_all(&server, &answers, &used[&server.id], asked).await,
             Err(error) => Err(error),
         };
         if let Err(error) = result {
@@ -125,10 +128,15 @@ async fn read(connection: &Connection) -> laravel::Result<DatabaseAnswers> {
     Ok(serde_json::from_str(&answer.lines.concat())?)
 }
 
-async fn record_all(server: &Server, answers: &DatabaseAnswers, used: &[DatabaseKind]) -> laravel::Result<()> {
+async fn record_all(
+    server: &Server,
+    answers: &DatabaseAnswers,
+    used: &[DatabaseKind],
+    asked: Timestamp,
+) -> laravel::Result<()> {
     let busy = answers.busy || answers.uptime < YOUNG_SECONDS;
     for answer in answers.programs.iter().filter(|answer| used.contains(&answer.kind)) {
-        record(server, answer, busy).await?;
+        record(server, answer, busy, asked).await?;
     }
     // Only agents that send this list can account for omitted programs.
     let Some(unchecked) = &answers.unchecked else {
@@ -146,7 +154,7 @@ async fn record_all(server: &Server, answers: &DatabaseAnswers, used: &[Database
             .find(|one| one.kind == kind)
             .map_or(CheckFailure::UnknownProgram, |one| one.reason);
         if reason != CheckFailure::Installing && server.keeps(kind).await? {
-            missed(server, kind, reason, busy).await?;
+            missed(server, kind, reason, busy, asked).await?;
         }
     }
     Ok(())
@@ -156,9 +164,20 @@ fn monitor_of(server_id: u64, kind: DatabaseKind) -> db::Builder<DatabaseMonitor
     DatabaseMonitor::query().filter(DatabaseMonitor::server_id.eq(server_id) & DatabaseMonitor::kind.eq(kind.key()))
 }
 
-async fn locked(server: &Server, kind: DatabaseKind, now: Timestamp) -> laravel::Result<DatabaseMonitor> {
+async fn locked(server: &Server, kind: DatabaseKind, now: Timestamp) -> laravel::Result<Option<DatabaseMonitor>> {
     if let Some(monitor) = monitor_of(server.id, kind).lock_for_update().first().await? {
-        return Ok(monitor);
+        return Ok(Outage::accepts_check(Some(monitor.checked_at), now, laravel::now().timestamp()).then_some(monitor));
+    }
+    // Recovery removes the monitor. A poll still in flight must not reopen it.
+    let last = Outage::query()
+        .filter(Outage::server_id.eq(server.id) & Outage::database_kind.eq(kind.key()))
+        .filter(Outage::ended_at.is_not_null())
+        .order_by(Outage::id.desc())
+        .first()
+        .await?
+        .and_then(|outage| outage.answered_at.or(outage.ended_at));
+    if !Outage::accepts_check(last, now, laravel::now().timestamp()) {
+        return Ok(None);
     }
     create!(DatabaseMonitor {
         server_id: server.id,
@@ -167,17 +186,25 @@ async fn locked(server: &Server, kind: DatabaseKind, now: Timestamp) -> laravel:
         checked_at: now,
     })
     .await
+    .map(Some)
 }
 
 fn excused(now: Timestamp, since: Timestamp, busy: bool) -> bool {
     busy && since > now.minus(EXCUSED_MINUTES.minutes())
 }
 
-async fn missed(server: &Server, kind: DatabaseKind, reason: CheckFailure, busy: bool) -> laravel::Result<()> {
+async fn missed(
+    server: &Server,
+    kind: DatabaseKind,
+    reason: CheckFailure,
+    busy: bool,
+    now: Timestamp,
+) -> laravel::Result<()> {
     db::transaction(async |_| {
         keep(server).await?;
-        let now = laravel::now().timestamp();
-        let mut monitor = locked(server, kind, now).await?;
+        let Some(mut monitor) = locked(server, kind, now).await? else {
+            return Ok(());
+        };
         let down = monitor.down_since.is_some() && monitor.consecutive_failures > 0;
         let continues = down || monitor.continues(now);
         let since = if continues { monitor.failing_since } else { now };
@@ -236,22 +263,23 @@ pub async fn unchecked_on(server_id: u64) -> laravel::Result<Vec<UncheckedDataba
 
 /// Notes one answer. The state and its message are saved together or not at all, so the next check tries
 /// both again.
-async fn record(server: &Server, answer: &DatabaseAnswer, busy: bool) -> laravel::Result<()> {
+async fn record(server: &Server, answer: &DatabaseAnswer, busy: bool, now: Timestamp) -> laravel::Result<()> {
     let kind = answer.kind;
     if answer.answers {
         if monitor_of(server.id, kind).exists().await? {
-            back(server, kind, false).await?;
+            back(server, kind, false, now).await?;
         }
         return Ok(());
     }
-    let now = laravel::now().timestamp();
     let unit_state = answer.state.map(|state| word(state).to_owned());
     let threshold = i32::try_from(NotificationSettings::current().down_after_checks.max(1)).unwrap_or(i32::MAX);
     db::transaction(async |_| {
         keep(server).await?;
-        let mut monitor = locked(server, kind, now).await?;
+        let Some(mut monitor) = locked(server, kind, now).await? else {
+            return Ok(());
+        };
         if monitor.down_since.is_some() {
-            return still_silent(server, monitor, unit_state).await;
+            return still_silent(server, monitor, unit_state, now).await;
         }
         let goes_on = monitor.continues(now);
         // Checks that failed themselves are no head start for an outage.
@@ -277,7 +305,7 @@ async fn record(server: &Server, answer: &DatabaseAnswer, busy: bool) -> laravel
             return Ok(());
         }
         update!(monitor { down_since: now }).await?;
-        outage_failed(Subject::Database(server, kind), since).await?;
+        outage_failed(Subject::Database(server, kind), since, now).await?;
         let sites = sites_in(server.id, kind).order_by(Site::domain).get().await?;
         // Without it the message still goes out.
         let change = server_changes::naming(server, kind, since).await?;
@@ -297,8 +325,8 @@ async fn still_silent(
     server: &Server,
     mut monitor: DatabaseMonitor,
     unit_state: Option<String>,
+    now: Timestamp,
 ) -> laravel::Result<()> {
-    let now = laravel::now().timestamp();
     let before = monitor.failing_since;
     let failures = monitor.consecutive_failures.saturating_add(1);
     update!(monitor {
@@ -309,7 +337,7 @@ async fn still_silent(
         unit_state,
     })
     .await?;
-    outage_failed(Subject::Database(server, monitor.program()), before).await?;
+    outage_failed(Subject::Database(server, monitor.program()), before, now).await?;
     Ok(())
 }
 
@@ -324,13 +352,15 @@ fn word(state: UnitState) -> &'static str {
 
 /// The program takes connections again. The team hears it when it heard of the end, and that stayed so. When a person
 /// has started it, that is `sure`.
-async fn back(server: &Server, kind: DatabaseKind, sure: bool) -> laravel::Result<()> {
+async fn back(server: &Server, kind: DatabaseKind, sure: bool, now: Timestamp) -> laravel::Result<()> {
     db::transaction(async |_| {
         keep(server).await?;
         let Some(mut monitor) = monitor_of(server.id, kind).lock_for_update().first().await? else {
             return Ok(());
         };
-        let now = laravel::now().timestamp();
+        if !Outage::accepts_check(Some(monitor.checked_at), now, laravel::now().timestamp()) {
+            return Ok(());
+        }
         let warned = monitor.unchecked.as_ref().and_then(|run| run.0.after_answer(now));
         // After a short stumble nobody was told, so its sites keep their count.
         if monitor.down_since.is_none() {
@@ -349,9 +379,9 @@ async fn back(server: &Server, kind: DatabaseKind, sure: bool) -> laravel::Resul
         }
         let subject = Subject::Database(server, kind);
         let ended = if sure {
-            outage_ended(subject).await?
+            outage_ended(subject, now).await?
         } else {
-            match outage_answered(subject).await? {
+            match outage_answered(subject, now).await? {
                 Answered::NotYet => {
                     update!(monitor {
                         consecutive_failures: 0,
@@ -384,9 +414,7 @@ async fn back(server: &Server, kind: DatabaseKind, sure: bool) -> laravel::Resul
         }
         // The checks of its sites failed with it. Those that still fail get a fresh run, then their own alert. What began
         // to fail while it took connections has another reason, and keeps its count.
-        let answers_since = ended
-            .as_ref()
-            .map_or_else(|| laravel::now().timestamp(), |ended| ended.at);
+        let answers_since = ended.as_ref().map_or(now, |ended| ended.at);
         update!(SiteMonitor::query()
             .filter(SiteMonitor::site_id.is_in(sites_in(server.id, kind).select_column(Site::id)))
             .filter(SiteMonitor::down_since.is_null() & SiteMonitor::failing_since.lt(answers_since)) {
@@ -407,7 +435,11 @@ async fn forget(monitor: &DatabaseMonitor) -> laravel::Result<()> {
     db::transaction(async |_| {
         keep(&monitor.server).await?;
         monitor_of(monitor.server_id, monitor.program()).delete().await?;
-        outage_ended(Subject::Database(&monitor.server, monitor.program())).await?;
+        outage_ended(
+            Subject::Database(&monitor.server, monitor.program()),
+            laravel::now().timestamp(),
+        )
+        .await?;
         Ok(())
     })
     .await
@@ -601,12 +633,14 @@ pub async fn start(remote: &dyn Remote, server: &Server, kind: DatabaseKind) -> 
     let connection = remote.connect(server).await?;
     let command = database_programs::start(kind);
     let answer = capture_data(&*connection.runner, &command).await?;
+    // The agent asks the program last. A check of the minute that came while it waited is older.
+    let asked = laravel::now().timestamp();
     let start = start_result(&answer)?;
     if !monitor_of(server.id, kind).exists().await? {
         return Ok(start);
     }
     if start.answers {
-        back(server, kind, true).await?;
+        back(server, kind, true, asked).await?;
     } else {
         // The good checks before it say nothing any more.
         db::transaction(async |_| {
@@ -616,7 +650,7 @@ pub async fn start(remote: &dyn Remote, server: &Server, kind: DatabaseKind) -> 
                 return Ok(());
             };
             let unit_state = monitor.unit_state.clone();
-            still_silent(server, monitor, unit_state).await
+            still_silent(server, monitor, unit_state, asked).await
         })
         .await?;
     }

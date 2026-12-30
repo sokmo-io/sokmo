@@ -1,22 +1,27 @@
 //! What goes up and down is one outage: one message when it begins, and one when it has stayed well.
 
+use std::sync::{Arc, Mutex};
+
 use crate::support;
 
+use app::actions::{database_answers, health};
 use app::jobs::CollectServerMetrics;
 use app::models::{HealthCheck, Server, Site, SiteStatus, Team, User};
 use app::notifications::{
     Channel, ChannelKind, ChannelSecrets, Delivery, EventType, Outage, SiteMonitor, escalate_outages, observe,
-    send_digests,
+    observe_way, send_digests,
 };
+use laravel::db;
 use laravel::model::{create, update};
 use laravel::queue;
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
 use laravel::time::civil::Time;
 use serde_json::Value;
-use sokmo_engine::FakeResponse;
+use sokmo_engine::database::DatabaseKind;
+use sokmo_engine::{FakeResponse, HealthChecker, HealthError, HealthResponse};
 
-use EventType::{ServerDown, ServerRecovered, SiteDown, SiteRecovered};
+use EventType::{DatabaseDown, DatabaseRecovered, ServerDown, ServerRecovered, SiteDown, SiteRecovered};
 
 fn at(moment: &str) -> Timestamp {
     moment.parse().expect("a timestamp")
@@ -640,5 +645,482 @@ async fn a_panel_without_network_does_not_make_a_server_go_away_again(app: Appli
     assert_eq!(events(&pager).await?, [ServerDown, ServerRecovered]);
     let text = &sent(&pager).await?[1].message.text;
     assert!(!text.contains("went down"), "{text}");
+    Ok(())
+}
+
+#[test]
+fn a_late_answer_is_older_even_in_the_same_second() {
+    let good = at("2026-12-26T12:03:00.001Z");
+    let failed = at("2026-12-26T12:03:00.002Z");
+    let saved = at("2026-12-26T13:03:00Z");
+    assert!(!Outage::accepts_check(Some(failed), good, saved));
+    assert!(Outage::accepts_check(Some(good), failed, saved));
+    assert!(Outage::accepts_check(Some(failed), failed, saved));
+    assert!(Outage::accepts_check(None, good, saved));
+    // The clock was set back since the last one, by hours or by a minute.
+    for last in ["2026-12-26T16:00:00Z", "2026-12-26T13:04:00Z"] {
+        assert!(Outage::accepts_check(Some(at(last)), good, saved));
+    }
+}
+
+/// What the checks of a site send to the database for its alerts, without what the check itself stores.
+async fn questions(app: &Application, site: &Site, answer: i32) -> laravel::Result<Vec<String>> {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let noted = Arc::clone(&seen);
+    db::listen(move |query| noted.lock().unwrap().push(query.sql.to_string()));
+    answers(app, site, &[answer]).await?;
+    let seen = seen.lock().unwrap().clone();
+    Ok(seen)
+}
+
+#[laravel::test]
+async fn a_site_that_is_well_costs_one_question(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, site, _) = shop(&app).await?;
+    answers(&app, &site, &[500, 200]).await?;
+    let asked = questions(&app, &site, 200).await?;
+    assert_eq!(asked.len(), 1, "{asked:#?}");
+    assert!(asked[0].starts_with("select"), "{asked:#?}");
+    Ok(())
+}
+
+/// The good check of a site that is well is not noted, so an older failure after it still counts, as the first of a run.
+#[laravel::test]
+async fn an_older_failure_of_a_site_that_is_well_tells_nobody(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, site, pager) = shop(&app).await?;
+    let asked = laravel::now().timestamp();
+    app.travel(1.minute());
+    answers(&app, &site, &[200]).await?;
+    observe_way(&site, 500, None, asked).await;
+    answers(&app, &site, &[200, 500, 500]).await?;
+    assert!(events(&pager).await?.is_empty());
+    // Two failures of now are the start of this one.
+    answers(&app, &site, &[500]).await?;
+    assert_eq!(events(&pager).await?, [SiteDown]);
+    assert_eq!(
+        Outage::query().first_or_fail().await?.started_at,
+        at("2026-12-26T12:03:00Z")
+    );
+    Ok(())
+}
+
+/// The answer of a check came late, after that of a newer one.
+#[laravel::test]
+async fn a_failure_from_before_a_good_answer_does_not_count(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, site, pager) = shop(&app).await?;
+    let late = async |moment: &str| observe_way(&site, 500, None, at(moment)).await;
+
+    // Before the team was told.
+    answers(&app, &site, &[500, 500, 200]).await?;
+    late("2026-12-26T12:01:30Z").await;
+    answers(&app, &site, &[500, 500]).await?;
+    assert!(events(&pager).await?.is_empty());
+    answers(&app, &site, &[500]).await?;
+    assert_eq!(events(&pager).await?, [SiteDown]);
+
+    // While Sokmo makes sure that it stays.
+    answers(&app, &site, &[200]).await?;
+    late("2026-12-26T12:05:30Z").await;
+    answers(&app, &site, &[200, 200]).await?;
+    assert_eq!(events(&pager).await?, [SiteDown, SiteRecovered]);
+    assert_eq!(Outage::query().first_or_fail().await?.times, 1);
+
+    // After the end.
+    late("2026-12-26T12:07:30Z").await;
+    answers(&app, &site, &[500, 500]).await?;
+    assert_eq!(events(&pager).await?.len(), 2);
+    answers(&app, &site, &[500]).await?;
+    assert_eq!(events(&pager).await?, [SiteDown, SiteRecovered, SiteDown]);
+    Ok(())
+}
+
+/// A site that says nothing costs ten seconds. It failed when it was asked, and the team was told when that was saved.
+#[laravel::test]
+async fn an_outage_has_the_times_of_its_checks(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, site, _) = shop(&app).await?;
+    for _ in 0..3 {
+        let asked = laravel::now().timestamp();
+        app.travel(10.seconds());
+        observe_way(&site, 0, None, asked).await;
+        app.travel(50.seconds());
+    }
+    let outage = Outage::query().first_or_fail().await?;
+    assert_eq!(outage.started_at, at("2026-12-26T12:00:00Z"));
+    assert_eq!(outage.last_failed_at, at("2026-12-26T12:02:00Z"));
+    assert_eq!(outage.created_at, at("2026-12-26T12:02:10Z"));
+    Ok(())
+}
+
+/// A failed check is stored first, and then it counts. A good one can come in between.
+#[laravel::test]
+async fn a_stored_failure_counts_once_and_in_its_place(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, site, _) = shop(&app).await?;
+    let store = async |moment: &str| {
+        create!(HealthCheck {
+            site_id: site.id,
+            status_code: 500,
+            checked_at: at(moment),
+        })
+        .await
+    };
+    answers(&app, &site, &[500, 500, 500]).await?;
+    // Asked at 12:03, and saved ten seconds later. The worker of a failure in between stopped.
+    app.travel(10.seconds());
+    observe_way(&site, 200, None, at("2026-12-26T12:03:00Z")).await;
+    store("2026-12-26T12:03:05Z").await?;
+    app.travel_to(at("2026-12-26T12:04:00Z"));
+    answers(&app, &site, &[200]).await?;
+    let outage = Outage::query().first_or_fail().await?;
+    assert_eq!((outage.times, outage.good_checks), (2, 1));
+
+    // This failure is newer than the good answer that comes first.
+    store("2026-12-26T12:05:05Z").await?;
+    app.travel(10.seconds());
+    observe_way(&site, 200, None, at("2026-12-26T12:05:00Z")).await;
+    assert_eq!(Outage::query().first_or_fail().await?.good_checks, 2);
+    observe_way(&site, 500, None, at("2026-12-26T12:05:05Z")).await;
+    let outage = Outage::query().first_or_fail().await?;
+    assert_eq!((outage.times, outage.good_checks), (3, 0));
+    Ok(())
+}
+
+/// Every check after it has an earlier time than the last one.
+#[laravel::test]
+async fn a_clock_that_was_set_back_holds_no_message_back(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, site, pager) = shop(&app).await?;
+    answers(&app, &site, &[500]).await?;
+    app.travel_to(at("2026-12-26T11:58:00Z"));
+    answers(&app, &site, &[500, 500]).await?;
+    assert_eq!(events(&pager).await?, [SiteDown]);
+    app.travel_to(at("2026-12-26T09:00:00Z"));
+    answers(&app, &site, &[500, 200, 200]).await?;
+    app.travel_to(at("2026-12-26T07:00:00Z"));
+    answers(&app, &site, &[200, 200]).await?;
+    assert_eq!(events(&pager).await?, [SiteDown]);
+    answers(&app, &site, &[200]).await?;
+    assert_eq!(events(&pager).await?, [SiteDown, SiteRecovered]);
+    app.travel_to(at("2026-12-26T06:00:00Z"));
+    answers(&app, &site, &[500, 500, 500]).await?;
+    assert_eq!(events(&pager).await?, [SiteDown, SiteRecovered, SiteDown]);
+    Ok(())
+}
+
+/// The version before did not keep the time of the last check.
+#[laravel::test]
+async fn failures_from_before_the_update_still_count(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, site, pager) = shop(&app).await?;
+    answers(&app, &site, &[500, 500]).await?;
+    update!(SiteMonitor::query() { checked_at: None::<Timestamp> }).await?;
+    answers(&app, &site, &[500]).await?;
+    assert_eq!(events(&pager).await?, [SiteDown]);
+    Ok(())
+}
+
+struct LateAnswer<'a> {
+    app: &'a Application,
+    site: &'a Site,
+}
+
+#[async_trait::async_trait]
+impl HealthChecker for LateAnswer<'_> {
+    async fn check(&self, _: &str) -> Result<HealthResponse, HealthError> {
+        self.app.travel(1.minute());
+        observe(self.site, 500).await;
+        self.app.travel(1.minute());
+        Ok(HealthResponse {
+            status: 200,
+            elapsed: std::time::Duration::from_secs(120),
+        })
+    }
+}
+
+#[laravel::test]
+async fn a_good_site_answer_from_before_a_failure_does_not_count(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, site, pager) = shop(&app).await?;
+    answers(&app, &site, &[500, 500, 500]).await?;
+    let asked = laravel::now().timestamp();
+    health::check_all(&LateAnswer { app: &app, site: &site }).await?;
+    assert_eq!(HealthCheck::query().first_or_fail().await?.checked_at, asked);
+    answers(&app, &site, &[200, 200]).await?;
+    assert_eq!(events(&pager).await?, [SiteDown]);
+    answers(&app, &site, &[200]).await?;
+    assert_eq!(events(&pager).await?, [SiteDown, SiteRecovered]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_stored_failure_before_a_pause_counts_at_its_own_time(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, site, pager) = shop(&app).await?;
+    answers(&app, &site, &[500, 500, 500, 200, 200]).await?;
+    let failed = laravel::now().timestamp();
+    create!(HealthCheck {
+        site_id: site.id,
+        status_code: 500,
+        checked_at: failed,
+    })
+    .await?;
+    app.travel(1.hour());
+    answers(&app, &site, &[200, 200, 200]).await?;
+    let outage = Outage::query().first_or_fail().await?;
+    assert_eq!(outage.last_failed_at, failed);
+    assert_eq!(outage.times, 2);
+    assert!(sent(&pager).await?[1].message.text.ends_with("It went down 2 times."));
+    Ok(())
+}
+
+#[laravel::test]
+async fn answers_after_a_pause_do_not_repeat_the_daily_summary(app: Application) -> laravel::Result<()> {
+    summary_around_a_pause(&app, false).await
+}
+
+#[laravel::test]
+async fn nor_do_they_when_the_update_came_in_between(app: Application) -> laravel::Result<()> {
+    summary_around_a_pause(&app, true).await
+}
+
+async fn summary_around_a_pause(app: &Application, update: bool) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    let (site, _) = support::site_with_releases(&team, 1).await?;
+    let mut daily = channel(&team, vec![]).await?;
+    update!(daily {
+        digest_at: Some("08:00".parse::<Time>().unwrap()),
+        next_digest_at: Some(at("2026-12-26T08:00:00Z")),
+    })
+    .await?;
+    app.travel_to(at("2026-12-26T07:56:00Z"));
+    answers(app, &site, &[500, 500, 500, 200]).await?;
+    if update {
+        update!(Outage::query() { first_answer_at: None::<Timestamp> }).await?;
+    }
+    send_digests().await?;
+    app.travel(1.hour());
+    answers(app, &site, &[200, 200, 200]).await?;
+    assert_eq!(
+        Outage::query().first_or_fail().await?.ended_at,
+        Some(at("2026-12-26T09:00:00Z"))
+    );
+    app.travel_to(at("2026-12-27T08:00:10Z"));
+    send_digests().await?;
+    let titles: Vec<String> = sent(&daily).await?.into_iter().map(|sent| sent.title).collect();
+    assert_eq!(titles, ["Daily summary: 1 outage", "Daily summary: no problems"]);
+    Ok(())
+}
+
+fn poll(answers: bool) -> support::FakeRemote {
+    let remote = support::FakeRemote::new();
+    let result = json!({"uptime": 3600, "busy": false, "programs": [{"kind": "postgresql", "answers": answers}]});
+    remote
+        .runner
+        .on_key("database.answers", FakeResponse::ok().stdout(result.to_string()));
+    remote
+}
+
+async fn stopped_database(app: &Application) -> laravel::Result<(Server, Channel)> {
+    let (_, team) = support::owner().await?;
+    let (mut site, _) = support::site_with_releases(&team, 1).await?;
+    update!(site {
+        database: "local",
+        database_kind: "postgresql"
+    })
+    .await?;
+    let mut server = Server::find_or_fail(site.server_id).await?;
+    update!(server {
+        status: app::models::ServerStatus::Ready,
+        ssh_user: "sokmo",
+        agent_private_key: "fake key",
+        agent_version: "0.22.0",
+    })
+    .await?;
+    let pager = channel(&team, vec![DatabaseDown, DatabaseRecovered]).await?;
+    app.travel_to(at("2026-12-26T10:00:00Z"));
+    for _ in 0..3 {
+        database_answers::ask_all(&poll(false)).await?;
+        app.travel(1.minute());
+    }
+    assert_eq!(events(&pager).await?, [DatabaseDown]);
+    Ok((server, pager))
+}
+
+async fn start(server: &Server, answers: bool) -> laravel::Result<()> {
+    let remote = support::FakeRemote::new();
+    let result = json!({"answers": answers, "starting": false, "log": []});
+    remote
+        .runner
+        .on_key("database.start", FakeResponse::ok().stdout(result.to_string()));
+    database_answers::start(&remote, server, DatabaseKind::Postgresql).await?;
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_earlier_poll_cannot_undo_a_failed_start(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (server, pager) = stopped_database(&app).await?;
+    start_during_poll(&app, &server, false).await?;
+    for _ in 0..2 {
+        app.travel(1.minute());
+        database_answers::ask_all(&poll(true)).await?;
+    }
+    assert_eq!(events(&pager).await?, [DatabaseDown]);
+    app.travel(1.minute());
+    database_answers::ask_all(&poll(true)).await?;
+    assert_eq!(events(&pager).await?, [DatabaseDown, DatabaseRecovered]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_start_after_a_pause_ends_the_outage_now(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (server, pager) = stopped_database(&app).await?;
+    database_answers::ask_all(&poll(true)).await?;
+    app.travel(1.hour());
+    start(&server, true).await?;
+    assert_eq!(
+        Outage::query().first_or_fail().await?.ended_at,
+        Some(at("2026-12-26T11:03:00Z"))
+    );
+    let messages = sent(&pager).await?;
+    assert!(
+        messages[1]
+            .message
+            .text
+            .starts_with("PostgreSQL accepts connections again after 2 minutes or more, with a period without checks.")
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_older_success_cannot_delay_the_first_down_alert(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, site, pager) = shop(&app).await?;
+    let asked = laravel::now().timestamp();
+    app.travel(1.minute());
+    answers(&app, &site, &[500, 500]).await?;
+    observe_way(&site, 200, None, asked).await;
+    observe(&site, 500).await;
+    assert_eq!(events(&pager).await?, [SiteDown]);
+    Ok(())
+}
+
+/// The pause is shorter than the time after which a failed check of a server is old.
+#[laravel::test]
+async fn a_start_after_a_short_pause_mentions_it_too(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (server, pager) = stopped_database(&app).await?;
+    database_answers::ask_all(&poll(true)).await?;
+    app.travel(6.minutes());
+    start(&server, true).await?;
+    let text = sent(&pager).await?[1].message.text.clone();
+    assert!(
+        text.contains("again after 2 minutes or more, with a period without checks."),
+        "{text}"
+    );
+    Ok(())
+}
+
+/// The agent waits up to 45 seconds for the program, and the check of the minute sees it stopped in that time.
+#[laravel::test]
+async fn a_poll_during_a_start_does_not_outdate_it(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (server, pager) = stopped_database(&app).await?;
+    let mut remote = support::FakeRemote::new();
+    let result = json!({"answers": true, "starting": false, "log": []});
+    remote
+        .runner
+        .on_key("database.start", FakeResponse::ok().stdout(result.to_string()));
+    let paused = remote.pause("database.start");
+    let meanwhile = async {
+        paused.started.notified().await;
+        app.travel(20.seconds());
+        let polled = database_answers::ask_all(&poll(false)).await;
+        app.travel(20.seconds());
+        paused.resume.notify_one();
+        polled
+    };
+    let both = async {
+        tokio::try_join!(
+            database_answers::start(&remote, &server, DatabaseKind::Postgresql),
+            meanwhile
+        )
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(30), both).await??;
+    assert_eq!(events(&pager).await?, [DatabaseDown, DatabaseRecovered]);
+    Ok(())
+}
+
+/// The monitor is gone after the end, so only the closed outage knows a time.
+#[laravel::test]
+async fn a_database_that_stops_after_the_clock_was_set_back_is_told(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (server, pager) = stopped_database(&app).await?;
+    start(&server, true).await?;
+    app.travel_to(at("2026-12-26T09:59:00Z"));
+    for _ in 0..3 {
+        database_answers::ask_all(&poll(false)).await?;
+        app.travel(1.minute());
+    }
+    assert_eq!(events(&pager).await?, [DatabaseDown, DatabaseRecovered, DatabaseDown]);
+    Ok(())
+}
+
+async fn start_during_poll(app: &Application, server: &Server, starts: bool) -> laravel::Result<()> {
+    during_poll(app, !starts, start(server, starts)).await
+}
+
+/// Asks for the answer `earlier`, and saves it a minute later, after `newer`.
+async fn during_poll(
+    app: &Application,
+    earlier: bool,
+    newer: impl Future<Output = laravel::Result<()>>,
+) -> laravel::Result<()> {
+    let mut earlier = poll(earlier);
+    let paused = earlier.pause("database.answers");
+    let meanwhile = async {
+        paused.started.notified().await;
+        app.travel(1.minute());
+        let result = newer.await;
+        paused.resume.notify_one();
+        result
+    };
+    let both = async { tokio::try_join!(database_answers::ask_all(&earlier), meanwhile) };
+    tokio::time::timeout(std::time::Duration::from_secs(30), both).await??;
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_earlier_poll_cannot_undo_a_good_one(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, pager) = stopped_database(&app).await?;
+    let good = poll(true);
+    during_poll(&app, false, database_answers::ask_all(&good)).await?;
+    for _ in 0..2 {
+        app.travel(1.minute());
+        database_answers::ask_all(&good).await?;
+    }
+    assert_eq!(events(&pager).await?, [DatabaseDown, DatabaseRecovered]);
+    assert_eq!(Outage::query().first_or_fail().await?.times, 1);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_late_failure_cannot_reopen_a_database_after_start(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (server, pager) = stopped_database(&app).await?;
+    // The outage ends with this answer, and the check of a minute later is older than the start all the same.
+    database_answers::ask_all(&poll(true)).await?;
+    app.travel(1.minute());
+    start_during_poll(&app, &server, true).await?;
+    assert_eq!(events(&pager).await?, [DatabaseDown, DatabaseRecovered]);
+    let ended = Outage::query().first_or_fail().await?.ended_at;
+    assert_eq!(ended, Some(at("2026-12-26T10:03:00Z")));
+    assert!(database_answers::silent_on(server.id).await?.is_empty());
     Ok(())
 }

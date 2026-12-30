@@ -7,6 +7,11 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**A late answer could make Sokmo say a site or database was back too soon.** Checks now count
+in the order Sokmo asked for them. After a pause in the checks, the message no longer gives a wrong
+length, and the daily summary no longer repeats the same recovery
+([#903](https://github.com/sokmo-io/sokmo/issues/903)).
+
 **Sokmo now shows which page it checks when it isn’t `/up`.** You can change the page while creating
 the site and see it again before the first deploy ([#913](https://github.com/sokmo-io/sokmo/issues/913)).
 

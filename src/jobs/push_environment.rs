@@ -153,7 +153,7 @@ impl Outcome {
         }
     }
 
-    fn restored(&mut self, answer: &Result<Option<health::Answer>, ()>) -> &'static str {
+    fn restored(&mut self, answer: &Result<Option<health::Checked>, ()>) -> &'static str {
         self.old_url = answer.is_ok();
         self.old_file = true;
         match answer {
@@ -161,7 +161,9 @@ impl Outcome {
                 "The old one is back in shared/.env, but the server did not answer while the app restarted, \
                         so the app may still use the new one. To keep the old one, save it again in a few minutes."
             }
-            Ok(Some(Ok(answer))) if answer.is_up() => "The old one is back, and the app works with it.",
+            Ok(Some(check)) if check.result.as_ref().is_ok_and(|answer| answer.is_up()) => {
+                "The old one is back, and the app works with it."
+            }
             Ok(_) => "The old one is back, but the app does not answer. Check the site logs.",
         }
     }
@@ -395,7 +397,7 @@ async fn switch_database(
     };
     let code = answer
         .as_ref()
-        .map(|answer| answer.as_ref().map_or(0, |answer| i32::from(answer.status)));
+        .map(|check| check.result.as_ref().map_or(0, |answer| i32::from(answer.status)));
     outcome.health = code;
     let failed =
         match code {
@@ -452,7 +454,7 @@ async fn restart_and_check(
     connection: &Connection,
     target: &SiteTarget,
     turn: &mut sites::Turn,
-) -> Result<Option<health::Answer>, ()> {
+) -> Result<Option<health::Checked>, ()> {
     let command = commands::restart_environment(target, connection.agent());
     let restarted = turn.run(&*connection.runner, &command).await;
     if turn.lost() {
@@ -538,7 +540,7 @@ fn restore_failed(failure: NotSaved) -> String {
     format!("Sokmo could not put the old DATABASE_URL back, so the app may be without its database. {reason}")
 }
 
-async fn record(connection: &Connection, site: &Site, answer: Option<health::Answer>) {
+async fn record(connection: &Connection, site: &Site, answer: Option<health::Checked>) {
     let units = sites::refresh_units(connection, site).await.map(drop);
     let health = match answer {
         Some(answer) => health::record_one(site, answer).await.map(drop),

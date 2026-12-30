@@ -23,6 +23,7 @@ const POLL_OVERDUE_MINUTES: i64 = 5;
 /// Call it inside the transaction that locked and updated `server`, so the message and the state
 /// are saved together.
 pub async fn observe(server: &mut Server, since: Timestamp) -> laravel::Result<()> {
+    let checked_at = laravel::now().timestamp();
     if server.down_alerted_at.is_none() && server.metrics_failures >= DOWN_AFTER_POLLS {
         let sites = down_with(server).await?;
         update!(server {
@@ -30,10 +31,10 @@ pub async fn observe(server: &mut Server, since: Timestamp) -> laravel::Result<(
             down_with_sites: !sites.is_empty(),
         })
         .await?;
-        outage_failed(Subject::Server(server), since).await?;
+        outage_failed(Subject::Server(server), since, checked_at).await?;
         Box::pin(notify(server_down(server, since, &sites))).await?;
     } else if server.down_alerted_at.is_some() && server.metrics_failures > 0 {
-        outage_failed(Subject::Server(server), since).await?;
+        outage_failed(Subject::Server(server), since, checked_at).await?;
         // It answered in between and went away again. The sites that go down with it now wait for it too.
         if server.metrics_failures <= DOWN_AFTER_POLLS {
             update!(server {
@@ -43,7 +44,7 @@ pub async fn observe(server: &mut Server, since: Timestamp) -> laravel::Result<(
         }
         name_sites(server).await?;
     } else if server.down_alerted_at.is_some() && server.metrics_failures == 0 {
-        let ended = match outage_answered(Subject::Server(server)).await? {
+        let ended = match outage_answered(Subject::Server(server), checked_at).await? {
             // Its sites wait with it: what fails now most likely still starts.
             Answered::NotYet => return Ok(()),
             Answered::Over(ended) => Some(ended),
