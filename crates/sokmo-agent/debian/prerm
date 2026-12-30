@@ -1,0 +1,13 @@
+#!/bin/sh
+# Xdebug and PCOV end now, because no agent ends them later. An upgrade or a replacement still has an
+# agent, and a purge begins with a remove. Nothing here may stop the removal.
+if [ "$#" -ne 1 ] || [ "$1" != remove ]; then exit 0; fi
+
+reason=$(timeout -k 2 60 /usr/sbin/sokmo-agent php extensions end </dev/null 2>&1) && exit 0
+case $? in
+    124 | 137) reason="The agent took too long." ;;
+    # Other programs can have said something before it.
+    *) reason=$(printf '%s\n' "$reason" | sed -n 's/^Error: //p') ;;
+esac
+echo "Xdebug or PCOV can still be on. ${reason:-The agent failed.} To end them, install sokmo-agent again, wait a minute and remove it again." >&2
+exit 0

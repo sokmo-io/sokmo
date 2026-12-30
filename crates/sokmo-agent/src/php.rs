@@ -88,6 +88,7 @@ pub fn execute(args: &[&str], data: &[u8]) -> Result<()> {
         ["usage"] => crate::say(&crate::usage::read(&System)?),
         ["terminal", version] => php.choose(version.parse()?),
         ["repair"] => crate::change::repair_all(&System),
+        ["extensions", "end"] => extensions::end_all_temporary(&System),
         ["extensions"] => extensions::look_after(&System, SystemTime::now().duration_since(UNIX_EPOCH)?),
         _ => bail!("Unknown operation"),
     }

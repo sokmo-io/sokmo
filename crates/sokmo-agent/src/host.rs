@@ -784,15 +784,27 @@ fn own_path(host: &impl Host, id: u64) -> PathBuf {
     host.lock_dir().join(format!("sokmo-site-{id}.lock"))
 }
 
+const AGENT_LOCK: &str = "sokmo-agent.lock";
+const CONFIGURE_LOCK: &str = "sokmo-configure.lock";
+
 /// Every command that changes a site takes both. `configure` takes only the second, because the
 /// bootstrap holds the first across apt and its postinst.
 pub fn site_locks(host: &impl Host) -> Result<(Lock, Lock)> {
     let dir = host.lock_dir();
-    Ok((lock(dir.join("sokmo-agent.lock"))?, configure_lock(host)?))
+    Ok((lock(dir.join(AGENT_LOCK))?, configure_lock(host)?))
+}
+
+/// For a command that dpkg runs: whoever has the locks can be waiting for this very dpkg.
+pub fn try_site_locks(host: &impl Host) -> Result<Option<(Lock, Lock)>> {
+    let take = |name: &str| try_lock(host.lock_dir().join(name));
+    let Some(agent) = take(AGENT_LOCK)? else {
+        return Ok(None);
+    };
+    Ok(take(CONFIGURE_LOCK)?.map(|configure| (agent, configure)))
 }
 
 pub fn configure_lock(host: &impl Host) -> Result<Lock> {
-    lock(host.lock_dir().join("sokmo-configure.lock"))
+    lock(host.lock_dir().join(CONFIGURE_LOCK))
 }
 
 /// Waits for the lock.

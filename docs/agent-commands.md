@@ -7,7 +7,7 @@ A test in `crates/sokmo-agent/src/command_table.rs` compares this page with the 
 ## Who can reach it
 
 - **The panel** signs in over SSH as `sokmo`, with a key of its own for each server. That user may run `/usr/sbin/sokmo-agent` as root through sudo, and nothing else as root. sudo passes on no environment.
-- **The server itself** calls some commands: systemd units and timers, the hook of apt, the package after an installation, and the setup script.
+- **The server itself** calls some commands: systemd units and timers, the hook of apt, the package after installation and before removal, and the setup script.
 - **An administrator** with root can run all of them by hand.
 
 The agent does not know which of these called. "Called by" says who does it in our code. It is not a check, except where "Checks first" says so.
@@ -66,7 +66,7 @@ that site when its registration gives all the information the report needs.
 | Counts and reports | Usage and protection count the sites they can read. Usage keeps earlier numbers for unreadable entries. Asking for one site's refused requests requires its record. Security checks leave site files, keys and certificates unknown if the list fails and continue the independent checks. |
 | Databases and backups | Status, queue and failures read the named site. Creating a database or changing a login checks the names above. A new login cannot take a reserved account or database name. The size list leaves out unknown databases. A missing size never means zero. Backups, restores and copies check ownership in the database itself and do not scan site records. |
 | Builds and kept packages | The build checks the site and its PHP version, and checks the build account against every user and database. Cleanup cannot declare a site gone from an incomplete list. |
-| PHP inventory and extensions | Status can use a registration without the saved files or visitor setting. It stops if a registration is missing from the count. Otherwise the panel could offer to remove a version in use or assume default settings and no extensions. Extension maintenance still needs every full record. |
+| PHP inventory and extensions | Status can use a registration without the saved files or visitor setting. It stops if a registration is missing from the count. Otherwise the panel could offer to remove a version in use or assume default settings and no extensions. The extension timer needs every full record. During removal the agent reports damaged records and continues with the other sites. |
 | Updates | Status reports old files for known sites and services. If a registration is unreadable and a running site with old files cannot be identified, status stops. Leaving it out could make the server look up to date. A restart still needs every record for its final count and may already have run before its report fails. |
 | Checks after updates and restarts | The agent checks the readable sites and counts the others as `unchecked`. It remembers which ones answered before. For up to an hour a later check can finish the comparison. A site with no earlier answer stays unknown for that change. A file whose name is not a site number belongs to no site and stops the check. |
 | Configuration and tuning | After an update of the agent, the firewall and the database sign-in need every registration. Without one of them the setup of the server stays unfinished, and the panel waits with restarts, keys and removals there. Sharing memory with a new database program needs the same. The later steps for protection, keys, web server files and visitor pages need every full record. If one is damaged they are left out for all sites, and the report of the server names the file. |
@@ -226,6 +226,7 @@ The jobs [`set_redis` and `remove_redis`](#kinds-of-jobs) change it. [Redis of a
 | `php keep <id>` | The PHP unit of a site, after it ended | Saves what the check of uploads found | A lock of its own, for which it waits a short time | Safe. A line counts once |
 | `php repair` | `sokmo-php-repair.service`, at the start of the server | Puts back a site whose change of PHP was cut off | Only sites with a mark of a change or a trial. Takes the locks of each | Safe. Nothing without a mark |
 | `php extensions` | `sokmo-php-extensions.timer`, every minute | Ends Xdebug and PCOV in time, and removes extension packages that the agent installed and no site uses | Skips a site that is busy, and ends when a job works with packages | Safe |
+| `php extensions end` | The package before removal, including a purge | Ends Xdebug and PCOV early on each site. Keeps other extensions and all packages | A registered site. Names the sites that are busy. Waits for no lock and for no restart | Safe. Skips sites without temporary extensions |
 | `php refresh` | The hook of apt from agents before 0.13.0 | The same as `updates refresh` | The same | Safe |
 | `worker ended <unit> <code> <status>` | The worker unit of a site, after it ended | Lets systemd forget a failure when the worker ended on purpose | That the name is one of a queue worker. No lock | Safe |
 

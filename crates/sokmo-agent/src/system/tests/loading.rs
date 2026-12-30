@@ -377,3 +377,40 @@ fn configure_finishes_after_a_cut_at_every_step() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn postrm_removes_every_agent_unit_that_configure_writes() -> Result<()> {
+    let script = include_str!("../../../debian/postrm");
+    let off = script.lines().find(|line| line.trim().starts_with("for timer in "));
+    let off = off.context("no list of timers")?;
+    let removed: BTreeSet<_> = script
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("rm -f "))
+        .flat_map(str::split_whitespace)
+        .collect();
+    let mut missing = BTreeSet::new();
+    for role in [ProvisionRole::App, ProvisionRole::AppDatabase, ProvisionRole::Database] {
+        // With an open port of a database server, whose timer comes only then.
+        let host = database_server()?;
+        host.install("/var/lib/sokmo/role.json", Some(&format!("\"{}\"", role.as_str())))?;
+        if role.has_sites() {
+            host.install(CADDY, Some(OLD_CADDY))?;
+        }
+        restrict(&host, role)?;
+        configure_server(&host, role, Ok((vec![], None)));
+        assert!(tuning_errors(&host).is_empty(), "{:?}", tuning_errors(&host));
+        for path in host.files.borrow().keys() {
+            let name = path.rsplit('/').next().unwrap();
+            let kind = name.rsplit('.').next().unwrap();
+            if name.starts_with("sokmo-")
+                && matches!(kind, "timer" | "service" | "socket" | "path")
+                && !removed.contains(path.as_str())
+            {
+                missing.insert(name.to_owned());
+            }
+            assert!(kind != "timer" || off.contains(&format!(" {name}")), "{name} stays on");
+        }
+    }
+    assert!(missing.is_empty(), "{missing:?}");
+    Ok(())
+}
