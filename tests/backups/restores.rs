@@ -1340,6 +1340,34 @@ async fn a_stopped_restore_that_nobody_can_explain_is_cleaned_up(app: Applicatio
     Ok(())
 }
 
+#[laravel::test(app = local_storage)]
+async fn a_switch_that_times_out_keeps_both_names_until_the_server_answers(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Restores::new(app)).await?;
+    let ready = Box::pin(it.ready()).await?;
+    it.world.app.travel(1.minute());
+    Box::pin(it.switch(&ready)).await.assert_redirect();
+    let runner = forgetful();
+    runner.on_key("job.start", FakeResponse::exit(124));
+    let (sent, more) = Box::pin(it.advance(&runner)).await?;
+    assert!(more && sent.status == RestoreStatus::Switching && sent.error.is_none());
+    assert_eq!(sent.job_id.unwrap().to_string(), sent_request(&runner).id);
+    assert!(sent.kept_name.is_some() && restores::switching(&it.world.site).await?);
+    Box::pin(it.switch(&ready)).await.assert_invalid(&["restore"]);
+    let (waiting, _) = Box::pin(it.advance(&runner)).await?;
+    assert_eq!((waiting.job_id, waiting.kept_name), (sent.job_id, sent.kept_name));
+    assert_eq!(runner.keys().iter().filter(|key| *key == "job.start").count(), 1);
+
+    it.world.app.travel(4.minutes());
+    let (back, more) = Box::pin(it.told_names(&forgetful(), &[&ready.restored_name])).await?;
+    assert!(!more && back.status == RestoreStatus::Ready && back.kept_name.is_none());
+    assert!(
+        back.error
+            .unwrap()
+            .contains("does not know this job. It never started there.")
+    );
+    Ok(())
+}
+
 /// The connection broke while the job was on its way, and the server does not know it yet.
 #[laravel::test(app = local_storage)]
 async fn a_switch_that_can_still_arrive_is_not_called_refused(app: Application) -> laravel::Result<()> {
@@ -1526,13 +1554,14 @@ async fn trouble_in_the_panel_does_not_end_what_the_server_does(app: Application
     // A server that says no is still heard.
     for (said, words) in [
         (unknown(), "did not accept the job"),
+        (FakeResponse::exit(1).stderr("No room."), "did not accept the job"),
         (
             FakeResponse::ok().stdout(r#"{"answer":"busy","running":"other"}"#),
             "is still busy",
         ),
     ] {
         Box::pin(it.switch(&back)).await.assert_redirect();
-        let runner = server(AGENT);
+        let runner = forgetful();
         runner.on_key("job.start", said);
         let (restore, more) = Box::pin(it.advance(&runner)).await?;
         assert!(!more && restore.status == RestoreStatus::Ready && restore.job_id.is_none());

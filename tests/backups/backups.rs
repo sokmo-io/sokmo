@@ -345,6 +345,58 @@ async fn a_backup_that_cannot_start_says_why_and_leaves_nothing(app: Application
 }
 
 #[laravel::test(app = local_storage)]
+async fn a_backup_unknown_after_a_disconnect_keeps_its_upload_until_the_deadline(
+    app: Application,
+) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    let backup = world.request().await?;
+    let runner = server("0.12.0");
+    runner.on_key("job.start", FakeResponse::exit(255));
+    runner.on_key("job.status", unknown());
+    assert!(world.start_on(&runner, &backup).await?);
+    let running = world.latest().await?;
+    assert_eq!(running.status, BackupStatus::Running);
+    assert_eq!(running.job_id.unwrap().to_string(), sent_request(&runner).id);
+    assert!(running.upload_open && !world.s3.is_empty());
+    assert!(!world.start_on(&runner, &backup).await?);
+    assert_eq!(runner.keys().iter().filter(|key| *key == "job.start").count(), 1);
+
+    world.app.travel(2.minutes());
+    let (waiting, more) = world.follow(&running, unknown()).await?;
+    assert!(more && waiting.upload_open && waiting.job_id == running.job_id);
+    world.app.travel(2.minutes());
+    let (failed, more) = world.follow(&running, unknown()).await?;
+    assert!(!more && failed.status == BackupStatus::Failed);
+    assert!(
+        failed
+            .error
+            .unwrap()
+            .contains("does not know this backup. It never started there.")
+    );
+    assert!(!failed.upload_open && world.s3.is_empty());
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_backup_can_arrive_and_finish_after_the_start_times_out(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    let backup = world.request().await?;
+    let runner = server("0.12.0");
+    runner.on_key("job.start", FakeResponse::exit(124));
+    runner.on_key("job.status", unknown());
+    assert!(world.start_on(&runner, &backup).await?);
+    let sent = world.latest().await?;
+    let (running, more) = world.follow(&sent, job(&sent, "running", 5, "null")).await?;
+    assert!(more && running.upload_open && running.status == BackupStatus::Running);
+    let file = work(&upload(&runner), &dump());
+    let (done, more) = world
+        .follow(&running, job(&running, "succeeded", file.len(), "null"))
+        .await?;
+    assert!(!more && done.status == BackupStatus::Succeeded && !done.upload_open);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
 async fn a_lost_answer_does_not_lose_the_job(app: Application) -> laravel::Result<()> {
     let world = World::ready(app).await?;
     let backup = world.request().await?;

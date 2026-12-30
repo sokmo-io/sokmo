@@ -30,6 +30,21 @@ pub(crate) fn in_memory() -> Application {
     configure_without_transaction().create()
 }
 
+#[cfg(test)]
+pub(crate) fn agent(runner: &sokmo_engine::FakeRunner) -> crate::services::remote::Connection {
+    use crate::services::remote::Connection;
+    use sokmo_engine::ServerTarget;
+
+    let target = ServerTarget {
+        host: "203.0.113.10".into(),
+        port: 22,
+        user: "sokmo".into(),
+        key_path: "/keys/server".into(),
+        web_server: Default::default(),
+    };
+    Connection::new(target, Arc::new(runner.clone()))
+}
+
 /// Poll a live worker past its first claim, moving the cache clock with the renewal timer.
 #[cfg(test)]
 pub(crate) async fn keep_working(app: &Application, mut worker: impl Future + Unpin) {
