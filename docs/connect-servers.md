@@ -141,3 +141,29 @@ The command writes the file when it is missing, empty or has only Sokmo's own li
 
 Does Sokmo still not connect after **Done**? Then the server refuses the key for another reason, such as an SSH setting that
 somebody changed. The page shows the command only for a refused key, not when the server does not answer or shows another host key.
+
+## A server that was in Sokmo before
+
+When you remove a server from Sokmo, nothing changes on the machine, and the key that let Sokmo manage it stays there. A
+key is like the key of a door: whoever has the other half can come in. When you add the machine again, Sokmo finds the old key
+**before anything is installed**, and the setup waits for your answer. The page says which of these it is:
+
+| What the page says | What it means |
+|---|---|
+| Your team removed it from this Sokmo, with the date and the old name | The key on it is still the one from then |
+| Sokmo cannot tell whether another Sokmo still manages it | It can belong to another panel, or your team removed it before Sokmo kept a note of the key. If another panel still manages it, that panel loses the server when you go on. Look there first |
+
+Press **Connect this server** to go on. Sokmo then sets the server up, and replaces the old key with its own in the last step.
+The old key stops working at that moment. A Sokmo that still uses it can no longer manage this server. When the setup stops
+before that, the old key is still there, and you can try again.
+
+- **Nothing is deleted.** Databases, files and sites that are still on the machine stay there. Apps on
+  other servers that use a database here still reach it.
+- **Old sites do not come back to the panel.** A new site on this server cannot use the domain, the user or the port of an old
+  one: Sokmo refuses it, so nothing is overwritten. When it says that the port is taken, enter another one in the field
+  **Port** of the new site.
+- **Choose the same kind of server and the same web server as before.** With another choice Sokmo says so and does not begin.
+
+A machine that is still in this Sokmo, in your team or in another one, is refused. Remove it there first.
+
+**Use another server** leaves the old key as it is.

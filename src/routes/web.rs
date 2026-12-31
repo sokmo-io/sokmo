@@ -14,8 +14,9 @@ use crate::http::handlers::{
     server_root_keys, server_security, server_tunings, server_visitors, servers, sessions, settings, site_app_keys,
     site_backups, site_builds, site_database_logins, site_database_passwords, site_database_people, site_deployments,
     site_environments, site_favicons, site_log_streams, site_logs, site_projects, site_queue, site_restarts,
-    site_rollbacks, site_setups, site_sources, site_ssh_keys, site_storage, sites, ssh_keys, storage_connection_tests,
-    storage_connections, team_invitations, team_members, team_switches, teams, two_factor, two_factor_challenges,
+    site_rollbacks, site_setups, site_sources, site_ssh_keys, site_storage, sites, sokmo_before, ssh_keys,
+    storage_connection_tests, storage_connections, team_invitations, team_members, team_switches, teams, two_factor,
+    two_factor_challenges,
 };
 use crate::http::handlers::{
     incident_notes, incidents, status_page_domain_checks, status_page_publications, status_pages,
@@ -260,6 +261,7 @@ pub fn routes(route: &mut Router) {
         route.post("/servers/{server}/connect/confirm", connections::confirmations::store);
         route.post("/servers/{server}/found", found_programs::store);
         route.delete("/servers/{server}/found", found_programs::destroy);
+        route.post("/servers/{server}/reconnect", sokmo_before::store);
         route.post("/servers", servers::store);
         route.get("/servers/security", server_security::index);
         route.get("/servers/{server}/{tab?}", servers::show);

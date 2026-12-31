@@ -39,27 +39,23 @@ pub async fn store(
             found_programs::agree(&user, &mut current, &input.seen, input.keep_open).await?;
             own_pairs::take_postgresql(&mut current).await?;
         }
-        let token = ConnectToken::for_server(current.id).await?;
-        let ready = !current.ip_address.is_unspecified()
-            && current.host_key.is_some()
-            && !current.adding_root_key()
-            && token.as_ref().is_none_or(ConnectToken::passed);
-        // Without a way in for its owner the page asks for that next.
-        let access =
-            current.console_access || connect::way_in(&current, token.as_ref()).await? == connect::WayIn::Proven;
         if input.again {
-            if !(ready && access) {
+            if !found_programs::can_start(&current).await? {
                 invalid!(server => "Run the command on the server again. It says what still stands in the way.");
             }
             found_programs::forget(&mut current).await?;
         }
-        if ready && access {
-            let console_access = current.console_access;
-            connect::start(current, console_access).await?;
+        if current.needs_an_answer() {
+            return Ok(false);
         }
-        Ok(ready && access)
+        found_programs::start_when_ready(current).await
     })
     .await?;
+    answered(&server, started).await
+}
+
+/// Where the page goes after an answer.
+pub(super) async fn answered(server: &Server, started: bool) -> laravel::Result<Redirect> {
     if ServerPair::of(server.id).await?.is_some() {
         return Ok(Redirect::back());
     }
@@ -69,7 +65,7 @@ pub async fn store(
             format!("Setting up {}. This page shows each step.", server.name),
         )?;
     }
-    Ok(redirect!(servers::show, &server))
+    Ok(redirect!(servers::show, server))
 }
 
 /// "Use another server".
@@ -79,21 +75,29 @@ pub async fn destroy(
     remote: Inject<dyn Remote>,
 ) -> laravel::Result<Redirect> {
     user.authorize(ServerPolicy::delete, &server).await?;
-    let current = laravel::db::transaction(async |_| waiting(&server).await).await?;
-    // A machine that was refused before its key was added has nothing to take off.
-    let token = ConnectToken::for_server(current.id).await?;
-    let report = token.as_ref().and_then(|token| token.report.as_ref());
-    let has_key = report.is_none_or(|report| report["facts"]["installed"] == true);
-    let project = Project::find_or_fail(current.project_id).await?.public_id;
-    let clean = connect::take_key_off(&current, &*remote).await || !has_key;
-    let paired = laravel::db::transaction(async |_| {
+    // It leaves the panel first, under the lock of the answers, so nobody can start a setup on it while its key goes.
+    let (current, token, project, paired) = laravel::db::transaction(async |_| {
         connect::lock_user(&user).await?;
-        own_pairs::wait_for_another(&user, &current).await
+        let current = waiting(&server).await?;
+        let token = ConnectToken::for_server(current.id).await?;
+        let project = Project::find_or_fail(current.project_id).await?.public_id;
+        let paired = own_pairs::wait_for_another(&user, &current).await?;
+        Box::pin(server_removal::remove(&user, &current, None, None)).await?;
+        Ok((current, token, project, paired))
     })
     .await?;
-    Box::pin(server_removal::remove(&user, &current, None, None)).await?;
+    // A machine that was refused before its key was added has nothing to take off.
+    let report = token.as_ref().and_then(|token| token.report.as_ref());
+    let has_key = report.is_none_or(|report| report["facts"]["installed"] == true);
+    let clean = found_programs::take_key_off(&current, &*remote).await || !has_key;
     let name = &current.name;
-    if clean {
+    if clean && current.provision_step > 0 {
+        // The last step can ask too.
+        inertia::flash(
+            "success",
+            format!("{name} is no longer in Sokmo. What the setup installed stays on it."),
+        )?;
+    } else if clean {
         inertia::flash("success", format!("{name} is as it was, and no longer in Sokmo."))?;
     } else {
         inertia::flash(
@@ -109,8 +113,8 @@ pub async fn destroy(
     Ok(Redirect::to(format!("/servers/create?project={project}")))
 }
 
-/// Locks it. Nothing is installed on it, and somebody has to say what happens to its programs.
-async fn waiting(server: &Server) -> laravel::Result<Server> {
+/// Locks it. Somebody has to say what happens to what is there before the setup goes on.
+pub(super) async fn waiting(server: &Server) -> laravel::Result<Server> {
     let current = Server::query()
         .filter(Server::id.eq(server.id))
         .lock_for_update()

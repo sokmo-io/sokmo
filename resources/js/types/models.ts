@@ -4,6 +4,7 @@
  * detail the page can show when it is there.
  */
 
+import type { SokmoBefore } from './sokmoBefore';
 import type { PackageManager } from '@/lib/findings';
 
 import type { RedisPlaces } from './redis';
@@ -332,6 +333,7 @@ export interface ServerDetail extends Omit<ServerSummary, 'sites'> {
         programs: FoundProgram[];
         /** Setup waits until somebody says what happens to them. */
         asks: boolean;
+        before?: SokmoBefore;
     };
     /** The droplet Sokmo made for this server. */
     droplet?: DropletDetail;

@@ -458,6 +458,10 @@ pub async fn start(server: &Server) -> laravel::Result<()> {
     if !server.role.can_create_site() || !VisitorAnswer::on(server.id).await?.is_empty() {
         return Ok(());
     }
+    // One that was in Sokmo before keeps what its visitors get now.
+    if server.agreed_key().is_some() {
+        return Ok(());
+    }
     // One that was set up before and has sites is not new.
     if Site::query().filter(Site::server_id.eq(server.id)).exists().await? {
         return Ok(());

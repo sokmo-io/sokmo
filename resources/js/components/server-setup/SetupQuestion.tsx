@@ -4,6 +4,7 @@ import { Card } from '@/components/Card';
 import { DropletProgress } from '@/components/DropletProgress';
 import { PageHeader } from '@/components/PageHeader';
 import { ReadOnlyNote } from '@/components/server/bits';
+import { BeforeQuestion } from '@/components/server/BeforeQuestion';
 import { ConnectPicture, ConnectSteps, Waiting, WaitingFor } from '@/components/server/Connect';
 import { EditServer, ServerProject } from '@/components/server/EditServer';
 import { FoundQuestion } from '@/components/server/Found';
@@ -66,6 +67,22 @@ function Header({ server, screen, canManage }: Omit<Props, 'setup' | 'items'> & 
     );
 }
 
+/** What was on the server before this setup. An earlier Sokmo is the first thing to answer. */
+function WhatIsThere({ server, canManage }: Pick<Props, 'server' | 'canManage'>) {
+    const { before, programs = [] } = server.found ?? {};
+    if (!canManage) {
+        return (
+            <ReadOnlyNote>
+                {before
+                    ? 'This server was in Sokmo before. An owner or admin says whether to connect it.'
+                    : 'Other programs run on this server. An owner or admin says what happens to them.'}
+            </ReadOnlyNote>
+        );
+    }
+    if (before) return <BeforeQuestion key={before.key} server={server} before={before} />;
+    return <FoundQuestion key={programs.map(({ name }) => name).join()} server={server} />;
+}
+
 function Question({ server, setup, items, canManage }: Props) {
     const { screen, reveal, starting } = setup;
     if (screen === 'droplet' && server.droplet) {
@@ -113,16 +130,7 @@ function Question({ server, setup, items, canManage }: Props) {
                 )}
                 {found ? (
                     <div className="p-4">
-                        {canManage ? (
-                            <FoundQuestion
-                                key={server.found?.programs.map(({ name }) => name).join()}
-                                server={server}
-                            />
-                        ) : (
-                            <ReadOnlyNote>
-                                Other programs run on this server. An owner or admin says what happens to them.
-                            </ReadOnlyNote>
-                        )}
+                        <WhatIsThere server={server} canManage={canManage} />
                     </div>
                 ) : (
                     <ConfirmAccess server={server} setup={setup} />

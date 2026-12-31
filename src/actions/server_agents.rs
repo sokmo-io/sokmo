@@ -76,7 +76,8 @@ pub async fn enroll(remote: &dyn Remote, server: &mut Server) -> laravel::Result
         }
         let key = ssh_keys::public_key(crate::services::remote::private_key(&candidate(server))?)?;
         let role = server.role.provisioning()?;
-        let bootstrap = agent::bootstrap(&key, &imports.join("\n"), role, server.web_server.engine()?);
+        let (web_server, replaces) = (server.web_server.engine()?, server.agreed_key());
+        let bootstrap = agent::bootstrap(&key, &imports.join("\n"), role, web_server, replaces);
         require(&root, &bootstrap).await?;
         update!(server {
             agent_phase: Some(AgentPhase::Bootstrapped)

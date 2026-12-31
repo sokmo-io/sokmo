@@ -4,8 +4,11 @@
 use laravel::model::update;
 use serde::{Deserialize, Serialize};
 
-use super::own_pairs;
-use crate::models::{AuditLog, Server, ServerRole, User, WebServer};
+use super::sokmo_before::{self, OldAgent};
+use super::{connect, own_pairs};
+use crate::models::{AuditLog, ConnectToken, Server, ServerRole, ServerStatus, User, WebServer, parse_public_key};
+use crate::services::commands;
+use crate::services::remote::Remote;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -60,6 +63,12 @@ pub struct Found {
     /// The ports of an old database that the app server of the pair still reaches.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keep: Vec<u16>,
+    /// The key of an earlier Sokmo that is on the server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<OldAgent>,
+    /// The fingerprint of the one that a person agreed to replace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replace: Option<String>,
 }
 
 /// One of them for the page of the server.
@@ -229,10 +238,11 @@ impl Server {
         rows
     }
 
-    /// Whether a person still has to say what happens to the programs that are there.
+    /// Whether a person still has to say what happens to what is there.
     pub fn needs_an_answer(&self) -> bool {
         let rows = self.found_rows();
-        rows.iter().any(|row| row.effect == Effect::InTheWay)
+        self.unanswered_agent().is_some()
+            || rows.iter().any(|row| row.effect == Effect::InTheWay)
             || self
                 .found
                 .as_ref()
@@ -248,11 +258,59 @@ impl Server {
 
 /// Remembers what the server said last. An answer stays while it still fits.
 pub fn merged(server: &Server, programs: Vec<FoundProgram>) -> Option<Found> {
-    if programs.is_empty() {
-        return None;
-    }
     let old = server.found.as_ref().map(|found| found.0.clone()).unwrap_or_default();
+    if programs.is_empty() {
+        return without_programs(old);
+    }
     Some(Found { programs, ..old })
+}
+
+/// Saves what the server said about itself.
+pub async fn remember(server: &mut Server, programs: Vec<FoundProgram>, old: Option<OldAgent>) -> laravel::Result<()> {
+    let found = merged(server, programs);
+    update!(server { found }).await?;
+    let found = sokmo_before::noted(server, old);
+    update!(server { found }).await
+}
+
+/// An earlier Sokmo stays, and so does the answer about it.
+fn without_programs(found: Found) -> Option<Found> {
+    found.before.is_some().then(|| Found {
+        before: found.before,
+        replace: found.replace,
+        ..Found::default()
+    })
+}
+
+impl Server {
+    /// The setup ended before its time. With an open question it waits for the answer, and nothing failed.
+    pub async fn setup_stopped(&mut self, reason: &str) -> laravel::Result<()> {
+        let asks = self.needs_an_answer();
+        update!(self {
+            status: if asks {
+                ServerStatus::Waiting
+            } else {
+                ServerStatus::Failed
+            },
+            provision_started_at: None::<laravel::time::Timestamp>,
+            maintenance_id: None::<laravel::str::Uuid>,
+            maintenance_claimed: false,
+            provision_error: (!asks).then_some(reason),
+        })
+        .await
+    }
+}
+
+/// Remembers what a step of the setup met, when that is why it stopped.
+pub async fn note(server: &mut Server, reason: &str) -> laravel::Result<()> {
+    let found = if let Some(programs) = met_by_setup(reason) {
+        merged(server, programs)
+    } else if let Some(old) = sokmo_before::met_by_setup(reason) {
+        sokmo_before::noted(server, Some(old))
+    } else {
+        return Ok(());
+    };
+    update!(server { found }).await
 }
 
 /// A person has seen what happens to them. `seen` are the names that the page showed. With `keep` the
@@ -285,9 +343,50 @@ pub async fn agree(user: &User, server: &mut Server, seen: &[String], keep: bool
     update!(server { found: Some(found) }).await
 }
 
+/// Starts the setup of a server that waited for an answer. Without a way in for its owner the page asks for that next.
+/// `false` when something is still missing.
+pub async fn start_when_ready(server: Server) -> laravel::Result<bool> {
+    let ready = can_start(&server).await?;
+    if ready {
+        let console_access = server.console_access;
+        connect::start(server, console_access).await?;
+    }
+    Ok(ready)
+}
+
+/// Whether nothing is missing but the answer.
+pub async fn can_start(server: &Server) -> laravel::Result<bool> {
+    let token = ConnectToken::for_server(server.id).await?;
+    Ok(!server.ip_address.is_unspecified()
+        && server.host_key.is_some()
+        && !server.adding_root_key()
+        && token.as_ref().is_none_or(ConnectToken::passed)
+        && (server.console_access || connect::way_in(server, token.as_ref()).await? == connect::WayIn::Proven))
+}
+
+/// Takes the panel's own key off a server that is not set up. Returns whether that worked.
+pub async fn take_key_off(server: &Server, remote: &dyn Remote) -> bool {
+    let Some(key) = server
+        .ssh_public_key
+        .as_deref()
+        .and_then(|line| parse_public_key(line).ok())
+    else {
+        return false;
+    };
+    let Ok(connection) = remote.connect(server).await else {
+        return false;
+    };
+    let command = commands::remove_root_key(&key);
+    commands::require(&connection, &command).await.is_ok()
+}
+
 /// The first step of the setup finds what is there now.
 pub async fn forget(server: &mut Server) -> laravel::Result<()> {
-    update!(server { found: None::<Found> }).await
+    let found = server
+        .found
+        .as_ref()
+        .and_then(|found| without_programs(found.0.clone()));
+    update!(server { found }).await
 }
 
 /// How step 1 of the setup names what it met: `mysql database running 3306; node other running 3000,3001`. A fifth word

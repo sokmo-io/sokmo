@@ -12,14 +12,19 @@ use laravel::testing::prelude::*;
 use serde_json::Value;
 use sokmo_engine::FakeResponse;
 
-fn panel() -> Application {
+pub(super) fn panel() -> Application {
     app::testing::configure()
         .with_env("APP_URL", "https://panel.test")
         .create()
 }
 
 /// A draft with this role, and where its server reports to.
-async fn draft(app: &Application, user: &User, role: &str, web_server: &str) -> laravel::Result<(Server, String)> {
+pub(super) async fn draft(
+    app: &Application,
+    user: &User,
+    role: &str,
+    web_server: &str,
+) -> laravel::Result<(Server, String)> {
     let response = app
         .post("/servers/connect")
         .acting_as(user)
@@ -42,7 +47,7 @@ async fn draft(app: &Application, user: &User, role: &str, web_server: &str) -> 
 }
 
 /// A server that passes every check. A key of its owner is on it.
-async fn report(user: &User, programs: Value) -> laravel::Result<Value> {
+pub(super) async fn report(user: &User, programs: Value) -> laravel::Result<Value> {
     let key = ssh_keys::generate("owner")?.public_key;
     let fingerprint = ssh_keys::fingerprint(&key).unwrap();
     create!(SshKey {
@@ -59,7 +64,7 @@ async fn report(user: &User, programs: Value) -> laravel::Result<Value> {
         "root_login":true,"installed":true,"programs":programs}))
 }
 
-async fn send(app: &Application, url: &str, body: &Value) -> Value {
+pub(super) async fn send(app: &Application, url: &str, body: &Value) -> Value {
     let response = app
         .post(url)
         .header("x-forwarded-for", "203.0.113.4")
@@ -70,7 +75,7 @@ async fn send(app: &Application, url: &str, body: &Value) -> Value {
     response.json()
 }
 
-fn mysql() -> Value {
+pub(super) fn mysql() -> Value {
     json!({"name":"mysql","kind":"database","running":true,"ports":[3306]})
 }
 
@@ -391,7 +396,7 @@ fn first_step(sockets: &str, processes: &str, agreed: &str, role: &str, own: &st
 }
 
 /// `answers` are what ss, ps and dpkg-query do.
-fn first_step_on(
+pub(super) fn first_step_on(
     dir: &std::path::Path,
     answers: [&str; 3],
     agreed: &str,
@@ -567,7 +572,7 @@ async fn one_answer_counts_for_the_old_and_the_new_program(app: Application) -> 
     Ok(())
 }
 
-fn bash(dir: &std::path::Path, program: &str) -> (Option<i32>, String) {
+pub(super) fn bash(dir: &std::path::Path, program: &str) -> (Option<i32>, String) {
     let output = std::process::Command::new("bash")
         .current_dir(dir)
         .args(["-c", program])

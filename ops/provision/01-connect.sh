@@ -8,6 +8,9 @@
 #         SOKMO_AGREED_PROGRAMS  optional; names of programs that run here already and that a person has
 #                              seen in the panel. With any other one the setup does not begin,
 #                              and the message names all of them
+#         SOKMO_AGREED_KEYS    optional; fingerprints of agent keys that may be on this server: the one of an
+#                              earlier Sokmo that a person agreed to replace, and the panel's own. With any other
+#                              one the setup does not begin
 # Run as root: ssh root@<ip> 'bash -s' < 01-connect.sh
 # Exit codes: 0 ok · 1 unexpected failure · 2 server not supported (rerunning will not help)
 #             3 check failed · 75 temporary failure, such as no network (rerun later)
@@ -250,6 +253,41 @@ find_programs() {
         }'
 }
 
+# The key that lets a Sokmo panel manage this server, when an earlier setup left one: its fingerprint, the ID of the
+# server it was made for, the role, the web server and the number of sites, with "-" for what is not known. Says nothing
+# without a key, and returns 1 with a sentence when there is one that it cannot read. Only the public half is here.
+find_old_agent() {
+    old_key=/etc/ssh/sokmo/authorized_keys/sokmo
+    if [ ! -e "$old_key" ] && [ ! -L "$old_key" ]; then return 0; fi
+    old_line=
+    if [ -f "$old_key" ] && [ ! -L "$old_key" ]; then
+        old_line=$(awk '$1 == "restrict" && $2 == "ssh-ed25519" {line = $2 " " $3 " " $4}
+            END {if (NR == 1) print line}' "$old_key" 2>/dev/null) || old_line=
+    fi
+    old_print=$(printf '%s\n' "$old_line" | ssh-keygen -lf - -E sha256 2>/dev/null | awk '$2 ~ /^SHA256:/ {print $2}') || old_print=
+    if [ -z "$old_print" ]; then
+        echo "Sokmo could not read who manages this server now. Look at $old_key"
+        return 1
+    fi
+    old_id=$(printf '%s\n' "$old_line" | sed -n 's/^.* sokmo@\([0-9a-f-]\{36\}\)$/\1/p')
+    # Without a file the agent takes it for both, with Caddy. A file with anything else is for a newer Sokmo.
+    old_role=app_database
+    if [ -e /var/lib/sokmo/role.json ]; then
+        old_role=$(tr -d '"' 2>/dev/null </var/lib/sokmo/role.json) || old_role=
+    fi
+    case "$old_role" in app_database | app | database) ;; *) old_role=unknown ;; esac
+    old_web=caddy
+    if [ -e /var/lib/sokmo/web_server.json ]; then
+        old_web=$(tr -d '"' 2>/dev/null </var/lib/sokmo/web_server.json) || old_web=
+    fi
+    case "$old_web" in caddy | nginx) ;; *) old_web=unknown ;; esac
+    old_sites=
+    if [ -d /var/lib/sokmo/sites ]; then
+        old_sites=$(find /var/lib/sokmo/sites -maxdepth 1 -name '*.json' 2>/dev/null | wc -l | tr -d ' ') || old_sites=
+    fi
+    printf '%s %s %s %s %s\n' "$old_print" "${old_id:--}" "${old_role:--}" "${old_web:--}" "${old_sites:--}"
+}
+
 # The keys that signed in here in the last 7 days, the newest first. Only lines that root wrote: every
 # user can write to the log and call itself sshd.
 signed_in_keys() {
@@ -290,6 +328,9 @@ info "Host $(hostname), $cpus CPU, ${mem_mb} MB memory, ${disk_free_mb} MB free 
 
 # The panel's own server is checked by its installer.
 if [[ -z ${SOKMO_WITHOUT_AGENT:-} ]]; then
+    old_agent=$(find_old_agent) || fail 2 "$old_agent, then try again. Nothing was changed on this server."
+    [[ -z $old_agent || " ${SOKMO_AGREED_KEYS:-} " == *" ${old_agent%% *} "* ]] ||
+        fail 3 "This server was in Sokmo before: $old_agent. Nothing was changed on this server."
     met='' new=''
     programs=$(find_programs) || fail 2 "$programs, then try again. Nothing was changed on this server."
     while read -r name kind state ports inside; do

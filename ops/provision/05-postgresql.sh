@@ -291,6 +291,7 @@ if [[ $encoding != UTF8 ]]; then
 fi
 # END ENCODING
 listen=$(runuser -u postgres -- psql -p 5432 -XAtc 'SHOW listen_addresses')
+state=/var/lib/sokmo
 role=${SOKMO_SERVER_ROLE:-app_database}
 desired=localhost
 private_ip=${SOKMO_PRIVATE_IPV4:-}
@@ -301,8 +302,29 @@ if [[ $role == database && -n $private_ip ]]; then
         fail 3 "The reported private IPv4 address is not assigned to this server."
     desired+=",$private_ip"
 fi
+# Only the agent writes this file. An earlier Sokmo can have opened addresses of this server for sites on other
+# servers. They still use them, so they stay.
+earlier=
+if [[ -n ${listen// /} && -e $state/configured ]]; then
+    own=$(ip -o address show up scope global | awk '{split($4,a,"/");print a[1]}')
+    foreign=
+    IFS=, read -ra entries <<<"${listen// /}"
+    for one in "${entries[@]}"; do
+        case $one in
+            localhost | 127.0.0.1 | ::1) ;;
+            *) grep -Fxq -- "$one" <<<"$own" || foreign=1 ;;
+        esac
+    done
+    if [[ -z $foreign && $listen != "$desired" ]]; then
+        earlier=$listen
+        desired=$listen
+        if [[ $role == database && -n $private_ip && ",${listen// /}," != *",$private_ip,"* ]]; then
+            desired+=",$private_ip"
+        fi
+    fi
+fi
 case $listen in
-    "$desired") ;;
+    "$desired" | "${earlier:-$desired}") ;;
     localhost | 127.0.0.1 | ::1 | "localhost,127.0.0.1" | "127.0.0.1,::1" | "localhost,::1") ;;
     *) fail 3 "PostgreSQL listens on '$listen'. Sites reach it on 127.0.0.1, so set listen_addresses = 'localhost' in /etc/postgresql/$pg_version/main/postgresql.conf and run this step again." ;;
 esac
@@ -314,9 +336,20 @@ encryption=$(runuser -u postgres -- psql -p 5432 -XAtc 'SHOW password_encryption
 [[ $encryption == scram-sha-256 ]] ||
     fail 3 "password_encryption is '$encryption', not scram-sha-256. Set it back in postgresql.conf and run this step again."
 rules=$(runuser -u postgres -- psql -p 5432 -XAt -F ' ' -c \
-    "SELECT line_number, type, coalesce(address, '-'), auth_method, coalesce(error, '') FROM pg_hba_file_rules ORDER BY line_number")
+    "SELECT line_number, type, coalesce(address, '-'), coalesce(netmask, '-'), coalesce(auth_method, '-'), coalesce(replace(array_to_string(database, ','), ' ', '?'), '-'), coalesce(error, '') FROM pg_hba_file_rules ORDER BY line_number")
+# The database and the address of every opening that the earlier agent still keeps, as "shop 10.1.2.9".
+opened=
+if [[ -e $state/configured && -e $state/databases.json ]]; then
+    opened=$(python3 -I -c '
+import json, sys
+for grant in json.load(open(sys.argv[1])):
+    site = grant["site"]
+    if grant["access"] == "Active" and site.get("kind", "postgresql") == "postgresql":
+        print(site["name"], grant["source"])
+' "$state/databases.json") || fail 3 "Cannot read $state/databases.json, which says who may reach the databases of this server."
+fi
 loose=
-while read -r line type address method error; do
+while read -r line type address mask method database error; do
     [[ -n $line ]] || continue
     if [[ -n $error ]]; then
         loose+=" line $line has an error ($error);"
@@ -324,6 +357,9 @@ while read -r line type address method error; do
         [[ $method == peer || $method == scram-sha-256 || $method == reject ]] || loose+=" line $line uses $method;"
     elif [[ $method == reject ]]; then
         :
+    elif [[ $method == scram-sha-256 && $mask =~ ^(255\.255\.255\.255|ffff(:ffff){7})$ ]] &&
+        grep -Fxq -- "$database $address" <<<"$opened"; then
+        : # The agent opened it for a site on this one other server.
     elif [[ $address != 127.0.0.1 && $address != ::1 ]]; then
         loose+=" line $line allows $address;"
     elif [[ $method != scram-sha-256 ]]; then

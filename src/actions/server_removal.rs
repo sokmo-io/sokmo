@@ -98,7 +98,11 @@ pub async fn remove(
 
         let count = sites.len();
         let open = Box::pin(forget_except(user, &servers, sites, logins, &missing)).await?;
-        let meta = (count > 0).then(|| json!({"panel_only": true, "sites": count}));
+        let mut meta = (count > 0).then(|| json!({"panel_only": true, "sites": count}));
+        // The key stays on the server. By its fingerprint Sokmo knows the server when it comes back.
+        if let Some(key) = server.agent_key() {
+            meta.get_or_insert_default()["agent_key"] = key.into();
+        }
         AuditLog::on_server(user, &server, "server.delete", "succeeded", meta).await?;
         server.delete().await?;
         Ok((count, open))

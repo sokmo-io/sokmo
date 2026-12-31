@@ -12,6 +12,7 @@ use sokmo_engine::database::DatabaseKind;
 use crate::actions::droplets::STALLED_MINUTES;
 use crate::actions::found_programs::{self, FoundRow};
 use crate::actions::server_pairs::{self, NewHalf, NewPair};
+use crate::actions::sokmo_before::BeforeDetail;
 use crate::actions::{connect, own_pairs};
 use crate::http::handlers::servers::SETUP_REASON_HIDDEN;
 use crate::http::resources::{MetricsSnapshot, ServerReading};
@@ -297,6 +298,9 @@ impl From<ConnectToken> for MakingConnection {
 
 #[derive(Serialize)]
 struct Question {
+    /// It was in Sokmo before. That is the first thing to answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    before: Option<BeforeDetail>,
     programs: Vec<FoundRow>,
     /// PostgreSQL takes the place of the MySQL that this server was to get.
     postgresql: Option<i16>,
@@ -319,6 +323,7 @@ impl Question {
         let ports = found_programs::old_database_ports(&programs);
         let app = own_pairs::app_of(server).await?;
         Ok(Self {
+            before: server.before().await?,
             postgresql: own_pairs::cannot_have_mysql(server).await?.map(|_| POSTGRES_DEFAULT),
             keep: app.filter(|_| !ports.is_empty()).map(|app| Keep {
                 ports,
