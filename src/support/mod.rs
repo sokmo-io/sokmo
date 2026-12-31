@@ -1,4 +1,5 @@
 pub(crate) mod app_key;
+pub mod connection_problem;
 pub mod dotenv;
 pub mod first_run;
 pub mod fonts;

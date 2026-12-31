@@ -103,8 +103,9 @@ pub use release::{Release, ReleaseFactory, artifact_digest, short_sha};
 pub use remembered_device::RememberedDevice;
 pub use restore_leftover::{LeftoverReason, RestoreLeftover};
 pub use server::{
-    AgentPhase, ClaimedKey, POSTGRES_DEFAULT, POSTGRES_VERSIONS, PROVISION_STEPS, PostgresChoice, PostgresVersion,
-    Provider, ProvisionStep, Server, ServerFactory, ServerPolicy, ServerRole, ServerStatus, WebServer,
+    AgentPhase, CHECK_LOCK_MINUTES, CheckState, ClaimedKey, POSTGRES_DEFAULT, POSTGRES_VERSIONS, PROVISION_STEPS,
+    PostgresChoice, PostgresVersion, Provider, ProvisionStep, Server, ServerFactory, ServerPolicy, ServerRole,
+    ServerStatus, WebServer,
 };
 pub use server_change::{LostService, ServerChange, StoppedSite};
 pub use server_database::{ProgramState, ServerDatabase, ServerDatabaseReport, ServerProgram, second};

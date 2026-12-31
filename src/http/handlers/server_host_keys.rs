@@ -11,6 +11,7 @@ use crate::services::{
     remote::{Remote, may_connect},
     ssh_keys,
 };
+use crate::support::connection_problem::ConnectionProblem;
 
 #[laravel::input]
 #[validate(authorize(ServerPolicy::pin_host_key, route))]
@@ -51,10 +52,16 @@ pub async fn store(
         if let Some(name) = connect::known_as(&current, &input.fingerprint).await? {
             invalid!(fingerprint => format!("This machine is in Sokmo already, as {name}. Enter the address of another server."));
         }
+        // Such an error speaks of the key before. Any other one stays true: nobody signed in to read the key.
+        let error = current
+            .metrics_error
+            .clone()
+            .filter(|error| ConnectionProblem::of(error) != ConnectionProblem::HostKey);
         update!(current {
             host_key: Some(key.as_str()),
             host_key_fingerprint: Some(input.fingerprint.as_str()),
             host_key_trusted_at: Some(laravel::now().timestamp()),
+            metrics_error: error,
         })
         .await?;
         AuditLog::on_server(

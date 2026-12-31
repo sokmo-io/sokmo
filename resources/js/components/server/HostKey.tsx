@@ -55,6 +55,16 @@ function VerifyHostKey({ server }: { server: ServerDetail }) {
     );
 }
 
+/** The last step, once the key is right again. */
+function afterTrust(server: ServerDetail) {
+    if (server.status === 'ready') {
+        return 'Paste the new fingerprint on the page that opens. Then press Check now on the overview.';
+    }
+    return server.connection && !server.provision_started
+        ? 'Get a new command.'
+        : 'Retry provisioning, or the deploy that failed.';
+}
+
 export function HostKeyCard({ server, mismatch }: { server: ServerDetail; mismatch: boolean }) {
     const owner = usePermissions().role === 'owner';
     const fingerprint = server.host_key_fingerprint;
@@ -102,11 +112,7 @@ export function HostKeyCard({ server, mismatch }: { server: ServerDetail; mismat
                                     If you rebuilt the server, re-trust its key with the button below. If you didn’t,
                                     stop and find out why the key changed.
                                 </li>
-                                <li>
-                                    {server.connection && !server.provision_started
-                                        ? 'Get a new command.'
-                                        : 'Retry provisioning, or the deploy that failed.'}
-                                </li>
+                                <li>{afterTrust(server)}</li>
                             </ol>
                         </Banner>
                     </div>

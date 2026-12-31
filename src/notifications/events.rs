@@ -22,6 +22,7 @@ use crate::actions::what_changed::WhatChanged;
 use crate::models::{DatabaseMonitor, ProtectionAlert, Server, ServerChange, Site, SiteStatus};
 use crate::notifications::{Ended, EventType, Fact, Message, Notice, Severity, notify_quietly, panel_url, truncate};
 use crate::services::release_signature::SecurityFix;
+use crate::support::connection_problem::ConnectionProblem;
 
 pub fn environment_failure(site: &Site, reason: &str) -> Notice {
     Notice {
@@ -390,7 +391,8 @@ pub(crate) fn scheduler_status(site: &Site, stopped: bool, last_run_at: Option<T
 /// The alert when Sokmo cannot reach a server. `down` holds the domains of its sites that fail too.
 pub(crate) fn server_down(server: &Server, since: Timestamp, down: &[String]) -> Notice {
     let name = &server.name;
-    let (reason, check) = connection_problem(server.metrics_error.as_deref().unwrap_or_default());
+    let problem = ConnectionProblem::of(server.metrics_error.as_deref().unwrap_or_default());
+    let (reason, check) = connection_words(problem);
     let mut facts = vec![
         Fact::new("Server", name),
         Fact::new("IP", server.ip_address.to_string()),
@@ -607,35 +609,29 @@ pub(crate) fn server_recovered(server: &Server, outage: Option<&Ended>, with_sit
     }
 }
 
-/// What an SSH error means and what to check first. The raw error stays in the panel.
-fn connection_problem(error: &str) -> (&'static str, &'static str) {
-    let error = error.to_ascii_lowercase();
-    let has = |parts: &[&str]| parts.iter().any(|part| error.contains(part));
-    if has(&["host key", "host identification"]) {
-        (
+/// What it means and what to check first. The raw error stays in the panel.
+fn connection_words(problem: ConnectionProblem) -> (&'static str, &'static str) {
+    match problem {
+        ConnectionProblem::HostKey => (
             "the server's SSH host key is not the one Sokmo trusts",
             "Check whether the server was rebuilt, then compare the fingerprint on its page.",
-        )
-    } else if has(&["permission denied", "too many authentication failures"]) {
-        (
+        ),
+        ConnectionProblem::KeyRefused => (
             "the server refused Sokmo's key",
             "Check that Sokmo's key and user still exist on the server.",
-        )
-    } else if has(&["connection refused"]) {
-        (
+        ),
+        ConnectionProblem::Refused => (
             "the server refused the connection",
             "Check that SSH is running on port {port} and that the firewall allows the panel.",
-        )
-    } else if has(&["timed out", "timeout", "no route", "unreachable"]) {
-        (
+        ),
+        ConnectionProblem::Silent => (
             "the server did not answer",
             "Check with your provider that the server is running, then check that its firewall allows the panel on port {port}.",
-        )
-    } else {
-        (
+        ),
+        ConnectionProblem::Unknown => (
             "the connection failed",
             "Check with your provider that the server is running. The server's page shows the error.",
-        )
+        ),
     }
 }
 

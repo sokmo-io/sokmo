@@ -371,6 +371,16 @@ impl Server {
             .filter(|_| self.known_status() == ServerStatus::Ready && self.metrics_failures >= 2)
     }
 
+    /// How far its next check is. A result moves [`Self::next_metrics_at`] into the future.
+    pub fn check_state(&self) -> CheckState {
+        let now = laravel::now();
+        match self.next_metrics_at {
+            Some(at) if at > now.timestamp() => CheckState::Planned,
+            Some(at) if at > now.minus((CHECK_LOCK_MINUTES + 1).minutes()).timestamp() => CheckState::Running,
+            _ => CheckState::Late,
+        }
+    }
+
     /// The servers for which [`Self::unreachable_since`] has a time.
     pub fn unreachable_ids() -> laravel::db::Builder {
         Self::query()
@@ -519,6 +529,20 @@ pub struct ProvisionStep {
 
     #[belongs_to]
     pub server: BelongsTo<Server>,
+}
+
+/// So long the queue takes no second check of a server, unless the first ends before. The schedule looks every minute,
+/// so it can start one a minute after it is due.
+pub const CHECK_LOCK_MINUTES: i64 = 5;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckState {
+    Planned,
+    /// It is due, so a worker has it or gets it in a moment.
+    Running,
+    /// It may still run or wait. From now on the schedule can start the next one.
+    Late,
 }
 
 /// The last durable step of an unfinished enrollment.

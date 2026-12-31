@@ -138,6 +138,91 @@ async fn three_failed_checks_alert_once_and_an_answer_ends_it(app: Application) 
     Ok(())
 }
 
+/// What an error means is decided once, so the alert and the page of the server never differ.
+#[laravel::test]
+async fn the_alert_and_the_page_mean_the_same(app: Application) -> laravel::Result<()> {
+    const CHANGED: &str = "the server's SSH host key is not the one Sokmo trusts. Check whether the server was \
+                           rebuilt, then compare the fingerprint on its page.";
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let pager = channel(&team, vec![ServerDown]).await?;
+    for (error, problem, words) in [
+        (
+            "SECURITY: the SSH host key of 203.0.113.9 does not match the key Sokmo trusted for it",
+            "host_key",
+            CHANGED,
+        ),
+        (
+            "sokmo@203.0.113.9: Permission denied (publickey).",
+            "key_refused",
+            "the server refused Sokmo's key. Check that Sokmo's key and user still exist on the server.",
+        ),
+        (
+            "ssh: connect to host 203.0.113.9 port 22: Connection refused",
+            "refused",
+            "the server refused the connection. Check that SSH is running on port 22 and that the firewall allows the \
+             panel.",
+        ),
+        (
+            "SSH connection timed out after 3 seconds",
+            "silent",
+            "the server did not answer. Check with your provider that the server is running, then check that its \
+             firewall allows the panel on port 22.",
+        ),
+        (
+            "kex_exchange_identification: read: Connection reset by peer",
+            "unknown",
+            "the connection failed. Check with your provider that the server is running. The server's page shows the \
+             error.",
+        ),
+        // No common way to speak, so ssh never saw whether the key is another one.
+        (
+            "Unable to negotiate with 203.0.113.9 port 22: no matching host key type found. Their offer: ssh-rsa",
+            "unknown",
+            "the connection failed. Check with your provider that the server is running. The server's page shows the \
+             error.",
+        ),
+        // The network said it, before any key was shown.
+        (
+            "ssh: connect to host 203.0.113.9 port 22: Permission denied",
+            "unknown",
+            "the connection failed. Check with your provider that the server is running. The server's page shows the \
+             error.",
+        ),
+        // What the panel itself says, and ssh when it knows no key.
+        (
+            "No SSH host key pinned. An owner must verify the fingerprint on the server page before Sokmo can connect.",
+            "host_key",
+            CHANGED,
+        ),
+        (
+            "No ED25519 host key is known for 203.0.113.9 and you have requested strict checking.",
+            "host_key",
+            CHANGED,
+        ),
+    ] {
+        let server = Server::factory().recycle(&team).create().await?;
+        support::FakeRemote::new().refusing(error).install(&app);
+        for wait in [1, 2, 5] {
+            app.job(CollectServerMetrics { server: server.clone() })
+                .await
+                .assert_succeeded();
+            app.travel(wait.minutes());
+        }
+        let messages = sent(&pager).await?;
+        let text = &messages.last().or_abort(404)?.message.text;
+        assert!(text.ends_with(words), "{text}");
+        app.get(format!("/servers/{}", server.public_id))
+            .acting_as(&owner)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .equals("server.metrics_error", error)
+            .equals("server.connection_problem", problem);
+    }
+    Ok(())
+}
+
 #[laravel::test]
 async fn a_server_and_its_sites_going_down_send_one_message(app: Application) -> laravel::Result<()> {
     let _queue = queue::fake();

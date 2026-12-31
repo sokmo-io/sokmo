@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**The page of a server that does not answer says why, and what to do.** A changed host key or a refused key leads to the
+Access tab, which warns about a changed key. **Check now** shows the result without a reload
+([#1303](https://github.com/sokmo-io/sokmo/issues/1303)).
+
 **After an update rolls back, one server or site no longer breaks the pages.** A server with a status, a role or a web
 server that only the newer version understands is shown as "Unknown", and nothing runs on it. A site whose status or
 setup is unfamiliar is shown the same way: its health checks and alerts leave it alone, and its queued deploys wait for

@@ -5,7 +5,7 @@ import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
 import { GuideLink } from '@/components/GuideLink';
-import { partName, providerName } from '@/components/icons/Chips';
+import { partName } from '@/components/icons/Chips';
 import { Reaction, WentDown, Who } from '@/components/notifications/Outages';
 import { onHold, waitingName } from '@/components/ServerUpdates';
 import { Time } from '@/components/Time';
@@ -23,7 +23,9 @@ import { tidyNote } from '@/lib/status';
 import type { SiteUnit } from '@/types/models';
 import type { ServerShowPageProps, StoppedDatabase } from '@/types/pages';
 
+import { Summary } from './bits';
 import type { FixKind } from './FixDialog';
+import { silentActions, SilentDetail, useServerCheck } from './SilentServer';
 import { StartButton, StartFailed, useStartDatabase } from './StartDatabase';
 
 const NAMED = 3;
@@ -165,12 +167,10 @@ export function Answer({
     const { deploy: canReact } = usePermissions();
     const { trouble, sites: about } = answer;
     const latest = metrics?.latest;
-    const down = sites.filter((site) => site.status === 'down').length;
     const waiting = sites.filter((site) => site.status === 'waiting').length;
-    const unchecked = sites.some((site) => site.status === 'unchecked' || site.status === 'unknown');
     const restart = restartsNeeded(page);
     const starting = useStartDatabase(server.id, usePage().flash?.not_started);
-    const provider = server.provider !== 'custom' && providerName(server.provider);
+    const check = useServerCheck(page);
     const openSites =
         about.length === 1 ? (
             <Button href={problemHref(about[0])} variant="primary">
@@ -197,23 +197,8 @@ export function Answer({
     let actions: ReactNode = null;
     switch (trouble) {
         case 'silent':
-            detail = (
-                <>
-                    <Time at={server.unreachable_since} mode="datetime" prefix="Since " focusable />.{' '}
-                    {server.metrics_error && `${server.metrics_error.replace(/\.?$/, '.')} `}
-                    {sites.length > 0 &&
-                        (down > 0 || !unchecked) &&
-                        (down > 0
-                            ? `${formatNumber(down)} of its ${plural(sites.length, 'site')} ${pluralWord(down, 'is', 'are')} down. `
-                            : `${sites.length === 1 ? 'Its site is' : 'None of its sites is'} ${sites.length === 1 ? 'not ' : ''}down. `)}
-                    {outage?.kind === 'server' && <Who outage={outage} />}
-                    <span className="mt-1 block text-fg-2">
-                        Check first that it runs{provider && ` at ${provider}`}, and that its firewall lets Sokmo in on
-                        port {server.ssh_port ?? 22}.
-                    </span>
-                </>
-            );
-            actions = outage?.kind === 'server' && canReact && <Reaction outage={outage} size="md" />;
+            detail = <SilentDetail page={page} check={check} />;
+            actions = silentActions(page, check, canReact);
             break;
         case 'database':
             detail = (
@@ -444,6 +429,14 @@ function AnswerCard({
                     {restart && <span className="mt-1 block">{restart}</span>}
                 </p>
                 {guide && <GuideLink to={guide} className="mt-1.5 ml-6" />}
+                {trouble === 'silent' && server.metrics_error && (
+                    <details className="group mt-1 ml-2">
+                        <Summary>Technical error</Summary>
+                        <p className="px-4 pb-1 font-mono text-meta text-fg-muted [overflow-wrap:anywhere]">
+                            {server.metrics_error}
+                        </p>
+                    </details>
+                )}
             </div>
             {actions && (
                 <ActionBar className={cn('sm:w-auto', stopped.length > 1 && 'flex-wrap!')}>{actions}</ActionBar>

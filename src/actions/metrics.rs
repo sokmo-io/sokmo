@@ -12,7 +12,7 @@ use laravel::time::{Dates, ToSpan};
 use crate::actions;
 use crate::config::sokmo::Sokmo;
 use crate::jobs::{CollectServerMetrics, ServerUpkeep};
-use crate::models::{METRICS_KEPT_DAYS, Server, ServerMetric, ServerStatus, Site};
+use crate::models::{CheckState, METRICS_KEPT_DAYS, Server, ServerMetric, ServerStatus, Site};
 use crate::services::health_report::{self, Disk, Memory, Reboot, ReportError};
 use crate::services::remote::{Connection, Remote};
 
@@ -42,6 +42,28 @@ pub async fn collect_all() -> laravel::Result<()> {
     }
 
     Ok(())
+}
+
+/// Checks one server now, because a person repaired it. It is the check of the schedule, only sooner. One that is due
+/// already is the answer to this too: it runs, or the schedule starts it as soon as the queue takes another.
+pub async fn check_now(server: &Server) -> laravel::Result<()> {
+    db::transaction(async |_| {
+        let mut server = Server::query()
+            .filter(Server::id.eq(server.id))
+            .lock_for_update()
+            .first_or_fail()
+            .await?;
+        if !server.known() || server.status != ServerStatus::Ready || server.check_state() != CheckState::Planned {
+            return Ok(());
+        }
+        update!(server {
+            next_metrics_at: Some(laravel::now().timestamp())
+        })
+        .await?;
+        CollectServerMetrics { server }.dispatch().await?;
+        Ok(())
+    })
+    .await
 }
 
 /// Runs the three scripts on `server` and stores what they reported. Returns `None` when nothing
@@ -82,7 +104,9 @@ pub async fn collect(server: &Server, remote: &dyn Remote, config: &Sokmo) -> la
         .await?;
         return Ok(None);
     }
-    record_connection(server, remote, None).await?;
+    if !record_connection(server, remote, None).await? {
+        return Ok(None);
+    }
     // Before the sites: with hundreds of them this job can end at its time limit.
     let upkeep = ServerUpkeep { server_id: server.id };
     if let Err(error) = upkeep.dispatch().await {
@@ -96,17 +120,7 @@ pub async fn collect(server: &Server, remote: &dyn Remote, config: &Sokmo) -> la
     let reboot = parsed(outputs.next(), Reboot::parse, &mut errors);
 
     if let Some(report) = &reboot {
-        // An older agent does not say these, and that does not make them unknown again.
-        let os_version = report.os_version.as_ref().or(server.os_version.as_ref());
-        let region = report.region.as_ref().or(server.region.as_ref());
-        if os_version != server.os_version.as_ref() || region != server.region.as_ref() {
-            Server::query()
-                .filter(Server::id.eq(server.id))
-                .update()
-                .os_version(os_version)
-                .region(region)
-                .await?;
-        }
+        keep_system(server, report).await?;
     }
     let metric = if disk.is_none() && memory.is_none() && reboot.is_none() {
         tracing::warn!(server_id = server.id, errors = %errors.join("; "), "no health script reported");
@@ -205,10 +219,14 @@ fn poll_minutes(failures: i32, told_down: bool) -> i64 {
     }
 }
 
-async fn record_connection(server: &Server, remote: &dyn Remote, error: Option<String>) -> laravel::Result<()> {
+/// Returns `false` when the host key changed since `server` was read. The result is about the key before, so it counts
+/// for nothing, and the check stays due for the new key. It counts for nothing too on a server that this version does
+/// not know.
+async fn record_connection(server: &Server, remote: &dyn Remote, error: Option<String>) -> laravel::Result<bool> {
     if !server.known() {
-        return Ok(());
+        return Ok(false);
     }
+    let used = server.host_key_fingerprint.as_ref();
     // One failure is noise, unless the server just came back. From the second on, make sure the panel itself is online
     // before blaming the server.
     let told_down = server.down_alerted_at.is_some();
@@ -224,8 +242,15 @@ async fn record_connection(server: &Server, remote: &dyn Remote, error: Option<S
             .find(server.id)
             .await?
         else {
-            return Ok(());
+            return Ok(true);
         };
+        if server.host_key_fingerprint.as_ref() != used {
+            update!(server {
+                next_metrics_at: Some(now.timestamp())
+            })
+            .await?;
+            return Ok(false);
+        }
         // After good checks that were not enough, this is still the start of the run before them.
         let since = server.metrics_failed_at.unwrap_or(now.timestamp());
         let failures = match &error {
@@ -260,12 +285,27 @@ async fn record_connection(server: &Server, remote: &dyn Remote, error: Option<S
         })
         .await?;
         // This says nothing about the server.
-        if offline {
-            return Ok(());
+        if !offline {
+            Box::pin(actions::server_alerts::observe(&mut server, since)).await?;
         }
-        Box::pin(actions::server_alerts::observe(&mut server, since)).await
+        Ok(true)
     })
     .await
+}
+
+/// An older agent does not say these, and that does not make them unknown again.
+async fn keep_system(server: &Server, report: &Reboot) -> laravel::Result<()> {
+    let os_version = report.os_version.as_ref().or(server.os_version.as_ref());
+    let region = report.region.as_ref().or(server.region.as_ref());
+    if os_version != server.os_version.as_ref() || region != server.region.as_ref() {
+        Server::query()
+            .filter(Server::id.eq(server.id))
+            .update()
+            .os_version(os_version)
+            .region(region)
+            .await?;
+    }
+    Ok(())
 }
 
 /// What one script reported, or `None` with its reason added to `errors`.

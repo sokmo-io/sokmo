@@ -45,6 +45,7 @@ pub mod restore_tests;
 pub mod restores;
 pub mod search;
 pub mod server_agents;
+pub mod server_checks;
 pub mod server_composers;
 pub mod server_databases;
 pub mod server_host_keys;

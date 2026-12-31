@@ -9,10 +9,10 @@ use crate::http::handlers::{
     backups, confirmations, connected_services, connections, deployment_builds, deployments, digitalocean_accounts,
     droplets, first_runs, found_programs, github_pushes, github_settings, invitations, oauth, overview, owner_setup,
     panel_releases, panel_updates, passkey_sessions, passkeys, project_hints, projects, remembered_devices, search,
-    server_agents, server_composers, server_databases, server_host_keys, server_log_streams, server_logs,
-    server_maintenance, server_metric_limits, server_pairs, server_projects, server_provisions, server_root_keys,
-    server_security, server_tunings, server_visitors, servers, sessions, settings, site_app_keys, site_backups,
-    site_builds, site_database_logins, site_database_passwords, site_database_people, site_deployments,
+    server_agents, server_checks, server_composers, server_databases, server_host_keys, server_log_streams,
+    server_logs, server_maintenance, server_metric_limits, server_pairs, server_projects, server_provisions,
+    server_root_keys, server_security, server_tunings, server_visitors, servers, sessions, settings, site_app_keys,
+    site_backups, site_builds, site_database_logins, site_database_passwords, site_database_people, site_deployments,
     site_environments, site_favicons, site_log_streams, site_logs, site_projects, site_queue, site_restarts,
     site_rollbacks, site_setups, site_sources, site_ssh_keys, site_storage, sites, ssh_keys, storage_connection_tests,
     storage_connections, team_invitations, team_members, team_switches, teams, two_factor, two_factor_challenges,
@@ -301,6 +301,9 @@ pub fn routes(route: &mut Router) {
             .middleware(Throttle::per_minute(20).bucket("server-visitor-logos"));
         route.get("/servers/{server}/visitors/logos/{file}", server_visitors::logos::show);
         route.post("/servers/{server}/agent", server_agents::store);
+        route
+            .post("/servers/{server}/checks", server_checks::store)
+            .middleware(Throttle::per_minute(6).bucket("server-checks"));
         route
             .post("/servers/{server}/maintenance", server_maintenance::store)
             .middleware(Throttle::per_minute(20).bucket("server-maintenance"));
