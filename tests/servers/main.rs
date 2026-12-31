@@ -31,6 +31,7 @@ mod server_tabs;
 mod server_updates;
 mod server_visitors;
 mod setup_restart;
+mod sokmo_before;
 mod ssh_access;
 mod tuning;
 mod unknown_servers;

@@ -94,6 +94,7 @@ pub mod site_sources;
 pub mod site_ssh_keys;
 pub mod site_storage;
 pub mod sites;
+pub mod sokmo_before;
 pub mod ssh_keys;
 pub mod status;
 pub mod status_page_domain_checks;

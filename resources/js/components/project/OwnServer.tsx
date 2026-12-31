@@ -8,6 +8,7 @@ import { BrandMark, PartMark, partName } from '@/components/icons/Chips';
 import { Logo } from '@/components/Logo';
 import { ReadOnlyNote } from '@/components/server/bits';
 import { NoCommand } from '@/components/server/Connect';
+import { BeforeQuestion } from '@/components/server/BeforeQuestion';
 import { AnotherServer } from '@/components/server/Found';
 import { StepBar, StepIcon } from '@/components/Steps';
 import { cn } from '@/lib/cn';
@@ -54,8 +55,15 @@ export function OwnServer({
     const parts = partsOf(pair, role);
     switch (at) {
         case 'question':
+            if (manage && server.question?.before) {
+                return (
+                    <div className="px-4 pt-0.5 pb-4">
+                        <BeforeQuestion server={server} before={server.question.before} />
+                    </div>
+                );
+            }
             if (manage) return <PairQuestion server={server} />;
-            return <Reader>An owner or admin says what happens to the programs on this server.</Reader>;
+            return <Reader>An owner or admin says what happens to this server.</Reader>;
         case 'page':
             return (
                 <div className="flex px-4 pb-4">

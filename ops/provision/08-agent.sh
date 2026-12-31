@@ -4,6 +4,9 @@
 # sokmo account and its key file, and lets `sokmo-agent configure`
 # write the sshd rule and sudoers: the package runs the same command after
 # every upgrade, so servers keep the settings their agent version needs.
+#
+# Input:  SOKMO_REPLACE_KEY  optional; the fingerprint of the key of an earlier Sokmo that a person agreed to
+#                            replace in the panel. Any other key that is not this panel's own ends the step
 set -Eeuo pipefail
 umask 022
 cd /
@@ -42,11 +45,24 @@ flock 9
 user=sokmo
 keys=/etc/ssh/sokmo/authorized_keys
 authorized=$keys/$user
+# BEGIN OLD KEY
 [[ ! -L $authorized ]] || fail "Unsafe agent key file."
+replace=''
 if [[ -e $authorized ]]; then
-    [[ -f $authorized && $(stat -c '%u:%a' "$authorized") == 0:644 && $(<"$authorized") == "restrict $key" ]] ||
-        fail "Another server already manages this agent. Use its original server record."
+    [[ -f $authorized && $(stat -c '%u:%a' "$authorized") == 0:644 ]] || fail "Unsafe agent key file."
+    old=$(<"$authorized")
+    if [[ $old != "restrict $key" ]]; then
+        [[ $old =~ ^restrict\ (ssh-ed25519\ [a-zA-Z0-9+/=]+)(\ sokmo@([0-9a-f-]{36}))?$ ]] ||
+            fail "Sokmo could not read who manages this server now. Look at $authorized."
+        id=${BASH_REMATCH[3]:--}
+        print=$(ssh-keygen -lf /dev/stdin -E sha256 <<<"${BASH_REMATCH[1]}" | awk '{print $2}')
+        # Step 1 asks as well. This one also counts for a setup that was past it.
+        [[ -n $print && $print == "${SOKMO_REPLACE_KEY:-}" ]] ||
+            fail "This server was in Sokmo before: $print $id - - -. Its key was not changed."
+        replace=1
+    fi
 fi
+# END OLD KEY
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -68,9 +84,14 @@ case "$web_server" in
     *) fail "Unknown web server." ;;
 esac
 # The package invokes configure in postinst, including on unattended upgrades.
-if [[ -e $state/role.json && $(<"$state/role.json") != "\"$role\"" ]]; then
-    fail "This server was provisioned for a different role."
+saved="\"$role\""
+if [[ -e $state/role.json ]]; then
+    saved=$(<"$state/role.json")
+elif [[ -e $authorized ]]; then
+    # An agent without the file takes the server for both.
+    saved='"app_database"'
 fi
+[[ $saved == "\"$role\"" ]] || fail "This server was provisioned for a different role."
 # Without the file it is Caddy, as on every server from before there was a choice.
 current=caddy
 if [[ -e $state/web_server.json ]]; then current=$(tr -d '"' <"$state/web_server.json"); fi
@@ -122,11 +143,20 @@ id "$user" >/dev/null 2>&1 || fail "There is no $user user. Run provisioning ste
 chmod 0750 "$home"
 
 install -d -o root -g root -m 0755 /etc/ssh/sokmo /etc/ssh/sokmo/authorized_keys
-if [[ ! -e $authorized ]]; then
+# BEGIN NEW KEY
+if [[ ! -e $authorized || -n $replace ]]; then
+    # What an earlier setup said about its own first key.
+    if [[ -n $replace ]]; then rm -f "$state/retiring"; fi
     printf 'restrict %s\n' "$key" >"$work/key"
     install -o root -g root -m 0644 "$work/key" "$keys/.agent.new"
+    # Without this a power cut after the rename can leave an empty file, and nobody could sign in.
+    sync "$keys/.agent.new" || fail "Could not save the new key on the disk. The key of this server was not changed."
+    # One rename: the old key works until here, and the new one from here on.
     mv -fT "$keys/.agent.new" "$authorized"
 fi
+# Also when an earlier try ended before it.
+sync "$keys" || fail "Could not save the folder of the new key on the disk. Try again."
+# END NEW KEY
 # The agent comes from apt.sokmo.io, so unattended-upgrades keeps it current.
 printf '%s\n' "$SOKMO_APT_KEY" >"$work/key.asc"
 fingerprints=$(gpg --batch --show-keys --with-colons "$work/key.asc" 2>/dev/null | awk -F: '/^fpr/ {print $10}')

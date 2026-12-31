@@ -980,6 +980,7 @@ mod tests {
                     "-c",
                     &format!(
                         r#"set -eu
+state=/nonexistent
 fail() {{ exit "$1"; }}
 ip() {{ echo '2: eth1 inet 10.1.2.3/24'; echo '1: eth0 inet 203.0.113.1/24'; }}
 listen=localhost
@@ -994,6 +995,94 @@ echo "$desired""#
             assert_eq!(output.status.code(), Some(if expected.is_empty() { 3 } else { 0 }));
             assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), expected);
         }
+    }
+
+    /// A server that was in Sokmo before can still serve the databases of sites on other servers.
+    #[cfg(unix)]
+    #[test]
+    fn postgres_keeps_what_an_earlier_agent_opened_and_nothing_else() {
+        let script = include_str!("../../../ops/provision/05-postgresql.sh");
+        let part = |from: &str, to: &str| &script[script.find(from).unwrap()..script.find(to).unwrap()];
+        let listen = part("role=${SOKMO_SERVER_ROLE", "# Passwords are stored");
+        let rules = part(
+            "# The database and the address of every opening",
+            "# Bootstrap the administrative mapping",
+        );
+        let state = std::env::temp_dir().join(format!("sokmo-earlier-agent-{}", std::process::id()));
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(
+            state.join("databases.json"),
+            r#"[{"site":{"name":"shop"},"source":"10.1.2.9","access":"Active"},
+                {"site":{"name":"blog","kind":"postgresql"},"source":"10.1.2.9","access":"Active"},
+                {"site":{"name":"gone"},"source":"10.1.2.7","access":"Revoking"},
+                {"site":{"name":"wiki","kind":"mysql"},"source":"10.1.2.6","access":"Active"}]"#,
+        )
+        .unwrap();
+        let run = |part: &str, values: &[(&str, &str)]| {
+            let output = std::process::Command::new("bash")
+                .env("state", &state)
+                .env("SOKMO_SERVER_ROLE", "database")
+                .envs(values.iter().copied())
+                .args([
+                    "-c",
+                    &format!(
+                        r#"set -eu
+fail() {{ exit "$1"; }}
+ip() {{ echo '2: eth1 inet 10.1.2.3/24'; echo '1: eth0 inet 203.0.113.1/24'; }}
+pg_version=18 desired=
+{part}
+echo "ok $desired""#
+                    ),
+                ])
+                .output()
+                .unwrap();
+            assert!(matches!(output.status.code(), Some(0 | 3)), "{output:?}");
+            output
+                .status
+                .success()
+                .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        };
+        let both = "localhost,10.1.2.3,203.0.113.1";
+        let opened = "9 host 10.1.2.9 255.255.255.255 scram-sha-256 shop ";
+        assert_eq!(run(listen, &[("listen", both)]), None, "no agent was here");
+        assert_eq!(run(rules, &[("rules", opened)]), None, "no agent was here");
+        assert_eq!(run(listen, &[("listen", "")]), None);
+        std::fs::write(state.join("configured"), "").unwrap();
+        for (now, private, expected) in [
+            (both, "", Some(both)),
+            ("localhost", "", Some("localhost")),
+            (
+                "localhost,203.0.113.1",
+                "10.1.2.3",
+                Some("localhost,203.0.113.1,10.1.2.3"),
+            ),
+            ("localhost, 10.1.2.3", "10.1.2.3", Some("localhost, 10.1.2.3")),
+            ("*", "", None),
+            ("", "", None),
+            ("  ", "", None),
+            ("localhost,0.0.0.0", "", None),
+            ("localhost,198.51.100.1", "", None),
+        ] {
+            let said = run(listen, &[("listen", now), ("SOKMO_PRIVATE_IPV4", private)]);
+            assert_eq!(said, expected.map(|expected| format!("ok {expected}")), "{now}");
+        }
+        for (rule, accepted) in [
+            (opened, true),
+            ("9 hostssl 10.1.2.9 255.255.255.255 scram-sha-256 blog ", true),
+            ("9 host 10.1.2.9 255.255.255.255 scram-sha-256 all ", false),
+            ("9 host 10.1.2.9 255.255.255.0 scram-sha-256 shop ", false),
+            ("9 host 10.1.2.9 255.255.255.255 trust shop ", false),
+            ("9 host 10.1.2.8 255.255.255.255 scram-sha-256 shop ", false),
+            ("9 host 10.1.2.7 255.255.255.255 scram-sha-256 gone ", false),
+            ("9 host 10.1.2.6 255.255.255.255 scram-sha-256 wiki ", false),
+            ("9 host 127.0.0.1 255.255.255.255 scram-sha-256 all ", true),
+            ("9 host 127.0.0.1 255.255.255.255 md5 all ", false),
+            ("9 local - - peer all ", true),
+            ("9 - - - - - authentication option not known", false),
+        ] {
+            assert_eq!(run(rules, &[("rules", rule)]).is_some(), accepted, "{rule}");
+        }
+        std::fs::remove_dir_all(state).unwrap();
     }
 
     #[cfg(unix)]
@@ -1367,7 +1456,9 @@ ufw() {{ echo "$1 $2" >&3; }}
             if sites {
                 std::fs::write(state.join("sites/1.json"), "{}").unwrap();
             }
-            let program = format!("set -euo pipefail\nfail() {{ echo \"$1\" >&2; exit 1; }}\nrole=app\n{block}");
+            let program = format!(
+                "set -euo pipefail\nfail() {{ echo \"$1\" >&2; exit 1; }}\nrole=app authorized=$state/key\n{block}"
+            );
             let mut bash = std::process::Command::new("bash");
             bash.env_remove("SOKMO_WEB_SERVER").env("state", &state);
             if let Some(name) = asked {
@@ -1407,7 +1498,8 @@ ufw() {{ echo "$1 $2" >&3; }}
             assert!(!has_name(&server("root"), role));
         }
 
-        let agent = |web_server| crate::agent::bootstrap("ssh-ed25519 AAAA", "", ProvisionRole::App, web_server).script;
+        let agent =
+            |web_server| crate::agent::bootstrap("ssh-ed25519 AAAA", "", ProvisionRole::App, web_server, None).script;
         assert!(agent(WebServer::Nginx).contains(" SOKMO_SERVER_ROLE='app' SOKMO_WEB_SERVER='nginx' bash -c "));
         assert!(agent(WebServer::Caddy).contains(" SOKMO_SERVER_ROLE='app' bash -c "));
     }

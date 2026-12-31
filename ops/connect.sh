@@ -211,6 +211,18 @@ main() {
         programs=
     fi
 
+    before=null
+    if old_agent=$(find_old_agent); then
+        if [ -n "$old_agent" ]; then
+            echo '[found] This server was in Sokmo before.'
+            before=$(printf '%s\n' "$old_agent" | awk '
+                function text(value) { return value == "-" ? "null" : "\"" value "\"" }
+                {printf "{\"key\":%s,\"id\":%s,\"role\":%s,\"web_server\":%s,\"sites\":%s}",
+                    text($1), text($2), text($3), text($4), ($5 == "-" ? "null" : $5)}')
+        fi
+    else
+        check false 'Sokmo on this server' "$old_agent."
+    fi
     host=$(hostname | tr -cd 'a-zA-Z0-9._-')
     provider=$(detect_provider)
     ips=$(addresses)
@@ -281,7 +293,7 @@ report_to_panel() {
 "root_public_keys":[$public_keys],"signed_in_keys":[$signed_in],
 "ram_mb":$ram,"cpus":$cpus,"disk_mb":$disk,"free_mb":$free,"ubuntu":$ubuntu,"os_name":"$os_name","x86_64":$arch,"systemd":$systemd,
 "container":$container,"panel":$panel,"mirrors":$mirrors,"failed_mirrors":[${failed_mirrors:-}],"agent":$agent,"root_login":$root_login,"installed":$installed,
-"programs":[$programs],"looked":$looked,"asks":$asks}
+"programs":[$programs],"looked":$looked,"before":$before,"asks":$asks}
 REPORT
     ) && return
     # Without an answer, or with one of a gateway, the report may have arrived all the same.

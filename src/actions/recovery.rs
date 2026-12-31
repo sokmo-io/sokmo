@@ -498,14 +498,7 @@ async fn lost_server_operations() -> laravel::Result<(usize, usize)> {
                     })
                     .await?;
                 }
-                update!(server {
-                    status: ServerStatus::Failed,
-                    provision_started_at: None::<laravel::time::Timestamp>,
-                    maintenance_id: None::<Uuid>,
-                    maintenance_claimed: false,
-                    provision_error: Some(PROVISION),
-                })
-                .await?;
+                server.setup_stopped(PROVISION).await?;
                 provisions += 1;
                 "server.provision"
             };

@@ -1,3 +1,4 @@
+import type { SokmoBefore } from './sokmoBefore';
 import type {
     DatabaseKind,
     FoundProgram,
@@ -83,6 +84,7 @@ export interface MakingServer {
     connection?: NonNullable<ServerDetail['connection']>;
     /** What ran there before Sokmo, while somebody has to say what happens to it. */
     question?: {
+        before?: SokmoBefore;
         programs: FoundProgram[];
         /** This PostgreSQL takes the place of the MySQL or MariaDB that the server was to get. */
         postgresql: number | null;

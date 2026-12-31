@@ -11,6 +11,7 @@ use super::setup::{Connecting, ConnectionState, RootKeyRow};
 use super::tabs::{Open, ServerTab};
 use crate::actions::droplets::STALLED_MINUTES;
 use crate::actions::found_programs::FoundRow;
+use crate::actions::sokmo_before::BeforeDetail;
 use crate::models::{
     CheckState, Droplet, DropletProblem, DropletState, Provider, Server, ServerProgram, ServerRole, ServerStatus, User,
     WebServer,
@@ -77,6 +78,9 @@ struct FoundDetail {
     programs: Vec<FoundRow>,
     /// Setup waits until somebody says what happens to them.
     asks: bool,
+    /// It was in Sokmo before, and nobody agreed yet to connect it again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    before: Option<BeforeDetail>,
 }
 
 #[derive(Serialize)]
@@ -202,10 +206,10 @@ impl ServerDetail {
         let away = server.unreachable_since();
         let setup_waits = server.setup_waits();
         let agent_too_new = server.newer_agent().is_some();
-        let programs_there = if matches!(status, ServerStatus::Ready | ServerStatus::Unknown) {
-            Vec::new()
+        let (programs_there, before) = if matches!(status, ServerStatus::Ready | ServerStatus::Unknown) {
+            (Vec::new(), None)
         } else {
-            server.found_rows()
+            (server.found_rows(), server.before().await?)
         };
         let key_refused = server.refuses_key();
         let on_access = open.shows(ServerTab::Access);
@@ -217,7 +221,8 @@ impl ServerDetail {
                 .then(|| key_repair(&server))
                 .flatten(),
             key_refused,
-            found: (!programs_there.is_empty()).then(|| FoundDetail {
+            found: (!programs_there.is_empty() || before.is_some()).then(|| FoundDetail {
+                before,
                 asks: server.needs_an_answer(),
                 programs: programs_there,
             }),

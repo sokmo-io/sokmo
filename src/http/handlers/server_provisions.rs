@@ -44,7 +44,7 @@ pub async fn store(
             invalid!(server => "Server setup is already in progress.");
         }
         if current.needs_an_answer() {
-            invalid!(server => "Say first what happens to the programs that run on this server.");
+            invalid!(server => "Answer the question on the page of this server first.");
         }
         if current.ip_address.is_unspecified() {
             invalid!(server => "Connect the server first.");

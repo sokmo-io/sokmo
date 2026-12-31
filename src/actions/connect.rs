@@ -1,5 +1,6 @@
 use super::droplets::{self, Reporter};
 use super::found_programs::{self, FoundProgram};
+use super::sokmo_before::OldAgent;
 use super::{server_addresses, server_names, server_pairs};
 use crate::models::{
     AccessToken, ActorType, AuditLog, ClaimedKey, ConnectToken, Droplet, DropletState, POSTGRES_DEFAULT, Project,
@@ -506,6 +507,9 @@ pub(crate) struct Report {
     /// False when the server could not say what runs there, which is not the same as nothing.
     #[serde(default = "yes")]
     looked: bool,
+    /// The key of an earlier Sokmo is on it.
+    #[serde(default)]
+    before: Option<OldAgent>,
     /// The first of two reports: it asks whether the key may be added.
     #[serde(default)]
     asks: bool,
@@ -795,6 +799,7 @@ impl Report {
                 .programs
                 .as_ref()
                 .is_some_and(|programs| programs.len() > 20 || !programs.iter().all(FoundProgram::is_valid))
+            || self.before.as_ref().is_some_and(|before| !before.is_valid())
             || self.private_ipv4.is_some_and(|ip| !ip.is_private())
             || self.ipv4.is_some_and(|ip| !is_public_ip(ip.into()))
             || self.ipv6.is_some_and(|ip| !is_public_ip(ip.into()))
@@ -913,11 +918,14 @@ pub(crate) async fn record(
         failures.push("The SSH host key changed. Verify the server before getting a new command.".to_owned());
     }
     let twice = the_same_machine(&report, &server).await?;
-    let in_the_way = found_programs::in_the_way(
+    let mut in_the_way = found_programs::in_the_way(
         report.programs.as_deref().unwrap_or_default(),
         server.role,
         server.web_server,
     );
+    if let Some(old) = report.before.as_ref().filter(|_| twice.is_none()) {
+        in_the_way.extend(old.refusal(&server).await?);
+    }
     let small = server_pairs::too_small_for(&server, report.ram_mb).await?;
     let mut state = json!({"host_changed":host_changed,"twice":twice.is_some(),"in_the_way":!in_the_way.is_empty(),
         "small":small.is_some()});
@@ -1023,8 +1031,7 @@ pub(crate) async fn record(
     })
     .await?;
     if let Some(programs) = report.programs.clone() {
-        let found = found_programs::merged(&server, programs);
-        update!(server { found }).await?;
+        found_programs::remember(&mut server, programs, report.before.clone()).await?;
     }
     let answer = failures.is_empty() && server.needs_an_answer();
     let retryable = !failures.is_empty() && !host_changed;
@@ -1064,6 +1071,11 @@ async fn the_same_machine(report: &Report, server: &Server) -> laravel::Result<O
         return Ok(None);
     };
     let name = known_as(server, &fingerprint).await?;
+    if name.is_none()
+        && let Some(old) = &report.before
+    {
+        return old.still_here(server).await;
+    }
     Ok(name.map(|name| format!("This machine is in Sokmo already, as {name}. Run the command on another server.")))
 }
 
@@ -1079,22 +1091,6 @@ pub(crate) async fn known_as(server: &Server, fingerprint: &str) -> laravel::Res
         .order_by(Server::id)
         .value(Server::name)
         .await
-}
-
-/// Takes the panel's own key off a server that is not set up. Returns whether that worked.
-pub async fn take_key_off(server: &Server, remote: &dyn Remote) -> bool {
-    let Some(key) = server
-        .ssh_public_key
-        .as_deref()
-        .and_then(|line| parse_public_key(line).ok())
-    else {
-        return false;
-    };
-    let Ok(connection) = remote.connect(server).await else {
-        return false;
-    };
-    let command = crate::services::commands::remove_root_key(&key);
-    crate::services::commands::require(&connection, &command).await.is_ok()
 }
 
 #[cfg(test)]

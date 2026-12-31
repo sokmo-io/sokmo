@@ -394,19 +394,21 @@ pub fn cloudflare(networks: &CloudflareNetworks) -> RemoteCommand {
 pub const APT_KEY: &str = include_str!("../../../ops/provision/sokmo-archive-keyring.asc");
 
 /// Root-only enrollment: installs sokmo-agent from apt.sokmo.io. Only the public keys and import
-/// approvals appear in argv.
+/// approvals appear in argv. `replaces` is the fingerprint of the key of an earlier Sokmo that a person agreed to replace.
 pub fn bootstrap(
     key: &str,
     imports: &str,
     role: crate::provision::ProvisionRole,
     web_server: WebServer,
+    replaces: Option<&str>,
 ) -> RemoteCommand {
     use crate::shell::quote;
     let web_server = crate::provision::web_server_env(role, web_server);
+    let replaces = replaces.map_or_else(String::new, |old| format!(" SOKMO_REPLACE_KEY={}", quote(old)));
     RemoteCommand {
         key: "provision.agent".into(),
         script: format!(
-            "env SOKMO_APT_KEY={} SOKMO_AGENT_KEY={} SOKMO_IMPORTS={} SOKMO_SERVER_ROLE={}{web_server} bash -c {} 08-agent.sh",
+            "env SOKMO_APT_KEY={} SOKMO_AGENT_KEY={} SOKMO_IMPORTS={} SOKMO_SERVER_ROLE={}{web_server}{replaces} bash -c {} 08-agent.sh",
             quote(APT_KEY),
             quote(key),
             quote(imports),

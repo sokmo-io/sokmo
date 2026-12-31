@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**A server that was removed from Sokmo can be connected again.** Sokmo recognises it before anything is installed, says
+what stays on it, and replaces the old key only after you agree
+([#1298](https://github.com/sokmo-io/sokmo/issues/1298)).
+
 **Restoring a PostgreSQL backup by hand now goes on until your app uses the data.** The steps end with a clear word when
 the restore worked, and show how to switch, how to go back and how to remove what is left. Restore also says at once
 when the server does not answer ([#1300](https://github.com/sokmo-io/sokmo/issues/1300)).

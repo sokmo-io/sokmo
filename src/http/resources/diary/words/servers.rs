@@ -9,6 +9,7 @@ pub(super) fn words(told: &Told) -> Option<String> {
         ("server.connect.create", _) => format!("created an install command for {target}."),
         ("server.connect.use", "pending") => format!("reported a different source address for {target}."),
         ("server.found.agree", _) => format!("agreed to the setup of {target}, with what runs there."),
+        ("server.reconnect", _) => format!("agreed to connect {target} again, which was in Sokmo before."),
         ("server.connect.confirm", _) => format!("confirmed the address of {target}."),
         ("ssh_key.delete", "failed") => format!("couldn’t remove an SSH key from {target}."),
         ("ssh_key.delete", _) if told.has("key") => {

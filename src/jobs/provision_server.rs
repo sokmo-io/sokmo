@@ -151,22 +151,10 @@ impl ProvisionServer {
             ProvisionOutcome::Succeeded => ("succeeded", json!({ "server_id": server.id })),
             ProvisionOutcome::Failed { position, step, reason } => {
                 sink.fail_unstarted(i16::from(*position), reason).await?;
-                if let Some(programs) = found_programs::met_by_setup(reason) {
-                    // Nothing was changed. A server whose address was typed in is looked at here first.
-                    let found = found_programs::merged(&server, programs);
-                    update!(server { found }).await?;
-                }
-                let asks = server.needs_an_answer();
-                update!(server {
-                    status: if asks {
-                        ServerStatus::Waiting
-                    } else {
-                        ServerStatus::Failed
-                    },
-                    provision_started_at: None::<laravel::time::Timestamp>,
-                    maintenance_id: None::<laravel::str::Uuid>,
-                    maintenance_claimed: false,
-                    provision_error: (!asks).then_some(reason.as_str()),
+                // Nothing was changed. A server whose address was typed in is looked at here first.
+                laravel::db::transaction(async |_| {
+                    found_programs::note(&mut server, reason).await?;
+                    server.setup_stopped(reason).await
                 })
                 .await?;
                 (
@@ -218,6 +206,12 @@ fn plan(server: &Server, target: &ServerTarget, config: &Sokmo, kept_open: &[Str
     let agreed = server.agreed_programs();
     if !agreed.is_empty() {
         env.push(("SOKMO_AGREED_PROGRAMS".to_owned(), agreed.join(" ")));
+    }
+    // Its own key is there when a setup begins again.
+    let own = server.agent_key();
+    let keys: Vec<_> = server.agreed_key().into_iter().chain(own.as_deref()).collect();
+    if !keys.is_empty() {
+        env.push(("SOKMO_AGREED_KEYS".to_owned(), keys.join(" ")));
     }
     if server.found.is_none() {
         // Nothing ran here before. The server itself still checks that it is new.
