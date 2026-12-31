@@ -172,6 +172,49 @@ async fn the_page_message_diary_and_step_log_agree_when_optimization_fails(app: 
         .equals("cause.migration_failure", sentence)
         .equals("cause.detail", "Bad route");
 
+    // A full disk is said beside it, once, and the migrations stay in every place.
+    let full = "The disk of the server is full. Free some space, then deploy again.";
+    let mut look: serde_json::Value =
+        serde_json::from_str(include_str!("../../crates/sokmo-engine/src/diagnosis/healthy.json"))?;
+    look["disks"][0]["available_bytes"] = 0.into();
+    runner.forget_answers();
+    answers(&runner, "0.16.0", &releases[0].sha, PASSED);
+    runner.on_key("site.diagnose", FakeResponse::ok().stdout(look.to_string()));
+    let no_space = "file_put_contents(): Write of 9 bytes failed with errno=28 No space left on device";
+    runner.on_key(
+        "deploy.migrate",
+        FakeResponse::exit(82)
+            .stdout(sokmo_engine::step::NEXT_COMMAND)
+            .stderr(no_space),
+    );
+    let again = deployments::deploy(&site, &releases[1], Trigger::Manual, Actor::User(&user)).await?;
+    let (again, steps) = run(&app, &again).await?;
+    assert_eq!(again.cause.as_deref(), Some("server"));
+    let failed = steps.iter().find(|step| step.key == "migrate").unwrap();
+    assert_eq!(failed.command, "php artisan optimize");
+    assert!(
+        failed.output.ends_with(&format!("{sentence} {full}\n")),
+        "{}",
+        failed.output
+    );
+    let sent = Delivery::query().order_by(Delivery::id.desc()).first_or_fail().await?;
+    let text = &sent.message.text;
+    assert!(text.contains(sentence) && text.ends_with(full), "{text}");
+    assert_eq!(text.matches("The disk").count(), 1, "{text}");
+    let entry = AuditLog::query()
+        .filter(AuditLog::action.eq("deploy") & AuditLog::result.eq("failed"))
+        .order_by(AuditLog::id.desc())
+        .first_or_fail()
+        .await?;
+    assert_eq!(entry.meta.unwrap()["reason"], format!("{sentence} {full}"));
+    app.get(format!("/deployments/{}", again.public_id))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("cause.migration_failure", sentence)
+        .equals("cause.detail", no_space)
+        .equals("deployment.findings.0.message", "The disk of the server is full");
+
     // An own command is hidden wherever it stands, also in the sentence. The reason stays.
     let mut step = step.clone();
     let output = step.output.replace("php artisan optimize", "[redacted]");

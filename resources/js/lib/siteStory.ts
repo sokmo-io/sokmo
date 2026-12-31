@@ -91,6 +91,9 @@ function deployNews({ sha, status, cause }: Pick<DeploymentRow, 'sha' | 'status'
         : { tone: 'bad', text: `The deploy of ${shortSha(sha)} failed.` };
 }
 
+/** The steps before the switch: visitors never get a release that fails at one of them. */
+const BEFORE_SWITCH = ['download', 'link_shared', 'migrate', 'before_live', 'try_release'];
+
 const failedStep = (steps: DeploymentStep[]) => steps.find((step) => step.status === 'failed');
 
 /** "a1b2c3d failed at “Run migrations”" */
@@ -118,13 +121,16 @@ function outcome(
         return `${failed}, so Sokmo put ${before} back.`;
     }
     // The release was only tried, on a PHP of its own.
-    const tried = failedStep(steps)?.key === 'try_release';
+    const key = failedStep(steps)?.key ?? '';
+    const tried = key === 'try_release';
     if (tried && live) {
         const server = deployment.cause === 'server' ? ' The server has a problem.' : '';
         return `${failed}. It is the live release, and its cached settings may have changed.${server}`;
     }
     if (deployment.cause === 'server') {
-        return `${failed}. The server has a problem, so Sokmo did not ${tried ? 'switch to it' : 'roll back'}.`;
+        const early = BEFORE_SWITCH.includes(key);
+        if (early && live) return `${failed}. The server has a problem.`;
+        return `${failed}. The server has a problem, so Sokmo did not ${early ? 'switch to it' : 'roll back'}.`;
     }
     return tried ? `${failed}, so Sokmo did not switch to it.` : `${failed}.`;
 }
@@ -418,7 +424,12 @@ function lackedSentence(lacked: NonNullable<DeploymentCause['extensions']>, newe
     return `It needs ${of(away)}, and this site does not have ${them(away)}.${offer}`;
 }
 
+/** Sokmo writes these words itself, in the engine. */
+const isFullDisk = ({ findings }: Pick<DeploymentRow, 'findings'>) =>
+    (findings ?? []).some(({ message }) => /^The disk (is full|of the server )/.test(message));
+
 export interface DeployStory extends SiteStory {
+    guide: GuideName;
     /** The words of the failed step itself, shown as it printed them. */
     said: string | null;
 }
@@ -528,6 +539,8 @@ export function deployStory({
         facts,
         ...(fine && !serverTrouble && { news: deployNews(deployment) }),
         said: key || lacked.length > 0 || deployment.findings?.length ? null : said,
+        guide: 'failed-deploy',
+        ...(isFullDisk(deployment) && { guide: 'disk-full' as const }),
         step,
         more,
     };

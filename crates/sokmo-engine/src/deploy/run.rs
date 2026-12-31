@@ -12,7 +12,7 @@ where
     H: HealthChecker + ?Sized,
     O: Observer + ?Sized,
 {
-    deploy(plan, runner, health, observer, std::future::ready(true)).await
+    deploy(plan, runner, health, observer, None, std::future::ready(true)).await
 }
 
 pub(super) async fn deploy(
@@ -20,6 +20,7 @@ pub(super) async fn deploy(
     runner: &(impl Runner + ?Sized),
     health: &(impl HealthChecker + ?Sized),
     observer: &mut (impl Observer + ?Sized),
+    until: Option<Instant>,
     ready: impl Future<Output = bool>,
 ) -> DeployOutcome {
     let mut timings = Timings::default();
@@ -32,7 +33,10 @@ pub(super) async fn deploy(
             timings.record(&event);
             observer.on_event(event);
         };
-        let run = plan.scripts.before_switch(runner, &mut watched, preparation).await;
+        let (run, full) = plan
+            .scripts
+            .before_switch(runner, &mut watched, preparation, until)
+            .await;
         if planned.key == keys::DOWNLOAD
             && let Some(built_with) = built_with(&run.control)
         {
@@ -40,7 +44,9 @@ pub(super) async fn deploy(
         }
         if let Err(mut reason) = run.result {
             if planned.key == keys::BEFORE_LIVE && migrated {
-                reason = format!("{reason}. {NOT_REVERSED}");
+                // What a full disk says is whole sentences.
+                let end = if full.is_some() { "" } else { "." };
+                reason = format!("{reason}{end} {NOT_REVERSED}");
             }
             skip(
                 observer,
@@ -51,12 +57,7 @@ pub(super) async fn deploy(
                     .chain([&plan.rollback.planned]),
                 "An earlier step failed.",
             );
-            return DeployOutcome::Failed {
-                step: planned.key,
-                reason,
-                live: LiveRelease::Unchanged,
-                cause: Cause::Unknown,
-            };
+            return not_switched(planned.key, reason, server_or_unknown(full));
         }
     }
 
@@ -71,6 +72,7 @@ pub(super) async fn deploy(
             folder: &folder,
             migrated,
             kept: false,
+            until,
         };
         if let Err(refused) = plan.scripts.try_release(runner, &mut timed, trial, tried).await {
             step::finish(observer, planned, refused.started, &Err(refused.reason.clone()));
@@ -392,6 +394,10 @@ fn telling(first: Cause, way_back: Cause) -> Cause {
     }
 }
 
+fn server_or_unknown(finding: Option<Finding>) -> Cause {
+    finding.map_or(Cause::Unknown, |finding| Cause::Server(vec![finding]))
+}
+
 /// Laravel says `Nothing to migrate.` when there was none.
 fn ran_migrations(event: &StepEvent) -> bool {
     matches!(event, StepEvent::Output { key, line, .. }
@@ -406,7 +412,7 @@ fn switched_at(control: &[String]) -> Option<u64> {
         .find_map(|line| line.strip_prefix("switched_at=")?.parse().ok())
 }
 
-fn switch_time() -> u64 {
+pub(super) fn switch_time() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -471,6 +477,7 @@ pub(super) async fn rollback(
             folder: &plan.folder,
             migrated: false,
             kept: true,
+            until: None,
         };
         if let Err(refused) = plan.scripts.try_release(runner, &mut timed, trial, tried).await {
             step::finish(observer, planned, refused.started, &Err(refused.reason.clone()));
@@ -694,7 +701,7 @@ impl Scripts {
         restored: bool,
     ) -> Cause {
         let trial = planned.key == keys::TRY_RELEASE;
-        let found = diagnosis::inspect(
+        let found = diagnosis::look(
             runner,
             &self.site,
             self.agent,
@@ -705,7 +712,7 @@ impl Scripts {
         )
         .await;
         let looked = found.is_some();
-        let mut cause = found.unwrap_or_else(|| {
+        let mut cause = found.as_ref().map(diagnosis::classify).unwrap_or_else(|| {
             step::say(observer, planned, "Diagnosis unavailable.".into());
             Cause::Unknown
         });
@@ -743,6 +750,11 @@ impl Scripts {
         let started = step::start(observer, planned);
         let refused = |reason, cause| Refused { started, reason, cause };
         let (run, answer) = step::run_command_answer(runner, observer, planned, command).await;
+        let full = if tried.kept {
+            None
+        } else {
+            self.full_disk(runner, planned, &run, false, tried.until).await
+        };
         if let Err(reason) = run.result {
             let after = self.after_trial(runner, observer, planned, &tried, false).await;
             if tried.kept {
@@ -750,7 +762,7 @@ impl Scripts {
                 step::say(observer, planned, format!("{after}."));
                 return Err(refused(reason, Cause::Unknown));
             }
-            return Err(refused(format!("{reason}. {after}"), Cause::Unknown));
+            return Err(refused(format!("{reason}. {after}"), server_or_unknown(full)));
         }
         let Ok(trial) = serde_json::from_str::<Trial>(&answer) else {
             let after = self.after_trial(runner, observer, planned, &tried, false).await;

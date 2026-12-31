@@ -151,6 +151,8 @@ pub(crate) struct StepRun {
     pub lost: bool,
     /// A nonzero exit code and the last diagnostic, for scripts with a reason for each code.
     pub failure: Option<(i32, Option<String>)>,
+    /// The last command of the step said that it could not write because a disk is full.
+    pub no_space: bool,
     /// Control lines (`sokmo:...`), without the prefix.
     pub control: Vec<String>,
 }
@@ -220,6 +222,7 @@ async fn run(
     let mut too_long = false;
 
     let mut failure = None;
+    let mut no_space = false;
     let mut lost = false;
     let result = match runner.run(command).await {
         Err(error) => {
@@ -244,6 +247,7 @@ async fn run(
                 {
                     if line.text == NEXT_COMMAND {
                         tail.clear();
+                        no_space = false;
                         observer.on_event(StepEvent::NextCommand {
                             position: step.position,
                         });
@@ -261,6 +265,7 @@ async fn run(
                 if line.cut {
                     line.text.push_str(LINE_CUT);
                 }
+                no_space |= says_no_space(&line.text);
                 if !line.text.trim().is_empty() {
                     if tail.len() == TAIL_LINES {
                         tail.pop_front();
@@ -298,7 +303,22 @@ async fn run(
         lost,
         control,
         failure,
+        no_space,
     }
+}
+
+/// The error of a write as programs print it: after a colon, as PHP says it with the number, as a Rust error prints
+/// itself, and as unzip says it. The same words in the name of a file are none.
+fn says_no_space(line: &str) -> bool {
+    let line = line.to_ascii_lowercase();
+    [
+        ": no space left on device",
+        "errno=28 no space left on device",
+        "message: \"no space left on device\"",
+        "write error (disk full?)",
+    ]
+    .iter()
+    .any(|words| line.contains(words))
 }
 
 fn diagnostic(tail: &VecDeque<String>) -> Option<&String> {

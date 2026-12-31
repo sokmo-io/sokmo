@@ -874,6 +874,7 @@ mod tests {
             (include_str!("../../../tests/fixtures/step-errors/npm.txt"), 1),
             (include_str!("../../../tests/fixtures/step-errors/cargo.txt"), 1),
             (include_str!("../../../tests/fixtures/step-errors/go.txt"), 1),
+            (include_str!("../../../tests/fixtures/step-errors/disk.txt"), 3),
         ] {
             let expected = output.lines().nth(number - 1).unwrap().trim();
             let saved = format!("{output}[Sokmo] A command of the build failed. The log says why.\n");

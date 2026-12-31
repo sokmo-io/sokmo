@@ -248,6 +248,39 @@ async fn a_database_that_stops_is_one_message_for_all_its_sites(app: Application
     Ok(())
 }
 
+/// Whoever starts it on a full disk sees it stop again.
+#[laravel::test]
+async fn the_alert_says_when_the_disk_of_the_database_is_almost_full(app: Application) -> laravel::Result<()> {
+    for (used, minutes_ago, said) in [(97, 5, true), (89, 5, false), (97, 60, false)] {
+        let _queue = queue::fake();
+        let shop = Shop::new(&app, "0.15.0").await?;
+        let earlier = Delivery::query().count().await?;
+        create!(app::models::ServerMetric {
+            server_id: shop.db.id,
+            captured_at: laravel::now().minus(minutes_ago.minutes()),
+            root_used_percent: Some(used),
+            home_same_fs: Some(true),
+        })
+        .await?;
+        shop.stopped(&app, 4).await?;
+        let sent = shop.sent().await?;
+        assert_eq!(sent.len() as i64, earlier as i64 + 1);
+        let end = if said {
+            "their health check. The disk of the server is 97% full, and a full disk can stop a database. Free some \
+             space first. Start it on the server's page. Sokmo tells you when it works again."
+        } else {
+            "their health check. Start it on the server's page. Sokmo tells you when it works again."
+        };
+        let text = &sent.last().unwrap().message.text;
+        assert!(text.ends_with(end), "{used} {minutes_ago}: {text}");
+        for site in shop.sites {
+            site.delete().await?;
+        }
+        DatabaseMonitor::query().delete().await?;
+    }
+    Ok(())
+}
+
 #[laravel::test]
 async fn a_site_that_stays_down_gets_its_own_alert_afterwards(app: Application) -> laravel::Result<()> {
     let _queue = queue::fake();

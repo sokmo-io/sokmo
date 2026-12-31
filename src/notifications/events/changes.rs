@@ -126,3 +126,10 @@ pub(super) fn about_change(change: &ServerChange) -> Vec<Fact> {
         .map(|(label, names)| Fact::new(label, some_of(&names)))
         .collect()
 }
+
+/// What comes before a database is started again on a disk with so little room.
+pub(super) fn almost_full_disk(used_percent: i16) -> String {
+    format!(
+        " The disk of the server is {used_percent}% full, and a full disk can stop a database. Free some space first."
+    )
+}

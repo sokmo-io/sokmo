@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**A deploy that fails because the disk is full says so.** The page and the message name the full disk and link to the
+guide. The alert about a stopped database tells you when the disk is almost full
+([#1306](https://github.com/sokmo-io/sokmo/issues/1306)).
+
 **After an update rolls back, copies of Sokmo, channels and roles with an unfamiliar name no longer break their pages.**
 Sokmo shows them as "Unknown". A channel of an unfamiliar kind gets nothing while all others get their messages, a copy
 or an update that only the newer version understands counts as still busy, and a role or an access that Sokmo does not
