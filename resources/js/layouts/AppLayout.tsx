@@ -3,6 +3,7 @@ import { Tip } from '@/components/Tip';
 import { CameFrom, ReturnLink } from '@/components/PageHeader';
 import { Link, router, usePage } from '@inertiajs/react';
 import { ChecksStopped } from '@/components/ChecksStopped';
+import { DemoLine } from '@/components/DemoLine';
 import { useCallback, useEffect, useState, type ContextType, type ReactNode } from 'react';
 
 import { Help, Search } from '@/components/icons';
@@ -62,7 +63,7 @@ function PageFrame({ component, children }: { component: string; children: React
 export default function AppLayout({ children }: { children: ReactNode }) {
     const [crumbSlot, setCrumbSlot] = useState<HTMLElement | null>(null);
     const { url, component, props } = usePage();
-    const { auth, team, fleet, panel_updating } = props;
+    const { auth, team, fleet, panel_updating, demo } = props;
     useShownTeam(team?.id);
     /** A place has a menu of its own. The main menu is a rail beside it, whatever this person chose elsewhere. */
     const server = component === 'Servers/Show' ? (props as unknown as ServerShowPageProps) : null;
@@ -175,6 +176,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
                         nameRef={setNameSlot}
                     />
                     <div id="connection-notice" className="px-3 empty:hidden" />
+                    {demo && <DemoLine />}
                     {panel_updating && path !== '/settings/about' && (
                         <p
                             role="status"

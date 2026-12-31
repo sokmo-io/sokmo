@@ -5,6 +5,8 @@ use async_trait::async_trait;
 use laravel::container::singleton;
 use serde::Serialize;
 
+use crate::config::sokmo::Sokmo;
+
 #[async_trait]
 pub trait Resolver: Send + Sync {
     async fn addresses(&self, domain: &str) -> laravel::Result<Vec<IpAddr>>;
@@ -25,6 +27,9 @@ async fn resolver() -> laravel::Result<SystemResolver> {
 #[async_trait]
 impl Resolver for SystemResolver {
     async fn addresses(&self, domain: &str) -> laravel::Result<Vec<IpAddr>> {
+        if laravel::config().section::<Sokmo>().demo {
+            return Ok(vec![]);
+        }
         // An absolute name avoids looking up a partial entry under the panel's DNS search suffixes.
         let name = format!("{domain}.");
         match tokio::net::lookup_host((name.as_str(), 0)).await {

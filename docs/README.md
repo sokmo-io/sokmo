@@ -53,4 +53,6 @@ Use an empty panel with your own account, not the demo data.
 
 Do not run the scheduler with the demo data. Its sites do not exist, so they would be shown as down.
 
+With `SOKMO_DEMO=true` and `SOKMO_REQUIRE_TWO_FACTOR=false` the demo data opens without a sign-in, and nothing can be changed. A panel without the demo team still asks people to sign in, but reaches no server while the setting is on.
+
 `cargo run -- db:seed fleet` adds a second demo team with 20 servers and 400 sites.

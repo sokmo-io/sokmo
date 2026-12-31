@@ -1,9 +1,12 @@
+import { usePage } from '@inertiajs/react';
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 
 import { Choice, Field, TextInput } from '@/components/Field';
 import { Icon, type IconSource } from '@/components/Icon';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { accountName, accountProblem, registerAddress } from '@/lib/githubAccount';
+import { notify } from '@/lib/toasts';
+import type { SharedProps } from '@/types/shared';
 
 type Owner = 'organization' | 'own';
 
@@ -33,6 +36,7 @@ export function Registration({
     /** What stands below the choice, with a submit button. */
     children: (leaving: boolean, register: () => void) => ReactNode;
 }) {
+    const { demo } = usePage<Pick<SharedProps, 'demo'>>().props;
     const form = useRef<HTMLFormElement>(null);
     const agreed = useRef(false);
     const [owner, setOwner] = useState<Owner>('organization');
@@ -53,7 +57,11 @@ export function Registration({
 
     function send(event: FormEvent<HTMLFormElement>) {
         const problem = owner === 'organization' ? accountProblem(name) : null;
-        if (problem) {
+        if (demo) {
+            // This form goes to GitHub and not to the panel, which refuses everything else in a demo.
+            event.preventDefault();
+            notify('info', 'This is off in the demo. On your own Sokmo it works.');
+        } else if (problem) {
             event.preventDefault();
             setError(problem);
             focusError();

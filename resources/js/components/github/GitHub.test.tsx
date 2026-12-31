@@ -8,6 +8,7 @@ import { accountName, accountProblem, registerAddress } from '@/lib/githubAccoun
 import GitHub from '@/pages/GitHub/Show';
 import type { GitHubConnection, GitHubShowPageProps } from '@/types/pages';
 
+const panel = vi.hoisted(() => ({ demo: false }));
 vi.mock('@inertiajs/react', async (original) => ({
     ...(await original<typeof import('@inertiajs/react')>()),
     Link: 'a',
@@ -15,6 +16,7 @@ vi.mock('@inertiajs/react', async (original) => ({
         url: '/github',
         flash: {},
         props: {
+            demo: panel.demo,
             auth: { user: { name: 'Ada' } },
             team: { id: 'active' },
             teams: [{ id: 'active', name: 'Team', role: 'owner' }],
@@ -102,6 +104,14 @@ it('registers the app under the own account without a name', () => {
     show(null);
     act(() => document.querySelector<HTMLInputElement>('input[value="own"]')!.click());
     expect(submit()).toEqual({ leaves: true, address: 'https://github.com/settings/apps/new?state=xyz' });
+});
+
+it('sends nobody to GitHub from a demo', () => {
+    panel.demo = true;
+    show(null);
+    act(() => document.querySelector<HTMLInputElement>('input[value="own"]')!.click());
+    expect(submit().leaves).toBe(false);
+    panel.demo = false;
 });
 
 it('shows one main button for each state', () => {

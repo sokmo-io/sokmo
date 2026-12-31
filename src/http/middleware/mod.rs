@@ -1,4 +1,5 @@
 mod confirmed_recently;
+mod demo;
 mod handle_inertia_requests;
 mod served_hosts;
 mod status_visitors;
@@ -7,6 +8,7 @@ mod trusted_device;
 mod two_factor_required;
 
 pub use confirmed_recently::require_confirmation;
+pub use demo::{only_look, open_demo};
 pub use handle_inertia_requests::HandleInertiaRequests;
 pub use served_hosts::{OwnDomain, check_host, only_from_this_server};
 pub use status_visitors::limit_status_visitors;

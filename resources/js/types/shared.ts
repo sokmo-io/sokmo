@@ -154,6 +154,8 @@ export interface PanelSecurity {
 }
 
 export interface SharedProps {
+    /** A panel to look around in: nothing can be changed. */
+    demo?: boolean;
     /** The way to a first live deploy, or null once a deploy is live. */
     first_run?: FirstRun | null;
     projects?: Project[];

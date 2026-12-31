@@ -80,6 +80,12 @@ pub(crate) fn credentials_hash(user: &User) -> String {
     hash(&format!("{}:{password}", user.session_version))
 }
 
+/// Signs in for the request that runs, which goes on to the page it asked for. Only for the demo: nobody proved
+/// anything.
+pub async fn sign_in_for_demo(auth: &Auth<User>, request: &Request, user: &User) -> laravel::Result<()> {
+    begin(auth, request.session()?, user).await
+}
+
 /// Signs in under a new session id. The person has just proved who they are.
 async fn begin(auth: &Auth<User>, session: &Session, user: &User) -> laravel::Result<()> {
     auth.login(user).await?;
