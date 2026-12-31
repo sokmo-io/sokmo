@@ -102,6 +102,24 @@ async fn switches_only_after_registering_existing_sites(app: Application) -> lar
 }
 
 #[laravel::test]
+async fn a_site_in_an_unknown_language_stops_the_switch(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let (server, site) = existing().await?;
+    let id = site.id.cast_signed();
+    laravel::db::query!("UPDATE sites SET runtime = 'future' WHERE id = {id}")
+        .update()
+        .await?;
+    app.job(SwitchServerAgent::new(server.clone())).await.assert_succeeded();
+    let saved = Server::find_or_fail(server.id).await?;
+    assert_eq!(saved.ssh_user, "root");
+    assert_eq!(saved.ssh_private_key, server.ssh_private_key);
+    assert!(!saved.switching_agent);
+    assert!(saved.agent_error.unwrap().contains("Update this Sokmo first"));
+    assert!(runner.keys().is_empty());
+    Ok(())
+}
+
+#[laravel::test]
 async fn an_import_failure_keeps_root_and_reports_the_reason(app: Application) -> laravel::Result<()> {
     let runner = support::FakeRemote::new().install(&app);
     runner.on_key(
@@ -161,7 +179,7 @@ async fn agent_setup_registers_before_creating_the_database(app: Application) ->
     let runner = support::FakeRemote::new().install(&app);
     let (mut server, site) = existing().await?;
     install_agent(&mut server).await?;
-    app.job(SetUpSite { site: site.clone() }).await.assert_succeeded();
+    app.job(SetUpSite { site_id: site.id }).await.assert_succeeded();
     assert_eq!(
         runner.keys(),
         [
@@ -320,14 +338,14 @@ async fn a_setup_that_yielded_to_the_switch_is_queued_again(app: Application) ->
         setup_status: SetupStatus::Pending
     })
     .await?;
-    app.job(SetUpSite { site: site.clone() }).await.assert_succeeded();
+    app.job(SetUpSite { site_id: site.id }).await.assert_succeeded();
     assert!(runner.keys().is_empty());
 
     let queue = laravel::queue::fake();
     app.job(SwitchServerAgent::new(server)).await.assert_succeeded();
     queue.assert_pushed_times::<SetUpSite>(1);
-    queue.assert_pushed_where::<SetUpSite>(|job| job.site.id == site.id);
-    app.job(SetUpSite { site: site.clone() }).await.assert_succeeded();
+    queue.assert_pushed_where::<SetUpSite>(|job| job.site_id == site.id);
+    app.job(SetUpSite { site_id: site.id }).await.assert_succeeded();
     assert_eq!(Site::find_or_fail(site.id).await?.setup_status, SetupStatus::Ok);
     assert!(site.databases().exists().await?);
     assert_eq!(runner.keys().last().unwrap(), "site.env");
@@ -449,7 +467,7 @@ async fn sites_sharing_a_login_receive_distinct_database_credentials(app: Applic
     .await?;
     let mut passwords = Vec::new();
     for site in [&first, &second] {
-        app.job(SetUpSite { site: site.clone() }).await.assert_succeeded();
+        app.job(SetUpSite { site_id: site.id }).await.assert_succeeded();
         let saved = Site::find_or_fail(site.id).await?;
         assert_eq!(saved.setup_status, SetupStatus::Ok);
         let db = saved.databases().first_or_fail().await?;
@@ -577,7 +595,7 @@ async fn restarting_the_database_for_a_failed_site_retries_only_after_success(ap
         .await
         .assert_redirect_to(&tab);
     queue.assert_pushed_times::<SetUpSite>(1);
-    queue.assert_pushed_where::<SetUpSite>(|job| job.site.id == site.id);
+    queue.assert_pushed_where::<SetUpSite>(|job| job.site_id == site.id);
     assert!(!Server::find_or_fail(db.id).await?.postgres_restart_pending);
     app.assert_database_has(
         "audit_logs",
@@ -672,7 +690,7 @@ async fn php_sites_need_agent_0_13(app: Application) -> laravel::Result<()> {
         "agent.version",
         FakeResponse::ok().stdout("sokmo-agent 0.12.0 protocol 1 configured"),
     );
-    app.job(SetUpSite { site: site.clone() }).await;
+    app.job(SetUpSite { site_id: site.id }).await;
     assert!(runner.keys().is_empty(), "{:?}", runner.keys());
 
     app.job(RunDeployment {

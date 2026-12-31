@@ -230,7 +230,7 @@ async fn record(user: &User, site: &Site, action: &str, meta: serde_json::Value)
 pub(super) async fn apply_soon(site: &mut Site) -> laravel::Result<()> {
     sites::changes_wait(site).await?;
     if site.setup_status != SetupStatus::Pending {
-        SetUpSite { site: site.clone() }.dispatch().await?;
+        SetUpSite { site_id: site.id }.dispatch().await?;
     }
     Ok(())
 }

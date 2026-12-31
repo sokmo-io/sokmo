@@ -288,7 +288,7 @@ async fn lost_grant(app: &Application, runner: &FakeRunner) -> laravel::Result<(
     runner.on_key("agent.version", version("0.21.0"));
     runner.on_key("database.grant", FakeResponse::exit(255));
     runner.on_key("database.revoke", FakeResponse::ok());
-    Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+    Box::pin(app.job(SetUpSite { site_id: site.id }).into_future())
         .await
         .assert_succeeded();
     let site = Site::find_or_fail(site.id).await?;
@@ -324,7 +324,7 @@ async fn retry_after_a_lost_grant_reclaims_the_name_unless_it_was_refused(app: A
             );
         }
         runner.on_key("database.grant", FakeResponse::ok().stdout(CA));
-        Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+        Box::pin(app.job(SetUpSite { site_id: site.id }).into_future())
             .await
             .assert_succeeded();
         let site = Site::find_or_fail(site.id).await?;
@@ -437,7 +437,7 @@ async fn retrying_setup_cannot_bring_back_a_missing_restore_copy(app: Applicatio
         FakeResponse::ok().stdout("false"),
     );
     runner.on_key("database.exists", FakeResponse::ok().stdout("true"));
-    Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+    Box::pin(app.job(SetUpSite { site_id: site.id }).into_future())
         .await
         .assert_succeeded();
     let mut failed = Site::find_or_fail(site.id).await?;
@@ -453,7 +453,7 @@ async fn retrying_setup_cannot_bring_back_a_missing_restore_copy(app: Applicatio
     runner.on_key("agent.version", version("0.21.0"));
     runner.on_key("database.grant", FakeResponse::exit(1).stderr("Enable ufw first"));
     runner.on_key("database.exists", FakeResponse::exit(255));
-    Box::pin(app.job(SetUpSite { site: failed }).into_future())
+    Box::pin(app.job(SetUpSite { site_id: failed.id }).into_future())
         .await
         .assert_succeeded();
     assert!(!Site::find_or_fail(site.id).await?.database_login_unsure);

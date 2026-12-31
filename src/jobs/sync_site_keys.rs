@@ -16,7 +16,7 @@ pub struct SyncSiteKeys {
 #[job(name = "sites.sync_keys", queue = "high", tries = 3, backoff = [30.seconds(), 2.minutes()], timeout = 15.minutes())]
 impl SyncSiteKeys {
     async fn handle(self, remote: Inject<dyn Remote>) -> laravel::Result<()> {
-        let Some(site) = Site::find(self.site_id).await? else {
+        let Some(site) = Site::for_job(self.site_id).await? else {
             return Ok(());
         };
         if site.ssh_keys_synced_version >= site.ssh_keys_version {

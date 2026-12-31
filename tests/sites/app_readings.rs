@@ -42,7 +42,7 @@ fn composer(php: &str) -> String {
 
 async fn read(app: &Application, site: &Site, release: &Release) {
     let job = ReadRelease {
-        site: site.clone(),
+        site_id: site.id,
         release: release.clone(),
     };
     app.job(job).await.assert_succeeded();
@@ -150,7 +150,7 @@ async fn github_not_answering_changes_nothing(app: Application) -> laravel::Resu
     let (_, site, releases, http) = php_site(&app).await?;
     http.respond(201, TOKEN).respond(502, "");
     let job = ReadRelease {
-        site,
+        site_id: site.id,
         release: releases[1].clone(),
     };
     app.job(job).await.assert_failed();
@@ -277,5 +277,38 @@ async fn a_range_in_composer_json_does_not_say_which_laravel_runs(app: Applicati
             .get("laravel_major")
             .is_none()
     );
+    Ok(())
+}
+
+#[laravel::test]
+async fn queued_readings_skip_an_unknown_runtime(app: Application) -> laravel::Result<()> {
+    let (_, known, releases, http) = php_site(&app).await?;
+    let team = Team::find_or_fail(known.team_id).await?;
+    let (mut future, other) = support::site_with_releases(&team, 1).await?;
+    update!(future {
+        server_id: known.server_id
+    })
+    .await?;
+    let id = future.id.cast_signed();
+    laravel::db::query!("UPDATE sites SET runtime = 'future' WHERE id = {id}")
+        .update()
+        .await?;
+
+    read(&app, &future, &other[0]).await;
+    app.job(app::jobs::ReadLiveCode { site_id: future.id })
+        .await
+        .assert_succeeded();
+    assert!(http.requests().is_empty());
+    answers(&http, &composer("^8.4"), true);
+    read(&app, &known, &releases[1]).await;
+    assert_eq!(
+        SiteAppReading::query().pluck(SiteAppReading::site_id).await?,
+        [known.id]
+    );
+    app.assert_database_has(
+        "sites",
+        json!({"id": future.id, "runtime": "future", "protection_code": null}),
+    )
+    .await;
     Ok(())
 }

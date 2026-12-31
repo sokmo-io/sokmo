@@ -28,7 +28,7 @@ async fn setting_up_a_site_creates_its_database_units_caddy_block_and_env(app: A
     })
     .await?;
 
-    Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+    Box::pin(app.job(SetUpSite { site_id: site.id }).into_future())
         .await
         .assert_succeeded();
 
@@ -131,7 +131,7 @@ async fn set_up_beside_postgresql(
     })
     .await?;
     update!(site { database, runtime }).await?;
-    Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+    Box::pin(app.job(SetUpSite { site_id: site.id }).into_future())
         .await
         .assert_succeeded();
     let site = Site::find_or_fail(site.id).await?;
@@ -210,7 +210,7 @@ async fn a_rejected_caddy_block_fails_the_setup_with_the_reason(app: Application
     let (owner, team) = support::owner().await?;
     let site = Site::factory().recycle(&team).create().await?;
 
-    Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+    Box::pin(app.job(SetUpSite { site_id: site.id }).into_future())
         .await
         .assert_succeeded();
 
@@ -250,7 +250,7 @@ async fn a_site_on_a_provisioning_server_waits(app: Application) -> laravel::Res
     })
     .await?;
 
-    Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+    Box::pin(app.job(SetUpSite { site_id: site.id }).into_future())
         .await
         .assert_succeeded();
 
@@ -335,7 +335,7 @@ async fn a_site_that_is_not_set_up_gets_its_env_from_the_setup(app: Application)
 async fn root_rechecks_ownership_even_after_database_creation(app: Application) -> laravel::Result<()> {
     let runner = support::FakeRemote::new().install(&app);
     let site = Site::factory().create().await?;
-    Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+    Box::pin(app.job(SetUpSite { site_id: site.id }).into_future())
         .await
         .assert_succeeded();
     assert!(site.databases().exists().await?);
@@ -344,7 +344,7 @@ async fn root_rechecks_ownership_even_after_database_creation(app: Application) 
         "site.user",
         FakeResponse::exit(3).stderr("Sokmo did not make it for this site."),
     );
-    Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+    Box::pin(app.job(SetUpSite { site_id: site.id }).into_future())
         .await
         .assert_succeeded();
     assert_eq!(retry.keys(), ["site.user"]);
@@ -366,7 +366,7 @@ async fn app_only_setup_without_a_database_has_no_database_url(app: Application)
     })
     .await?;
     update!(site { database: "none" }).await?;
-    Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+    Box::pin(app.job(SetUpSite { site_id: site.id }).into_future())
         .await
         .assert_succeeded();
     let site = Site::find_or_fail(site.id).await?;
@@ -419,7 +419,7 @@ async fn remote_setup_probes_falls_back_reads_and_revokes_on_confirmed_delete(ap
         .await?;
         assert_eq!(db.required_agent().await?, (0, 8, 0));
         share_a_network(&web, &db).await?;
-        Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+        Box::pin(app.job(SetUpSite { site_id: site.id }).into_future())
             .await
             .assert_succeeded();
         let site = Site::find_or_fail(site.id).await?;
@@ -1550,7 +1550,7 @@ async fn a_setup_knows_the_address_that_php_uses(app: Application) -> laravel::R
             FakeResponse::ok().stdout("sokmo-agent 0.15.0 protocol 1 configured"),
         );
         let before = site.environment.as_deref().unwrap().clone();
-        Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+        Box::pin(app.job(SetUpSite { site_id: site.id }).into_future())
             .await
             .assert_succeeded();
         let done = Site::find_or_fail(site.id).await?;
@@ -1718,7 +1718,7 @@ async fn retry_upgrades_public_tls_before_restarting_and_preserves_the_grant(app
     .await?;
     for _ in 0..2 {
         let before = runner.history().len();
-        Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+        Box::pin(app.job(SetUpSite { site_id: site.id }).into_future())
             .await
             .assert_succeeded();
         site = Site::find_or_fail(site.id).await?;
@@ -1756,7 +1756,7 @@ async fn retry_upgrades_public_tls_before_restarting_and_preserves_the_grant(app
         "database.certificate",
         FakeResponse::ok().stdout(CA.replace("U29rbW8=", "VGVzdA==")),
     );
-    Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+    Box::pin(app.job(SetUpSite { site_id: site.id }).into_future())
         .await
         .assert_succeeded();
     let failed = Site::find_or_fail(site.id).await?;
@@ -1828,7 +1828,7 @@ async fn only_managers_of_the_site_can_retry_setup_or_delete_it(app: Application
         .await
         .assert_redirect_to(&path);
     queue.assert_pushed_times::<SetUpSite>(1);
-    queue.assert_pushed_where::<SetUpSite>(|job| job.queue() == "high" && job.site.id == site.id);
+    queue.assert_pushed_where::<SetUpSite>(|job| job.queue() == "high" && job.site_id == site.id);
     // The first one still waits, so nothing new is queued and the Diary does not say so.
     app.post(&setup)
         .acting_as(&owner)
@@ -2132,7 +2132,7 @@ async fn a_setup_says_that_the_number_belongs_to_another_site(app: Application) 
         let site = Site::factory().create().await?;
         enable_site_agent(&site).await?;
         runner.on_key("site.apply", FakeResponse::exit(1).stderr(format!("Error: {said}")));
-        Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+        Box::pin(app.job(SetUpSite { site_id: site.id }).into_future())
             .await
             .assert_succeeded();
         let site = Site::find_or_fail(site.id).await?;
@@ -2466,7 +2466,7 @@ async fn a_site_in_mysql_gets_its_address_and_authority(app: Application) -> lar
         );
         let (site, web, db) = mysql_site(&team, "0.15.0", elsewhere).await?;
         share_a_network(&web, &db).await?;
-        Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+        Box::pin(app.job(SetUpSite { site_id: site.id }).into_future())
             .await
             .assert_succeeded();
         let site = Site::find_or_fail(site.id).await?;
@@ -2531,7 +2531,7 @@ async fn go_gets_mysql_elsewhere_only_over_a_private_network(app: Application) -
         if private {
             share_a_network(&web, &db).await?;
         }
-        let job = app.job(SetUpSite { site: site.clone() });
+        let job = app.job(SetUpSite { site_id: site.id });
         let result = Box::pin(job.into_future()).await;
         let site = Site::find_or_fail(site.id).await?;
         if private {
@@ -2606,7 +2606,7 @@ async fn an_agent_that_knows_only_postgresql_is_never_asked_for_mysql(app: Appli
             FakeResponse::ok().stdout("sokmo-agent 0.14.0 protocol 1 configured"),
         );
         let (site, ..) = mysql_site(&team, "0.14.0", elsewhere).await?;
-        Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+        Box::pin(app.job(SetUpSite { site_id: site.id }).into_future())
             .await
             .assert_succeeded();
         let site = Site::find_or_fail(site.id).await?;
@@ -2658,7 +2658,7 @@ async fn a_site_in_mariadb_gets_an_address_with_that_name(app: Application) -> l
             version: "12.3",
         })
         .await?;
-        Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+        Box::pin(app.job(SetUpSite { site_id: site.id }).into_future())
             .await
             .assert_succeeded();
         let site = Site::find_or_fail(site.id).await?;
@@ -2705,7 +2705,7 @@ async fn mysql_waits_for_a_person_to_restart_it(app: Application) -> laravel::Re
     );
     let (_, team) = support::owner().await?;
     let (site, _, db) = mysql_site(&team, "0.15.0", true).await?;
-    Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+    Box::pin(app.job(SetUpSite { site_id: site.id }).into_future())
         .await
         .assert_succeeded();
     let site = Site::find_or_fail(site.id).await?;
@@ -2729,7 +2729,7 @@ async fn a_change_that_met_a_deploy_reaches_the_server_after_it(app: Application
     let runner = support::FakeRemote::new().install(&app);
     let (site, mut deployment) = change_behind_a_deploy(&app).await?;
 
-    app.job(SetUpSite { site: site.clone() })
+    app.job(SetUpSite { site_id: site.id })
         .await
         .assert_released_after(15.seconds());
     assert!(runner.keys().is_empty());
@@ -2755,7 +2755,7 @@ async fn a_change_that_met_a_deploy_reaches_the_server_after_it(app: Application
         status: app::models::DeploymentStatus::Succeeded
     })
     .await?;
-    app.job(SetUpSite { site: site.clone() })
+    app.job(SetUpSite { site_id: site.id })
         .attempt(2)
         .await
         .assert_succeeded();
@@ -2780,7 +2780,7 @@ async fn a_setup_waits_for_an_environment_update_but_not_for_a_removal(app: Appl
         environment_pending_at: laravel::now()
     })
     .await?;
-    app.job(SetUpSite { site: site.clone() })
+    app.job(SetUpSite { site_id: site.id })
         .await
         .assert_released_after(15.seconds());
 
@@ -2796,7 +2796,7 @@ async fn a_setup_waits_for_an_environment_update_but_not_for_a_removal(app: Appl
             },
         })
         .await?;
-        app.job(SetUpSite { site: site.clone() }).await.assert_succeeded();
+        app.job(SetUpSite { site_id: site.id }).await.assert_succeeded();
         let waits = Site::find_or_fail(site.id).await?.setup_waiting_at.is_some();
         assert_eq!(waits, !removing);
     }
@@ -2817,7 +2817,7 @@ async fn a_setup_that_never_got_its_turn_fails_with_a_reason(app: Application) -
     // One failure is the end, as before. Only waiting takes more tries.
     assert_eq!(SetUpSite::options().max_errors, Some(1));
 
-    app.job(SetUpSite { site: site.clone() })
+    app.job(SetUpSite { site_id: site.id })
         .await
         .assert_released_after(15.seconds());
     app.travel_to(laravel::now().plus(4.hours()));
@@ -2830,15 +2830,15 @@ async fn a_setup_that_never_got_its_turn_fails_with_a_reason(app: Application) -
     );
 
     let (site, _) = change_behind_a_deploy(&app).await?;
-    app.job(SetUpSite { site: site.clone() })
+    app.job(SetUpSite { site_id: site.id })
         .await
         .assert_released_after(15.seconds());
     let too_often = laravel::Error::msg("more than its 480 `tries` allow");
-    SetUpSite { site: site.clone() }.failed(&too_often).await?;
+    SetUpSite { site_id: site.id }.failed(&too_often).await?;
     let failed = Site::find_or_fail(site.id).await?;
     assert_eq!(failed.setup_status, SetupStatus::Failed);
     assert!(failed.setup_error.unwrap().ends_with("Retry the setup."));
-    SetUpSite { site: site.clone() }.failed(&too_often).await?;
+    SetUpSite { site_id: site.id }.failed(&too_often).await?;
     let told = AuditLog::query()
         .filter(AuditLog::action.eq("site.setup") & AuditLog::target.eq(&site.domain))
         .count()
@@ -2875,7 +2875,7 @@ async fn a_database_whose_address_was_not_saved_gets_a_new_one(app: Application)
          WHEN (OLD.environment IS DISTINCT FROM NEW.environment) EXECUTE FUNCTION refuse_environment()",
     )
     .await?;
-    Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+    Box::pin(app.job(SetUpSite { site_id: site.id }).into_future())
         .await
         .assert_succeeded();
     let failed = Site::find_or_fail(site.id).await?;
@@ -2883,7 +2883,7 @@ async fn a_database_whose_address_was_not_saved_gets_a_new_one(app: Application)
     assert!(!site.databases().exists().await?);
 
     statement("DROP TRIGGER refuse_environment ON sites").await?;
-    Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+    Box::pin(app.job(SetUpSite { site_id: site.id }).into_future())
         .await
         .assert_succeeded();
     let site = Site::find_or_fail(site.id).await?;
@@ -2921,7 +2921,7 @@ async fn a_setup_repairs_a_missing_address_only_before_the_first_deploy(app: App
         };
         support::deployed(&site, &releases[0], status).await?;
 
-        Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+        Box::pin(app.job(SetUpSite { site_id: site.id }).into_future())
             .await
             .assert_succeeded();
         let site = Site::find_or_fail(site.id).await?;
@@ -3269,7 +3269,7 @@ async fn a_database_of_a_setup_that_failed_is_remembered(app: Application) -> la
         move |command| command.key == "database.probe" && !probe.load(std::sync::atomic::Ordering::Relaxed),
         FakeResponse::exit(1),
     );
-    Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+    Box::pin(app.job(SetUpSite { site_id: site.id }).into_future())
         .await
         .assert_succeeded();
     let failed = Site::find_or_fail(site.id).await?;
@@ -3284,7 +3284,7 @@ async fn a_database_of_a_setup_that_failed_is_remembered(app: Application) -> la
 
     // The next try uses the same one.
     open.store(true, std::sync::atomic::Ordering::Relaxed);
-    Box::pin(app.job(SetUpSite { site: failed }).into_future())
+    Box::pin(app.job(SetUpSite { site_id: failed.id }).into_future())
         .await
         .assert_succeeded();
     let site = Site::find_or_fail(site.id).await?;
@@ -3300,7 +3300,7 @@ async fn a_setup_identifies_a_changed_host_key_on_the_app_server(app: Applicatio
     let mut remote = support::FakeRemote::new();
     remote.rebuilt = Some(site.server_id);
     remote.install(&app);
-    app.job(SetUpSite { site: site.clone() }).await.assert_succeeded();
+    app.job(SetUpSite { site_id: site.id }).await.assert_succeeded();
     let failed = Site::find_or_fail(site.id).await?;
     assert_eq!(failed.setup_error_code.as_deref(), Some("app_host_key"));
     assert!(failed.setup_error.unwrap().contains("SECURITY: the SSH host key"));
@@ -3339,7 +3339,7 @@ async fn a_database_server_with_another_host_key_is_named(app: Application) -> l
             })
             .await?;
         }
-        Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+        Box::pin(app.job(SetUpSite { site_id: site.id }).into_future())
             .await
             .assert_succeeded();
         let failed = Site::find_or_fail(site.id).await?;
@@ -3364,7 +3364,7 @@ async fn a_refused_name_leaves_nothing_open(app: Application) -> laravel::Result
     let site = shop(&app, &owner, &web, Some(&host)).await?;
     runner.on_key("database.grant", FakeResponse::exit(1).stderr(TAKEN));
     runner.on_key("database.revoke", FakeResponse::exit(255));
-    Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+    Box::pin(app.job(SetUpSite { site_id: site.id }).into_future())
         .await
         .assert_succeeded();
     let failed = Site::find_or_fail(site.id).await?;
@@ -3407,7 +3407,7 @@ async fn a_database_that_the_server_could_not_open_is_remembered(app: Applicatio
         let said = format!("Error: {words}\n\nCaused by:\n    ufw failed");
         runner.on_key("database.grant", FakeResponse::exit(exit).stdout(said));
         runner.on_key("database.revoke", FakeResponse::exit(cleanup));
-        Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+        Box::pin(app.job(SetUpSite { site_id: site.id }).into_future())
             .await
             .assert_succeeded();
         let failed = Site::find_or_fail(site.id).await?;
@@ -3452,7 +3452,7 @@ async fn a_failed_cleanup_never_hides_why_the_setup_failed(app: Application) -> 
         runner.on_key("database.grant", FakeResponse::ok().stdout(CA));
         runner.on_key(step, FakeResponse::exit(1).stderr(said));
         runner.on_key("database.revoke", FakeResponse::exit(255).stderr("connection lost"));
-        Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+        Box::pin(app.job(SetUpSite { site_id: site.id }).into_future())
             .await
             .assert_succeeded();
         let failed = Site::find_or_fail(site.id).await?;
@@ -3489,7 +3489,7 @@ async fn a_name_that_the_server_has_already_makes_way_for_the_next(app: Applicat
             FakeResponse::exit(1).stderr(TAKEN),
         );
     }
-    Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+    Box::pin(app.job(SetUpSite { site_id: site.id }).into_future())
         .await
         .assert_succeeded();
     let site = Site::find_or_fail(site.id).await?;
@@ -3502,7 +3502,7 @@ async fn a_name_that_the_server_has_already_makes_way_for_the_next(app: Applicat
 
     // A site with a database keeps its name, whatever the server says.
     runner.on_key("site.apply", FakeResponse::exit(1).stderr(TAKEN));
-    Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+    Box::pin(app.job(SetUpSite { site_id: site.id }).into_future())
         .await
         .assert_succeeded();
     let site = Site::find_or_fail(site.id).await?;
@@ -3599,7 +3599,7 @@ async fn only_the_name_that_is_taken_makes_way(app: Application) -> laravel::Res
             database_role: database
         })
         .await?;
-        Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+        Box::pin(app.job(SetUpSite { site_id: site.id }).into_future())
             .await
             .assert_succeeded();
         let site = Site::find_or_fail(site.id).await?;
@@ -3653,7 +3653,7 @@ async fn a_setup_that_was_cut_off_keeps_the_name_of_its_own_database(app: Applic
     );
     runner.on_key("database.grant", FakeResponse::ok().stdout(CA));
     let site = shop(&app, &owner, &web, Some(&host)).await?;
-    Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+    Box::pin(app.job(SetUpSite { site_id: site.id }).into_future())
         .await
         .assert_succeeded();
     let site = Site::find_or_fail(site.id).await?;
@@ -3699,7 +3699,7 @@ async fn a_taken_name_on_the_database_server_makes_way_too(app: Application) -> 
             })
             .await?;
         }
-        Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+        Box::pin(app.job(SetUpSite { site_id: site.id }).into_future())
             .await
             .assert_succeeded();
         let site = Site::find_or_fail(site.id).await?;

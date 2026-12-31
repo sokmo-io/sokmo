@@ -140,11 +140,7 @@ pub async fn collect(server: &Server, remote: &dyn Remote, config: &Sokmo) -> la
     }
 
     // The same connection reads the sites' units, so the site pages show what is running.
-    let sites = Site::query()
-        .filter(Site::server_id.eq(server.id))
-        .order_by(Site::id)
-        .get()
-        .await?;
+    let sites = server.sites_for_work().order_by(Site::id).get().await?;
     Box::pin(actions::sites::refresh_all_units(&connection, sites.clone())).await;
     if let Err(error) = Box::pin(actions::schedulers::check(&connection, &sites)).await {
         tracing::warn!(server_id = server.id, %error, "could not check site schedulers");

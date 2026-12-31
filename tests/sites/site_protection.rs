@@ -90,7 +90,7 @@ pub(crate) async fn set_up(app: &Application, shop: &Shop) -> laravel::Result<Si
     // Boxed: a long test calls this often, and its stack keeps room for each call.
     Box::pin(async {
         let site = shop.fresh().await?;
-        Box::pin(app.job(SetUpSite { site }).into_future())
+        Box::pin(app.job(SetUpSite { site_id: site.id }).into_future())
             .await
             .assert_succeeded();
         let site = shop.fresh().await?;
@@ -1396,7 +1396,7 @@ async fn a_choice_that_did_not_arrive_can_be_sent_again(app: Application) -> lar
     answers(&shop, "protection.apply", FakeResponse::exit(1));
     put(&app, &shop, json!({ "mode": "on" })).await.assert_redirect();
     let site = shop.fresh().await?;
-    Box::pin(app.job(SetUpSite { site }).into_future())
+    Box::pin(app.job(SetUpSite { site_id: site.id }).into_future())
         .await
         .assert_succeeded();
     let site = shop.fresh().await?;
@@ -1527,7 +1527,7 @@ async fn pages_of_a_release_that_is_not_live_say_nothing(app: Application) -> la
     answers("laravel/framework");
     let site = shop.fresh().await?;
     app.job(ReadRelease {
-        site,
+        site_id: site.id,
         release: failed.clone(),
     })
     .await
@@ -1549,7 +1549,7 @@ async fn pages_of_a_release_that_is_not_live_say_nothing(app: Application) -> la
     assert_eq!(prop(&app, &shop).await["scanners"]["unread"], true);
     answers("laravel/framework");
     let site = shop.fresh().await?;
-    app.job(ReadLiveCode { site }).await.assert_succeeded();
+    app.job(ReadLiveCode { site_id: site.id }).await.assert_succeeded();
     upkeep(&app, &shop).await;
     assert_eq!(last(&shop).pages, Check::PAGES);
     let reading = SiteAppReading::first_where(SiteAppReading::site_id.eq(shop.site.id)).await?;
@@ -2073,7 +2073,7 @@ async fn unsure(shop: &Shop) -> laravel::Result<()> {
 
 async fn fails_to_set_up(app: &Application, shop: &Shop) -> laravel::Result<Site> {
     let site = shop.fresh().await?;
-    Box::pin(app.job(SetUpSite { site }).into_future())
+    Box::pin(app.job(SetUpSite { site_id: site.id }).into_future())
         .await
         .assert_succeeded();
     shop.fresh().await
@@ -2400,12 +2400,15 @@ async fn a_reading_that_failed_is_planned_again_once(app: Application) -> larave
     let release = Release::find_or_fail(site.current_release_id.or_abort(404)?).await?;
     let already = queue.pushed::<ReadLiveCode>().len();
     let job = ReadRelease {
-        site: site.clone(),
+        site_id: site.id,
         release: release.clone(),
     };
     app.job(job).await.assert_failed();
     assert_eq!(queue.pushed::<ReadLiveCode>().len(), already, "its end does that");
-    let job = ReadRelease { site, release };
+    let job = ReadRelease {
+        site_id: site.id,
+        release,
+    };
     job.failed(&laravel::Error::msg("it took too long")).await?;
     assert_eq!(queue.pushed::<ReadLiveCode>().len(), already + 1);
     Ok(())

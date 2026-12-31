@@ -389,7 +389,7 @@ async fn fetched(
     http.always("/runs/555/artifacts", 200, files.to_string());
     app.swap(GitHub::fake(http));
     let run = DeployWorkflowRun {
-        site: site.clone(),
+        site_id: site.id,
         sha: sha.to_owned(),
         run_id: 555,
         run_attempt: Some(1),

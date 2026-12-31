@@ -257,7 +257,7 @@ async fn setup_retries_the_same_php_installation_after_a_lost_start(app: Applica
     runner.on_key("job.start", job("install_php", "running", "installing", json!({})));
     runner.on_key("job.status", job("install_php", "succeeded", "installing", json!({})));
 
-    Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+    Box::pin(app.job(SetUpSite { site_id: site.id }).into_future())
         .await
         .assert_succeeded();
     let site = Site::find_or_fail(site.id).await?;
@@ -291,7 +291,7 @@ async fn the_setup_installs_the_php_version_first_and_shows_it(app: Application)
     runner.on_key("job.start", job("install_php", "succeeded", "installing", json!({})));
     runner.on_key("site.database.sign_in", FakeResponse::ok().stdout("1"));
 
-    Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+    Box::pin(app.job(SetUpSite { site_id: site.id }).into_future())
         .await
         .assert_succeeded();
 
@@ -341,7 +341,7 @@ async fn the_setup_shows_each_line_of_the_installation_once(app: Application) ->
     last["problem"] = json!("packages_failed");
     runner.on_key("job.status", job("install_php", "failed", "installing", last));
 
-    Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+    Box::pin(app.job(SetUpSite { site_id: site.id }).into_future())
         .await
         .assert_succeeded();
 
@@ -384,7 +384,7 @@ async fn a_version_that_cannot_be_installed_stops_the_setup_with_the_reason(app:
         ),
     );
 
-    Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+    Box::pin(app.job(SetUpSite { site_id: site.id }).into_future())
         .await
         .assert_succeeded();
 
@@ -2388,7 +2388,7 @@ async fn a_queued_installation_has_time_to_arrive(app: Application) -> laravel::
         runner.on_key("job.start", support::backups::from_the_future());
         runner.on_key("job.status", support::backups::unknown());
         usual(&runner);
-        let setup = Box::pin(app.job(SetUpSite { site: site.clone() }).into_future());
+        let setup = Box::pin(app.job(SetUpSite { site_id: site.id }).into_future());
         let later = async {
             while !runner.keys().contains(&"job.status".to_owned()) {
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -2429,7 +2429,7 @@ async fn an_answer_of_a_newer_agent_does_not_end_the_setup_of_a_site(app: Applic
     runner.on_key("job.start", support::backups::from_the_future());
     runner.on_key("job.status", support::backups::from_the_future());
     usual(&runner);
-    let setup = Box::pin(app.job(SetUpSite { site: site.clone() }).into_future());
+    let setup = Box::pin(app.job(SetUpSite { site_id: site.id }).into_future());
     let later = async {
         while !runner.keys().contains(&"job.status".to_owned()) {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;

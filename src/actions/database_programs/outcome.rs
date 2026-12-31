@@ -9,7 +9,7 @@ use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::database_programs::UnfinishedProgram;
 use sokmo_engine::job::{JobProblem, JobStatus};
 
-use super::{ACTION, Bound, BoundBy, failed_on, heard_of, name_pairs, other_program, progress, running, sites_in};
+use super::{ACTION, Bound, BoundBy, failed_on, heard_of, name_pairs, other_program, progress, running, work_in};
 use crate::actions::after_restore::WENT_BACK;
 use crate::actions::php_versions;
 use crate::jobs::SetUpSite;
@@ -213,7 +213,7 @@ async fn update_sites(
             Site::setup_status.eq(SetupStatus::Failed)
                 & ((coded.clone() & Site::setup_held.eq(false)) | ((Site::setup_error_code.is_null() | coded) & told))
         };
-        for mut site in locked(sites_in(row.server_id, added.program()).filter(waiting)).await? {
+        for mut site in locked(work_in(row.server_id, added.program()).filter(waiting)).await? {
             update!(site {
                 setup_status: SetupStatus::Failed,
                 setup_error: Some(failed),
@@ -228,7 +228,7 @@ async fn update_sites(
     }
     if row.state == ProgramState::Ready {
         let waiting = Site::setup_status.is_in([SetupStatus::Pending, SetupStatus::Failed]);
-        let waiting = sites_in(row.server_id, row.program()).filter(waiting & Site::setup_held.eq(false));
+        let waiting = work_in(row.server_id, row.program()).filter(waiting & Site::setup_held.eq(false));
         for mut site in locked(waiting).await? {
             update!(site {
                 setup_status: SetupStatus::Pending,
@@ -237,7 +237,7 @@ async fn update_sites(
             })
             .await?;
             // It is sent once this is committed.
-            (SetUpSite { site }).dispatch().await?;
+            (SetUpSite { site_id: site.id }).dispatch().await?;
         }
     }
     Ok(())

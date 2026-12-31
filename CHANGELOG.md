@@ -7,6 +7,11 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**A site in a language that only a newer version knows no longer stops the others.** After you go back to the previous
+version, checks, backups, setups and deploys go on for all other sites. That site is left as it is, and the
+daily summary says that it is missing. Work that waited for it may have to be started again after the next update
+([#1280](https://github.com/sokmo-io/sokmo/issues/1280)).
+
 **A server that was set up with other choices says which ones.** When the last step of a setup finds another role or web
 server than you picked, it names what is there and says to add the server again with it
 ([#1298](https://github.com/sokmo-io/sokmo/issues/1298)).

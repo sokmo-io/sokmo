@@ -321,7 +321,7 @@ pub async fn judge_again(server: &Server) -> laravel::Result<()> {
 /// Lets the rules look at a new answer, or at the last one again.
 async fn keep(server: &Server, answer: Option<(SecurityFacts, bool)>) -> laravel::Result<()> {
     let now = laravel::now().timestamp();
-    let needs = Box::pin(needs(server)).await?;
+    let needs = Box::pin(needs(server, true)).await?;
     db::transaction(async |_| {
         let Some(mut row) = ServerSecurity::query()
             .filter(ServerSecurity::server_id.eq(server.id))
@@ -387,15 +387,20 @@ pub async fn fresh(server: &Server, row: &ServerSecurity) -> laravel::Result<Opt
         return Ok(None);
     };
     let now = laravel::now().timestamp().as_second();
-    let mut needs = Box::pin(needs(server)).await?;
+    let mut needs = Box::pin(needs(server, false)).await?;
     look.checks = judged(&look.facts, &mut needs, &mut look.memory, now);
     look.memory.see_checks(&look.checks, now);
     Ok(Some((look, needs)))
 }
 
 /// What the panel knows about the server. What earlier looks said is not in it yet.
-async fn needs(server: &Server) -> laravel::Result<Needs> {
-    let sites = Site::query()
+async fn needs(server: &Server, upkeep: bool) -> laravel::Result<Needs> {
+    let (sites, coverage) = if upkeep {
+        (Site::for_work(), Of::Upkeep(server))
+    } else {
+        (Site::query(), Of::Server(server))
+    };
+    let sites = sites
         .filter(Site::server_id.eq(server.id))
         .filter(Site::setup_status.eq(SetupStatus::Ok) & Site::removing_at.is_null())
         .order_by(Site::id.asc())
@@ -446,7 +451,7 @@ async fn needs(server: &Server) -> laravel::Result<Needs> {
                 })
             }))
             .collect(),
-        backups: Box::pin(backups(server)).await?,
+        backups: Box::pin(backups(server, coverage)).await?,
         sites: sites
             .into_iter()
             .map(|site| SiteNeeds {
@@ -528,8 +533,8 @@ struct Tested {
     passed: Option<Timestamp>,
 }
 
-async fn backups(server: &Server) -> laravel::Result<Vec<SiteBackup>> {
-    let sites = Box::pin(SiteCoverage::load(Of::Server(server))).await?;
+async fn backups(server: &Server, coverage: Of<'_>) -> laravel::Result<Vec<SiteBackup>> {
+    let sites = Box::pin(SiteCoverage::load(coverage)).await?;
     if sites.is_empty() {
         return Ok(Vec::new());
     }

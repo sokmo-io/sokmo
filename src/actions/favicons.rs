@@ -24,7 +24,7 @@ const AT_ONCE: u64 = 20;
 pub async fn refresh_due() -> laravel::Result<()> {
     let now = laravel::now();
     let cutoff = now.minus(23.hours()).timestamp();
-    let sites = Site::query()
+    let sites = Site::for_work()
         .filter(Site::status.is_in([SiteStatus::Up, SiteStatus::Down]))
         .filter(Site::current_release_id.is_not_null() & Site::removing_at.is_null())
         .doesnt_have_where(Site::favicon, SiteFavicon::checked_at.ge(cutoff))
@@ -38,7 +38,7 @@ pub async fn refresh_due() -> laravel::Result<()> {
             checked_at: now.timestamp()
         }]);
         SiteFavicon::upsert(rows, [SiteFavicon::site_id], [SiteFavicon::checked_at]).await?;
-        FetchFavicon { site }.dispatch().await?;
+        FetchFavicon { site_id: site.id }.dispatch().await?;
     }
     Ok(())
 }
@@ -50,7 +50,7 @@ pub async fn fetch(site: &Site, resolver: &Resolver) -> laravel::Result<()> {
     let result = discover(&site.domain, resolver).await;
     db::transaction(async |_| {
         // A removal can finish while the network requests are in flight.
-        let current = Site::query()
+        let current = Site::for_work()
             .filter(Site::id.eq(site.id) & Site::domain.eq(&site.domain))
             .filter(Site::removing_at.is_null() & Site::current_release_id.is_not_null())
             .lock_for_update()

@@ -61,7 +61,7 @@ async fn a_successful_build_on_the_sites_branch_queues_its_deploy(app: Applicati
         .await
         .assert_status(202);
     queue.assert_pushed_where::<DeployWorkflowRun>(|job| {
-        job.queue() == "high" && job.site.id == site.id && job.sha == SHA && job.run_id == 555
+        job.queue() == "high" && job.site_id == site.id && job.sha == SHA && job.run_id == 555
     });
 
     // The same delivery is not scheduled twice.
@@ -141,7 +141,7 @@ async fn the_run_job_records_the_release_and_starts_the_deploy(app: Application)
     app.swap(GitHub::fake(Arc::clone(&http)));
 
     app.job(DeployWorkflowRun {
-        site: site.clone(),
+        site_id: site.id,
         sha: SHA.to_owned(),
         run_id: 555,
         run_attempt: Some(1),
@@ -493,7 +493,7 @@ async fn a_run_without_the_sites_artifact_is_not_a_build(app: Application) -> la
     app.swap(GitHub::fake(http));
 
     app.job(DeployWorkflowRun {
-        site: site.clone(),
+        site_id: site.id,
         sha: SHA.to_owned(),
         run_id: 556,
         run_attempt: Some(1),
@@ -936,7 +936,7 @@ async fn installs_require_local_state_and_a_verified_app(app: Application) -> la
 
 fn deploy_run(site: &Site, run_id: u64) -> DeployWorkflowRun {
     DeployWorkflowRun {
-        site: site.clone(),
+        site_id: site.id,
         sha: SHA.to_owned(),
         run_id,
         run_attempt: Some(1),
@@ -1118,5 +1118,39 @@ async fn giving_up_on_a_run_records_and_notifies_once_without_the_raw_error(app:
         .has_count("entries", 2)
         .equals("entries.0.result", "failed")
         .has("entries.0.meta.reason");
+    Ok(())
+}
+
+#[laravel::test]
+async fn workflow_runs_skip_an_unknown_runtime(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let future = Site::factory().recycle(&team).create().await?;
+    let mut known = Site::factory().recycle(&team).create().await?;
+    update!(known {
+        server_id: future.server_id,
+        repository: &future.repository
+    })
+    .await?;
+    let id = future.id.cast_signed();
+    laravel::db::query!("UPDATE sites SET runtime = 'future' WHERE id = {id}")
+        .update()
+        .await?;
+    let body = workflow_run(&known, &known.branch, 555);
+    deliver(&app, "workflow_run", "d-1", &body, support::WEBHOOK_SECRET)
+        .await
+        .assert_status(202);
+    queue.assert_pushed_times::<DeployWorkflowRun>(1);
+    queue.assert_pushed_where::<DeployWorkflowRun>(|job| job.site_id == known.id);
+    let mut stale = deploy_run(&future, 555);
+    stale.branch = Some("other".into());
+    app.job(stale).await.assert_succeeded();
+    assert!(
+        !AuditLog::query()
+            .filter(AuditLog::target.eq(future.domain))
+            .exists()
+            .await?
+    );
     Ok(())
 }

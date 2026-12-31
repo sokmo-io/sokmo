@@ -38,7 +38,7 @@ pub async fn refresh(connection: &Connection, server: &Server) -> laravel::Resul
     if !connection.agent() || !site_protection::supported(server) {
         return Ok(());
     }
-    let mut sites = Site::query()
+    let mut sites = Site::for_work()
         .filter(Site::server_id.eq(server.id) & Site::protection_since.is_not_null())
         .filter(Site::removing_at.is_null())
         .filter(
@@ -90,7 +90,7 @@ async fn bring(connection: &Connection, server: &Server, sites: &mut [Site]) -> 
                 return Ok(());
             }
             // All of it again: a setup can have brought something since. One that still waits brings the newest.
-            let Some(mut now) = Site::find(id).await? else {
+            let Some(mut now) = Site::for_work().find(id).await? else {
                 return Ok(());
             };
             let connection = &connection.of_site(None, &now);
@@ -141,7 +141,7 @@ async fn count(connection: &Connection, sites: &[Site]) -> laravel::Result<HashM
     let lost: Vec<u64> = lost.map(|site| site.id).collect();
     if !lost.is_empty() {
         tracing::warn!(sites = ?lost, "the server lost the protection settings of these sites");
-        update!(Site::query().filter(Site::id.is_in(lost)) {
+        update!(Site::for_work().filter(Site::id.is_in(lost)) {
             protection_unsure: true
         })
         .await?;
@@ -158,7 +158,7 @@ async fn count(connection: &Connection, sites: &[Site]) -> laravel::Result<HashM
         });
         let changed: Vec<u64> = changed.map(|site| site.id).collect();
         if !changed.is_empty() {
-            update!(Site::query().filter(Site::id.is_in(changed)) {
+            update!(Site::for_work().filter(Site::id.is_in(changed)) {
                 protection_own_prepend: says.0,
                 protection_no_file: says.1
             })
@@ -208,7 +208,7 @@ async fn count(connection: &Connection, sites: &[Site]) -> laravel::Result<HashM
             )
             .await?;
         }
-        update!(Site::query().filter(Site::id.is_in(ids)) {
+        update!(Site::for_work().filter(Site::id.is_in(ids)) {
             protection_counted_at: Some(now)
         })
         .await?;
@@ -260,7 +260,7 @@ async fn notice(site: &Site, hours: &Hours) -> laravel::Result<()> {
     }
     db::transaction(async |_| {
         let mut site = {
-            let found = Site::query().lock_for_update().find(site.id).await?;
+            let found = Site::for_work().lock_for_update().find(site.id).await?;
             // Somebody has changed it since the numbers were read.
             let same = |now: &Site| now.protection_since == site.protection_since && now.protection == site.protection;
             let Some(now) = found.filter(same) else {

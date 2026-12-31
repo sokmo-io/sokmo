@@ -33,7 +33,7 @@ impl ChangeSitePhp {
         jobs::watch(|| Box::pin(php_versions::advance(&*remote, self.change_id))).await?;
         // A build can wait for it, such as one that asked for the extension.
         if let Some(change) = SitePhpChange::find(self.change_id).await?
-            && let Some(site) = Site::find(change.site_id).await?
+            && let Some(site) = Site::for_job(change.site_id).await?
         {
             server_builds::next_on(site.server_id).await;
         }

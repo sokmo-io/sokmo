@@ -39,7 +39,7 @@ impl ChangeSiteRedis {
         claims::alone(&format!("redis-change:{id}"), work).await?;
         // A build can wait for it.
         if let Some(change) = SiteRedisChange::find(id).await?
-            && let Some(site) = Site::find(change.site_id).await?
+            && let Some(site) = Site::for_job(change.site_id).await?
         {
             server_builds::next_on(site.server_id).await;
         }

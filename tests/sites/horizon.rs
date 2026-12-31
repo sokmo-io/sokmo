@@ -538,7 +538,7 @@ fn set_up(app: &Application, version: &str, works: bool) -> FakeRunner {
 
 async fn after_setup(app: &Application, site: &Site) -> laravel::Result<Site> {
     let site = again(site).await?;
-    Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+    Box::pin(app.job(SetUpSite { site_id: site.id }).into_future())
         .await
         .assert_succeeded();
     again(&site).await
@@ -645,7 +645,7 @@ async fn a_failed_deploy_does_not_take_the_choice_away(app: Application) -> lara
     for (release, package) in [(&runs, "laravel/horizon"), (&other, "laravel/tinker")] {
         github(&http, package);
         let job = ReadRelease {
-            site: again(&site).await?,
+            site_id: site.id,
             release: release.clone(),
         };
         app.job(job).await.assert_succeeded();
@@ -665,7 +665,7 @@ async fn a_failed_deploy_does_not_take_the_choice_away(app: Application) -> lara
     app::actions::site_protection::read_code(&site).await?;
     queue.assert_pushed_times::<ReadLiveCode>(1);
     github(&http, "laravel/horizon");
-    app.job(ReadLiveCode { site: site.clone() }).await.assert_succeeded();
+    app.job(ReadLiveCode { site_id: site.id }).await.assert_succeeded();
     assert_eq!(seen(&app, &user, &site, "settings").await["in_app"], true);
     Ok(())
 }

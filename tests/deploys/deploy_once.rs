@@ -90,7 +90,7 @@ fn build_on_github(app: &Application) -> Arc<FakeHttpClient> {
 
 fn deploy_run(site: &Site, run_attempt: Option<u64>) -> DeployWorkflowRun {
     DeployWorkflowRun {
-        site: site.clone(),
+        site_id: site.id,
         sha: SHA.to_owned(),
         run_id: 555,
         run_attempt,
@@ -467,7 +467,7 @@ async fn a_run_from_before_the_last_build_of_the_server_stays_out(app: Applicati
     deliver(&app, "workflow_run", "d-1", &build_body(&site, 1))
         .await
         .assert_status(202);
-    queue.assert_pushed_where::<DeployWorkflowRun>(|job| job.site.id == site.id && job.started_at == Some(started));
+    queue.assert_pushed_where::<DeployWorkflowRun>(|job| job.site_id == site.id && job.started_at == Some(started));
     Ok(())
 }
 

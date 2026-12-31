@@ -17,7 +17,7 @@ use crate::support::writes::boxed_transaction;
 /// deployed once and then left alone. The rest waits for the next upkeep when the connection broke or the
 /// server is slow, because other upkeep comes after this.
 pub async fn take_app_keys(connection: &Connection, server: &Server) -> laravel::Result<()> {
-    let sites = Site::query()
+    let sites = Site::for_work()
         .filter(Site::server_id.eq(server.id) & Site::current_release_id.is_not_null())
         .order_by(Site::id)
         .get()
@@ -151,7 +151,7 @@ fn key_in(site: &Site, lines: &KeyLines) -> Result<Option<KeyThere>, NoAppKey> {
 /// `site` is from before the server was asked. When the panel has something newer about the key by now, the answer is
 /// too old to say anything, and nothing changes.
 async fn keep_app_key(site: &Site, there: &KeyThere) -> laravel::Result<(Site, bool)> {
-    let mut latest = Site::query()
+    let mut latest = Site::for_work()
         .filter(Site::id.eq(site.id) & Site::team_id.eq(site.team_id))
         .lock_for_update()
         .first_or_fail()

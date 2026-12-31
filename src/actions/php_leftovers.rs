@@ -83,11 +83,7 @@ pub async fn remove(user: &User, site: &Site) -> laravel::Result<()> {
             .lock_for_update()
             .first_or_fail()
             .await?;
-        let site = Site::query()
-            .filter(Site::id.eq(site.id) & Site::team_id.eq(server.team_id))
-            .lock_for_update()
-            .first_or_fail()
-            .await?;
+        let site = site.lock_for_work(server.team_id).await?;
         let latest = SitePhpChange::query()
             .filter(SitePhpChange::site_id.eq(site.id))
             .order_by(SitePhpChange::id.desc())
@@ -162,10 +158,9 @@ pub(super) async fn changing_on(server_id: u64) -> laravel::Result<bool> {
 
 /// Sends the removal to the server, or asks how it is going.
 pub(super) async fn advance(remote: &dyn Remote, change: SitePhpChange) -> laravel::Result<Next> {
-    let site = Site::query()
-        .filter(Site::id.eq(change.site_id))
-        .first_or_fail()
-        .await?;
+    let Some(site) = Site::for_job(change.site_id).await? else {
+        return Ok(Next::Over);
+    };
     let server = Server::find_or_fail(site.server_id).await?;
     let Some(job) = change.removal_job_id else {
         return match Box::pin(send(remote, &change, &site, &server)).await {

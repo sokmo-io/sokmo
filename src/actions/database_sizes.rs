@@ -83,7 +83,7 @@ async fn kept_on(server: &Server) -> laravel::Result<Vec<Site>> {
     } else {
         Site::server_id.eq(server.id) & Site::database.eq("local")
     };
-    Site::query()
+    Site::for_work()
         .filter(here)
         .filter(Site::id.is_in(SiteDatabase::query().select_column(SiteDatabase::site_id)))
         .filter(Site::setup_status.eq(SetupStatus::Ok) & Site::removing_at.is_null())

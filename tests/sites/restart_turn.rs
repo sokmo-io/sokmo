@@ -189,12 +189,7 @@ async fn live_setup_holds_the_turn_until_a_lost_write_has_ended(app: Application
     );
     runner.on_key("site.env", FakeResponse::exit(255));
     let turn = laravel::cache::lock(&format!("site:restart:{}", shop.site.id), 1.minutes())?;
-    let mut setup = Box::pin(
-        app.job(SetUpSite {
-            site: shop.site.clone(),
-        })
-        .into_future(),
-    );
+    let mut setup = Box::pin(app.job(SetUpSite { site_id: shop.site.id }).into_future());
     tokio::select! {
         _ = &mut setup => panic!("the setup did not apply the site"),
         () = pause.started.notified() => {}
@@ -225,7 +220,7 @@ async fn retrying_the_first_setup_needs_no_restart_turn(app: Application) -> lar
     .await?;
     let turn = laravel::cache::lock(&format!("site:restart:{}", site.id), 8.minutes())?;
     assert!(turn.acquire().await?);
-    let setup = app.job(SetUpSite { site: site.clone() }).into_future();
+    let setup = app.job(SetUpSite { site_id: site.id }).into_future();
     tokio::time::timeout(std::time::Duration::from_secs(5), Box::pin(setup))
         .await?
         .assert_succeeded();
@@ -246,7 +241,7 @@ async fn live_setup_without_an_agent_renews_before_restarting_units(app: Applica
     let runner = remote.install(&app);
     runner.on_key("site.units", FakeResponse::exit(255));
     let turn = laravel::cache::lock(&format!("site:restart:{}", site.id), 1.minutes())?;
-    let mut setup = Box::pin(app.job(SetUpSite { site: site.clone() }).into_future());
+    let mut setup = Box::pin(app.job(SetUpSite { site_id: site.id }).into_future());
     tokio::select! {
         _ = &mut setup => panic!("the setup did not start the site plan"),
         () = pause.started.notified() => {}

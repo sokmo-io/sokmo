@@ -177,7 +177,7 @@ async fn health_checks_cannot_keep_a_lost_setup_alive(app: Application) -> larav
     remote.install(&app);
     // Drop the worker after it claims the site, before it can finish setup.
     tokio::select! {
-        _ = async { app.job(app::jobs::SetUpSite { site: site.clone() }).await } => panic!("setup did not pause"),
+        _ = async { app.job(app::jobs::SetUpSite { site_id: site.id }).await } => panic!("setup did not pause"),
         () = pause.started.notified() => {}
     }
     let site = Site::find_or_fail(site.id).await?;

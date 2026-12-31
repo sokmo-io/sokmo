@@ -73,6 +73,7 @@ async fn digest(channel: &Channel, now: &ZonedDateTime) -> laravel::Result<Messa
     let now = now.timestamp();
 
     let outages = Outage::query()
+        .filter(Outage::site_id.is_null() | Outage::site_id.is_in(Site::work_ids()))
         .filter(Outage::team_id.eq(channel.team_id))
         // What answered again before the last summary was in that one, also when it was not sure yet.
         .filter(db::raw!(
@@ -113,7 +114,7 @@ async fn digest(channel: &Channel, now: &ZonedDateTime) -> laravel::Result<Messa
         .filter(SiteIncident::automatic.eq(true) & SiteIncident::last_failed_at.gt(since))
         .filter(
             SiteIncident::site_id.is_in(
-                Site::query()
+                Site::for_work()
                     .filter(Site::team_id.eq(channel.team_id))
                     .select_column(Site::id),
             ),
@@ -124,6 +125,7 @@ async fn digest(channel: &Channel, now: &ZonedDateTime) -> laravel::Result<Messa
         .await?;
     let failing = failing(&incidents, &down, now).await?;
 
+    let left_out = left_out(channel.team_id).await?;
     let mut facts = Vec::new();
     let mut parts = Vec::new();
     if !down.is_empty() {
@@ -168,6 +170,7 @@ async fn digest(channel: &Channel, now: &ZonedDateTime) -> laravel::Result<Messa
                 failing: &failing,
                 alerts: &alerts,
                 deploys: &deploys,
+                left_out: left_out.as_deref(),
             };
             Some(Picture::Day(day(channel, seen, since, now).await?))
         }
@@ -177,12 +180,16 @@ async fn digest(channel: &Channel, now: &ZonedDateTime) -> laravel::Result<Messa
         .to_zoned_datetime(channel.zone())
         .strftime("%H:%M on %-d %B")
         .to_string();
-    // A quiet day still gets its line: silence would look the same as a broken channel or panel.
-    let (title, text) = if trouble {
+    let (title, mut text) = if trouble {
         (parts.join(", "), format!("What happened since {since}."))
     } else {
+        // A quiet day still gets its line: silence would look the same as a broken channel or panel.
         ("no problems".to_owned(), format!("No problems since {since}."))
     };
+    // The email says it beside its picture.
+    if let Some(left_out) = left_out.filter(|_| picture.is_none()) {
+        text = format!("{text} {left_out}");
+    }
     Ok(Message {
         title: truncate(&format!("Daily summary: {title}"), 250),
         text,
@@ -235,12 +242,30 @@ async fn failing(incidents: &[SiteIncident], down: &[&Outage], now: Timestamp) -
     if ids.is_empty() {
         return Ok(Vec::new());
     }
-    let sites = Site::query()
+    let sites = Site::for_work()
         .filter(Site::id.is_in(ids))
         .order_by(Site::name)
         .get()
         .await?;
     Ok(sites.into_iter().map(|site| (site.id, site.name)).collect())
+}
+
+/// Says that sites are missing, or "No problems" would speak for them too.
+async fn left_out(team_id: u64) -> laravel::Result<Option<String>> {
+    let sites = Site::query()
+        .filter(Site::team_id.eq(team_id) & !Site::known_runtime())
+        .count()
+        .await?;
+    Ok(match sites {
+        0 => None,
+        1 => Some(
+            "1 site is not in this summary, because a newer version of Sokmo set it up. Update Sokmo to see it."
+                .to_owned(),
+        ),
+        many => Some(format!(
+            "{many} sites are not in this summary, because a newer version of Sokmo set them up. Update Sokmo to see them."
+        )),
+    })
 }
 
 /// What the summary found in its time.
@@ -250,6 +275,7 @@ struct Seen<'a> {
     failing: &'a [(u64, String)],
     alerts: &'a [(&'a Server, String)],
     deploys: &'a Deploys,
+    left_out: Option<&'a str>,
 }
 
 /// The same day for the email: what was down as lines, and what needs somebody.
@@ -260,6 +286,7 @@ async fn day(channel: &Channel, seen: Seen<'_>, since: Timestamp, now: Timestamp
         failing,
         alerts,
         deploys,
+        left_out,
     } = seen;
     // Those that are down now stand first.
     let (down, over) = down_and_over(outages);
@@ -410,16 +437,13 @@ async fn day(channel: &Channel, seen: Seen<'_>, since: Timestamp, now: Timestamp
         many => format!("{many} things need a look"),
     };
 
-    let sites = Site::query().filter(Site::team_id.eq(channel.team_id)).count().await?;
+    let sites = Site::for_work()
+        .filter(Site::team_id.eq(channel.team_id))
+        .count()
+        .await?;
     let own = outages.iter().filter_map(|outage| outage.site_id);
     let troubled: HashSet<u64> = own.chain(incidents.iter().map(|incident| incident.site_id)).collect();
-    let line = match troubled.len() {
-        0 if sites == 0 && needs.is_empty() && outages.is_empty() => Some("Everything worked.".to_owned()),
-        _ if sites == 0 => None,
-        0 if sites == 1 => Some("Your site had no outage.".to_owned()),
-        0 => Some(format!("None of your {sites} sites had an outage.")),
-        many => Some(format!("{many} of {} had an outage.", counted(sites, "site"))),
-    };
+    let line = outage_line(troubled.len(), sites, needs.is_empty() && outages.is_empty(), left_out);
 
     let team_id = i64::try_from(channel.team_id)?;
     let backups = db::query!(
@@ -450,6 +474,19 @@ async fn day(channel: &Channel, seen: Seen<'_>, since: Timestamp, now: Timestamp
         more_needs,
         also: (!also.is_empty()).then(|| format!("In the same period, {}.", also.join(" and "))),
     })
+}
+
+fn outage_line(troubled: usize, sites: u64, quiet: bool, left_out: Option<&str>) -> Option<String> {
+    let line = match troubled {
+        0 if sites == 0 && quiet => Some("Everything worked.".to_owned()),
+        _ if sites == 0 => None,
+        0 if sites == 1 => Some("Your site had no outage.".to_owned()),
+        0 => Some(format!("None of your {sites} sites had an outage.")),
+        many => Some(format!("{many} of {} had an outage.", counted(sites, "site"))),
+    };
+    let said = [line.as_deref(), left_out];
+    let said: Vec<_> = said.into_iter().flatten().collect();
+    (!said.is_empty()).then(|| said.join(" "))
 }
 
 /// What a line is about. Two things may have the same name.

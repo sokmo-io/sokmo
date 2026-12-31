@@ -299,10 +299,12 @@ async fn owners_can_create_a_site_with_its_units(app: Application) -> laravel::R
     assert_eq!(units[0].unit_name, "shop-web-web.service");
     assert_eq!(units[1].unit_name, "shop-web-worker@.service");
     assert_eq!(units[2].unit_name, "shop-web-scheduler.timer");
-    queue.assert_pushed_where::<app::jobs::SetUpSite>(|job| job.site.id == site.id);
+    queue.assert_pushed_where::<app::jobs::SetUpSite>(|job| job.site_id == site.id);
 
     let runner = support::FakeRemote::new().install(&app);
-    app.job(app::jobs::SetUpSite { site }).await.assert_succeeded();
+    app.job(app::jobs::SetUpSite { site_id: site.id })
+        .await
+        .assert_succeeded();
     let history = runner.history();
     for (key, path) in [
         ("site.directories", "/home/shop-web/shop-web"),

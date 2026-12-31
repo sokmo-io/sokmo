@@ -58,7 +58,7 @@ async fn live_site(app: &Application) -> laravel::Result<(User, Site)> {
 }
 
 async fn fetch(app: &Application, site: &Site) -> laravel::Result<SiteFavicon> {
-    app.job(FetchFavicon { site: site.clone() }).await.assert_succeeded();
+    app.job(FetchFavicon { site_id: site.id }).await.assert_succeeded();
     site.favicon().first_or_fail().await
 }
 
@@ -341,11 +341,11 @@ async fn daily_refresh_queues_only_live_sites_due_for_a_check(app: Application) 
     let queue = queue::fake();
     favicons::refresh_due().await?;
     queue.assert_pushed_times::<FetchFavicon>(2);
-    queue.assert_pushed_where::<FetchFavicon>(|job| job.site.id == new.id && job.queue() == "background");
-    queue.assert_pushed_where::<FetchFavicon>(|job| job.site.id == stale.id);
+    queue.assert_pushed_where::<FetchFavicon>(|job| job.site_id == new.id && job.queue() == "background");
+    queue.assert_pushed_where::<FetchFavicon>(|job| job.site_id == stale.id);
     let http = client::fake().prevent_stray_requests();
     for site in [removing, waiting] {
-        app.job(FetchFavicon { site: site.clone() }).await.assert_succeeded();
+        app.job(FetchFavicon { site_id: site.id }).await.assert_succeeded();
         assert!(!site.favicon().exists().await?);
     }
     http.assert_nothing_sent();
@@ -365,7 +365,7 @@ async fn many_sites_do_not_ask_for_their_icons_at_once(app: Application) -> lara
         favicons::refresh_due().await?;
         queue.assert_pushed_times::<FetchFavicon>(new);
         for job in queue.pushed::<FetchFavicon>() {
-            assert!(asked.insert(job.site.id));
+            assert!(asked.insert(job.site_id));
         }
     }
     assert_eq!(asked.len(), 25);
@@ -382,7 +382,7 @@ async fn a_successful_deploy_queues_a_refresh(app: Application) -> laravel::Resu
     app.job(RunDeployment { deployment }).await.assert_succeeded();
     assert_eq!(Deployment::find_or_fail(id).await?.status, DeploymentStatus::Succeeded);
     queue.assert_pushed_times::<FetchFavicon>(1);
-    queue.assert_pushed_where::<FetchFavicon>(|job| job.site.id == site.id);
+    queue.assert_pushed_where::<FetchFavicon>(|job| job.site_id == site.id);
     Ok(())
 }
 

@@ -96,6 +96,7 @@ async fn ask_all(health: &dyn HealthChecker, round: Round) -> laravel::Result<Ve
         .filter(SiteDomainChange::state.eq(DomainChangeState::Running))
         .select_column(SiteDomainChange::site_id);
     let sites = Server::work_sites()
+        .filter(Site::known_runtime())
         .filter(Site::status.is_in([SiteStatus::Up, SiteStatus::Down]))
         .filter(Site::current_release_id.is_not_null())
         .filter(Site::id.is_not_in(moving))

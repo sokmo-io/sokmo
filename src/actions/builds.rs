@@ -16,7 +16,7 @@ pub async fn schedule(delivery: &mut GitHubDelivery) -> laravel::Result<usize> {
     let Some(build) = delivery.pending_build.clone() else {
         return Ok(0);
     };
-    let sites = Site::query().filter(Site::team_id.eq(build.team_id)).get().await?;
+    let sites = Site::for_work().filter(Site::team_id.eq(build.team_id)).get().await?;
 
     let mut queued = 0;
     for site in sites {
@@ -26,7 +26,7 @@ pub async fn schedule(delivery: &mut GitHubDelivery) -> laravel::Result<usize> {
             continue;
         }
         DeployWorkflowRun {
-            site,
+            site_id: site.id,
             sha: build.sha.clone(),
             run_id: build.run_id,
             run_attempt: Some(build.run_attempt),

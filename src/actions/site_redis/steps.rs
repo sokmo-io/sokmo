@@ -37,7 +37,9 @@ pub async fn advance(remote: &dyn Remote, options: &DeployOptions, id: u64) -> l
     else {
         return Ok(Next::Over);
     };
-    let site = Site::find_or_fail(change.site_id).await?;
+    let Some(site) = Site::for_job(change.site_id).await? else {
+        return Ok(Next::Over);
+    };
     let server = Server::find_or_fail(site.server_id).await?;
     if !server.known() {
         return Ok(Next::Later);

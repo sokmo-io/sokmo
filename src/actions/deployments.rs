@@ -616,7 +616,7 @@ pub async fn release_of(
     artifact: &sokmo_github::Artifact,
 ) -> laravel::Result<Release> {
     db::transaction(async |_| {
-        let locked = Site::query().lock_for_update().find_or_fail(site.id).await?;
+        let locked = Site::for_work().lock_for_update().find_or_fail(site.id).await?;
         if locked.branch != site.branch {
             return Err(NotForThisSite(NotForThisSite::OTHER_BRANCH).into());
         }
@@ -806,7 +806,7 @@ async fn enqueue(
             .first_or_fail()
             .await?;
         // Lock the site so two clicks cannot queue two deploys at once...
-        let mut locked = Site::query()
+        let mut locked = Site::for_work()
             .filter(Site::id.eq(site.id))
             .lock_for_update()
             .first_or_fail()

@@ -23,7 +23,7 @@ use sokmo_engine::database_programs::{
 };
 use sokmo_engine::look::UnitState;
 
-use super::database_programs::sites_in;
+use super::database_programs::{sites_in, work_in};
 use super::log_sources::has_agent;
 use super::server_changes;
 use crate::models::{
@@ -312,7 +312,7 @@ async fn record(server: &Server, answer: &DatabaseAnswer, busy: bool, now: Times
         }
         update!(monitor { down_since: now }).await?;
         outage_failed(Subject::Database(server, kind), since, now).await?;
-        let sites = sites_in(server.id, kind).order_by(Site::domain).get().await?;
+        let sites = work_in(server.id, kind).order_by(Site::domain).get().await?;
         // Without it the message still goes out.
         let change = server_changes::naming(server, kind, since).await?;
         if let Some(change) = &change
@@ -437,13 +437,13 @@ async fn back(server: &Server, kind: DatabaseKind, sure: bool, now: Timestamp) -
         // to fail while it took connections has another reason, and keeps its count.
         let answers_since = ended.as_ref().map_or(now, |ended| ended.at);
         update!(SiteMonitor::query()
-            .filter(SiteMonitor::site_id.is_in(sites_in(server.id, kind).select_column(Site::id)))
+            .filter(SiteMonitor::site_id.is_in(work_in(server.id, kind).select_column(Site::id)))
             .filter(SiteMonitor::down_since.is_null() & SiteMonitor::failing_since.lt(answers_since)) {
             consecutive_failures: 0,
             failing_since: None::<Timestamp>,
         })
         .await?;
-        let sites = sites_in(server.id, kind).order_by(Site::domain).get().await?;
+        let sites = work_in(server.id, kind).order_by(Site::domain).get().await?;
         let notice = database_recovered(server, &monitor, ended.as_ref(), &sites);
         let told = ended.map(|ended| ended.told).unwrap_or_default();
         Box::pin(notify_with(notice, &told)).await?;

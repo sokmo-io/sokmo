@@ -417,11 +417,7 @@ pub async fn start(remote: &dyn Remote, user: &User, site: &Site, wish: Wish) ->
             .lock_for_update()
             .first_or_fail()
             .await?;
-        let site = Site::query()
-            .filter(Site::id.eq(site.id) & Site::team_id.eq(server.team_id))
-            .lock_for_update()
-            .first_or_fail()
-            .await?;
+        let site = site.lock_for_work(server.team_id).await?;
         if let Some(reason) = Box::pin(held(&site, &server)).await? {
             invalid!(redis => reason);
         }
@@ -479,6 +475,7 @@ async fn dispatch(change_id: u64) {
 pub async fn move_along() -> laravel::Result<()> {
     for change_id in SiteRedisChange::open()
         .filter(SiteRedisChange::site_id.is_in(Server::site_ids()))
+        .filter(SiteRedisChange::site_id.is_in(Site::work_ids()))
         .pluck(SiteRedisChange::id)
         .await?
     {

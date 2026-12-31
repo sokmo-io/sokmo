@@ -25,6 +25,7 @@ impl CheckLiveRelease {
     /// apps that ran an old release the last time: a restart from elsewhere can have helped.
     pub(crate) async fn retry_unknown() -> laravel::Result<()> {
         let behind = Server::work_sites()
+            .filter(Site::known_runtime())
             .filter(Site::running_release.is_not_null() & Site::removing_at.is_null())
             .get()
             .await?;
@@ -34,6 +35,7 @@ impl CheckLiveRelease {
             }
         }
         let sites = Server::work_sites()
+            .filter(Site::known_runtime())
             .filter(Site::current_release_id.is_null())
             // Down or unknown, as `release_unknown` says.
             .filter(Site::status.is_not_in([SiteStatus::Up, SiteStatus::Deploying, SiteStatus::Waiting]))
@@ -153,6 +155,7 @@ impl CheckLiveRelease {
 
     async fn handle(self, remote: Inject<dyn Remote>) -> laravel::Result<()> {
         let claimed = update!(Deployment::query()
+            .filter(Deployment::site_id.is_in(Site::work_ids()))
             .filter(Deployment::id.eq(self.deployment_id) & Deployment::status.is_in([DeploymentStatus::Failed, DeploymentStatus::RolledBack]))
             .filter(Self::is_due()) {
             release_check_started_at: laravel::now(),
@@ -162,7 +165,11 @@ impl CheckLiveRelease {
             return Ok(());
         }
         let run = Deployment::find_or_fail(self.deployment_id).await?;
-        let Some(site) = Server::work_sites().find(run.site_id).await? else {
+        let Some(site) = Server::work_sites()
+            .filter(Site::known_runtime())
+            .find(run.site_id)
+            .await?
+        else {
             return Ok(());
         };
         if !self.pending(&site).await? {
@@ -180,7 +187,7 @@ impl CheckLiveRelease {
         let running = seen.running();
 
         db::transaction(async |_| {
-            let Some(mut locked) = Site::query().lock_for_update().find(site.id).await? else {
+            let Some(mut locked) = Site::for_work().lock_for_update().find(site.id).await? else {
                 return Ok(());
             };
             if locked.server_id == site.server_id

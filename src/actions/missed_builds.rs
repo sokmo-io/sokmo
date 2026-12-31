@@ -43,7 +43,7 @@ fn remembered(run_id: u64, attempt: u64) -> String {
 pub async fn forget(site: &Site, run_id: u64, attempt: u64) -> laravel::Result<()> {
     // A release that nobody deployed can never go live without its build, and would hide the build before it.
     db::transaction(async |_| {
-        let site = Site::query().filter(Site::id.eq(site.id)).lock_for_update();
+        let site = Site::for_work().filter(Site::id.eq(site.id)).lock_for_update();
         let Some(site) = site.first().await? else { return Ok(()) };
         let (site, run) = (site.id.cast_signed(), run_id.cast_signed());
         db::query!(
@@ -73,7 +73,7 @@ pub async fn look_everywhere() -> laravel::Result<()> {
 }
 
 pub async fn look(github: &GitHub, app: &GitHubApp) -> laravel::Result<()> {
-    let sites = Site::query().filter(Site::team_id.eq(app.team_id)).get().await?;
+    let sites = Site::for_work().filter(Site::team_id.eq(app.team_id)).get().await?;
     let sites: Vec<_> = sites
         .into_iter()
         .filter(|site| !site.removing() && !builds_here(site) && check_set_up(site).is_ok())
@@ -222,7 +222,7 @@ impl Candidate {
         for site in self.sites {
             tracing::info!(site_id = site.id, run_id = run.id, "found a build that did not go live");
             DeployWorkflowRun {
-                site,
+                site_id: site.id,
                 sha: run.head_sha.to_lowercase(),
                 run_id: run.id,
                 run_attempt: Some(run.run_attempt.unwrap_or(1)),

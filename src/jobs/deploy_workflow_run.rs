@@ -20,7 +20,8 @@ use crate::services::github::{GitHub, GitHubError, RepositoryLost, RunBuild};
 /// runs, a build is deployed once.
 #[derive(Queueable)]
 pub struct DeployWorkflowRun {
-    pub site: Site,
+    #[serde(rename = "site")]
+    pub site_id: u64,
     pub sha: String,
     pub run_id: u64,
     /// `None` in a job queued before this field existed.
@@ -45,17 +46,20 @@ pub struct DeployWorkflowRun {
 #[job(name = "github.deploy_run", queue = "high", tries = 480, max_errors = 3, backoff = [30.seconds()], timeout = 2.minutes())]
 impl DeployWorkflowRun {
     async fn handle(self, github: Inject<GitHub>, attempt: &Attempt) -> laravel::Result<()> {
-        let site = &self.site;
+        let Some(ref site) = Site::for_job(self.site_id).await? else {
+            return Ok(());
+        };
         let build = self.build().await?;
         if actions::deployments::resume_build(site, build).await?.is_some() {
             return Ok(());
         }
         if self.branch.as_ref().is_some_and(|branch| *branch != site.branch) {
-            self.record_once(build, "skipped", NotForThisSite::OTHER_BRANCH).await?;
+            self.record_once(site, build, "skipped", NotForThisSite::OTHER_BRANCH)
+                .await?;
             return Ok(());
         }
         if actions::server_builds::builds_here(site) {
-            self.record_once(build, "skipped", NotForThisSite::SERVER_BUILDS)
+            self.record_once(site, build, "skipped", NotForThisSite::SERVER_BUILDS)
                 .await?;
             return Ok(());
         }
@@ -76,23 +80,23 @@ impl DeployWorkflowRun {
             Ok(RunBuild::Ready(artifact)) => artifact,
             Ok(RunBuild::None) => return actions::missed_builds::forget(site, build.run_id, build.run_attempt).await,
             Ok(RunBuild::NotYet) => {
-                self.record_once(build, "waiting", "GitHub does not show this build yet.")
+                self.record_once(site, build, "waiting", "GitHub does not show this build yet.")
                     .await?;
                 attempt.release(1.minutes());
                 return Ok(());
             }
             Ok(RunBuild::NotOnBranch) => {
                 let reason = format!("The branch {} on GitHub does not have this commit.", site.branch);
-                self.record_once(build, "skipped", &reason).await?;
+                self.record_once(site, build, "skipped", &reason).await?;
                 return Ok(());
             }
             Ok(RunBuild::StartedAgain) => {
-                self.record_once(build, "skipped", "Somebody started this build again on GitHub.")
+                self.record_once(site, build, "skipped", "Somebody started this build again on GitHub.")
                     .await?;
                 return Ok(());
             }
             Err(error) if error.is::<RepositoryLost>() => {
-                self.record_once(build, "skipped", &error.to_string()).await?;
+                self.record_once(site, build, "skipped", &error.to_string()).await?;
                 return Ok(());
             }
             Err(error) => {
@@ -100,7 +104,7 @@ impl DeployWorkflowRun {
                 if !GitHubError::is_temporary(&error) {
                     return Err(laravel::Error::msg("Could not check the build on GitHub."));
                 }
-                self.record_once(build, "waiting", "GitHub does not answer at the moment.")
+                self.record_once(site, build, "waiting", "GitHub does not answer at the moment.")
                     .await?;
                 attempt.release(1.minutes());
                 return Ok(());
@@ -118,13 +122,13 @@ impl DeployWorkflowRun {
         match Box::pin(begun).await {
             Ok(_) => Ok(()),
             Err(error) if error.is::<SiteBusy>() => {
-                self.record_once(build, "waiting", "The site is busy.").await?;
+                self.record_once(site, build, "waiting", "The site is busy.").await?;
                 attempt.release(30.seconds());
                 Ok(())
             }
             // The first push often comes before the setup is done. Its build goes live after that.
             Err(error) if error.is::<actions::deployments::NotSetUp>() => {
-                self.record_once(build, "waiting", &error.to_string()).await?;
+                self.record_once(site, build, "waiting", &error.to_string()).await?;
                 attempt.release(30.seconds());
                 Ok(())
             }
@@ -134,7 +138,7 @@ impl DeployWorkflowRun {
                     || error.is::<NotForThisSite>()
                     || error.is::<actions::deployments::NoLongerWanted>() =>
             {
-                self.record_once(build, "skipped", &error.to_string()).await?;
+                self.record_once(site, build, "skipped", &error.to_string()).await?;
                 Ok(())
             }
             Err(error) => Err(error),
@@ -142,16 +146,19 @@ impl DeployWorkflowRun {
     }
 
     pub async fn failed(self, error: &laravel::Error) -> laravel::Result<()> {
+        let Some(ref site) = Site::for_job(self.site_id).await? else {
+            return Ok(());
+        };
         let build = self.build().await?;
         // The deployment reports its own result, also when this job stopped right after starting it.
-        if actions::deployments::resume_build(&self.site, build).await?.is_some() {
+        if actions::deployments::resume_build(site, build).await?.is_some() {
             return Ok(());
         }
         // Laravel reports exhausted attempts after a release as a message.
         let reason = if !error.to_string().contains("`tries`") {
             "Sokmo couldn’t start the deploy after repeated errors. Check the GitHub build and try again."
         } else {
-            match actions::restores::held_by_switch(&self.site).await? {
+            match actions::restores::held_by_switch(site).await? {
                 Some(SiteBusy::Switch | SiteBusy::SwitchUnknown) => {
                     "The databases of the site changed places for too long, so this push was not deployed. When the \
                      Backups tab says that it is done, press Deploy now."
@@ -163,8 +170,8 @@ impl DeployWorkflowRun {
                 }
             }
         };
-        if self.record_once(build, "failed", reason).await? {
-            notifications::deploy_start_failed(&self.site, short_sha(&self.sha), reason).await;
+        if self.record_once(site, build, "failed", reason).await? {
+            notifications::deploy_start_failed(site, short_sha(&self.sha), reason).await;
         }
         Ok(())
     }
@@ -195,10 +202,9 @@ impl DeployWorkflowRun {
         })
     }
 
-    async fn record_once(&self, build: Build, result: &str, reason: &str) -> laravel::Result<bool> {
-        let site = &self.site;
+    async fn record_once(&self, site: &Site, build: Build, result: &str, reason: &str) -> laravel::Result<bool> {
         db::transaction(async |_| {
-            Site::query()
+            Site::for_work()
                 .filter(Site::id.eq(site.id))
                 .lock_for_update()
                 .first_or_fail()

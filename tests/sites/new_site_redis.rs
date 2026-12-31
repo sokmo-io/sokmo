@@ -63,7 +63,7 @@ async fn chosen(app: &Application) -> laravel::Result<(User, Site)> {
 async fn set_up(app: &Application, runner: &FakeRunner, site: Site) -> laravel::Result<Site> {
     runner.on_key("php.status", versions(&["8.4"], None));
     runner.on_key("site.database.sign_in", FakeResponse::ok().stdout("1"));
-    Box::pin(app.job(SetUpSite { site }).into_future())
+    Box::pin(app.job(SetUpSite { site_id: site.id }).into_future())
         .await
         .assert_succeeded();
     the_site().await

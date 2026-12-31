@@ -265,7 +265,7 @@ async fn a_site_with_an_unknown_setup_is_busy_and_not_set_up_again(app: Applicat
     let odd = names("up", "dreaming");
     let runner = FakeRemote::new().install(&app);
 
-    app.job(SetUpSite { site: stale }).await.assert_succeeded();
+    app.job(SetUpSite { site_id: stale.id }).await.assert_succeeded();
     assert!(runner.keys().is_empty(), "{:?}", runner.keys());
     assert_eq!(saved(&site).await?, odd);
 
