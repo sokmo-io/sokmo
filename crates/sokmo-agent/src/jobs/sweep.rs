@@ -3,7 +3,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use sokmo_engine::agent::DatabaseIdentity;
 use sokmo_engine::copies::DatabaseName;
 use sokmo_engine::database::DatabaseKind;
@@ -226,13 +226,12 @@ impl<H: Host> Jobs<'_, H> {
 
     fn previous(&self, id: &str, cleanup: Cleanup) -> Result<Previous> {
         let status = match self.read(id) {
-            Ok(Some(status)) => status,
+            Ok(Some(status)) if status.id == id => status,
             Err(error) if !error.is::<serde_json::Error>() => return Err(error),
-            // With damaged JSON only the unit can tell us the job has ended.
+            // With damaged JSON, or the record of another job, only the unit can tell us the job has ended.
             _ if matches!(self.alive(id), Ok(false)) => return Ok(Previous::Ended(Duration::ZERO)),
             _ => return Ok(Previous::Busy),
         };
-        ensure!(status.id == id, "Damaged job status");
         let status = if status.state == JobState::Running {
             match self.settle_running(id, cleanup) {
                 Ok(status) => status,
