@@ -539,16 +539,61 @@ echo on"#
         bash(dir.path(), &program)
     };
     let on = (Some(0), "on".to_owned());
-    let other = (Some(3), "This server was provisioned for a different role.".to_owned());
+    let refused = |kind: &str| {
+        let again = "Add it to Sokmo again with the same choices.";
+        (Some(3), format!("This server was in Sokmo before, as {kind}. {again}"))
+    };
     assert_eq!(run("database"), on);
     write(dir.path(), KEY_FILE, "restrict old\n");
-    assert_eq!(run("database"), other);
+    assert_eq!(run("database"), refused("an app and database server"));
     assert_eq!(run("app_database"), on);
     write(dir.path(), "var/lib/sokmo/role.json", "\"database\"\n");
     assert_eq!(run("database"), on);
-    assert_eq!(run("app_database"), other);
-    write(dir.path(), "var/lib/sokmo/role.json", "");
-    assert_eq!(run("app_database"), other);
+    assert_eq!(run("app_database"), refused("a database server"));
+    write(dir.path(), "var/lib/sokmo/role.json", "\"app\"\n");
+    assert_eq!(run("database"), refused("an app server"));
+    for unreadable in ["", "\"later\"\n"] {
+        write(dir.path(), "var/lib/sokmo/role.json", unreadable);
+        let (code, said) = run("app_database");
+        assert_eq!(code, Some(3));
+        assert!(
+            said.starts_with("Sokmo could not read what this server was set up as."),
+            "{said}"
+        );
+    }
+}
+
+#[test]
+fn the_last_step_names_the_web_server_that_the_sites_use() {
+    let script = include_str!("../../ops/provision/08-agent.sh");
+    let (_, part) = script.split_once("# Without the file it is Caddy").unwrap();
+    let (part, _) = part.split_once("if [[ $web_server == caddy ]]").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let run = |web: &str| {
+        let program = format!(
+            r#"set -Eeuo pipefail
+fail() {{ echo "$*"; exit 3; }}
+state=./var/lib/sokmo web_server={web}
+#{part}
+echo on"#
+        );
+        bash(dir.path(), &program)
+    };
+    let on = (Some(0), "on".to_owned());
+    let refused = |name: &str| {
+        (
+            Some(3),
+            format!("This server has sites on {name}. Add it to Sokmo again with {name}."),
+        )
+    };
+    write(dir.path(), "var/lib/sokmo/role.json", "\"app\"\n");
+    assert_eq!(run("nginx"), on);
+    write(dir.path(), "var/lib/sokmo/sites/1.json", "{}");
+    assert_eq!(run("nginx"), refused("Caddy"));
+    assert_eq!(run("caddy"), on);
+    write(dir.path(), "var/lib/sokmo/web_server.json", "\"nginx\"\n");
+    assert_eq!(run("caddy"), refused("Nginx"));
+    assert_eq!(run("nginx"), on);
 }
 
 /// The ID stands beside the key, and somebody can have changed or removed it.

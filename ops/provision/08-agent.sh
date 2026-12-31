@@ -91,12 +91,22 @@ elif [[ -e $authorized ]]; then
     # An agent without the file takes the server for both.
     saved='"app_database"'
 fi
-[[ $saved == "\"$role\"" ]] || fail "This server was provisioned for a different role."
+if [[ $saved != "\"$role\"" ]]; then
+    # The words of the panel for the same refusal in its first step (src/actions/sokmo_before.rs).
+    case "$saved" in
+        '"app_database"') kind="an app and database server" ;;
+        '"app"') kind="an app server" ;;
+        '"database"') kind="a database server" ;;
+        *) fail "Sokmo could not read what this server was set up as. Look at $state/role.json" ;;
+    esac
+    fail "This server was in Sokmo before, as $kind. Add it to Sokmo again with the same choices."
+fi
 # Without the file it is Caddy, as on every server from before there was a choice.
 current=caddy
 if [[ -e $state/web_server.json ]]; then current=$(tr -d '"' <"$state/web_server.json"); fi
 if [[ $current != "$web_server" ]] && compgen -G "$state/sites/*.json" >/dev/null; then
-    fail "This server has sites on $current, so its web server cannot change."
+    case "$current" in caddy) current=Caddy ;; nginx) current=Nginx ;; esac
+    fail "This server has sites on $current. Add it to Sokmo again with $current."
 fi
 if [[ $web_server == caddy ]]; then
     rm -f "$state/web_server.json"
