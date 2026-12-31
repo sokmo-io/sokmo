@@ -319,6 +319,8 @@ async fn changes_wait_for_a_known_database_server(app: Application) -> laravel::
         setup_waiting_at: laravel::now()
     })
     .await?;
+    // The database keeps fewer digits of a second than the clock.
+    site.refresh().await?;
     app.job(SetUpSite { site: site.clone() }).await.assert_succeeded();
     SetUpSite { site: site.clone() }
         .failed(&laravel::Error::msg("Too many attempts"))
