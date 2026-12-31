@@ -563,39 +563,6 @@ echo on"#
     }
 }
 
-#[test]
-fn the_last_step_names_the_web_server_that_the_sites_use() {
-    let script = include_str!("../../ops/provision/08-agent.sh");
-    let (_, part) = script.split_once("# Without the file it is Caddy").unwrap();
-    let (part, _) = part.split_once("if [[ $web_server == caddy ]]").unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let run = |web: &str| {
-        let program = format!(
-            r#"set -Eeuo pipefail
-fail() {{ echo "$*"; exit 3; }}
-state=./var/lib/sokmo web_server={web}
-#{part}
-echo on"#
-        );
-        bash(dir.path(), &program)
-    };
-    let on = (Some(0), "on".to_owned());
-    let refused = |name: &str| {
-        (
-            Some(3),
-            format!("This server has sites on {name}. Add it to Sokmo again with {name}."),
-        )
-    };
-    write(dir.path(), "var/lib/sokmo/role.json", "\"app\"\n");
-    assert_eq!(run("nginx"), on);
-    write(dir.path(), "var/lib/sokmo/sites/1.json", "{}");
-    assert_eq!(run("nginx"), refused("Caddy"));
-    assert_eq!(run("caddy"), on);
-    write(dir.path(), "var/lib/sokmo/web_server.json", "\"nginx\"\n");
-    assert_eq!(run("caddy"), refused("Nginx"));
-    assert_eq!(run("nginx"), on);
-}
-
 /// The ID stands beside the key, and somebody can have changed or removed it.
 #[laravel::test(app=panel)]
 async fn a_server_of_any_team_is_known_by_its_key_without_the_id(app: Application) -> laravel::Result<()> {

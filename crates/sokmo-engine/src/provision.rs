@@ -1443,8 +1443,18 @@ ufw() {{ echo "$1 $2" >&3; }}
             (None, Some("caddy"), true, Ok(None)),
             (Some("nginx"), None, false, Ok(Some("\"nginx\"\n"))),
             (Some("nginx"), Some("nginx"), true, Ok(Some("\"nginx\"\n"))),
-            (Some("nginx"), None, true, Err("sites on caddy")),
-            (None, Some("nginx"), true, Err("sites on nginx")),
+            (
+                Some("nginx"),
+                None,
+                true,
+                Err("sites on Caddy. Add it to Sokmo again with Caddy."),
+            ),
+            (
+                None,
+                Some("nginx"),
+                true,
+                Err("sites on Nginx. Add it to Sokmo again with Nginx."),
+            ),
             (None, Some("nginx"), false, Ok(None)),
             (Some("other"), None, false, Err("Unknown web server.")),
         ] {
