@@ -13,6 +13,7 @@ use crate::listen::{self, Hear};
 
 mod dumps;
 mod packages;
+mod restore_problems;
 pub(super) mod sweep;
 
 thread_local! {
@@ -24,6 +25,8 @@ struct Server {
     calls: RefCell<Vec<String>>,
     state: Cell<&'static str>,
     owned: Cell<bool>,
+    missing: Cell<bool>,
+    mariadb: Cell<bool>,
     starts: Cell<bool>,
     cgroup: RefCell<String>,
     memory_events: Cell<&'static str>,
@@ -66,6 +69,9 @@ impl Host for Server {
             "/usr/lib/os-release" => Some("VERSION_CODENAME=noble\n".into()),
             "/var/lib/sokmo/role.json" => None,
             _ if path.starts_with(crate::registry::DIR) => None,
+            "/var/lib/sokmo/database.json" if self.mariadb.get() => {
+                Some(r#"{"kind":"mariadb","version":"12.3"}"#.into())
+            }
             "/var/lib/sokmo/database.json" => Some(r#"{"kind":"mysql","version":"9.7"}"#.into()),
             _ if path.starts_with("/sys/fs/cgroup/system.slice/sokmo-job-")
                 && path.ends_with(".service/memory.events") =>
@@ -120,12 +126,15 @@ impl Host for Server {
                 // Nothing works on it any more.
                 "0\n".into()
             }
-            ("/usr/bin/timeout", _) if args[2] == "/usr/bin/mysql" => {
+            ("/usr/bin/timeout", _) if matches!(args[2], "/usr/bin/mysql" | "/usr/bin/mariadb") => {
                 let sql = String::from_utf8_lossy(input).into_owned();
                 ensure!(!self.damaged.get() && !self.mysql_down.get(), "MySQL is not up yet");
-                let answer = if sql.starts_with("SELECT 'database'") {
+                let answer = if sql.starts_with("SELECT COUNT(*) FROM information_schema.schemata") {
+                    u8::from(!self.missing.get()).to_string()
+                } else if sql.starts_with("SELECT 'database'") {
                     let owner = if self.owned.get() { "planted-owner" } else { "another" };
-                    format!("database\t\t\naccount\tlocalhost\tsokmo:{owner}\n")
+                    let row = if self.missing.get() { "" } else { "database\t\t\n" };
+                    format!("{row}account\tlocalhost\tsokmo:{owner}\n")
                 } else if sql.starts_with("SELECT 'account'") {
                     let account = "019b4d3c7a007c3e9b1a0123456789ab";
                     format!("account\t{account}\ncopy\tsokmo_restore_{account}\n")
@@ -140,8 +149,11 @@ impl Host for Server {
                     !self.damaged.get() && !self.postgres_down.get(),
                     "PostgreSQL is not up yet"
                 );
+                if input.starts_with(b"SELECT COUNT(*) FROM pg_database") {
+                    return Ok(u8::from(!self.missing.get()).to_string());
+                }
                 assert!(input.starts_with(b"SELECT count(*)"));
-                format!("{}\n", u8::from(self.owned.get()))
+                format!("{}\n", u8::from(self.owned.get() && !self.missing.get()))
             }
             _ => bail!("unexpected {program}"),
         })
@@ -164,6 +176,8 @@ impl Fixture {
             calls: RefCell::default(),
             state: Cell::new("inactive"),
             owned: Cell::new(true),
+            missing: Cell::default(),
+            mariadb: Cell::default(),
             starts: Cell::new(true),
             cgroup: RefCell::default(),
             memory_events: Cell::new("oom 0\noom_kill 0\noom_group_kill 0\n"),
@@ -376,7 +390,9 @@ fn a_restore_that_was_cut_off_is_removed_before_it_has_a_result() {
         },
         limits: JobLimits::RESTORE,
     };
-    fixture.jobs().start(&serde_json::to_vec(&request).unwrap()).unwrap();
+    let mut status = job(fixture.send(&request).unwrap());
+    status.step = JobStep::RestoringData;
+    fixture.jobs().write(&mut status).unwrap();
     // The server restarted, and PostgreSQL starts later than SSH.
     fixture.server.state.set("inactive");
     fixture.server.damaged.set(true);
@@ -726,12 +742,14 @@ fn a_job_for_mysql_asks_for_the_mark_and_cleans_up_there() {
     );
     assert_eq!(fixture.started(), 0);
     fixture.server.owned.set(true);
-    let status = job(start(1, true).unwrap());
+    let mut status = job(start(1, true).unwrap());
     assert_eq!(
         (status.state, status.database),
         (JobState::Running, DatabaseKind::Mysql)
     );
 
+    status.step = JobStep::RestoringData;
+    fixture.jobs().write(&mut status).unwrap();
     // The server restarted, and MySQL is slower than the panel.
     fixture.server.state.set("inactive");
     fixture.server.damaged.set(true);
@@ -784,6 +802,7 @@ impl Fixture {
     fn interrupted(&self, kind: DatabaseKind, last: u8) -> String {
         let id = id(NEW, last);
         let mut status = restore::tests::status(&id);
+        status.step = JobStep::RestoringData;
         status.database = kind;
         self.jobs().write(&mut status).unwrap();
         self.down(kind).set(true);

@@ -1730,3 +1730,15 @@ it('takes today from the nights when the site has no schedule with a time zone',
     const today = marks.filter((mark) => mark.textContent === 'Today');
     expect(today.map((mark) => mark.getAttribute('aria-label'))).toEqual([expect.stringMatching(/^Today, Sat 26 Dec/)]);
 });
+
+it('links an unfinished weekly test to the database server without giving the backup a verdict', () => {
+    const reason = 'MariaDB is not running on db-1. An owner or admin can start it on the server page.';
+    const card = showTests(
+        { last: { at: passed.at, backup_at: passed.backup_at, status: 'not_run', reason, help: { server: 'db-1' } } },
+        { can_start: true, can_manage: false },
+    )!;
+    expect(card.textContent).toContain(reason);
+    expect(card.textContent).toContain('No test has passed yet.');
+    expect(card.textContent).not.toContain('did not restore');
+    expect(card.querySelector('a')?.getAttribute('href')).toBe('/servers/db-1');
+});

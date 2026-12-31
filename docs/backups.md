@@ -274,10 +274,16 @@ Good to know:
 - If the database server is permanently lost, secure the backup, recovery keys, environment and uploaded files first. Create a replacement site with a new database and restore the backup by hand. Verify the data and move traffic to it. To reuse the old domain, remove the old site from **Settings** once Sokmo marks the server unreachable. Keep the database when removing the site. Removing the site deletes its files on a reachable app server. Remove a separate database server from Sokmo only after removing all sites that use it.
 - If you delete a site and its database, the copy goes too. The first step shows it with its name, date and size. While a restore still runs, stop it or wait for it first. If you keep the database, it stays on the server as well.
 
-**When it does not work,** the panel says why, and the site keeps the database it had:
+**When a restore stops,** the panel says why. If the database program cannot start, does not answer, cannot read the site's database or cannot prepare or check the temporary copy, the backup stays untested. The same applies if the site's database is missing. Sokmo tries the weekly test again the next night.
 
 | What you read | What to do |
 |---|---|
+| PostgreSQL, MySQL or MariaDB did not answer | Check the server page, then try again |
+| The program is not running | An owner or admin can start it on the server page |
+| The program is running but is not accepting connections | Check its log on the server, then try again |
+| The program could not prepare a temporary database | Check its log on the server, then try again |
+| The database of this site is not on the server any more | The panel needs the site's database for a restore. [Put the backup back by hand](#restore-by-hand) |
+| PostgreSQL, MySQL or MariaDB could not read the database of this site | Check the log of the database program on the server, then try again |
 | The file is damaged or cut off | Restore an older backup |
 | Made with another key | The backup is from another panel or team. [Restore it by hand](#restore-by-hand) with that key |
 | The backup is no longer in the bucket | Someone or a rule of the bucket deleted it. Restore another one |

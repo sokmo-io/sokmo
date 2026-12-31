@@ -1,0 +1,166 @@
+use super::*;
+
+fn restore_request(kind: DatabaseKind, last: u8) -> JobRequest {
+    JobRequest {
+        work: JobWork::RestoreDatabase {
+            database: DatabaseIdentity { kind, ..database() },
+            download: Download {
+                url: "https://s3.example.com/a?b".into(),
+                bytes: 1,
+                file_key: "0a".repeat(16),
+            },
+            keep_as: None,
+        },
+        ..request(&id(NEW, last))
+    }
+}
+
+fn failure(kind: DatabaseKind, problem: &str, name: &str) {
+    let fixture = Fixture::new();
+    fixture.server.mariadb.set(kind == DatabaseKind::Mariadb);
+    fixture.server.missing.set(problem == "database_missing");
+    fixture.down(kind).set(problem == "database_unavailable");
+    let request = restore_request(kind, 1);
+    let answer = fixture.send(&request).unwrap();
+    let status = job(answer.clone());
+    assert_eq!((status.database, status.state), (kind, JobState::Failed));
+    assert!(status.finished_at.is_some());
+    assert_eq!(serde_json::to_value(status.problem).unwrap(), problem);
+    assert_eq!(fixture.started(), 0);
+    assert_eq!(fixture.jobs().status(&request.id).unwrap(), answer);
+    if kind == DatabaseKind::Postgresql {
+        keep(name, &answer);
+    }
+    fixture.down(kind).set(false);
+    fixture.server.missing.set(false);
+    assert_eq!(fixture.send(&request).unwrap(), answer);
+    fixture.runs(restore_request(kind, 2));
+}
+
+#[test]
+fn a_stopped_program_can_be_started_and_the_restore_tried_again() {
+    for kind in DatabaseKind::ALL {
+        failure(kind, "database_unavailable", "job-start.database-unavailable");
+    }
+}
+
+#[test]
+fn a_missing_postgres_database_has_its_own_reason() {
+    failure(
+        DatabaseKind::Postgresql,
+        "database_missing",
+        "job-start.database-missing",
+    );
+}
+
+#[test]
+fn a_missing_mysql_database_is_not_its_marked_account() {
+    for kind in [DatabaseKind::Mysql, DatabaseKind::Mariadb] {
+        failure(kind, "database_missing", "job-start.database-missing");
+    }
+}
+
+#[test]
+fn a_cluster_that_stops_after_admission_is_not_a_bad_backup() {
+    let fixture = Fixture::new();
+    let request = restore_request(DatabaseKind::Postgresql, 1);
+    let id = &request.id;
+    fixture.send(&request).unwrap();
+    fixture
+        .server
+        .cgroup
+        .replace(format!("0::/system.slice/{}\n", Lane::Jobs.unit(id)));
+    fs::write(fixture.server.pipes.join(id), serde_json::to_vec(&request).unwrap()).unwrap();
+    fixture.server.postgres_down.set(true);
+    let jobs = fixture.jobs();
+    jobs.run(id).unwrap();
+    let status = jobs.read(id).unwrap().unwrap();
+    assert_eq!(status.state, JobState::Failed);
+    assert_eq!(status.problem, Some(JobProblem::DatabaseUnavailable));
+}
+
+#[test]
+fn a_failure_while_reading_the_backup_keeps_its_reason_when_the_database_is_down() {
+    for kind in DatabaseKind::ALL {
+        let fixture = Fixture::new();
+        let jobs = fixture.jobs();
+        let mut status = restore::tests::status(&id(NEW, 1));
+        status.database = kind;
+        fixture.down(kind).set(true);
+        let problem = Some(JobProblem::BackupDamaged);
+        jobs.end(&mut status, JobState::Failed, problem).unwrap();
+        assert_eq!(jobs.read(&status.id).unwrap().unwrap().problem, problem);
+    }
+}
+
+#[test]
+fn a_timeout_while_reading_the_backup_needs_no_cleanup() {
+    let fixture = Fixture::new();
+    let jobs = fixture.jobs();
+    let mut status = restore::tests::status(&id(NEW, 1));
+    jobs.write(&mut status).unwrap();
+    fixture.server.postgres_down.set(true);
+    fixture
+        .server
+        .cgroup
+        .replace(format!("0::/system.slice/{}\n", Lane::Jobs.unit(&status.id)));
+    jobs.finish(&status.id, "timeout").unwrap();
+    assert_eq!(
+        jobs.read(&status.id).unwrap().unwrap().problem,
+        Some(JobProblem::TimeLimit)
+    );
+}
+
+#[test]
+fn a_missing_database_needs_no_cleanup_but_an_attempted_copy_does() {
+    for kind in DatabaseKind::ALL {
+        let fixture = Fixture::new();
+        fixture.server.mariadb.set(kind == DatabaseKind::Mariadb);
+        let mut status = job(fixture.send(&restore_request(kind, 1)).unwrap());
+        fixture.down(kind).set(true);
+        let jobs = fixture.jobs();
+        status.step = JobStep::ReadingBackup;
+        jobs.end(&mut status, JobState::Failed, Some(JobProblem::DatabaseMissing))
+            .unwrap();
+        assert_eq!(status.problem, Some(JobProblem::DatabaseMissing));
+        fixture.down(kind).set(false);
+        let mut status = job(fixture.send(&restore_request(kind, 2)).unwrap());
+        status.step = JobStep::RestoringData;
+        fixture.down(kind).set(true);
+        let problem = Some(JobProblem::DatabaseSetupFailed);
+        assert!(jobs.end(&mut status, JobState::Failed, problem).is_err());
+        fixture.down(kind).set(false);
+        jobs.end(&mut status, JobState::Failed, problem).unwrap();
+        assert_eq!(jobs.read(&status.id).unwrap().unwrap().problem, problem);
+    }
+}
+
+#[test]
+fn a_restore_still_starting_needs_no_cleanup() {
+    for kind in DatabaseKind::ALL {
+        let fixture = Fixture::new();
+        fixture.server.mariadb.set(kind == DatabaseKind::Mariadb);
+        let status = job(fixture.send(&restore_request(kind, 1)).unwrap());
+        assert_eq!(status.step, JobStep::Starting);
+        fixture.down(kind).set(true);
+        fixture.server.state.set("inactive");
+        let ended = job(fixture.jobs().status(&status.id).unwrap());
+        assert_eq!(ended.problem, Some(JobProblem::Interrupted));
+    }
+}
+
+#[test]
+fn a_late_start_checks_the_saved_restore_step() {
+    let fixture = Fixture::new();
+    let jobs = fixture.jobs();
+    let mut starting = job(fixture.send(&restore_request(DatabaseKind::Postgresql, 1)).unwrap());
+    let mut running = starting.clone();
+    running.step = JobStep::RestoringData;
+    jobs.write(&mut running).unwrap();
+    fixture.server.postgres_down.set(true);
+    let fail = |status: &mut JobStatus| jobs.end(status, JobState::Failed, Some(JobProblem::NotStarted));
+    assert!(fail(&mut starting).is_err());
+    fixture.server.postgres_down.set(false);
+    fail(&mut starting).unwrap();
+    assert_eq!(jobs.read(&starting.id).unwrap().unwrap().step, JobStep::RestoringData);
+}

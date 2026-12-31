@@ -11,8 +11,8 @@ use serde::Serialize;
 
 use crate::actions::{restore_tests, restores};
 use crate::models::{
-    Backup, BackupEvery, BackupPlan, BackupRestore, RestorePurpose, RestoreStatus, RestoreStep, Server, Site,
-    SitePolicy, User, newest_of,
+    Backup, BackupEvery, BackupPlan, BackupRestore, RestoreHelp, RestorePurpose, RestoreStatus, RestoreStep, Server,
+    Site, SitePolicy, User, newest_of,
 };
 
 const WEEKS: i64 = 8;
@@ -39,6 +39,8 @@ pub struct Ended {
     /// It was a test of the newest good backup. Else that one is not opened yet.
     of_last_good: bool,
     reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    help: Option<RestoreHelp>,
 }
 
 impl Ended {
@@ -49,6 +51,7 @@ impl Ended {
             at: test.finished_at.unwrap_or(test.updated_at),
             backup_at: test.backup_at,
             reason: test.error.clone(),
+            help: test.help(),
         }
     }
 }

@@ -612,6 +612,10 @@ pub(super) async fn ended(mut test: BackupRestore, end: &End) -> laravel::Result
         let now = laravel::now().timestamp();
         return back_in_line(with_job(test.id, job), test.attempt, Some(now)).await;
     }
+    let log = match end {
+        End::Failed(why) if why.help.is_some() => vec![why.line()],
+        _ => Vec::new(),
+    };
     let (status, reason) = match end {
         End::Done(_) => (RestoreStatus::Passed, None),
         End::Stopped(reason) => (RestoreStatus::Stopped, Some(reason.as_str())),
@@ -630,7 +634,7 @@ pub(super) async fn ended(mut test: BackupRestore, end: &End) -> laravel::Result
         error: reason,
         claimed_at: None::<Timestamp>,
         finished_at: Some(now),
-        log: Json(Vec::new()),
+        log: Json(log),
     })
     .await?;
     if let End::Done(Some(job)) = end {

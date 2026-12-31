@@ -5,6 +5,7 @@ import { flushSync } from 'react-dom';
 import { ActionBar } from '@/components/ActionBar';
 import { DatabasePicture, type DatabaseBox } from '@/components/backups/DatabasePicture';
 import { MissingTime } from '@/components/backups/MissingTime';
+import { RestoreHelpLink } from '@/components/backups/RestoreHelpLink';
 import { hasRoom, RoomBar } from '@/components/backups/RoomBar';
 import { StatusPill } from '@/components/Badge';
 import { Button } from '@/components/Button';
@@ -216,6 +217,7 @@ export function RestoreCard({
                         )}
                     >
                         {restore.error}
+                        <RestoreHelpLink help={restore.help} />
                     </p>
                 )}
                 {lines.length > 0 && (

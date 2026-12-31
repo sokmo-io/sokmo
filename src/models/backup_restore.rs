@@ -110,6 +110,15 @@ pub struct RestoreLine {
     /// Which part of the work begins here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step: Option<RestoreStep>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub help: Option<RestoreHelp>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RestoreHelp {
+    Server(Uuid),
+    ByHand,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -211,6 +220,11 @@ impl RestoreStatus {
 
 impl BackupRestore {
     const READING: [RestoreStatus; 2] = [RestoreStatus::Queued, RestoreStatus::Restoring];
+
+    pub fn help(&self) -> Option<RestoreHelp> {
+        let last = self.log.last()?;
+        last.help.filter(|_| self.error.as_ref() == Some(&last.text))
+    }
 
     fn known_purpose() -> Condition {
         Self::purpose.is_in([

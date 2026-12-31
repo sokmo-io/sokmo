@@ -219,6 +219,19 @@ impl<H: Host> Jobs<'_, H> {
         problem: Option<JobProblem>,
         cleanup: Cleanup,
     ) -> Result<()> {
+        if status.kind == JobKind::RestoreDatabase {
+            // A failed handover can leave the starter behind the unit it just stopped.
+            if status.step == JobStep::Starting {
+                *status = self.read(&status.id)?.context("Missing job status")?;
+                if status.state != JobState::Running {
+                    return Ok(());
+                }
+            }
+            // RestoringData is saved before the first login or copy.
+            if matches!(status.step, JobStep::Starting | JobStep::ReadingBackup) {
+                return self.record(status, state, problem);
+            }
+        }
         // Before the result: without one, this is tried again.
         if state != JobState::Succeeded {
             match (status.kind, status.database) {

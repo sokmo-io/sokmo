@@ -122,7 +122,7 @@ pub async fn ask_all(remote: &dyn Remote) -> laravel::Result<()> {
     Ok(())
 }
 
-async fn read(connection: &Connection) -> laravel::Result<DatabaseAnswers> {
+pub(super) async fn read(connection: &Connection) -> laravel::Result<DatabaseAnswers> {
     let answer = capture_data(&*connection.runner, &database_programs::answers()).await?;
     if !answer.succeeded {
         return Err(laravel::Error::msg(format!(

@@ -126,3 +126,11 @@ describe('the script that asks the website', () => {
         expect(hasHeading('<h2 id="connect-github">', 'connect')).toBe(false);
     });
 });
+
+it('the restore table sends a missing database to the same steps as the panel', () => {
+    const guide = readFileSync(join(import.meta.dirname, '../../../docs/backups.md'), 'utf8');
+    const heading = guideHref('restore-by-hand').split('#')[1];
+    const row = guide.split('\n').find((line) => line.startsWith('| The database of this site is not on the server'));
+    expect(row).toContain(`](#${heading})`);
+    expect([...guide.matchAll(/^## (.+)$/gm)].map(([, title]) => anchor(title))).toContain(heading);
+});

@@ -434,3 +434,16 @@ it('keeps restore and test starts closed while this version cannot read an unfin
     expect(buttons('Restore')[0].disabled).toBe(false);
     expect(buttons('Test now')[0].disabled).toBe(false);
 });
+
+it('links a silent program to the database server and a missing database to the steps by hand', () => {
+    const failed: Restore = { ...ready, status: 'failed', log: [], finished_at: at };
+    const error = 'PostgreSQL did not answer on db-1. Check the server page, then try again.';
+    show({ ...failed, error, help: { server: 'db-1' } });
+    const card = () => document.querySelector('[aria-labelledby="restore-title"]')!;
+    expect(card().textContent).toContain(error);
+    expect(card().querySelector('a')?.getAttribute('href')).toBe('/servers/db-1');
+    const missing = 'The database of this site is not on the server any more. Put the backup back by hand.';
+    show({ ...failed, error: missing, help: 'by_hand' });
+    expect(card().textContent).toContain(missing);
+    expect(card().querySelector('a')?.getAttribute('href')).toBe('https://sokmo.io/docs/backups/#restore-by-hand');
+});

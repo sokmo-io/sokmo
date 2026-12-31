@@ -67,6 +67,12 @@ impl<'a> Object<'a> {
 
     /// Bytes from the running curl. None means that it has no more.
     fn piece(&mut self, buffer: &mut [u8]) -> Result<usize> {
+        #[cfg(test)]
+        if let Some(data) = self.download.url.strip_prefix("data:;base64,") {
+            use base64::{Engine, prelude::BASE64_STANDARD};
+            let bytes = BASE64_STANDARD.decode(data)?;
+            return Ok((&bytes[self.got.bytes.get() as usize..]).read(buffer)?);
+        }
         if self.curl.is_none() {
             self.curl = Some(get(&self.download.url, self.got.bytes.get())?);
         }
