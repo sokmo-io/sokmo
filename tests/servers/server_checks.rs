@@ -217,6 +217,8 @@ async fn a_verified_key_ends_only_the_warning_about_the_old_one(app: Application
             metrics_error: Some(error)
         })
         .await?;
+        // The database keeps fewer digits of a second than the clock.
+        server.refresh().await?;
         assert_eq!(shown(&app, &owner, &server).await["connection_problem"], before);
 
         let url = format!("/servers/{}/host-key", server.public_id);
