@@ -3,8 +3,9 @@ use laravel::foundation::ApplicationBuilder;
 use laravel::http::middleware::{SecurityHeaders, TrustHosts};
 use laravel::{Application, inertia, model};
 
+use crate::config::sokmo::Sokmo;
 use crate::http::middleware::{
-    HandleInertiaRequests, check_host, check_trusted_device, require_team, require_two_factor,
+    HandleInertiaRequests, check_host, check_trusted_device, only_look, open_demo, require_team, require_two_factor,
 };
 use crate::models::User;
 use crate::routes;
@@ -40,7 +41,9 @@ pub fn configure() -> ApplicationBuilder {
             // environment values must not be.
             errors.dont_flash(["access_key", "secret_key", "api_token", "value", "entries"]);
         })
-        .with_middleware(|middleware, _| {
+        .with_middleware(|middleware, config| {
+            // Not on other panels, where each step of the way costs stack.
+            let demo = config.section::<Sokmo>().demo;
             // The panel runs behind a proxy on the same machine (a web server in production, a tunnel such
             // as cloudflared in development). Trusting loopback lets it see the client's real IP
             // and the https:// scheme, so redirects and URLs it builds stay on https.
@@ -53,10 +56,15 @@ pub fn configure() -> ApplicationBuilder {
             middleware.replace(EncryptCookies::except([crate::http::daily::ZONE_COOKIE]));
             middleware.web(|web| {
                 web.prepend(crate::http::middleware::background_request)
-                    .append(check_trusted_device)
-                    .append(inertia::middleware(HandleInertiaRequests))
-                    .append(require_two_factor)
-                    .append(require_team);
+                    .append(check_trusted_device);
+                if demo {
+                    web.append(open_demo);
+                }
+                web.append(inertia::middleware(HandleInertiaRequests));
+                if demo {
+                    web.append(only_look);
+                }
+                web.append(require_two_factor).append(require_team);
             });
         })
 }

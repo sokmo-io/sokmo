@@ -278,6 +278,9 @@ pub fn refused_address(address: IpAddr) -> Option<&'static str> {
 
 /// A server that is set up keeps working at the address it has.
 pub fn may_connect(server: &Server) -> Result<(), &'static str> {
+    if laravel::config().section::<Sokmo>().demo {
+        return Err("This server is an example, so there is nothing to connect to.");
+    }
     if !server.known() {
         return Err(Server::UNKNOWN);
     }
@@ -461,7 +464,8 @@ fn write_key_file(private_key: &str) -> laravel::Result<NamedTempFile> {
 async fn ssh_remote() -> laravel::Result<SshRemote> {
     let timeout = Duration::from_secs(10);
     let reach = Reach::of_panel();
-    let rule = move |address: IpAddr| match reach.allows(address) {
+    let demo = laravel::config().section::<Sokmo>().demo;
+    let rule = move |address: IpAddr| match !demo && reach.allows(address) {
         true if is_public_ip(address) => Place::Open,
         true => Place::Quiet,
         false => Place::Closed,

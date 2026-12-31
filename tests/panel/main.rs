@@ -4,6 +4,7 @@
 mod support;
 
 mod chart_props;
+mod demo;
 mod favicons;
 mod first_run;
 mod forms;

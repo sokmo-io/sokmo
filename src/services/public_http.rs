@@ -35,6 +35,10 @@ pub struct Resolver {
 
 #[singleton]
 async fn resolver() -> laravel::Result<Resolver> {
+    // The names in the demo are examples: none has an address.
+    if laravel::config().section::<Sokmo>().demo {
+        return Ok(Resolver::fake(vec![]));
+    }
     Ok(Resolver::default())
 }
 

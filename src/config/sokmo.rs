@@ -30,6 +30,12 @@ pub struct Sokmo {
     #[env("SOKMO_REQUIRE_TWO_FACTOR", default = true)]
     pub require_two_factor: bool,
 
+    /// A panel to look around in, with the example team of `db:seed` (`SOKMO_DEMO`). Everybody who opens it is
+    /// that team's owner, nothing can be changed, and no server or site is reached. A panel without the example
+    /// team still asks people to sign in. Never for a panel with real servers.
+    #[env("SOKMO_DEMO", default = false)]
+    pub demo: bool,
+
     /// Alert when `/` or `/home` is at least this full, in percent (`SOKMO_DISK_ALERT_PERCENT`).
     /// Less than 2 GB free alerts too.
     #[env("SOKMO_DISK_ALERT_PERCENT", default = 85)]

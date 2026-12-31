@@ -5,6 +5,7 @@ use serde::Serialize;
 
 use crate::actions::health::{ChecksStopped, Unchecked};
 use crate::actions::panel_updates;
+use crate::http::middleware::demo;
 use crate::http::resources::ProjectRef;
 use crate::models::{PanelUpdate, Project, TeamOption, User, shown_teams};
 use crate::support::first_run::FirstRun;
@@ -75,6 +76,7 @@ async fn shared(request: &Request) -> laravel::Result<Props> {
 
     Ok(props! {
         request_id => request.id(),
+        demo => Box::pin(demo::owner()).await?.is_some(),
         projects,
         panel_version => env!("CARGO_PKG_VERSION"),
         panel_updating => inertia::always(PanelUpdate::active().await?.is_some()),

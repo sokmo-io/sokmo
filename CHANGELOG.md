@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**A panel can open as a demo.** With `SOKMO_DEMO=true` the example servers and sites open without a sign-in, nothing can
+be changed and no server is reached. A panel without the example team still asks people to sign in
+([#851](https://github.com/sokmo-io/sokmo/issues/851)).
+
 **A server that was removed from Sokmo can be connected again.** Sokmo recognises it before anything is installed, says
 what stays on it, and replaces the old key only after you agree
 ([#1298](https://github.com/sokmo-io/sokmo/issues/1298)).
