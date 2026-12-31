@@ -47,12 +47,14 @@ export const panelIsSafe = (copy: PanelCopyState) =>
     copy.last_good !== null &&
     copy.downloaded_at !== null &&
     copy.file_outdated === null &&
+    !copy.settings_unreadable &&
     copy.problem === null &&
     !copy.unknown;
 
 const tooOld = {
     keys: 'The keys of Sokmo changed after your download. Only a new file opens everything in the copies.',
     place: 'The copies now go to another place. Only a new file leads there.',
+    settings: 'Your file does not list your own settings as they are now. Only a new file has the right list.',
 };
 
 /** The recovery file has the key of the team too, so it takes the place of the backup key. */
@@ -94,13 +96,11 @@ function failedHalf({ last_good: good, active, unknown }: PanelCopyState, bucket
     };
 }
 
-/** What stands in the card. `now` tells how old the copy is. */
-function wordsFor(copy: PanelCopyState, storage: StorageOption[], now: number): Words {
-    const { last_good: good, downloaded_at: stored, file_outdated: outdated, problem, unknown, without } = copy;
-    const bucket = copy.storage?.bucket ?? storage[0]?.bucket;
-    const file: Half = {
+function fileHalf(copy: PanelCopyState): Half {
+    const { downloaded_at: stored, file_outdated: outdated } = copy;
+    return {
         icon: 'ssh-key',
-        state: stored && !outdated ? 'ok' : copy.storage ? 'wait' : 'todo',
+        state: stored && !outdated && !copy.settings_unreadable ? 'ok' : copy.storage ? 'wait' : 'todo',
         title: outdated
             ? 'Recovery file too old'
             : stored
@@ -116,13 +116,28 @@ function wordsFor(copy: PanelCopyState, storage: StorageOption[], now: number): 
             'You keep it yourself'
         ),
     };
+}
+
+/** What stands in the card. `now` tells how old the copy is. */
+function wordsFor(copy: PanelCopyState, storage: StorageOption[], now: number): Words {
+    const { last_good: good, downloaded_at: stored, file_outdated: outdated, problem, unknown, without } = copy;
+    const bucket = copy.storage?.bucket ?? storage[0]?.bucket;
+    const file = fileHalf(copy);
     const noWay: Half = {
         icon: 'logo',
         state: 'todo',
         title: copy.storage ? 'No way back yet' : 'No way back',
         note: 'Needs both',
     };
-    const needsFile: Half = { icon: 'logo', state: 'wait', title: 'A new server', note: 'Needs the new file' };
+    const warning = copy.settings_unreadable
+        ? 'Sokmo could not read its settings, so nobody knows whether the file is complete.'
+        : '';
+    const needsFile: Half = {
+        icon: 'logo',
+        state: 'wait',
+        title: 'A new server',
+        note: outdated ? 'Needs the new file' : 'Check the settings',
+    };
     if (!copy.storage) {
         return {
             title: 'Sokmo has no copy of itself',
@@ -149,13 +164,13 @@ function wordsFor(copy: PanelCopyState, storage: StorageOption[], now: number): 
                   : unknown
                     ? 'Sokmo has no new good copy'
                     : 'The newest copy of Sokmo failed',
-            text: problem,
+            text: warning ? `${problem} ${warning}` : problem,
             halves: [
                 failedHalf(copy, bucket),
                 file,
                 !good || !stored
                     ? noWay
-                    : outdated
+                    : outdated || warning
                       ? needsFile
                       : {
                             icon: 'logo',
@@ -173,11 +188,11 @@ function wordsFor(copy: PanelCopyState, storage: StorageOption[], now: number): 
         };
     }
     const copied = copyHalf(copy, bucket);
-    if (outdated) {
+    if (outdated || warning) {
         return {
-            title: 'Your recovery file is too old',
-            text: tooOld[outdated],
-            halves: [copied, file, good ? needsFile : noWay],
+            title: outdated ? 'Your recovery file is too old' : 'Check your recovery file',
+            text: [outdated && tooOld[outdated], warning].filter(Boolean).join(' '),
+            halves: [copied, file, good && stored ? needsFile : noWay],
         };
     }
     if (stored && good) {
@@ -389,7 +404,7 @@ export function PanelCopy({ copy, storage }: { copy: PanelCopyState; storage: St
     } else if (copy.problem !== null) {
         main = (
             <>
-                {needsDownload && file(false)}
+                {(needsDownload || copy.settings_unreadable) && file(false)}
                 {button('Copy now', 'Starting', 'post')}
             </>
         );

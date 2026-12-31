@@ -52,6 +52,7 @@ const well: PanelCopyState = {
     without: 0,
     downloaded_at: ago(20),
     file_outdated: null,
+    settings_unreadable: false,
     nights: Array(14).fill('saved'),
 };
 const never: PanelCopyState = { ...well, storage: null, last_good: null, downloaded_at: null, nights: [] };
@@ -159,7 +160,7 @@ it('does not take a file as kept that the panel heard nothing of', async () => {
     expect(reload).not.toHaveBeenCalled();
 });
 
-it('asks for a new file when the keys or the place changed, and says why', () => {
+it('asks for a new file when the keys, the place or the settings changed, and says why', () => {
     show({ ...well, file_outdated: 'keys' });
     for (const words of [
         'Your recovery file is too old',
@@ -175,10 +176,37 @@ it('asks for a new file when the keys or the place changed, and says why', () =>
     expect(text()).toContain('The copies now go to another place');
     expect(text()).toContain('No way back yet');
 
+    show({ ...well, file_outdated: 'settings' });
+    expect(text()).toContain('Your file does not list your own settings as they are now');
+    expect(names()).toEqual(['Download the new file']);
+
     show({ ...well, problem: 'Could not connect to Offsite.', without: 2, file_outdated: 'place' });
     expect(text()).toContain('No new copy of Sokmo for 2 nights');
     expect(text()).toContain('Needs the new file');
     expect(names()).toEqual(['Download the new file', 'Copy now']);
+});
+
+it('keeps the download but cannot promise a way back when the settings are unreadable', () => {
+    const unreadable = { ...well, settings_unreadable: true };
+    show(unreadable);
+    expect(text()).not.toContain('Sokmo can come back');
+    expect(text()).not.toContain('Starts with Sokmo');
+    expect(text()).toContain('Sokmo could not read its settings, so nobody knows whether the file is complete.');
+    expect(names()).toEqual(['Download the file again']);
+
+    show({ ...unreadable, problem: 'The disk is full.' });
+    expect(text()).toContain('The disk is full.');
+    expect(text()).toContain('Sokmo could not read its settings');
+    expect(names()).toEqual(['Download the file again', 'Copy now']);
+});
+
+it('shows the warning on a phone even before the first download', () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    show({ ...well, settings_unreadable: true });
+    expect(card()?.textContent).toContain('Sokmo could not read its settings');
+    show({ ...well, settings_unreadable: true, downloaded_at: null });
+    expect(card()?.textContent).toContain('Sokmo could not read its settings');
+    expect(names()).toEqual(['Download the file']);
 });
 
 it('says why there is no new copy, how old the last one is, and copies now', async () => {

@@ -7,6 +7,9 @@ set -Eeuo pipefail
 
 if [[ ${1:-} == stubs ]]; then
     runuser() {
+        if [[ $2 == sokmo-panel && $4 == timeout && ${!#} == route:list ]]; then
+            echo "$PWD" >>"$ROOT/settings-check"
+        fi
         shift 3
         [[ $1 != psql || ! -f $ROOT/down ]] || return 2
         "$@"
@@ -111,7 +114,7 @@ initdb -D "$work/cluster" -U postgres -A trust --locale=C >/dev/null
 pg_ctl -D "$work/cluster" -w -l "$work/postgresql.log" -o "-c listen_addresses='' -k $work -p $PGPORT -c fsync=off" start >/dev/null
 
 mkdir -p "$work/ops" "$ROOT"/{etc/systemd/system,etc/cron.d,run/systemd/system,var/lib/sokmo-installer,var/lib/sokmo-update,var/backups/sokmo,running,enabled} \
-    "$ROOT/home/sokmo-panel/panel/releases"
+    "$ROOT/home/sokmo-panel/panel/releases" "$ROOT/home/sokmo-panel/panel/shared"
 sed -E -e 's|^# ops/update\.sh and ops/restore\.sh read this file.*|source "$SELF" stubs|' \
     -e 's#/(etc/systemd|etc/cron.d|var/lib/sokmo|var/backups|home/)#$ROOT/\1#g' ops/install.sh >"$work/ops/install.sh"
 grep -q '^source "$SELF" stubs$' "$work/ops/install.sh"
@@ -123,6 +126,7 @@ success='{"state":"succeeded","serving":"v0.2.0"}'
 echo "$success" >"$report"
 printf 'domain=panel.example.com\nemail=\nversion=v0.2.0\n' >"$settings"
 touch "$ROOT/etc/cron.d/sokmo-panel"
+echo 'APP_NAME=Sokmo' >"$ROOT/home/sokmo-panel/panel/shared/.env"
 panel=$ROOT/home/sokmo-panel/panel backups=$ROOT/var/backups/sokmo
 for unit in web worker maintenance background; do touch "$ROOT/etc/systemd/system/sokmo-$unit.service"; done
 printf '[Service]\nExecStart=/usr/bin/env SERVER_HOST=127.0.0.1 SERVER_PORT=8000 %s\n\n[Install]\nWantedBy=multi-user.target\n' \
@@ -131,9 +135,17 @@ printf '[Service]\nExecStart=/usr/bin/env SERVER_HOST=127.0.0.1 SERVER_PORT=8000
 # build <release>: a panel that knows two migrations, as `migrate:status` prints them.
 build() {
     mkdir -p "$panel/releases/$1"
+    ln -s "$panel/shared/.env" "$panel/releases/$1/.env"
     cat >"$panel/releases/$1/sokmo" <<'BIN'
 #!/bin/sh
 case "$*" in
+    route:list)
+        if grep -q '^APP_NAME="unfinished$' .env; then
+            echo unfinished
+            echo unfinished >&2
+            exit 1
+        fi
+        exit 0 ;;
     list)
         [ ! -f "${0%/*}/cannot-list" ] || exit 1
         [ ! -f "${0%/*}/lists-nothing" ] || exit 0
@@ -242,6 +254,42 @@ rmdir "$ROOT/var/lib/sokmo-installer/previous"
     flock 8
     refuses 'An install, an update or a restore runs now.' "a run beside another one" $backup
 ) 8>"$ROOT/var/lib/sokmo-installer/lock"
+# As after somebody replaced the file as root.
+chmod 000 "$panel/shared/.env"
+[[ ! -r $panel/shared/.env ]] || die "run this test without root, which can read every file"
+refuses "sudo chown -h sokmo-panel:sokmo-panel $panel/shared/.env && sudo -u sokmo-panel chmod 600 $panel/shared/.env" "settings that the panel cannot read" $backup
+! grep -q Restoring "$work/log" || die "it began although the panel cannot read its settings"
+mv "$panel/shared/.env" "$panel/shared/.env.away"
+refuses "There is no $panel/shared/.env." "a panel without settings" $backup
+mv "$panel/shared/.env.away" "$panel/shared/.env"
+chmod 600 "$panel/shared/.env"
+link=$panel/releases/$old/.env
+rm "$link"
+refuses "$link" "a release without its settings link" $backup
+cp "$panel/shared/.env" "$panel/shared/other"
+ln -s "$panel/shared/other" "$link"
+refuses "$link" "a release linked to other settings" $backup
+ln -sfn "$panel/current/.env" "$link"
+refuses "$link" "a link that loops once current moves" $backup
+ln -sfn "$panel/shared/.env" "$link"
+echo 'APP_NAME="unfinished' >"$panel/shared/.env"
+refuses "The panel cannot start with its settings" "an unclosed quote" $backup
+[[ $(cat "$ROOT/settings-check") == "$panel/releases/$old" ]] || die "the chosen release did not check its settings once"
+! grep -Eq 'unfinished|Restoring' "$work/log" || die "the check showed a value or began the restore"
+grep -Fq 'nothing was changed' "$work/log" || die "no word about what changed"
+echo 'APP_NAME=Sokmo' >"$panel/shared/.env"
+
+# A new try must check its settings before it clears an earlier try. Only finish can still clear it.
+note=$ROOT/var/lib/sokmo-installer/restoring
+sql postgres 'CREATE DATABASE sokmo_restoring_earlier'
+printf 'stage=filling\nincoming=sokmo_restoring_earlier\n' >"$note"
+chmod 000 "$panel/shared/.env"
+if restore $backup; then die "a new try began without readable settings"; fi
+grep -Fq 'Nothing was changed' "$work/log" || die "no word about the settings"
+[[ -f $note && $(databases) == 'sokmo sokmo_restoring_earlier' ]] || die "the earlier try was touched"
+restore finish || die "finish needed the settings"
+chmod 600 "$panel/shared/.env"
+untouched "finish after a refusal"
 [[ ! -e $ROOT/systemctl ]] || die "a refusal stopped something"
 echo "ok: refuses what cannot work before anything stops"
 

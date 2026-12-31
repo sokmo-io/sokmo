@@ -57,7 +57,7 @@ impl Program {
     }
 }
 
-async fn turned_on(app: Application) -> laravel::Result<World> {
+pub(super) async fn turned_on(app: Application) -> laravel::Result<World> {
     let world = World::new(app).await?;
     turn_on(&world).await?;
     Ok(world)
@@ -84,7 +84,7 @@ async fn run(program: &Program) -> laravel::Result<PanelCopy> {
     PanelCopy::find_or_fail(copy.id).await
 }
 
-async fn plan() -> laravel::Result<PanelCopyPlan> {
+pub(super) async fn plan() -> laravel::Result<PanelCopyPlan> {
     PanelCopyPlan::query().first_or_fail().await
 }
 
@@ -114,7 +114,7 @@ async fn answer(world: &World) -> serde_json::Value {
     body
 }
 
-async fn download(world: &World) -> String {
+pub(super) async fn download(world: &World) -> String {
     let body = answer(world).await;
     let done = world.has("/backups/recovery-file", &body["receipt"]).await;
     done.assert_ok();

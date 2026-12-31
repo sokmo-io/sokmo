@@ -3,6 +3,7 @@
 
 use std::fmt::Write;
 
+use laravel::config::app::App;
 use laravel::db;
 use laravel::model::update;
 use laravel::validation::invalid;
@@ -11,6 +12,7 @@ use sha2::{Digest, Sha256};
 
 use super::{backup_keys, panel_copies, panel_updates};
 use crate::models::{AuditLog, BackupKey, PanelCopyPlan, StorageConnection, User};
+use crate::services::own_settings::SettingsFile;
 
 /// Which panel it brings back, and from which day it is: somebody can have the files of several panels.
 fn name(url: &str, day: &str) -> String {
@@ -30,24 +32,41 @@ pub enum Outdated {
     Keys,
     /// The copies go to another place.
     Place,
+    /// Somebody added a setting to the panel's `.env`, changed one of the installer or took one away.
+    Settings,
 }
 
 /// Fingerprints of what a file depends on. The keys are long and random, so nobody finds them from these.
 struct Marks {
+    /// The first half is of the keys. The second one goes on with it while there are no own settings, as in the
+    /// marks from before the file named them, and is of their names otherwise.
     keys: String,
     place: String,
 }
 
+/// Of the letters of a fingerprint, 128 bits.
+const HALF: usize = 32;
+
 impl Marks {
-    fn of(plan: &PanelCopyPlan, connection: &StorageConnection) -> Self {
+    /// `own` has the names of the own settings, or `None` when nobody knows them.
+    fn of(plan: &PanelCopyPlan, connection: &StorageConnection, own: Option<&[String]>) -> Self {
         let app = &laravel::config().app;
         let mut keys = vec![plan.public_key.as_str(), app.cipher.name()];
         keys.extend(app.key.as_deref());
         keys.extend(app.previous_keys.iter().map(String::as_str));
         let folder = connection.object_key("panel");
         let place = [&connection.endpoint, &connection.region, &connection.bucket, &folder];
+        let mut keys = fingerprint(&keys);
+        match own {
+            Some([]) => {}
+            Some(names) => {
+                let names: Vec<_> = names.iter().map(String::as_str).collect();
+                keys.replace_range(HALF.., &fingerprint(&names)[..HALF]);
+            }
+            None => keys.replace_range(HALF.., &"?".repeat(HALF)),
+        }
         Self {
-            keys: fingerprint(&keys),
+            keys,
             place: fingerprint(&place.map(String::as_str)),
         }
     }
@@ -68,16 +87,23 @@ fn fingerprint(parts: &[&str]) -> String {
 }
 
 /// Whether the owner needs a new file. `None` too while there is no file yet.
-pub fn outdated(plan: &PanelCopyPlan, connection: &StorageConnection) -> Option<Outdated> {
+pub fn outdated(plan: &PanelCopyPlan, connection: &StorageConnection, own: Option<&[String]>) -> Option<Outdated> {
     plan.downloaded_at?;
-    let now = Marks::of(plan, connection);
-    if plan.file_keys.as_ref() != Some(&now.keys) {
+    let now = Marks::of(plan, connection, own);
+    let file = plan.file_keys.as_deref().unwrap_or_default();
+    if file.get(..HALF) != now.keys.get(..HALF) {
         Some(Outdated::Keys)
     } else if plan.file_place.as_ref() != Some(&now.place) {
         Some(Outdated::Place)
+    } else if own.is_some() && file != now.keys {
+        Some(Outdated::Settings)
     } else {
         None
     }
+}
+
+pub async fn own_settings() -> laravel::Result<Option<Vec<String>>> {
+    Ok(laravel::resolve::<SettingsFile>().await?.own_names().await)
 }
 
 /// The file, and the receipt that [`saved`] wants.
@@ -104,6 +130,7 @@ async fn parts() -> laravel::Result<(BackupKey, PanelCopyPlan, StorageConnection
 
 /// Makes the file. All but the two keys are comments, so `age` reads the file as it is.
 pub async fn download(user: &User) -> laravel::Result<File> {
+    let own = own_settings().await?;
     db::transaction(async |_| {
         let (team_key, plan, connection) = parts().await?;
         AuditLog::for_team(
@@ -120,8 +147,8 @@ pub async fn download(user: &User) -> laravel::Result<File> {
             &laravel::now().strftime("%Y%m%d").to_string(),
         );
         Ok(File {
-            content: text(&name, &plan, &connection, &team_key.public_key, &team_key.private_key)?,
-            receipt: Marks::of(&plan, &connection).receipt(&team_key),
+            content: text(&name, &plan, &connection, &team_key, own.as_deref())?,
+            receipt: Marks::of(&plan, &connection, own.as_deref()).receipt(&team_key),
             name,
         })
     })
@@ -131,9 +158,10 @@ pub async fn download(user: &User) -> laravel::Result<File> {
 /// Notes that the owner has the file, with the backup key in it. An answer that got lost on its way never comes
 /// here, and neither does a file from before a change.
 pub async fn saved(receipt: &str) -> laravel::Result<()> {
+    let own = own_settings().await?;
     db::transaction(async |_| {
         let (team_key, mut plan, connection) = parts().await?;
-        let marks = Marks::of(&plan, &connection);
+        let marks = Marks::of(&plan, &connection, own.as_deref());
         if marks.receipt(&team_key) != receipt {
             invalid!(receipt => "Something in this file changed in the meantime. Download it again.");
         }
@@ -148,19 +176,116 @@ pub async fn saved(receipt: &str) -> laravel::Result<()> {
     .await
 }
 
-fn text(
-    name: &str,
-    plan: &PanelCopyPlan,
-    connection: &StorageConnection,
-    team_public_key: &str,
-    team_key: &str,
-) -> laravel::Result<String> {
-    let app = &laravel::config().app;
+/// The settings that a new server does not have: the keys whole, and of the own ones the names.
+fn settings(app: &App, own: Option<&[String]>) -> String {
     let app_key = app.key.as_deref().unwrap_or_default();
     let mut settings = format!("#   APP_KEY={app_key}\n#   APP_CIPHER={}\n", app.cipher.name());
     if !app.previous_keys.is_empty() {
         let _ = writeln!(settings, "#   APP_PREVIOUS_KEYS={}", app.previous_keys.join(","));
     }
+    match own {
+        Some(names) => added_settings(&mut settings, names),
+        None => settings.push_str(
+            "\
+#
+#    Sokmo could not read its settings when it made this file. If you added some on the old server, such as a
+#    mail server, add them again too.
+#    Leave out settings for the queue, sessions, the cache and Redis until the new panel works. An old queue
+#    can hold jobs that would run again.
+",
+        ),
+    }
+    settings
+}
+
+fn added_settings(settings: &mut String, names: &[String]) {
+    let mut put_back = String::new();
+    let mut database = String::new();
+    let mut queue = String::new();
+    let mut address = String::new();
+    for name in names {
+        let group = match name.as_str() {
+            "DB_CONNECTION"
+            | "DB_READ_HOSTS"
+            | "DB_WRITE_URL"
+            | "DB_STICKY"
+            | "SESSION_CONNECTION"
+            | "DB_CACHE_CONNECTION"
+            | "DB_CACHE_LOCK_CONNECTION"
+            | "DB_FEATURE_CONNECTION"
+            | "DB_QUEUE_CONNECTION"
+            | "DB_QUEUE_FAILED_CONNECTION"
+            | "DB_WORKFLOW_CONNECTION" => &mut database,
+            "QUEUE_CONNECTION"
+            | "REDIS_URL"
+            | "REDIS_DB"
+            | "REDIS_QUEUE_CONNECTION"
+            | "REDIS_QUEUE"
+            | "SQS_PREFIX"
+            | "SQS_QUEUE"
+            | "SQS_SUFFIX"
+            | "AWS_ENDPOINT_URL_SQS"
+            | "SQS_OVERFLOW_ENABLED"
+            | "SQS_OVERFLOW_STORE"
+            | "LARAVEL_CLOUD_MANAGED_QUEUES_CONFIG"
+            | "CLOUD_QUEUE_OVERFLOW_ENABLED"
+            | "CLOUD_QUEUE_OVERFLOW_STORE"
+            | "CLOUD_QUEUE_OVERFLOW_ALWAYS"
+            | "BROADCAST_QUEUE_CONNECTION"
+            | "MAIL_QUEUE_CONNECTION"
+            | "SMS_QUEUE_CONNECTION"
+            | "DB_QUEUE_TABLE"
+            | "SESSION_DRIVER"
+            | "CACHE_STORE"
+            | "REDIS_CACHE_CONNECTION"
+            | "REDIS_CACHE_DB"
+            | "REDIS_CACHE_LOCK_CONNECTION"
+            | "BROADCAST_CONNECTION" => &mut queue,
+            "SOKMO_PANEL_IP" => &mut address,
+            _ => &mut put_back,
+        };
+        let _ = writeln!(group, "#      {name}");
+    }
+    if !put_back.is_empty() {
+        settings.push_str(
+            "\
+#
+#    You also changed or added these settings on the old server. Write each one there again with its value. If
+#    its line is there already, change that line:
+",
+        );
+        settings.push_str(&put_back);
+        settings.push_str("#    Their values are not in this file. Keep them in a password manager.\n");
+    }
+    if !database.is_empty() {
+        settings.push_str("#\n#    Leave these out because the copy goes into the database of the new server.\n");
+        settings.push_str(&database);
+    }
+    if !queue.is_empty() {
+        settings.push_str(
+            "\
+#
+#    Leave these out at first. They can lead to old jobs that would run again, or to a Redis server that is not
+#    ready. Set them again when the new panel works, that queue is empty and that server answers.
+",
+        );
+        settings.push_str(&queue);
+    }
+    if !address.is_empty() {
+        settings.push_str("#\n#    Use the address of the new server, or leave this out.\n");
+        settings.push_str(&address);
+    }
+}
+
+fn text(
+    name: &str,
+    plan: &PanelCopyPlan,
+    connection: &StorageConnection,
+    team_key: &BackupKey,
+    own: Option<&[String]>,
+) -> laravel::Result<String> {
+    let app = &laravel::config().app;
+    let settings = settings(app, own);
     let folder = connection.object_key("panel");
     let made = laravel::now().strftime("%Y-%m-%d %H:%M UTC");
     let release = panel_updates::running_version();
@@ -210,14 +335,17 @@ fn text(
 #
 # 5. Open /home/sokmo-panel/panel/shared/.env. Remove each line there that begins with APP_KEY, APP_CIPHER or
 #    APP_PREVIOUS_KEYS, and add these. Without them no saved secret opens, also not the way to your servers:
-{settings}#    Other settings that you added there on the old server, such as a mail server, belong there again too.
-#
+{settings}#
 # 6. Bring the copy in:
 #      bash /usr/local/lib/sokmo-update/current/restore.sh $copy
 #    Work that ran or waited when the copy was made does not go on. Sokmo says so where it stopped.
 #
-# 7. Sign in with your usual password. Look at each server and site. What was added after the copy was made
-#    runs on, but Sokmo does not know it: connect it again.
+# 7. Sign in with your usual password. A passkey works only at the old address of the panel. If you cannot get in
+#    without it, run this on the new server, open the link that it prints and choose a new password:
+#      sudo sokmo-rescue <email> --second-factor
+#    This also removes your old passkeys and your authenticator app. Set up a new one after you sign in.
+#    Then look at each server and site. What was added after the copy was made runs on, but Sokmo does not know
+#    it: connect it again.
 #
 # 8. For each team that uses GitHub, open Connections > GitHub. Check where pushes go. Only if this panel
 #    replaces the old one, choose Send pushes here and confirm. Never do this to test a backup.
@@ -231,10 +359,10 @@ fn text(
 # Opens the copies of Sokmo. Public key: {}
 {}
 #
-# Opens the backups of the sites of the first team. Public key: {team_public_key}
-{team_key}
+# Opens the backups of the sites of the first team. Public key: {}
+{}
 ",
-        plan.public_key, &**plan.private_key,
+        plan.public_key, &**plan.private_key, team_key.public_key, &**team_key.private_key,
     ))
 }
 
@@ -247,7 +375,78 @@ fn one_line(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::name;
+    use super::{App, name, settings};
+
+    #[test]
+    fn an_outside_queue_must_be_empty_before_it_is_used_again() {
+        let names = [
+            "MAIL_MAILER",
+            "QUEUE_CONNECTION",
+            "REDIS_URL",
+            "REDIS_DB",
+            "REDIS_QUEUE_CONNECTION",
+            "REDIS_QUEUE",
+            "SQS_PREFIX",
+            "SQS_QUEUE",
+            "SQS_SUFFIX",
+            "AWS_ENDPOINT_URL_SQS",
+            "LARAVEL_CLOUD_MANAGED_QUEUES_CONFIG",
+            "DB_QUEUE_TABLE",
+            "SESSION_DRIVER",
+            "CACHE_STORE",
+        ]
+        .map(String::from);
+        let text = settings(&App::default(), Some(&names));
+        let (put_back, queue) = text.split_once("Leave these out at first.").unwrap();
+        assert!(put_back.contains("#      MAIL_MAILER\n"));
+        for name in &names[1..] {
+            let line = format!("#      {name}\n");
+            assert!(!put_back.contains(&line) && queue.contains(&line), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_old_database_connections_stay_out() {
+        let names = [
+            "SESSION_CONNECTION",
+            "DB_QUEUE_CONNECTION",
+            "DB_QUEUE_FAILED_CONNECTION",
+            "DB_CACHE_CONNECTION",
+            "DB_CACHE_LOCK_CONNECTION",
+            "DB_FEATURE_CONNECTION",
+            "DB_WORKFLOW_CONNECTION",
+        ]
+        .map(String::from);
+        let text = settings(&App::default(), Some(&names));
+        assert!(!text.contains("Write each one"));
+        let (_, database) = text.split_once("the database of the new server.\n").unwrap();
+        for name in names {
+            assert!(database.contains(&format!("#      {name}\n")));
+        }
+    }
+
+    #[test]
+    fn the_copy_goes_to_the_new_servers_database() {
+        let names = ["DB_CONNECTION", "DB_READ_HOSTS", "DB_STICKY", "DB_WRITE_URL"].map(String::from);
+        let text = settings(&App::default(), Some(&names));
+        assert!(!text.contains("Write each one"));
+        assert!(text.contains("Leave these out because the copy goes into the database of the new server."));
+        for name in names {
+            assert!(text.contains(&format!("#      {name}\n")));
+        }
+    }
+
+    #[test]
+    fn the_old_address_stays_out_of_the_settings_to_put_back() {
+        let names = ["DB_MAX_CONNECTIONS", "SOKMO_PANEL_IP"].map(String::from);
+        let text = settings(&App::default(), Some(&names));
+        let (put_back, address) = text
+            .split_once("Use the address of the new server, or leave this out.")
+            .unwrap();
+        assert!(put_back.contains("DB_MAX_CONNECTIONS"));
+        assert!(!put_back.contains("SOKMO_PANEL_IP"));
+        assert!(address.contains("#      SOKMO_PANEL_IP\n"));
+    }
 
     #[test]
     fn the_name_says_which_panel_and_day() {
