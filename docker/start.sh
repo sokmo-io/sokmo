@@ -29,7 +29,7 @@ run() {
     wait "$step"
     step=''
 }
-# shellcheck disable=SC2329 # The trap below calls it.
+# shellcheck disable=SC2317,SC2329 # The trap below calls it.
 # The panel first, so that the database has nobody left to wait for.
 stop() {
     trap '' TERM INT
