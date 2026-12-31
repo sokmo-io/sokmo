@@ -60,6 +60,8 @@ docker run --rm -p 127.0.0.1:8000:8000 -e SOKMO_DEMO=true ghcr.io/sokmo-io/sokmo
 
 Open <http://localhost:8000>. Press Ctrl+C to end the demo and remove its data. The [guide](https://sokmo.io/docs/try-sokmo) says what to look at.
 
+Without `SOKMO_DEMO` the same image opens an empty panel of your own, which keeps its data in a volume and connects to your servers: see [Run the panel in Docker](docs/docker.md).
+
 ## Running Sokmo locally
 
 The installer will be available with v0.2. To run Sokmo from source, you need Rust 1.99 or later, Node.js 24.11 (or 26 and later) and PostgreSQL.
