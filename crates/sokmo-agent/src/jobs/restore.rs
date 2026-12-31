@@ -20,7 +20,7 @@ use sokmo_engine::laravel_php::MAX_MISSING;
 use sokmo_engine::restore::{Download, Restored, Space};
 
 use super::download::{Got, Object, Plain, open};
-use super::sweep::read_problem;
+use super::sweep::checked_read;
 use super::{Cleanup, PROGRESS};
 use crate::copies::{FINISHED, Unfinished, working_sql};
 use crate::database::BUSY;
@@ -232,11 +232,10 @@ impl<H: Host> Restore<'_, H> {
         let trusted = "SELECT name || ' ' || bool_or(trusted) FROM pg_available_extension_versions GROUP BY name;";
         let trusted = query_for(self.host, BUSY, "postgres", trusted).context(JobProblem::DatabaseUnavailable)?;
         let sql = "SELECT extname FROM pg_catalog.pg_extension;";
-        let live = query_for(self.host, BUSY, &self.database.name, sql)
-            .with_context(|| read_problem(self.host, self.database))?;
-        if live.trim().is_empty() && read_problem(self.host, self.database) == JobProblem::DatabaseMissing {
-            return Err(JobProblem::DatabaseMissing.into());
-        }
+        let live = match query_for(self.host, BUSY, &self.database.name, sql) {
+            Ok(names) if !names.trim().is_empty() => names,
+            other => checked_read(self.host, self.database, other)?,
+        };
         let find = |name: &str| {
             trusted
                 .lines()
@@ -274,11 +273,11 @@ impl<H: Host> Restore<'_, H> {
                  - (SELECT coalesce(sum(size), 0) FROM pg_ls_waldir()))::bigint;",
             self.database.name
         );
-        let why = || read_problem(self.host, self.database);
-        let sizes = query_for(self.host, SIZE_SECONDS, "postgres", &sizes).with_context(why)?;
+        let sizes = query_for(self.host, SIZE_SECONDS, "postgres", &sizes);
+        let sizes = checked_read(self.host, self.database, sizes)?;
         let mut sizes = sizes.lines().map(|line| line.trim().parse::<u64>().ok());
-        let live = sizes.next().flatten().with_context(why)?;
-        let log = sizes.next().flatten().with_context(why)?;
+        let live = sizes.next().flatten().context(JobProblem::DatabaseUnreadable)?;
+        let log = sizes.next().flatten().context(JobProblem::DatabaseUnreadable)?;
         let data = live.max(compressed.saturating_mul(GROWTH));
         let needed = data.saturating_add(log.min(data)).saturating_add(RESERVE);
         let free = free(self.host, folder)?;

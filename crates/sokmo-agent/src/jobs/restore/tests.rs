@@ -1758,8 +1758,9 @@ fn shop() -> DatabaseIdentity {
 
 struct Refusal {
     at: &'static str,
-    present: &'static str,
+    counts: &'static str,
     checks: Cell<usize>,
+    seconds: Cell<u64>,
 }
 
 impl Host for Refusal {
@@ -1770,11 +1771,6 @@ impl Host for Refusal {
             _ => {}
         }
         let sql = std::str::from_utf8(input)?;
-        if sql.starts_with("SELECT COUNT(*) FROM pg_database") {
-            assert_eq!(args[1], "5");
-            self.checks.set(self.checks.get() + 1);
-            return Ok(self.present.into());
-        }
         assert_eq!(program, "/usr/bin/timeout");
         if sql.contains("pg_database_size") {
             assert_eq!(args[1], "600");
@@ -1782,6 +1778,11 @@ impl Host for Refusal {
         // Only the removal of an earlier copy may take as long as it needs: a large database goes slowly.
         assert!(args[1].parse::<u64>().unwrap() > 0 || sql.contains("DROP DATABASE"));
         ensure!(!sql.contains(self.at), "private detail");
+        if sql.starts_with("SELECT count(*), count(*) FILTER") {
+            self.seconds.set(args[1].parse()?);
+            self.checks.set(self.checks.get() + 1);
+            return Ok(self.counts.into());
+        }
         if sql.contains("max_wal_size") && self.at != "no row" {
             return Ok("100\n0".into());
         }
@@ -1792,11 +1793,12 @@ impl Host for Refusal {
     }
 }
 
-fn refused(at: &'static str, present: &'static str) -> Refusal {
+fn refused(at: &'static str, counts: &'static str) -> Refusal {
     Refusal {
         at,
-        present,
+        counts,
         checks: Cell::default(),
+        seconds: Cell::default(),
     }
 }
 
@@ -1813,8 +1815,36 @@ fn on<'a>(host: &'a Refusal, database: &'a DatabaseIdentity) -> Restore<'a, Refu
 }
 
 #[test]
+fn restore_problems_check_the_live_database_again_before_making_a_copy() {
+    for (at, answer, reason) in [
+        ("unused", "0|0", JobProblem::DatabaseMissing),
+        ("unused", "1|0", JobProblem::DatabaseNotOwned),
+        ("unused", "", JobProblem::DatabaseUnreadable),
+        ("unused", "0|1", JobProblem::DatabaseUnreadable),
+        ("shobj_description", "0|0", JobProblem::DatabaseUnreadable),
+    ] {
+        let host = refused(at, answer);
+        let site = shop();
+        let error = on(&host, &site).short_of("/data", 1).unwrap_err();
+        assert_eq!(error.downcast_ref(), Some(&reason));
+    }
+}
+
+#[test]
+fn restore_problems_allow_a_readable_database_of_the_site() {
+    let host = refused("unused", "1|1");
+    let site = shop();
+    assert_eq!(on(&host, &site).short_of("/data", 1).unwrap(), None);
+    // A busy server gets the time of a question that decides. Only the reason of a failure is asked quickly.
+    assert_eq!(host.seconds.get(), 15);
+    let host = refused("pg_database_size", "1|1");
+    on(&host, &site).short_of("/data", 1).unwrap_err();
+    assert_eq!(host.seconds.get(), 5);
+}
+
+#[test]
 fn restore_problems_do_not_wait_forever_for_postgresql() {
-    let host = refused("pg_database_size", "1");
+    let host = refused("pg_database_size", "1|1");
     let site = shop();
     let restore = on(&host, &site);
     restore.extensions(&[], &mut status(restore.id)).unwrap();
@@ -1824,7 +1854,7 @@ fn restore_problems_do_not_wait_forever_for_postgresql() {
 
 #[test]
 fn restore_problems_signing_in_to_the_new_database_are_about_setup() {
-    let host = refused("\\connect", "1");
+    let host = refused("\\connect", "1|1");
     let site = shop();
     let Err(error) = on(&host, &site).create(&[]) else {
         panic!("the login was refused");
@@ -1835,7 +1865,7 @@ fn restore_problems_signing_in_to_the_new_database_are_about_setup() {
 #[test]
 fn restore_problems_setting_up_the_role_or_copy_are_about_setup() {
     for at in ["CREATE ROLE", "ALTER DATABASE"] {
-        let host = refused(at, "1");
+        let host = refused(at, "1|1");
         let site = shop();
         let error = on(&host, &site).create(&[]).unwrap_err();
         assert_eq!(
@@ -1851,7 +1881,7 @@ fn restore_failure(at: &'static str, program: &str) -> JobStatus {
     use base64::{Engine, prelude::BASE64_STANDARD};
     use sokmo_engine::job::JobWork;
 
-    let host = refused(at, "1");
+    let host = refused(at, "1|1");
     let folder = tempfile::tempdir().unwrap();
     let jobs = Jobs {
         host: &host,
@@ -1928,7 +1958,7 @@ fn restore_problems_recheck_a_failed_read_or_empty_size_once() {
         ("no row", true),
         ("no row", false),
     ] {
-        let host = refused(at, "0");
+        let host = refused(at, "0|0");
         let site = shop();
         let restore = on(&host, &site);
         let error = if extensions {

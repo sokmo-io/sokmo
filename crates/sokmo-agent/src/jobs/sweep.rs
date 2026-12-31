@@ -3,7 +3,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use sokmo_engine::agent::DatabaseIdentity;
 use sokmo_engine::copies::DatabaseName;
 use sokmo_engine::database::DatabaseKind;
@@ -11,7 +11,9 @@ use sokmo_engine::job::{JobProblem, JobState, JobWork, job_id_time};
 
 use super::finish::{Cleanup, Pending};
 use super::{Jobs, KEEP};
+use crate::database::{BUSY, PATIENCE};
 use crate::host::Host;
+use crate::remote_db::query_for;
 
 pub(super) enum Admission {
     Ready,
@@ -51,18 +53,68 @@ pub(super) fn read_problem(host: &impl Host, database: &DatabaseIdentity) -> Job
     }
 }
 
+enum Live {
+    Present,
+    Missing,
+    Foreign,
+    Unreadable,
+}
+
+impl Live {
+    fn require(self) -> Result<(), JobProblem> {
+        match self {
+            Self::Present => Ok(()),
+            Self::Missing => Err(JobProblem::DatabaseMissing),
+            Self::Foreign => Err(JobProblem::DatabaseNotOwned),
+            Self::Unreadable => Err(JobProblem::DatabaseUnreadable),
+        }
+    }
+}
+
+/// Count the name and the proof of ownership in the same snapshot.
+fn live(host: &impl Host, database: &DatabaseIdentity, seconds: &str) -> Result<Live> {
+    let DatabaseIdentity { name, owner, .. } = database;
+    let sql = format!(
+        "SELECT count(*), count(*) FILTER (WHERE r.rolname = '{name}' \
+         AND shobj_description(r.oid, 'pg_authid') = 'sokmo:{owner}') \
+         FROM pg_database d LEFT JOIN pg_roles r ON r.oid = d.datdba WHERE d.datname = '{name}';"
+    );
+    let counts = query_for(host, seconds, "postgres", &sql)?;
+    Ok(match counts.trim() {
+        "1|1" => Live::Present,
+        "0|0" => Live::Missing,
+        "1|0" => Live::Foreign,
+        _ => Live::Unreadable,
+    })
+}
+
+pub(super) fn checked_read(host: &impl Host, database: &DatabaseIdentity, read: Result<String>) -> Result<String> {
+    // A restore that can go on waits for a busy server. After a failure this only looks for the reason.
+    let seconds = if read.is_ok() { BUSY } else { PATIENCE };
+    live(host, database, seconds).unwrap_or(Live::Unreadable).require()?;
+    read.context(JobProblem::DatabaseUnreadable)
+}
+
 impl<H: Host> Jobs<'_, H> {
     pub(super) fn admit(&self, now: Duration, work: &JobWork, cleanup: Cleanup) -> Result<Admission> {
         let admission = self.sweep(now, work, cleanup)?;
         if !matches!(admission, Admission::Ready) {
             return Ok(admission);
         }
-        let checked = self.check(work);
-        // PostgreSQL checks the database and its owner together. A marked MySQL or MariaDB
-        // account can outlive the database. A failed ownership check alone proves neither is gone.
         if let JobWork::RestoreDatabase { database, .. } = work
-            && (checked.is_err() || database.kind != DatabaseKind::Postgresql)
+            && database.kind == DatabaseKind::Postgresql
         {
+            let checked = live(self.host, database, BUSY)
+                .map_err(|_| JobProblem::DatabaseUnavailable)
+                .and_then(Live::require);
+            return Ok(match checked {
+                Ok(()) => Admission::Ready,
+                Err(problem) => Admission::Refused(problem),
+            });
+        }
+        let checked = self.check(work);
+        // A marked MySQL or MariaDB account can outlive the database.
+        if let JobWork::RestoreDatabase { database, .. } = work {
             match present(self.host, database) {
                 Ok(true) => {}
                 Ok(false) => return Ok(Admission::Refused(JobProblem::DatabaseMissing)),
