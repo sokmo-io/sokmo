@@ -2051,5 +2051,4 @@ async fn an_old_agents_refusal_needs_proof_that_the_database_is_missing(app: App
     Ok(())
 }
 
-#[path = "missing.rs"]
 mod missing;
