@@ -5,6 +5,7 @@ use sokmo_engine::database::{LOCKED, UTF8_AGENT};
 use sokmo_engine::{OutputStream, RunningCommand, SiteTarget};
 use sokmo_mcp::{AppCommand, CommandResult, FailedStore, QueueState, QueueStatus};
 
+use crate::actions::example_answers;
 use crate::actions::log_sources::has_agent;
 use crate::models::{DaemonStatus, Runtime, ServerStatus, Site, SiteStatus};
 use crate::services::remote::Remote;
@@ -146,6 +147,9 @@ pub async fn workers(site: &Site) -> laravel::Result<Vec<DaemonStatus>> {
         &format!("site:workers:{}:{}:{}", site.public_id, site.workers, site.horizon),
         15.seconds(),
         async || {
+            if example_answers::owner().await?.is_some() {
+                return Ok(vec![DaemonStatus::Active; usize::try_from(site.workers)?]);
+            }
             let remote = laravel::resolve::<dyn Remote>().await?;
             let connection = remote.connect_for_poll(&site.server).await?;
             let states = super::sites::unit_states(&connection, site).await?;
@@ -252,6 +256,9 @@ async fn database_target(site: &Site) -> laravel::Result<SiteTarget> {
 }
 
 async fn query<T: DeserializeOwned>(site: &Site, target: &SiteTarget, report: Report) -> laravel::Result<T> {
+    if example_answers::owner().await?.is_some() {
+        return Ok(serde_json::from_value(example_answers::report(&report))?);
+    }
     let remote = laravel::resolve::<dyn Remote>().await?;
     let (connection, command) = if site.database_server_id.is_some() {
         let host = super::databases::host(site).await?;

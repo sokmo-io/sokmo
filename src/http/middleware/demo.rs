@@ -4,23 +4,11 @@ use laravel::inertia;
 use laravel::prelude::*;
 use serde_json::json;
 
-use crate::config::sokmo::Sokmo;
+use crate::actions::example_answers::owner;
 use crate::models::User;
 use crate::services::trusted_devices;
 
-/// The owner of the example team (`database/seeders/demo.rs`). Nobody can own an address at example.com, so a
-/// panel with real people never signs anybody in here.
-const OWNER: &str = "asyraf@example.com";
 const OFF: &str = "This is off in the demo. On your own Sokmo it works.";
-
-/// Who everybody is in a demo. None on every other panel, also when it has the setting by mistake.
-pub async fn owner() -> laravel::Result<Option<User>> {
-    if !laravel::config().section::<Sokmo>().demo {
-        return Ok(None);
-    }
-    // Boxed, here and below: every page runs on top of this and shares its stack.
-    Box::pin(User::first_where(User::email.eq(OWNER))).await
-}
 
 /// Opens a demo without a sign-in. Before Inertia, which puts the person in what every page gets.
 #[middleware]

@@ -55,4 +55,6 @@ Do not run the scheduler with the demo data. Its sites do not exist, so they wou
 
 With `SOKMO_DEMO=true` and `SOKMO_REQUIRE_TWO_FACTOR=false` the demo data opens without a sign-in, and nothing can be changed. A panel without the demo team still asks people to sign in, but reaches no server while the setting is on.
 
+`cargo run -- db:seed demo_past` fills an empty panel with the demo data and a past: a day of server readings, uptime, updates and two weeks of backups.
+
 `cargo run -- db:seed fleet` adds a second demo team with 20 servers and 400 sites.

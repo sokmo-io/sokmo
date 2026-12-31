@@ -10,6 +10,7 @@ use sokmo_engine::agent::{JOURNAL_AGENT, ServerLog};
 use sokmo_engine::{OutputStream, RunningCommand, SiteTarget};
 use tokio::time::Instant;
 
+use crate::actions::example_answers;
 use crate::actions::log_sources::{Loaded, agent_version};
 use crate::models::{DaemonKind, Server, Site};
 use crate::services::{commands, remote::Remote};
@@ -33,6 +34,16 @@ pub struct Journal {
     lines: VecDeque<Line>,
     cursor: Option<String>,
     missing: bool,
+}
+
+impl Journal {
+    pub(super) fn example(lines: Vec<Line>, cursor: &str) -> Self {
+        Self {
+            lines: lines.into(),
+            cursor: Some(cursor.to_owned()),
+            missing: false,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -124,6 +135,9 @@ async fn read_site(
             ..Default::default()
         });
     }
+    if example_answers::owner().await?.is_some() {
+        return Ok(example_answers::journal(kind, since));
+    }
     let target = site.target()?;
     let server = Server::find_or_fail(site.server_id).await?;
     let redactor = Redactor::for_site(site);
@@ -154,6 +168,9 @@ async fn read_site(
 
 /// The newest lines of a log of a server itself.
 pub async fn newest(remote: &dyn Remote, source: &Loaded, lines: u32) -> laravel::Result<Journal> {
+    if example_answers::owner().await?.is_some() {
+        return Ok(example_answers::server_journal());
+    }
     let connection = remote
         .connect_for_poll(&source.server)
         .await
