@@ -180,16 +180,9 @@ async fn digest(channel: &Channel, now: &ZonedDateTime) -> laravel::Result<Messa
         .to_zoned_datetime(channel.zone())
         .strftime("%H:%M on %-d %B")
         .to_string();
-    let (title, mut text) = if trouble {
-        (parts.join(", "), format!("What happened since {since}."))
-    } else {
-        // A quiet day still gets its line: silence would look the same as a broken channel or panel.
-        ("no problems".to_owned(), format!("No problems since {since}."))
-    };
     // The email says it beside its picture.
-    if let Some(left_out) = left_out.filter(|_| picture.is_none()) {
-        text = format!("{text} {left_out}");
-    }
+    let left_out = left_out.filter(|_| picture.is_none());
+    let (title, text) = said(&parts, &since, left_out);
     Ok(Message {
         title: truncate(&format!("Daily summary: {title}"), 250),
         text,
@@ -248,6 +241,20 @@ async fn failing(incidents: &[SiteIncident], down: &[&Outage], now: Timestamp) -
         .get()
         .await?;
     Ok(sites.into_iter().map(|site| (site.id, site.name)).collect())
+}
+
+/// The title and the text, from the parts that need a look.
+fn said(parts: &[String], since: &str, left_out: Option<String>) -> (String, String) {
+    let (title, text) = if parts.is_empty() {
+        // A quiet day still gets its line: silence would look the same as a broken channel or panel.
+        ("no problems".to_owned(), format!("No problems since {since}."))
+    } else {
+        (parts.join(", "), format!("What happened since {since}."))
+    };
+    match left_out {
+        Some(left_out) => (title, format!("{text} {left_out}")),
+        None => (title, text),
+    }
 }
 
 /// Says that sites are missing, or "No problems" would speak for them too.

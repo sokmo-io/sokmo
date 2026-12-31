@@ -43,7 +43,6 @@
         "src/actions/protection_sums.rs > count": 110,
         "src/actions/restores.rs": 1700,
         "src/actions/restores.rs > prepare": 110,
-        "src/actions/server_agents.rs > enroll": 110,
         "src/actions/server_builds.rs": 1600,
         "src/actions/server_builds.rs > explain": 120,
         "src/actions/sites.rs > remove": 150,
