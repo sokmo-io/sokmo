@@ -102,6 +102,10 @@ pub enum JobProblem {
     DatabaseNotOwned,
     /// The restore could not read the live database.
     DatabaseUnreadable,
+    /// The backup has no usable database definition.
+    BackupLocaleUnknown,
+    /// PostgreSQL cannot create a database with the requested locale and encoding.
+    DatabaseLocaleUnavailable,
     /// The database program could not prepare the temporary database or its login.
     DatabaseSetupFailed,
     /// `pg_restore`, `mysql` or `mariadb` ended with an error.
@@ -389,6 +393,12 @@ impl JobProblem {
             Self::DatabaseUnreadable => {
                 "Sokmo could not read the database of this site. Check the database log on the server, then try again."
             }
+            Self::BackupLocaleUnknown => {
+                "Sokmo could not read the encoding and locale of the backup. Restore it by hand."
+            }
+            Self::DatabaseLocaleUnavailable => {
+                "PostgreSQL could not use the encoding and locale of the backup. Check the locales on the server."
+            }
             Self::DatabaseSetupFailed => {
                 "The database program could not prepare a temporary database. Check its log on the server, then try again."
             }
@@ -492,6 +502,8 @@ impl JobProblem {
             | Self::DatabaseMissing
             | Self::DatabaseNotOwned
             | Self::DatabaseUnreadable
+            | Self::BackupLocaleUnknown
+            | Self::DatabaseLocaleUnavailable
             | Self::DatabaseSetupFailed
             | Self::RestoreFailed
             | Self::RestoreIncomplete

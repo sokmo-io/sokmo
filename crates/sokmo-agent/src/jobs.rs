@@ -558,7 +558,8 @@ impl<H: Host> Jobs<'_, H> {
             };
             match work {
                 JobWork::RestoreDatabase { download, keep_as, .. } => {
-                    restore.run(status, download, keep_as.as_deref(), &mut |status| self.write(status))
+                    let allow = sweep::allow_missing(work);
+                    restore.run(status, download, keep_as.as_deref(), allow, &mut |s| self.write(s))
                 }
                 JobWork::SwitchDatabase { copy, keep_as, .. } => restore.switch(copy, keep_as),
                 JobWork::RemoveCopy { copy, job, .. } => restore.remove(copy, job.as_deref()),
@@ -572,8 +573,7 @@ impl<H: Host> Jobs<'_, H> {
             (_, Err(_)) => Some(offline),
         };
         if problem.is_some() {
-            // A stop ends every process of the unit at once. If that is why a program failed, this
-            // one is gone before it can call that a problem.
+            // A stop kills the whole unit. Give it time to reach us before reporting a failure.
             std::thread::sleep(Duration::from_secs(1));
         }
         Ok(problem)

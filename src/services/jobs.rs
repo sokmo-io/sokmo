@@ -96,6 +96,7 @@ pub fn restore_database(site: &Site, download: Download, keep_as: Option<&str>) 
     JobRequest {
         id: laravel::str::uuid7().to_string(),
         work: JobWork::RestoreDatabase {
+            allow_missing: false,
             database: site.database_identity(),
             download,
             keep_as: keep_as.map(str::to_owned),

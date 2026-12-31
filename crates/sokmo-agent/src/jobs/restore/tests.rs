@@ -552,7 +552,7 @@ impl Fixture {
         let mut steps = Vec::new();
         let problem = self
             .restore()
-            .run(&mut status, &download, keep_as, &mut |status| {
+            .run(&mut status, &download, keep_as, false, &mut |status| {
                 if steps.last() != Some(&status.step) {
                     steps.push(status.step);
                 }
@@ -1116,6 +1116,7 @@ fn a_restore_that_fails_leaves_nothing_and_says_why() {
         &mut super::tests::status(&fixture.id),
         &download(&storage.url, object.len(), &key),
         None,
+        false,
         &mut |_| Ok(()),
     );
     assert_eq!(problem.unwrap(), Some(JobProblem::OlderPostgres));
@@ -1150,7 +1151,10 @@ fn extensions_come_from_the_server_and_special_ones_need_the_sites_database() {
 
     let mut status = super::tests::status(&fixture.id);
     let wanted = ["pg_trgm".to_owned(), "not_there".to_owned()];
-    let (problem, _) = fixture.restore().extensions(&wanted, &mut status).unwrap();
+    let (problem, _) = fixture
+        .restore()
+        .extensions(&wanted, &mut status, &Source::Live)
+        .unwrap();
     assert_eq!(problem, Some(JobProblem::MissingDatabaseExtensions));
     assert_eq!(status.missing, ["not_there"]);
 }
@@ -1216,7 +1220,7 @@ fn names_of_the_site_do_not_stand_in_for_those_of_postgresql() {
         assert_eq!(noted, "0", "{step}");
     };
     let mut status = status(&fixture.id);
-    fixture.restore().extensions(&[], &mut status).unwrap();
+    fixture.restore().extensions(&[], &mut status, &Source::Live).unwrap();
     quiet("extensions");
     let new = sokmo_engine::agent::NewDatabaseLogin {
         name: format!("{live}_report"),
@@ -1274,7 +1278,7 @@ fn a_report_is_read_with_a_login_of_its_own_that_goes_again() {
 fn rows_are_counted_with_the_login_of_the_restore() {
     let fixture = Fixture::new("counted");
     let restore = fixture.restore();
-    let password = restore.create(&[]).unwrap();
+    let password = restore.create(&[], &Source::Live).unwrap();
     let name = temporary(&fixture.id);
     let tables: String = (1..=4)
         .map(|n| format!("CREATE TABLE public.part{n} AS SELECT 1 AS id;\n"))
@@ -1360,7 +1364,7 @@ fn a_new_database_belongs_to_the_site_only_after_its_extensions() {
         id: "019b4d3c-7a00-7c3e-9b1a-0123456789ab",
         database: &database,
     };
-    let password = restore.create(&["pgstattuple".into()]).unwrap();
+    let password = restore.create(&["pgstattuple".into()], &Source::Live).unwrap();
     let sql = host.0.borrow();
     let at = |what: &str| sql.find(what).unwrap_or_else(|| panic!("no {what}"));
     let mark = unfinished_by("owner-1", restore.id);
@@ -1615,7 +1619,7 @@ fn a_cleanup_ends_no_work_of_postgresql() {
     let fixture = Fixture::new("busy");
     let live = fixture.database.name.clone();
     let name = temporary(&fixture.id);
-    fixture.restore().create(&[]).unwrap();
+    fixture.restore().create(&[], &Source::Live).unwrap();
     let there = fixture.left();
     for (database, application) in [("postgres", name.as_str()), (name.as_str(), "a person")] {
         let mut busy = Command::new(format!("{}/psql", fixture.host.bin))
@@ -1680,7 +1684,7 @@ fn what_a_job_left_is_cleared_for_its_own_site_and_only_when_it_is_over() {
     };
     assert_eq!(clear(&fixture.database).unwrap(), Cleared::Gone);
 
-    fixture.restore().create(&[]).unwrap();
+    fixture.restore().create(&[], &Source::Live).unwrap();
     // A finished copy has the mark of its job too, and stays.
     let copy = copy_name(&live, Copy::Restored, NAMES[0]);
     let made = format!(
@@ -1825,7 +1829,7 @@ fn restore_problems_check_the_live_database_again_before_making_a_copy() {
     ] {
         let host = refused(at, answer);
         let site = shop();
-        let error = on(&host, &site).short_of("/data", 1).unwrap_err();
+        let error = on(&host, &site).short_of("/data", 1, &Source::Live).unwrap_err();
         assert_eq!(error.downcast_ref(), Some(&reason));
     }
 }
@@ -1834,11 +1838,11 @@ fn restore_problems_check_the_live_database_again_before_making_a_copy() {
 fn restore_problems_allow_a_readable_database_of_the_site() {
     let host = refused("unused", "1|1");
     let site = shop();
-    assert_eq!(on(&host, &site).short_of("/data", 1).unwrap(), None);
+    assert_eq!(on(&host, &site).short_of("/data", 1, &Source::Live).unwrap(), None);
     // A busy server gets the time of a question that decides. Only the reason of a failure is asked quickly.
     assert_eq!(host.seconds.get(), 15);
     let host = refused("pg_database_size", "1|1");
-    on(&host, &site).short_of("/data", 1).unwrap_err();
+    on(&host, &site).short_of("/data", 1, &Source::Live).unwrap_err();
     assert_eq!(host.seconds.get(), 5);
 }
 
@@ -1847,8 +1851,8 @@ fn restore_problems_do_not_wait_forever_for_postgresql() {
     let host = refused("pg_database_size", "1|1");
     let site = shop();
     let restore = on(&host, &site);
-    restore.extensions(&[], &mut status(restore.id)).unwrap();
-    let error = restore.short_of("/data", 1).unwrap_err();
+    restore.extensions(&[], &mut status(restore.id), &Source::Live).unwrap();
+    let error = restore.short_of("/data", 1, &Source::Live).unwrap_err();
     assert_eq!(error.downcast_ref(), Some(&JobProblem::DatabaseUnreadable));
 }
 
@@ -1856,7 +1860,7 @@ fn restore_problems_do_not_wait_forever_for_postgresql() {
 fn restore_problems_signing_in_to_the_new_database_are_about_setup() {
     let host = refused("\\connect", "1|1");
     let site = shop();
-    let Err(error) = on(&host, &site).create(&[]) else {
+    let Err(error) = on(&host, &site).create(&[], &Source::Live) else {
         panic!("the login was refused");
     };
     assert_eq!(error.downcast_ref(), Some(&JobProblem::DatabaseSetupFailed));
@@ -1867,7 +1871,7 @@ fn restore_problems_setting_up_the_role_or_copy_are_about_setup() {
     for at in ["CREATE ROLE", "ALTER DATABASE"] {
         let host = refused(at, "1|1");
         let site = shop();
-        let error = on(&host, &site).create(&[]).unwrap_err();
+        let error = on(&host, &site).create(&[], &Source::Live).unwrap_err();
         assert_eq!(
             serde_json::to_value(error.downcast_ref::<JobProblem>()).unwrap(),
             "database_setup_failed",
@@ -1893,6 +1897,7 @@ fn restore_failure(at: &'static str, program: &str) -> JobStatus {
     let (object, key) = seal(b"dump");
     let url = format!("data:;base64,{}", BASE64_STANDARD.encode(&object));
     let work = JobWork::RestoreDatabase {
+        allow_missing: false,
         database: shop(),
         download: download(&url, object.len(), &key),
         keep_as: None,
@@ -1962,11 +1967,15 @@ fn restore_problems_recheck_a_failed_read_or_empty_size_once() {
         let site = shop();
         let restore = on(&host, &site);
         let error = if extensions {
-            restore.extensions(&[], &mut status(restore.id)).unwrap_err()
+            restore
+                .extensions(&[], &mut status(restore.id), &Source::Live)
+                .unwrap_err()
         } else {
-            restore.short_of("/data", 1).unwrap_err()
+            restore.short_of("/data", 1, &Source::Live).unwrap_err()
         };
         assert_eq!(error.downcast_ref(), Some(&JobProblem::DatabaseMissing));
         assert_eq!(host.checks.get(), 1);
     }
 }
+
+mod missing;

@@ -152,6 +152,11 @@ impl Host for Server {
                 if input.starts_with(b"SELECT COUNT(*) FROM pg_database") {
                     return Ok(u8::from(!self.missing.get()).to_string());
                 }
+                if input.starts_with(b"SELECT coalesce((SELECT oid FROM pg_roles") {
+                    let sql = std::str::from_utf8(input)?;
+                    assert!(sql.contains("rolcanlogin") && sql.contains("sokmo:planted-owner"));
+                    return Ok(if self.owned.get() { "42" } else { "0" }.into());
+                }
                 if input.starts_with(b"SELECT count(*), count(*) FILTER") {
                     let present = !self.missing.get();
                     let owned = present && self.owned.get();
@@ -385,6 +390,7 @@ fn a_restore_that_was_cut_off_is_removed_before_it_has_a_result() {
     let request = JobRequest {
         id: id.clone(),
         work: JobWork::RestoreDatabase {
+            allow_missing: false,
             database: database(),
             download: Download {
                 url: "https://s3.example.com/a?planted".into(),
@@ -725,6 +731,7 @@ fn a_job_for_mysql_asks_for_the_mark_and_cleans_up_there() {
         };
         request.work = if restore {
             JobWork::RestoreDatabase {
+                allow_missing: false,
                 database,
                 download: sokmo_engine::restore::Download {
                     url: "https://s3.example.com/a?b".into(),
@@ -989,6 +996,7 @@ fn pending_switch_waits_for_its_mark_and_blocks_postgresql_work() {
     fixture.refused(
         JobRequest {
             work: JobWork::RestoreDatabase {
+                allow_missing: false,
                 database: database(),
                 download: Download {
                     url: "https://s3.example.com/a?b".into(),

@@ -138,6 +138,9 @@ pub enum JobWork {
         /// The name the new database gets, from [`crate::restore::copy_name`]. `None` removes it after
         /// the check: a test of the backup.
         keep_as: Option<String>,
+        /// PostgreSQL may use the backup's encoding and locale if only the marked login remains.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        allow_missing: bool,
     },
     /// Give a copy the name of the site's database, and that one another name, both or neither.
     /// The app's connections are closed.
@@ -419,11 +422,12 @@ impl JobRequest {
                     && settings.is_none_or(|settings| settings.validate().is_ok())
             }
             JobWork::RestoreDatabase {
+                allow_missing,
                 database,
                 download,
                 keep_as,
             } => {
-                (postgresql(database) || keep_as.is_none())
+                (postgresql(database) || (!allow_missing && keep_as.is_none()))
                     && identity(database)
                     && download.valid()
                     && keep_as.as_ref().is_none_or(|name| is_copy_name(name, &database.name))
@@ -1097,6 +1101,7 @@ mod tests {
         };
         let restore = |keep_as: Option<&str>, url: &str| {
             start(JobWork::RestoreDatabase {
+                allow_missing: false,
                 database: database(),
                 download: Download {
                     url: url.into(),
@@ -1168,6 +1173,7 @@ mod tests {
         let restore = |keep_as: Option<&str>| {
             let keep_as = keep_as.map(str::to_owned);
             move |database| JobWork::RestoreDatabase {
+                allow_missing: false,
                 database,
                 download: Download {
                     url: "https://s3.example.com/a?b".into(),
