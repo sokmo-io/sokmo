@@ -133,6 +133,7 @@ const backupRows = [
     tested_rows: null,
     stopped_at: null,
     room_needed: 98_734_003_200,
+    silent_server: null,
     ...row,
 }));
 

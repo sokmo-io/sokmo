@@ -206,27 +206,93 @@ export const madeBy = ({ program, postgres_version, release }: Backup): string =
 export const readBy = (backup: Backup): string =>
     madeBy({ ...backup, release: backup.release?.split('.').slice(0, 2).join('.') ?? null });
 
-/**
- * The commands that restore a copy without Sokmo. The names are words of a shell already. To make the database
- * and to read into it is one command, joined with `&&`: a dump of MySQL drops the tables that it brings, so it
- * may only reach a database that was made a moment ago.
+// Database programs, logins and templates reserved in sokmo-engine/src/target.rs.
+const reserved = new Set([
+    'root',
+    'sokmo',
+    'sokmo-panel',
+    'postgres',
+    'mysql',
+    'mariadb',
+    'redis',
+    'valkey',
+    'template0',
+    'template1',
+    'public',
+    'none',
+    'all',
+    'user',
+    'current_user',
+    'session_user',
+    'current_role',
+]);
+
+/** A name as Sokmo gives it to the database of a site. With `_restored` it still fits the 63 letters of PostgreSQL. */
+export const isDatabaseName = (name: string) =>
+    /^[a-z_][a-z0-9_-]{0,53}$/.test(name) && !name.startsWith('pg_') && !reserved.has(name);
+
+const plain = /^[\w.-]+$/;
+
+/** One word of a shell command. */
+export const word = (value: string) => (plain.test(value) ? value : `'${value.replaceAll("'", `'\\''`)}'`);
+
+const openCopy = (file: string, to: string) => `age --decrypt -i sokmo-backup-key.txt -o ${to} ${word(file)}`;
+
+/*
+ * The commands that restore a copy without Sokmo. To make the database and to read into it is one command, joined
+ * with `&&`: a dump of MySQL drops the tables that it brings, so it may only reach a database that was made a moment
+ * ago. docs/backups.md has the same commands, and a test compares them.
  */
-export function byHand(program: DatabaseKind, file: string, database: string) {
-    const open = (to: string) => `age --decrypt -i sokmo-backup-key.txt -o ${to} ${file}`;
-    if (program === 'postgresql') {
-        return {
-            file: 'restore.dump',
-            open: open('restore.dump'),
-            // A server can make its databases in another encoding, which this text would not fit.
-            restore: `createdb -T template0 -E UTF8 ${database} && pg_restore --no-owner --no-privileges --exit-on-error -d ${database} restore.dump`,
-        };
-    }
-    const client = program === 'mariadb' ? 'mariadb' : 'mysql';
+
+const postgresDump = (name: string) => `${name}.dump`;
+
+export const openPostgresCopy = (file: string, name: string) =>
+    plain.test(name) ? openCopy(file, postgresDump(name)) : null;
+
+/** PostgreSQL, for the database `name` of a site. Its login has the same name and has to own all of it. */
+export function postgresByHand(file: string, name: string) {
+    const [restored, before] = [`${name}_restored`, `${name}_before`];
+    const dump = postgresDump(name);
+    const make = 'createdb -T template0 -E UTF8';
+    const read = '--no-owner --no-privileges --exit-on-error';
+    const psql = 'sudo -u postgres psql -X';
+    const login = `-c 'ALTER ROLE "${name}" LOGIN'`;
+    /**
+     * The login comes back in any case, also after an error. Without closing it, a worker connects again at once and
+     * PostgreSQL refuses the new names. The names change together or not at all.
+     */
+    const swap = (away: string, back: string, after = '') =>
+        [
+            `${psql} -c 'ALTER ROLE "${name}" NOLOGIN'`,
+            `-c "SELECT count(pg_terminate_backend(pid, 5000)) AS closed FROM pg_stat_activity WHERE datname IN ('${name}', '${back}')"`,
+            `-c 'SET LOCAL lock_timeout = 10000; ALTER DATABASE "${name}" RENAME TO "${away}"; ALTER DATABASE "${back}" RENAME TO "${name}"${after}'`,
+            login,
+        ].join(' ');
     return {
-        file: 'restore.sql.gz',
-        open: open('restore.sql.gz'),
+        restored,
+        before,
+        dump,
+        open: openCopy(file, dump),
+        // A server can make its databases in another encoding, which this text would not fit.
+        restore: `sudo -u postgres ${make} -O ${name} ${restored} && sudo -u postgres pg_restore --role=${name} ${read} -d ${restored} < ${dump} && echo RESTORED`,
+        removeUnfinished: `sudo -u postgres dropdb ${restored}`,
+        look: `sudo -u postgres psql -P pager=off -d ${restored} -c '\\dt+'`,
+        switchOver: swap(before, restored, `; REVOKE ALL ON DATABASE "${name}" FROM PUBLIC`),
+        owners: `${psql} -c '\\l'`,
+        login: `${psql} ${login}`,
+        goBack: swap(restored, before),
+        remove: `sudo -u postgres dropdb ${before}`,
+        /** On a computer without Sokmo, where the login of the site does not exist. */
+        elsewhere: `${make} ${restored} && pg_restore ${read} -d ${restored} ${dump} && echo RESTORED`,
+    };
+}
+
+export function mysqlByHand(program: Exclude<DatabaseKind, 'postgresql'>, file: string, name: string) {
+    const restored = word(`${name}_restored`);
+    return {
+        open: openCopy(file, 'restore.sql.gz'),
         // SQL needs marks of its own around a name with a dash.
-        restore: `${client} -e 'CREATE DATABASE \`${database}\` CHARACTER SET utf8mb4' && gunzip -c restore.sql.gz | ${client} --binary-mode ${database}`,
+        restore: `${program} -e 'CREATE DATABASE \`${restored}\` CHARACTER SET utf8mb4' && gunzip -c restore.sql.gz | ${program} --binary-mode ${restored}`,
     };
 }
 

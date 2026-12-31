@@ -244,7 +244,7 @@ Open the site and choose **Backups**. **Restore** at the top takes the newest co
 
 Restoring from the panel works for PostgreSQL. A backup of [MySQL or MariaDB](#mysql-and-mariadb) you restore [by hand](#restore-by-hand) for now.
 
-1. **Restore.** First you see what happens, and how much room there is on the server's disk now. The room it needs has a reserve in it. Then the server makes a new database beside the one the site uses, fills it and counts every row. The site works on as before. You see each step with the time it took, and may stop it.
+1. **Restore.** First you see what happens, and how much room there is on the server's disk now. If the server does not answer, the page says so here, and offers **By hand** and **Create a new site**. The room it needs has a reserve in it. Then the server makes a new database beside the one the site uses, fills it and counts every row. The site works on as before. You see each step with the time it took, and may stop it.
 2. **Look.** Both databases stand side by side, with their sizes. A line says whether all tables are there; if their number is not the same, find out why first. Nothing has changed for the site yet.
 3. **Switch.** A line of time shows how much data will be missing, with the deploys since the backup. It asks once. Sokmo closes open connections so the two databases can change names. The app needs no new setting and has no database for a few seconds. Once the names change, the switch leaves new connections alone.
 4. **Look at the site.** If something is wrong, choose **Go back to the old data**. It shows what will be missing then, and asks once. If all is well, **Remove the old one** to get its disk space back. It says how much that is.
@@ -278,6 +278,7 @@ Good to know:
 
 | What you read | What to do |
 |---|---|
+| The server does not answer | Wait until it is back. If it is lost, create a new site on another server and [restore by hand](#restore-by-hand) |
 | PostgreSQL, MySQL or MariaDB did not answer | Check the server page, then try again |
 | The program is not running | An owner or admin can start it on the server page |
 | The program is running but is not accepting connections | Check its log on the server, then try again |
@@ -292,26 +293,142 @@ Good to know:
 
 ## Restore by hand
 
-For a removed site, another server, or when the panel is gone. You need the backup, your key, the [app key](#the-app-key) of the site, [age](https://age-encryption.org) (`apt install age` or `brew install age`) and PostgreSQL of the same major version as the backup, or newer. The panel shows these commands with the right names: open the backup and choose **By hand**. You do not need the panel for them: the file in the bucket is the same one.
+For a lost server, a removed site, another computer, or when the panel is gone. You need the backup, your backup key, the [app key](#the-app-key) of the site, [age](https://age-encryption.org), which opens the backup, and the same database program in the same major version as the backup, or newer. The panel shows these commands with the right names: open the backup and choose **By hand**. You do not need the panel for them: the file in the bucket is the same one.
+
+### PostgreSQL on a Sokmo server
+
+Was the site removed or the server lost? Create a new site first. [Give it the old app key](#give-the-app-its-key) before its first deploy.
+
+Replace `shop` with the name on the site's **Database** tab, including in `shop.dump`. The app's login has the same name. Keep the filename you downloaded.
+
+1. Put the backup and `sokmo-backup-key.txt` in the folder `/root` of the server with the database. Sign in there as `root`, and install `age`:
+
+   ```sh
+   apt install age
+   ```
+
+2. Open the backup with your key:
+
+   ```sh
+   age --decrypt -i sokmo-backup-key.txt \
+       -o shop.dump shop.example.com-20261222-020000.dump.age
+   ```
+
+3. Make a new database beside the one of the site, and restore into it. With `-O` and `--role`, all of it belongs to the login of the app:
+
+   ```sh
+   sudo -u postgres createdb -T template0 -E UTF8 -O shop shop_restored &&
+       sudo -u postgres pg_restore --role=shop --no-owner --no-privileges --exit-on-error \
+       -d shop_restored < shop.dump && echo RESTORED
+   ```
+
+   Run it as one command. Go on only if you see **RESTORED** at the end. Otherwise, do not switch.
+
+   If the database already exists, the command changes nothing. Do not delete it. If `pg_restore` failed, [delete the unfinished copy](#delete-the-unfinished-copy), fix the error and start step 3 again.
+
+4. Look at what came back. You see your tables, and the owner of each is `shop`:
+
+   ```sh
+   sudo -u postgres psql -P pager=off -d shop_restored -c '\dt+'
+   ```
+
+5. Check on the **Database** tab that the app uses this database. Give the app the restored database:
+
+   ```sh
+   sudo -u postgres psql -X -c 'ALTER ROLE "shop" NOLOGIN' \
+       -c "SELECT count(pg_terminate_backend(pid, 5000)) AS closed FROM pg_stat_activity WHERE datname IN ('shop', 'shop_restored')" \
+       -c 'SET LOCAL lock_timeout = 10000; ALTER DATABASE "shop" RENAME TO "shop_before"; ALTER DATABASE "shop_restored" RENAME TO "shop"; REVOKE ALL ON DATABASE "shop" FROM PUBLIC' \
+       -c 'ALTER ROLE "shop" LOGIN'
+   ```
+
+   It stops the access of the app and closes its connections. Then the database of the site becomes `shop_before`, and the restored one becomes `shop`. The last line lets the app in again. The app needs no new setting, and Sokmo makes the next backup of the restored data.
+
+   If either rename fails, both names stay the same. If the switch says that `shop_before` already exists, stop. It may belong to another site. Run `sudo -u postgres psql -X -c '\l'` to see who owns each database. Only treat `shop_before` as your old database if its owner is `shop`, the login of this app.
+
+   If the names could not change because other users were connected, try again. If the switch or the way back stops halfway, run this to let the app in again:
+
+   ```sh
+   sudo -u postgres psql -X -c 'ALTER ROLE "shop" LOGIN'
+   ```
+
+6. Deploy the site, so that newer migrations run. Then sign in and look at your newest records.
+
+7. If all is well, delete `shop.dump` and the key file from the server. The dump is not encrypted.
+
+   Delete the old database only if the switch ran without an `ERROR` and the owner of `shop_before` is `shop`. Replace `<name_before>` with your full old database name, including `_before`. This deletes it for good.
+
+   ```sh
+   sudo -u postgres dropdb <name_before>
+   ```
+
+   Do that before you remove the site: PostgreSQL does not remove the login of a site that still owns another database.
+
+Good to know:
+
+- **Visitors** may see an error during the switch. To show them a maintenance page, run `php artisan down` before step 5 and `php artisan up` before the deploy in step 6. Run both in the folder of the site as its Linux user.
+- **Only a file of your own.** What stands in the backup runs with all rights of PostgreSQL. Take the file that Sokmo made, from your own bucket.
+- **A database on its own server:** run these commands there. Only `artisan` runs on the server of the app.
+- Settings made with `ALTER DATABASE`, such as the search path, are not in the backup. Set them again, along with any rights you gave other PostgreSQL users.
+
+#### Go back to the old data
+
+This gives the site the database from before step 5. The restored one is then `shop_restored` again, with what the app wrote since, and nothing is deleted:
 
 ```sh
-age --decrypt -i sokmo-backup-key.txt -o restore.dump shop.example.com-20261222-020000.dump.age
-createdb -T template0 -E UTF8 shop_restored &&
-  pg_restore --no-owner --no-privileges --exit-on-error -d shop_restored restore.dump
+sudo -u postgres psql -X -c 'ALTER ROLE "shop" NOLOGIN' \
+    -c "SELECT count(pg_terminate_backend(pid, 5000)) AS closed FROM pg_stat_activity WHERE datname IN ('shop', 'shop_before')" \
+    -c 'SET LOCAL lock_timeout = 10000; ALTER DATABASE "shop" RENAME TO "shop_restored"; ALTER DATABASE "shop_before" RENAME TO "shop"' \
+    -c 'ALTER ROLE "shop" LOGIN'
 ```
 
-This makes a new database and leaves the old one alone. Run the second command as one, with its `&&`: if there is a database with this name already, it stops there and changes nothing. Write another name in both places and run it again.
+If a deploy ran after the switch, deploy again because the old database is missing those migrations.
+
+#### Another encoding
 
 The new database is in UTF-8, as those of Sokmo are. If the site's page says that its database is in another encoding, such as `SQL_ASCII`, write `-E SQL_ASCII --locale=C` with that name instead of `-E UTF8`.
 
-On a Sokmo server, run `createdb` and `pg_restore` as `postgres`, which must be able to read the file:
+#### Delete the unfinished copy
+
+Only do this if step 3 made the copy and the restore failed. Never do it after a switch or a [way back](#go-back-to-the-old-data). The copy may hold new data.
+
+Run `sudo -u postgres psql -X -c '\l'` first. Check that the owner is your site's login. Replace `<name_restored>` with the full name of your unfinished copy, including `_restored`. This deletes it for good.
 
 ```sh
-sudo -u postgres createdb -T template0 -E UTF8 shop_restored &&
-  sudo -u postgres pg_restore --no-owner --no-privileges --exit-on-error -d shop_restored < restore.dump
+sudo -u postgres dropdb <name_restored>
 ```
 
-Look at your newest records to check it. Then delete `restore.dump`: it is not encrypted.
+#### An extension that only a superuser may add
+
+If step 3 says `permission denied to create extension "pgstattuple"`, install its package on the server if it has one. [Delete the unfinished copy](#delete-the-unfinished-copy) if you haven't already.
+
+Repeat step 3 with the extension added first. Replace `shop` with the name on your site's **Database** tab.
+
+```sh
+sudo -u postgres createdb -T template0 -E UTF8 -O shop shop_restored &&
+    sudo -u postgres psql -d shop_restored -c 'CREATE EXTENSION "pgstattuple"' &&
+    sudo -u postgres pg_restore --role=shop --no-comments --no-owner --no-privileges --exit-on-error \
+    -d shop_restored < shop.dump && echo RESTORED
+```
+
+Go on to step 4 only if you see **RESTORED** at the end. If the restore failed, [delete the unfinished copy](#delete-the-unfinished-copy), fix the error and try again.
+
+`--no-comments` skips the superuser's extension comment and your table and column comments. For several extensions, repeat the line with `CREATE EXTENSION`.
+
+### PostgreSQL on another computer
+
+To look at the data without a site. Install `age` with `brew install age` on a Mac or `apt install age` on Ubuntu. Your own user must be a superuser of the PostgreSQL there:
+
+```sh
+age --decrypt -i sokmo-backup-key.txt \
+    -o shop.dump shop.example.com-20261222-020000.dump.age
+createdb -T template0 -E UTF8 shop_restored &&
+    pg_restore --no-owner --no-privileges --exit-on-error \
+    -d shop_restored shop.dump && echo RESTORED
+```
+
+Use the copy only if you see **RESTORED** at the end. The tables belong to you there. A Sokmo app could not read them. Delete `shop.dump` when you no longer need it.
+
+### MySQL and MariaDB by hand
 
 A backup of MySQL ends with `.sql.gz.age`. It needs MySQL of the same version (9.7 or 8.4) or a newer one:
 

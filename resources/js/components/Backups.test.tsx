@@ -59,6 +59,7 @@ const saved: Backup = {
     tested_rows: null,
     stopped_at: null,
     room_needed: null,
+    silent_server: null,
 };
 const key = { public_key: 'age1example', downloaded_at: '2026-12-01T00:00:00Z' };
 const buckets = [
@@ -179,15 +180,167 @@ it('keeps the list calm, and opens the way, the facts and the actions of a copy'
     ]);
     expect(actions()).toEqual(['Delete', 'By hand', 'Download', 'Restore']);
     inDialog('By hand');
-    expect(text()).toContain('age --decrypt -i sokmo-backup-key.txt -o restore.dump shop.example.com-2026.dump.age');
-    // One command: when the name is taken, nothing is read into the database that has it.
     expect(text()).toContain(
-        'createdb -T template0 -E UTF8 shop_example_com_restored && pg_restore --no-owner --no-privileges --exit-on-error -d shop_example_com_restored restore.dump',
+        'age --decrypt -i sokmo-backup-key.txt -o shop_example_com.dump shop.example.com-2026.dump.age',
     );
-    expect(dialog()!.textContent).toContain('Nothing you have is changed.');
+    // One command: when the name is taken, nothing is read into the database that has it.
+    const make = 'createdb -T template0 -E UTF8';
+    const read = '--no-owner --no-privileges --exit-on-error -d shop_example_com_restored';
+    const here = `sudo -u postgres ${make} -O shop_example_com shop_example_com_restored && sudo -u postgres pg_restore --role=shop_example_com ${read} < shop_example_com.dump`;
+    const elsewhere = `${make} shop_example_com_restored && pg_restore ${read} shop_example_com.dump`;
+    expect(text()).toContain(here);
+    expect(text()).toContain(elsewhere);
+    // The commands for a server of Sokmo come first.
+    expect(text().indexOf(here)).toBeLessThan(text().indexOf(elsewhere));
+    expect(dialog()!.textContent).toContain('The old database stays there until you delete it.');
     expect(dialog()!.textContent).toContain(
-        'If there is a database with this name already, the command stops and changes nothing. Write another name in both places',
+        'If there is a database with this name already, the command stops and changes nothing.',
     );
+});
+
+function byHand(backup = saved) {
+    act(() => root.render(<BackupsIndex {...props} backups={[backup]} />));
+    openCopy();
+    inDialog('By hand');
+    return dialog()!;
+}
+
+it('links to the steps for another encoding beside the restore command', () => {
+    const link = byHand().querySelector('a[href$="backups.md#another-encoding"]');
+    expect(link?.closest('li')?.textContent).toContain('UTF-8');
+    expect(link?.closest('li')?.textContent).toContain('pg_restore --role=');
+});
+
+it('checks who owns the old database before deleting it in both guides', () => {
+    const docs = readFileSync('docs/backups.md', 'utf8').replaceAll('`', '').replaceAll('<name_before>', 'shop_before');
+    const steps = byHand().textContent!.replaceAll(saved.database, 'shop');
+    for (const guide of [docs, steps]) {
+        expect(guide.replaceAll('**', '')).toMatch(
+            /Check on the Database tab that the app uses this database\..*NOLOGIN/s,
+        );
+        expect(guide).toContain('shop_before already exists, stop');
+        expect(guide).toContain('another site');
+        expect(guide).toContain("psql -X -c '\\l'");
+        expect(guide).toMatch(/without an ERROR and the owner of shop_before is shop.*dropdb shop_before/s);
+    }
+});
+
+it('explains when to deploy again after going back in both guides', () => {
+    for (const guide of [readFileSync('docs/backups.md', 'utf8'), byHand().textContent!]) {
+        expect(guide).toMatch(/ALTER DATABASE "[^"]+_before" RENAME TO .*deploy again.*old database.*migrations/s);
+    }
+});
+
+function typeDatabase(value: string) {
+    const field = dialog()!.querySelector('input')!;
+    act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value);
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    return field;
+}
+
+it('restores a removed site on another computer while waiting for the new site’s database name', () => {
+    const steps = byHand({ ...saved, site_id: null });
+    expect(steps.querySelector('input')!.value).toBe('');
+    expect(steps.textContent).toMatch(/Create a new site.*enter its database name.*Database of the site/);
+    const [server, local] = steps.textContent!.split('On another computer');
+    expect(server).not.toMatch(/createdb|pg_restore|ALTER ROLE|dropdb/);
+    expect(local).toContain(`-o shop_example_com.dump ${saved.file_name}`);
+    expect(local).toContain('createdb -T template0 -E UTF8 shop_example_com_restored && pg_restore');
+    expect(local).toContain('-d shop_example_com_restored shop_example_com.dump && echo RESTORED');
+    typeDatabase('shop-2');
+    expect(steps.textContent).toContain(`-o shop-2.dump ${saved.file_name}`);
+    expect(steps.textContent).toContain('< shop-2.dump && echo RESTORED');
+    expect(steps.textContent).toContain('delete shop-2.dump');
+    expect(steps.textContent).toContain('ALTER ROLE "shop-2" LOGIN');
+    expect(steps.textContent).not.toContain(saved.database);
+});
+
+it('puts cleanup for a failed restore behind an owner check before the switch', () => {
+    const steps = byHand();
+    typeDatabase('shop-2');
+    const cleanup = steps.querySelector('details')!;
+    expect(cleanup.open).toBe(false);
+    expect(cleanup.textContent).toMatch(
+        /pg_restore failed.*\\l.*owner.*shop-2_restored.*shop-2.*dropdb shop-2_restored/,
+    );
+    expect(steps.textContent).toMatch(/shop-2\.dump && echo RESTORED.*only if you see RESTORED.*ALTER ROLE/);
+});
+
+it('requires a name for both deletions and marks success on the extension retry in the guide', () => {
+    const docs = readFileSync('docs/backups.md', 'utf8');
+    expect(docs.match(/dropdb .+/g)).toEqual(['dropdb <name_before>', 'dropdb <name_restored>']);
+    expect(docs).toMatch(/owner.*<name_restored>.*\n\n```sh\nsudo -u postgres dropdb <name_restored>/);
+    expect(docs.match(/< shop\.dump && echo RESTORED/g)).toHaveLength(2);
+});
+
+it.each(['', "x'; rm", 'postgres'])('offers no database command for the name "%s"', (name) => {
+    const steps = byHand();
+    expect(typeDatabase(name).getAttribute('aria-invalid')).toBe('true');
+    expect(steps.textContent).toContain('age --decrypt');
+    expect(button('Copy the open command')).toBeDefined();
+    expect(button('Copy the switch command')).toBeUndefined();
+    expect(button('Copy the way back')).toBeUndefined();
+    expect(steps.textContent).not.toMatch(/createdb|pg_restore|psql|ALTER DATABASE|dropdb/);
+    typeDatabase('shop-2');
+    expect(steps.textContent).toContain('dropdb shop-2_before');
+});
+
+it('goes on by hand until the app uses the data, also under the name of a new site', () => {
+    byHand();
+    const shown = () => dialog()!.textContent ?? '';
+    const at = (words: string) => {
+        expect(shown()).toContain(words);
+        return shown().indexOf(words);
+    };
+    const order = [
+        'before its first deploy',
+        'apt install age',
+        'age --decrypt',
+        'pg_restore --role=shop_example_com',
+        "'\\dt+'",
+        'RENAME TO "shop_example_com_before"',
+        'Deploy the site',
+        'RENAME TO "shop_example_com_restored"',
+        'delete shop_example_com.dump',
+        'brew install age',
+    ].map(at);
+    expect(order).toEqual(order.toSorted((a, b) => a - b));
+    expect(dialog()!.querySelector('a[href$="backups.md#give-the-app-its-key"]')).not.toBeNull();
+    expect(dialog()!.querySelector('a[href="/sites/create"]')).not.toBeNull();
+
+    typeDatabase('shop-2');
+    expect(shown()).toContain('-O shop-2 shop-2_restored');
+    expect(shown()).toContain(`psql -X -c 'ALTER ROLE "shop-2" LOGIN'`);
+    expect(shown()).not.toContain('shop_example_com_restored');
+    // A name that is none never gets into a command.
+    expect(typeDatabase("x'; rm").getAttribute('aria-invalid')).toBe('true');
+    expect(shown()).not.toContain("x'; rm");
+});
+
+it('says before a restore that the server does not answer, and offers the other ways', () => {
+    const post = vi.spyOn(router, 'post').mockImplementation(() => {});
+    act(() => root.render(<BackupsIndex {...props} backups={[{ ...saved, silent_server: 'app-1' }]} />));
+    openCopy();
+    inDialog('Restore');
+    expect(dialog()!.textContent).toContain('app-1 does not answer');
+    expect(dialog()!.querySelector('a[href="/sites/create"]')!.textContent).toBe('Create a new site');
+    expect(actions()).toEqual(['Try to restore', 'Cancel', 'By hand']);
+    expect(dialog()!.querySelector('[data-autofocus]')!.textContent).toBe('Cancel');
+    inDialog('By hand');
+    expect(document.querySelectorAll('dialog[open]')).toHaveLength(1);
+    expect(dialog()!.textContent).toContain('Restore by hand');
+    act(() => dialog()!.querySelector<HTMLElement>('button[aria-label="Close"], button[aria-label="Back"]')!.click());
+
+    // It can be back since the page was read.
+    openCopy();
+    inDialog('Restore');
+    inDialog('Try to restore');
+    expect(dialog()!.textContent).toContain('Restore this backup?');
+    expect(post).not.toHaveBeenCalled();
+    inDialog('Restore');
+    expect(post.mock.calls[0][0]).toBe('/backups/backup-1/restore');
 });
 
 it('says what a copy of MySQL is, what it could not hold still, and how to restore it by hand', () => {
@@ -217,6 +370,8 @@ it('says what a copy of MySQL is, what it could not hold still, and how to resto
         "mysql -e 'CREATE DATABASE `shop_example_com_restored` CHARACTER SET utf8mb4' && gunzip -c restore.sql.gz | mysql --binary-mode shop_example_com_restored",
     );
     expect(text()).not.toContain('pg_restore');
+    expect(text()).toContain('apt install age');
+    expect(text()).toContain('before its first deploy');
 });
 
 it('shows where a copy stopped, and how a tested one did', () => {

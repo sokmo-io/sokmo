@@ -8,7 +8,7 @@ use crate::support::s3::local_storage;
 use app::actions::backups;
 use app::models::{
     Backup, BackupEvery, BackupKind, BackupPlan, BackupRestore, BackupStatus, BackupTrigger, RestoreStatus, Server,
-    ServerMetric, Site, SiteDatabase, Team,
+    ServerMetric, ServerRole, Site, SiteDatabase, Team,
 };
 use app::services::public_http::Resolver;
 use laravel::db;
@@ -262,6 +262,49 @@ async fn a_copy_says_how_far_it_came_and_what_a_restore_needs(app: Application) 
     );
     world.app.travel(1.hour());
     assert_eq!(tab(&world).await["disk"]["old"], true);
+    Ok(())
+}
+
+/// A restore would only end with "Could not connect", so the page says it before.
+#[laravel::test(app = local_storage)]
+async fn a_copy_names_the_server_that_does_not_answer(app: Application) -> laravel::Result<()> {
+    app.travel_to(at(23, "10:00"));
+    let world = World::new(app).await?;
+    let mut site = Site::find_or_fail(world.site.id).await?;
+    backup(&site, at(23, "01:13"), BackupStatus::Succeeded, None).await?;
+    let named = async || {
+        let tab = tab(&world).await;
+        let team = page(&world, "/backups?view=history").await;
+        let of = |row: &Value| row["silent_server"].clone();
+        [of(&tab["rows"][0]), of(&tab["last_good"]), of(&team["backups"][0])]
+    };
+    let nobody = [Value::Null, Value::Null, Value::Null];
+    assert_eq!(named().await, nobody);
+
+    let mut app_server = Server::find_or_fail(site.server_id).await?;
+    let failed_at = laravel::now().timestamp();
+    // One reading that did not come says nothing yet.
+    for (failures, expected) in [(1, Value::Null), (2, json!(app_server.name))] {
+        update!(app_server {
+            metrics_failed_at: Some(failed_at),
+            metrics_failures: failures
+        })
+        .await?;
+        assert_eq!(named().await, [expected.clone(), expected.clone(), expected]);
+    }
+
+    // A restore goes to the server of the database.
+    let host = Server::factory()
+        .recycle(&world.team)
+        .create()
+        .role(ServerRole::Database)
+        .await?;
+    update!(site {
+        database: "server",
+        database_server_id: Some(host.id)
+    })
+    .await?;
+    assert_eq!(named().await, nobody);
     Ok(())
 }
 

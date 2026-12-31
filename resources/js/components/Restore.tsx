@@ -59,25 +59,28 @@ function useAsk() {
     };
 }
 
-/** Nothing starts before the person has seen where the copy goes, and whether there is room for it. */
-export function RestoreStartDialog({
-    backup,
-    disk,
-    onOlder,
-    onClose,
-}: {
+interface RestoreStartProps {
     backup: Backup | null;
     disk: BackupDisk | null;
     /** Shows the older copies of the site. Left out when there is none. */
     onOlder?: () => void;
+    /** Opens the steps for a restore without Sokmo. */
+    onHand: (backup: Backup) => void;
     onClose: () => void;
-}) {
+}
+
+/** Nothing starts before the person has seen where the copy goes, and whether there is room for it. */
+export function RestoreStartDialog({ backup, disk, onOlder, onHand, onClose }: RestoreStartProps) {
     const shown = useShown(backup);
     const { busy, error, clear, visit } = useAsk();
+    /** The person wants to try a server that did not answer. */
+    const [anyway, setAnyway] = useState(false);
+    const silent = anyway ? null : (shown?.silent_server ?? null);
     const tight = hasRoom(disk, shown?.room_needed ?? null) === false;
 
     function close() {
         clear();
+        setAnyway(false);
         onClose();
     }
 
@@ -87,73 +90,140 @@ export function RestoreStartDialog({
             onClose={close}
             locked={busy}
             className={wide}
-            title="Restore this backup?"
-            description="It goes into a new database first. The site keeps its own until you switch."
-            guide="restore"
+            title={silent ? `${silent} does not answer` : 'Restore this backup?'}
+            description={
+                silent
+                    ? 'Sokmo can’t restore this backup while the server is away. Nothing has changed.'
+                    : 'It goes into a new database first. The site keeps its own until you switch.'
+            }
+            guide={!silent && 'restore'}
         >
-            {shown && (
-                <>
-                    <p className="text-[13px] leading-relaxed text-fg">
-                        It holds the data up to{' '}
-                        <b className="font-semibold">
-                            <Time at={shown.started_at ?? shown.created_at} mode="near" />
-                        </b>
-                        .
-                        {onOlder && (
-                            <>
-                                {' '}
-                                Lost it earlier?{' '}
-                                <button
-                                    type="button"
-                                    disabled={busy}
-                                    className="tap-compact text-accent-fg hover:underline"
-                                    onClick={() => {
-                                        // The dialog gives focus back when it closes, so the list takes it after that.
-                                        flushSync(close);
-                                        onOlder();
-                                    }}
-                                >
-                                    Choose an older copy
-                                </button>
-                            </>
-                        )}
-                    </p>
-                    <DatabasePicture
-                        label={`${shown.site_name} keeps its database. A new one appears beside it.`}
-                        site={shown.site_name}
-                        used={0}
-                        boxes={[
-                            { title: 'Its data of today', name: shown.database },
-                            {
-                                title: 'New, from the backup',
-                                look: 'new',
-                                facts: shown.bytes !== null && (
-                                    <span title={exactBytes(shown.bytes)}>{formatBytes(shown.bytes)} to read</span>
-                                ),
-                            },
-                        ]}
-                    />
-                    <RoomBar disk={disk} needed={shown.room_needed} />
-                    {tight && (
-                        <p role="alert" className="text-[12.5px] leading-relaxed text-danger-fg">
-                            There is not enough room, so the server will most likely refuse. Free some space first.
-                        </p>
-                    )}
-                </>
+            {silent && <SilentServer onAnyway={() => setAnyway(true)} />}
+            {shown && !silent && (
+                <WhatHappens
+                    backup={shown}
+                    disk={disk}
+                    tight={tight}
+                    busy={busy}
+                    onOlder={
+                        onOlder &&
+                        (() => {
+                            // The dialog gives focus back when it closes, so the list takes it after that.
+                            flushSync(close);
+                            onOlder();
+                        })
+                    }
+                />
             )}
             <FormAlert messages={[error]} />
-            <ActionBar cancel={close} busy={busy} focusCancel={tight}>
-                <Button
-                    variant={tight ? 'default' : 'primary'}
-                    data-autofocus={!tight || undefined}
-                    loading={busy}
-                    loadingText="Starting"
-                    onClick={() => backup && router.post(`/backups/${backup.id}/restore`, {}, visit(close))}
-                >
-                    {tight ? 'Try anyway' : 'Restore'}
-                </Button>
-            </ActionBar>
+            {silent ? (
+                <ActionBar cancel={close} focusCancel>
+                    <Button variant="default" onClick={() => shown && onHand(shown)}>
+                        By hand
+                    </Button>
+                    <Button variant="primary" href="/sites/create">
+                        Create a new site
+                    </Button>
+                </ActionBar>
+            ) : (
+                <ActionBar cancel={close} busy={busy} focusCancel={tight}>
+                    <Button
+                        variant={tight ? 'default' : 'primary'}
+                        data-autofocus={!tight || undefined}
+                        // The button that had the focus is gone.
+                        autoFocus={anyway && !tight}
+                        loading={busy}
+                        loadingText="Starting"
+                        onClick={() => backup && router.post(`/backups/${backup.id}/restore`, {}, visit(close))}
+                    >
+                        {tight ? 'Try anyway' : 'Restore'}
+                    </Button>
+                </ActionBar>
+            )}
         </Dialog>
+    );
+}
+
+/** Up to when the copy holds data, where it goes, and the room that it takes. */
+function WhatHappens({
+    backup,
+    disk,
+    tight,
+    busy,
+    onOlder,
+}: {
+    backup: Backup;
+    disk: BackupDisk | null;
+    tight: boolean;
+    busy: boolean;
+    onOlder?: () => void;
+}) {
+    return (
+        <>
+            <p className="text-[13px] leading-relaxed text-fg">
+                It holds the data up to{' '}
+                <b className="font-semibold">
+                    <Time at={backup.started_at ?? backup.created_at} mode="near" />
+                </b>
+                .
+                {onOlder && (
+                    <>
+                        {' '}
+                        Lost it earlier?{' '}
+                        <button
+                            type="button"
+                            disabled={busy}
+                            className="tap-compact text-accent-fg hover:underline"
+                            onClick={onOlder}
+                        >
+                            Choose an older copy
+                        </button>
+                    </>
+                )}
+            </p>
+            <DatabasePicture
+                label={`${backup.site_name} keeps its database. A new one appears beside it.`}
+                site={backup.site_name}
+                used={0}
+                boxes={[
+                    { title: 'Its data of today', name: backup.database },
+                    {
+                        title: 'New, from the backup',
+                        look: 'new',
+                        facts: backup.bytes !== null && (
+                            <span title={exactBytes(backup.bytes)}>{formatBytes(backup.bytes)} to read</span>
+                        ),
+                    },
+                ]}
+            />
+            <RoomBar disk={disk} needed={backup.room_needed} />
+            {tight && (
+                <p role="alert" className="text-[12.5px] leading-relaxed text-danger-fg">
+                    There is not enough room, so the server will most likely refuse. Free some space first.
+                </p>
+            )}
+        </>
+    );
+}
+
+/** Said before a restore that would only end with "Could not connect". */
+function SilentServer({ onAnyway }: { onAnyway: () => void }) {
+    return (
+        <div className="flex flex-col gap-2 text-[13px] leading-relaxed text-fg">
+            <p>
+                <b className="font-semibold">If the server comes back,</b> restore the backup then.
+            </p>
+            <p>
+                <b className="font-semibold">If it is lost,</b> create a new site on another server. Then open this
+                backup again and choose <b className="font-semibold">By hand</b>: it shows each step.
+            </p>
+            <p className="text-[12.5px] text-fg-muted">
+                Does it answer again?{' '}
+                <button type="button" className="tap-compact text-accent-fg hover:underline" onClick={onAnyway}>
+                    Try to restore
+                </button>
+            </p>
+        </div>
     );
 }
 

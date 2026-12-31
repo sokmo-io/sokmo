@@ -8,10 +8,11 @@ use serde::Serialize;
 use sokmo_engine::copies::AgreedCopy;
 use sokmo_engine::database::DatabaseKind;
 
+use crate::actions::backups::database_server;
 use crate::actions::database_copies::{self, Others};
 use crate::models::{
-    Backup, BackupPart, BackupRestore, BackupStatus, BackupTrigger, RestoreHelp, RestoreLine, RestoreStatus, Site,
-    StorageOption,
+    Backup, BackupPart, BackupRestore, BackupStatus, BackupTrigger, RestoreHelp, RestoreLine, RestoreStatus, Server,
+    Site, StorageOption,
 };
 use crate::services::remote::Remote;
 
@@ -74,6 +75,8 @@ pub struct BackupRow {
     pub stopped_at: Option<BackupPart>,
     /// About how much disk a restore needs. Only on the site's own page.
     pub room_needed: Option<i64>,
+    /// The server that a restore needs, when it does not answer.
+    pub silent_server: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -85,10 +88,17 @@ pub struct FirstTryRow {
 impl BackupRow {
     /// Needs the site and the storage connection of each.
     pub async fn list(backups: &[Backup]) -> laravel::Result<Vec<Self>> {
+        let host = |backup: &Backup| backup.site.as_ref().map(database_server);
+        let hosts: Vec<u64> = backups.iter().filter_map(host).collect();
+        let servers = Server::query().filter(Server::id.is_in(hosts)).get().await?;
+        let silent: HashMap<_, _> = servers.iter().map(|server| (server.id, server.silent_name())).collect();
         Self::rows(backups, |backup| {
             let site = backup.site.as_ref().map(|site| site.public_id);
             let storage = backup.storage_connection.as_ref().map(|c| (&c.name, &c.bucket));
-            Self::of(backup, site, storage)
+            Self {
+                silent_server: host(backup).and_then(|id| silent.get(&id).cloned().flatten()),
+                ..Self::of(backup, site, storage)
+            }
         })
         .await
     }
@@ -172,6 +182,7 @@ impl BackupRow {
             tested_rows: None,
             stopped_at: BackupPart::reached(backup),
             room_needed: None,
+            silent_server: None,
         }
     }
 }

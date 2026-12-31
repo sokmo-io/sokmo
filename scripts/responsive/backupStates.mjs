@@ -88,6 +88,14 @@ export const backupStates = ({ longSite, shop }, { copy, setup, plan, tests, rea
             `/sites/${shop}/backups`,
         ),
         page('safe-long', {}),
+        { ...page('by-hand', {}), press: ['View copy', 'By hand'] },
+        {
+            ...page('silent-server', {
+                rows: rowsOf(usual).map((row) => ({ ...row, silent_server: 'production-frankfurt-web-server-1' })),
+                last_good: { ...rows[0], silent_server: 'production-frankfurt-web-server-1' },
+            }),
+            press: ['Restore'],
+        },
         page('running', { rows: [{ ...rows[0], id: 'now', status: 'running', bytes: 210_000_000 }, ...rowsOf(usual)] }),
         page('six-hours', { plan: { ...plan, every: 'six_hours' }, nights: nightsOf('uuuuuuuussssss', { copies: 4 }) }),
         page('few-nights', { nights: nightsOf('uuuuuuuuuuuuus'), rows: rows.slice(0, 1), total: 1 }),

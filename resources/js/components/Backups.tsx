@@ -4,6 +4,7 @@ import { Fragment, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 
 import { ActionBar } from '@/components/ActionBar';
+import { ByHandDialog } from '@/components/backups/ByHandDialog';
 import { StateMark } from '@/components/backups/StateMark';
 import { SizeBars } from '@/components/backups/SizeBars';
 import { StartDialog } from '@/components/backups/StartDialog';
@@ -12,10 +13,8 @@ import { Banner } from '@/components/Banner';
 import { Button } from '@/components/Button';
 import { Card, CardHeader, CardBody } from '@/components/Card';
 import { CheckboxCard } from '@/components/Checkbox';
-import { CommandBox } from '@/components/CommandBox';
 import { Dialog } from '@/components/Dialog';
 import { FormAlert } from '@/components/FormAlert';
-import { GuideLink } from '@/components/GuideLink';
 import { ChevronRight } from '@/components/icons';
 import { partName } from '@/components/icons/Chips';
 import { FoldedCard } from '@/components/Phone';
@@ -25,7 +24,7 @@ import { Time } from '@/components/Time';
 import { notify } from '@/components/Toast';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useRoomy } from '@/hooks/useWide';
-import { byHand, carriesTime, covered, nightWords, olderCopy, readBy, sizesUpTo } from '@/lib/backups';
+import { carriesTime, covered, nightWords, olderCopy, sizesUpTo } from '@/lib/backups';
 import { cn } from '@/lib/cn';
 import { exactBytes, formatBytes, formatList, formatNumber, plural } from '@/lib/format';
 import { panelJson } from '@/lib/panelHttp';
@@ -379,9 +378,10 @@ export function useBackupDialogs({
                     backup={restoring}
                     disk={disk}
                     onOlder={restoring && olderCopy(restoring, backups) ? onOlder : undefined}
+                    onHand={(backup) => ask('hand', backup)}
                     onClose={close}
                 />
-                <RestoreDialog backup={of('hand')} onClose={close} />
+                <ByHandDialog backup={of('hand')} onClose={close} />
                 <DeleteDialog backup={of('delete')} onClose={close} />
                 {starting && (
                     <StartDialog siteId={startFor} onClose={() => setStartFor(null)} storage={starting.storage} />
@@ -789,86 +789,6 @@ function DetailsDialog({
                     </ActionBar>
                 </>
             )}
-        </Dialog>
-    );
-}
-
-const plain = /^[\w.-]+$/;
-
-/** One word of a shell command. */
-const word = (value: string) => (plain.test(value) ? value : `'${value.replaceAll("'", `'\\''`)}'`);
-
-function RestoreDialog({ backup, onClose }: { backup: Backup | null; onClose: () => void }) {
-    const shown = useShown(backup);
-    const database = word(`${shown?.database ?? ''}_restored`);
-    const steps = byHand(shown?.program ?? 'postgresql', word(shown?.file_name ?? ''), database);
-    return (
-        <Dialog
-            open={backup !== null}
-            onClose={onClose}
-            closeButton
-            size="lg"
-            title="Restore by hand"
-            description={
-                shown?.program === 'postgresql'
-                    ? 'This makes a new database next to the old one. Nothing you have is changed.'
-                    : 'Steps 1 to 4 make a new database next to the old one, and change nothing you have.'
-            }
-        >
-            <ol className="flex list-decimal flex-col gap-4 pl-5 text-[12.5px] leading-relaxed text-fg-2 marker:text-fg-subtle [&>li>*+*]:mt-2">
-                <li>
-                    <p>
-                        Download the backup, and get your backup key. Put both in one folder on a machine with{' '}
-                        {shown && readBy(shown)} or newer and{' '}
-                        <a
-                            href="https://age-encryption.org"
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="tap-compact text-fg underline"
-                        >
-                            age
-                        </a>
-                        .
-                    </p>
-                </li>
-                <li>
-                    <p>Open the backup with your key.</p>
-                    <CommandBox label="Copy the open command" value={steps.open} />
-                </li>
-                <li>
-                    <p>Make a new database and restore into it.</p>
-                    <CommandBox label="Copy the restore command" value={steps.restore} />
-                    <p>
-                        If there is a database with this name already, the command stops and changes nothing. Write
-                        another name in both places and run it again.
-                    </p>
-                </li>
-                {shown?.program === 'postgresql' ? (
-                    <li>
-                        <p>
-                            Look at your newest records to check it. Then delete{' '}
-                            <code className="font-mono text-[11px] text-fg">{steps.file}</code>: it is not encrypted.
-                        </p>
-                    </li>
-                ) : (
-                    <>
-                        <li>
-                            <p>Look at your newest records to check it.</p>
-                        </li>
-                        <li>
-                            <p>
-                                Put the data back under the name of the old database. If the app used the new one, Sokmo
-                                would go on with backups of the old one.
-                            </p>
-                            <GuideLink to="data-back" />
-                            <p>
-                                Delete <code className="font-mono text-[11px] text-fg">{steps.file}</code> after that:
-                                it is not encrypted.
-                            </p>
-                        </li>
-                    </>
-                )}
-            </ol>
         </Dialog>
     );
 }

@@ -91,7 +91,7 @@
 - **Over the current one (later),** for a server without room for two copies: stop the site, take and check a safety backup, restore, start.
 - **Rights.** The agent restores through a temporary login that belongs only to the site's role. With a superuser login, SQL inside a dump became superuser even with `--role`.
 - **Versions.** Into the same or a newer major version. Sokmo compares them, because PostgreSQL does not promise the other way.
-- **By hand,** without Sokmo:
+- **By hand,** without Sokmo. This only opens the data; [the steps until the app uses it](../backups.md#restore-by-hand) are in the guide:
 
 ```sh
 age --decrypt -i sokmo-backup-key.txt -o restore.dump shop.dump.age

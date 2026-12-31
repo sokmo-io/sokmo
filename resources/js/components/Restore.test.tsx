@@ -57,6 +57,7 @@ const saved: Backup = {
     tested_rows: null,
     stopped_at: null,
     room_needed: 2_000_000_000,
+    silent_server: null,
 };
 const ready: Restore = {
     id: 'restore-1',

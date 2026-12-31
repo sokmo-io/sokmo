@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**Restoring a PostgreSQL backup by hand now goes on until your app uses the data.** The steps end with a clear word when
+the restore worked, and show how to switch, how to go back and how to remove what is left. Restore also says at once
+when the server does not answer ([#1300](https://github.com/sokmo-io/sokmo/issues/1300)).
+
 **After you switch a site to a restored database, the page keeps telling you to deploy.** This happens when a deploy ran
 migrations after that backup, and it ends with the next successful deploy. The switch dialog also says what happens to
 waiting jobs and, when the site has Redis, to its cache and queue
