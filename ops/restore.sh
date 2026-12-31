@@ -136,7 +136,7 @@ settings_are_readable() {
         fail 3 "The panel cannot read $env_file through $link. Nothing was changed. Run the installer again for this version, then try again."
     fi
     # Listing routes loads .env without opening the database. A parse error can include a value.
-    (cd "$app_dir/releases/$1" && as_sokmo timeout -k 2 10 "./$binary" route:list) >/dev/null 2>&1 ||
+    (cd "$app_dir/releases/$1" && as_sokmo timeout --foreground 10 "./$binary" route:list) >/dev/null 2>&1 ||
         fail 3 "The panel cannot start with its settings and nothing was changed."
 }
 
