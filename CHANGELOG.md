@@ -8,7 +8,8 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 ## [Unreleased]
 
 **A panel can open as a demo.** With `SOKMO_DEMO=true` the example servers and sites open without a sign-in, nothing can
-be changed and no server is reached. A panel without the example team still asks people to sign in
+be changed and no server is reached. A panel without the example team still asks people to sign in. Its servers, backups,
+logs, databases and queues have a past to look at (`sokmo db:seed demo_past`)
 ([#851](https://github.com/sokmo-io/sokmo/issues/851)).
 
 **A server that was removed from Sokmo can be connected again.** Sokmo recognises it before anything is installed, says

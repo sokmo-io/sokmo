@@ -16,6 +16,7 @@ use sokmo_engine::{OutputStream, RunningCommand};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
+use crate::actions::example_answers;
 use crate::actions::log_sources::{Loaded, LogSource};
 use crate::actions::site_logs::{Cleaner, Entry, Line};
 use crate::services::remote::{Connection, Remote};
@@ -590,11 +591,18 @@ impl Follow {
 }
 
 /// Starts the agent's follow command. It runs for as long as what this returns lives.
-async fn open(source: &Loaded, lines: u32, after: Option<&str>) -> laravel::Result<(Connection, RunningCommand)> {
+async fn open(
+    source: &Loaded,
+    lines: u32,
+    after: Option<&str>,
+) -> laravel::Result<(Option<Connection>, RunningCommand)> {
+    if example_answers::owner().await?.is_some() {
+        return Ok((None, example_answers::follow_server(after)));
+    }
     let remote = laravel::resolve::<dyn Remote>().await?;
     let connection = remote.connect_for_poll(&source.server).await?;
     let running = connection.runner.follow(&source.follow(lines, after)).await?;
-    Ok((connection, running))
+    Ok((Some(connection), running))
 }
 
 /// Keeps one log's buffer filled for as long as someone watches it.

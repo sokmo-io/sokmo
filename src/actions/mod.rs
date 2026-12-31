@@ -38,6 +38,7 @@ pub mod domain_way;
 pub mod droplets;
 pub mod environment_imports;
 pub mod environments;
+pub mod example_answers;
 pub mod failed_builds;
 pub mod favicons;
 pub mod found_programs;

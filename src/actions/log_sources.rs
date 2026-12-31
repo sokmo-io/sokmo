@@ -4,6 +4,7 @@ use sokmo_engine::agent::{FOLLOW_AGENT, SERVER_LOGS_AGENT, ServerLog, USER, pars
 use sokmo_engine::{RemoteCommand, SiteTarget};
 
 use crate::actions::site_logs::{Cleaner, missing_file};
+use crate::config::sokmo::Sokmo;
 use crate::models::{DaemonKind, Server, Site};
 use crate::services::commands;
 use crate::support::redact::Redactor;
@@ -136,9 +137,9 @@ impl Loaded {
     }
 }
 
-/// Whether the server's agent can follow the log of a site.
+/// Whether the server's agent can follow the log of a site. The examples of a demo have no lines to come.
 pub fn follows_sites(server: &Server) -> bool {
-    has_agent(server, FOLLOW_AGENT)
+    has_agent(server, FOLLOW_AGENT) && !laravel::config().section::<Sokmo>().demo
 }
 
 /// Whether it can read the logs of the server itself.

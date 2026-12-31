@@ -18,7 +18,7 @@ use url::Url;
 use crate::actions::certificates::{self, CertificateReason};
 use crate::actions::domain_way::{self, CERTIFICATE_REPAIR, CIRCLES_REPAIR, HTTPS, first_answer};
 use crate::actions::site_arrival::{self, Behind};
-use crate::actions::{environments, sites};
+use crate::actions::{environments, example_answers, sites};
 use crate::jobs::{ChangeMainDomain, SetUpSite};
 use crate::models::{
     AuditLog, CloudflareList, DomainChangeState, DomainRole, Runtime, Server, SetupStatus, Site, SiteDomainChange,
@@ -475,6 +475,12 @@ pub async fn check_all(
     http: &public_http::Resolver,
     remote: &dyn Remote,
 ) -> laravel::Result<Vec<DomainCheck>> {
+    if example_answers::owner().await?.is_some() {
+        return Ok(names
+            .into_iter()
+            .map(|name| example_answers::domain(name, server))
+            .collect());
+    }
     let health = remote.polling_health();
     let cloudflare = CloudflareList::current().await?.list();
     let mut seen = task::map(names, AT_ONCE, async |name| {
