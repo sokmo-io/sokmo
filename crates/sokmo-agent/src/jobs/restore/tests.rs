@@ -635,13 +635,21 @@ struct OldCluster {
 
 impl OldCluster {
     fn new() -> Self {
-        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let dir = tempfile::tempdir().unwrap();
-        let cluster = Self { dir, port };
+        let mut cluster = Self { dir, port: 0 };
         let data = cluster.data();
         cluster.program("initdb", &["-A", "trust", "-N", "--locale=C", "-D", &data]);
-        let options = format!("-p {port} -c listen_addresses=127.0.0.1 -c unix_socket_directories='' -c fsync=off");
-        cluster.program("pg_ctl", &["start", "-w", "-D", &data, "-o", &options]);
+        let log = format!("{}/log", cluster.dir.path().display());
+        // Another test can take the free port before PostgreSQL does.
+        let started = (0..5).any(|_| {
+            cluster.port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+            let options = format!(
+                "-p {} -c listen_addresses=127.0.0.1 -c unix_socket_directories='' -c fsync=off",
+                cluster.port
+            );
+            Self::works("pg_ctl", &["start", "-w", "-D", &data, "-l", &log, "-o", &options])
+        });
+        assert!(started, "{}", std::fs::read_to_string(&log).unwrap_or_default());
         cluster
     }
 
