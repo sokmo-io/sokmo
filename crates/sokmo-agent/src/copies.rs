@@ -138,7 +138,35 @@ fn look(host: &impl Host, ask: &AskCopies) -> Result<DatabaseCopies> {
         unfinished: look.unfinished.iter().filter_map(|name| job_of(name)).collect(),
         others: look.others.iter().map(|name| plain_line(name)).collect(),
         working: look.working || unit,
+        promoted: ask.job.as_deref().and_then(|id| {
+            let stamp = "[0-9]{8}_[0-9]{6}";
+            let condition = format!(
+                "job = '{id}' AND owner = '{owner}' AND restored ~ '^{name}_restored_{stamp}$' \
+                 AND previous ~ '^{name}_before_{stamp}$'"
+            );
+            switch_proved(host, "3", "SELECT 0 AS count", &condition).ok()
+        }),
     })
+}
+
+// The maintenance database stays outside site dumps. Text keys give neither the role nor the
+// database a dependency, and a later switch cannot copy or overwrite this job's proof.
+pub(crate) fn switch_proved(host: &impl Host, seconds: &str, old: &str, condition: &str) -> Result<bool> {
+    let sql = format!(
+        r"{old} \gset old_
+SELECT to_regclass('sokmo.missing_switches') IS NOT NULL AS recorded \gset
+\if :recorded
+SELECT :old_count + EXISTS (SELECT FROM sokmo.missing_switches WHERE {condition})::int;
+\else
+SELECT :old_count;
+\endif
+"
+    );
+    match query_for(host, seconds, "postgres", &sql)?.trim() {
+        "0" => Ok(false),
+        "1" => Ok(true),
+        _ => bail!("Unexpected switch count from PostgreSQL"),
+    }
 }
 
 /// MySQL and MariaDB keep no copies. The account of a job there does not say for which site it works.
@@ -319,6 +347,46 @@ SELECT json_agg(d.datname) FROM pg_database d WHERE d.datname = '{name}' OR d.da
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_inventory_reads_only_the_promotion_of_this_job_and_database() -> Result<()> {
+        const JOB: &str = "019b4d3c-7a00-7c3e-9b1a-0123456789ab";
+        const OTHER: &str = "019b4d3c-7a00-7c3e-9b1a-0123456789ac";
+        struct Postgres(Option<&'static str>);
+
+        impl Host for Postgres {
+            fn run(&self, _: &str, args: &[&str], input: &[u8], _: &[i32]) -> Result<String> {
+                if args.contains(&"--property=ActiveState") {
+                    return Ok("inactive".into());
+                }
+                assert!(args.last().unwrap().starts_with("dbname=postgres "));
+                let sql = std::str::from_utf8(input)?;
+                assert!(sql.starts_with("SELECT ") && !sql.contains("CREATE ") && !sql.contains("ALTER "));
+                if sql.contains("json_build_object") {
+                    return Ok(r#"{"known":true,"live":true,"copies":[],"unmarked":[],"unfinished":[],
+                        "others":[],"working":false,"logins":[]}"#
+                        .into());
+                }
+                assert!(sql.contains("to_regclass('sokmo.missing_switches')"));
+                assert!(sql.contains("owner = 'owner-1'") && sql.contains("^shop_restored_"));
+                assert!(sql.contains("^shop_before_"));
+                let job = self.0.context("cannot read the proof")?;
+                Ok(u8::from(sql.contains(&format!("job = '{job}'"))).to_string())
+            }
+        }
+
+        let ask = serde_json::json!({"database":{"name":"shop","owner":"owner-1"},"job":JOB});
+        for (record, expected) in [
+            (Some(JOB), Some(true)),
+            (Some(""), Some(false)),
+            (None, None),
+            (Some(OTHER), Some(false)),
+        ] {
+            let answer = execute(&Postgres(record), &serde_json::to_vec(&ask)?)?;
+            assert_eq!(answer.promoted, expected, "{record:?}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn the_name_of_a_temporary_database_has_the_id_of_its_job() {

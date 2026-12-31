@@ -1637,11 +1637,9 @@ async fn a_restore_that_failed_before_the_stop_keeps_its_reason(app: Application
     let restore = it.latest().await?;
     Box::pin(restores::stop(&it.world.owner, &remote(&runner), &restore)).await?;
     let ended = it.latest().await?;
-    assert_eq!(ended.status, RestoreStatus::Failed);
-    assert_eq!(
-        ended.error.as_deref(),
-        Some(sokmo_engine::job::JobProblem::DatabaseMissing.message())
-    );
+    assert_eq!(ended.status, RestoreStatus::Missing);
+    assert!(ended.error.as_ref().unwrap().contains("Update sokmo-agent"));
+    assert!(ended.help().is_some());
     assert_eq!(ended.log.last().unwrap().text, ended.error.unwrap());
     Ok(())
 }
@@ -1986,8 +1984,8 @@ async fn a_restore_keeps_the_database_problem_and_can_run_again(app: Application
         ),
         (
             "database_missing",
-            "The database of this site is not on the server any more. Put the backup back by hand.".to_owned(),
-            json!("by_hand"),
+            "The database is missing. Restore the backup into a new database.".to_owned(),
+            json!(null),
         ),
     ] {
         Box::pin(it.requested()).await?;
@@ -1997,7 +1995,8 @@ async fn a_restore_keeps_the_database_problem_and_can_run_again(app: Application
         Box::pin(it.advance(&runner)).await?;
         let (restore, more) = Box::pin(it.told(refusal())).await?;
         assert!(!more);
-        assert_eq!(restore.status, RestoreStatus::Failed);
+        let missing = problem == "database_missing";
+        assert_eq!(json!(restore.status), if missing { "missing" } else { "failed" });
         assert_eq!(restore.error.as_ref(), Some(&message));
         assert_eq!(restore.log.last().unwrap().text, message);
         let page = Box::pin(
@@ -2008,7 +2007,10 @@ async fn a_restore_keeps_the_database_problem_and_can_run_again(app: Application
                 .into_future(),
         )
         .await;
-        assert_eq!(page.assert_inertia().prop("backups").unwrap()["restore"]["help"], help);
+        let response = page.assert_inertia();
+        let state = &response.prop("backups").unwrap()["restore"];
+        assert_eq!(state["help"], help);
+        assert_eq!(state["can_recover"], missing);
         assert!(Backup::find_or_fail(it.backup.id).await?.restore_tested_at.is_none());
     }
     Box::pin(it.ready()).await?;
@@ -2029,8 +2031,24 @@ async fn an_old_agents_refusal_needs_proof_that_the_database_is_missing(app: App
         runner.on_key("database.exists", FakeResponse::ok().stdout(present.to_string()));
         let (restore, more) = Box::pin(it.advance(&runner)).await?;
         assert!(!more);
-        assert_eq!(restore.status, RestoreStatus::Failed);
-        assert_eq!(restore.error.unwrap().contains("by hand"), !present);
+        assert_eq!(restore.status.phase(), RestoreStatus::Failed);
+        assert!(json!(sent_request(&runner))["work"].get("allow_missing").is_none());
+        let error = restore.error.as_deref().unwrap();
+        assert_eq!(error.contains("Update sokmo-agent"), !present);
+        assert_eq!(error.contains("0.22.0"), !present);
+        assert_eq!(restore.help().is_some(), !present);
+        let page = it
+            .world
+            .app
+            .get(format!("/sites/{}/backups", it.world.site.public_id))
+            .acting_as(&it.world.owner)
+            .await;
+        let response = page.assert_inertia();
+        let state = &response.prop("backups").unwrap()["restore"];
+        assert_eq!(state["can_recover"], false);
+        assert_eq!(state["update_agent"].is_object(), !present);
     }
     Ok(())
 }
+
+mod missing;

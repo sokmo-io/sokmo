@@ -10,6 +10,7 @@ use sokmo_engine::database::DatabaseKind;
 
 use crate::actions::backups::database_server;
 use crate::actions::database_copies::{self, Others};
+use crate::actions::updates::ServerUpdates;
 use crate::models::{
     Backup, BackupPart, BackupRestore, BackupStatus, BackupTrigger, RestoreHelp, RestoreLine, RestoreStatus, Server,
     Site, StorageOption,
@@ -187,11 +188,23 @@ impl BackupRow {
     }
 }
 
+#[derive(Serialize)]
+struct AgentUpdate {
+    name: String,
+    ip: std::net::IpAddr,
+    port: i32,
+    updates: ServerUpdates,
+}
+
 /// Where a restore stands, for the site's Backups tab.
 #[derive(Serialize)]
 pub struct RestoreState {
     pub id: Uuid,
     pub status: RestoreStatus,
+    pub can_recover: bool,
+    pub without_previous: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    update_agent: Option<AgentUpdate>,
     pub actor: String,
     pub backup_id: Option<Uuid>,
     pub backup_at: Timestamp,
@@ -229,7 +242,10 @@ impl RestoreState {
     pub fn of(restore: &BackupRestore, deploys: Vec<Timestamp>, deploy_again: bool, has_redis: bool) -> Self {
         Self {
             id: restore.public_id,
-            status: restore.status,
+            status: restore.status.phase(),
+            can_recover: false,
+            update_agent: None,
+            without_previous: restore.status.without_previous(),
             actor: restore.actor.clone(),
             backup_id: restore
                 .backup
@@ -262,6 +278,30 @@ impl RestoreState {
             switched_at: restore.switched_at,
             finished_at: restore.finished_at,
         }
+    }
+
+    /// The agent may have been updated since the failure.
+    pub(crate) async fn missing(&mut self, server: &Server, can_manage: bool) -> laravel::Result<()> {
+        let (text, help) = crate::actions::restores::recovery_help(server);
+        self.can_recover = crate::actions::restores::can_recover(server);
+        if can_manage && !self.can_recover {
+            self.update_agent = Some(AgentUpdate {
+                name: server.name.clone(),
+                ip: server.ip_address,
+                port: server.ssh_port,
+                updates: ServerUpdates::for_server(server).await?,
+            });
+        }
+        if self
+            .log
+            .last()
+            .is_some_and(|line| Some(&line.text) == self.error.as_ref())
+        {
+            self.log.pop();
+        }
+        self.error = Some(text);
+        self.help = help;
+        Ok(())
     }
 }
 

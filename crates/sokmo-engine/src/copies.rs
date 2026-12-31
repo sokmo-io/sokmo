@@ -91,7 +91,7 @@ pub fn refused_names(error: &str) -> Option<(bool, &str)> {
 pub struct AskCopies {
     /// The site's database on this server.
     pub database: DatabaseIdentity,
-    /// The job that [`DatabaseCopies::working`] is about.
+    /// The job that [`DatabaseCopies::working`] and [`DatabaseCopies::promoted`] are about.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job: Option<String>,
 }
@@ -132,6 +132,9 @@ pub struct DatabaseCopies {
     /// Whether something still works on [`AskCopies::job`].
     #[serde(default)]
     pub working: bool,
+    /// Proof that this job promoted a copy of this database. Older agents and failed reads give no answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub promoted: Option<bool>,
 }
 
 /// One copy of a site's database.

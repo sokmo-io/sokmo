@@ -476,3 +476,97 @@ it('links a silent program to the database server and a missing database to the 
     expect(card().textContent).toContain(missing);
     expect(card().querySelector('a')?.getAttribute('href')).toBe('https://sokmo.io/docs/backups/#restore-by-hand');
 });
+
+it('asks before restoring the failed backup into a new database', () => {
+    const post = vi.spyOn(router, 'post').mockImplementation(() => {});
+    const failed: Restore = {
+        ...ready,
+        status: 'failed',
+        backup_id: 'older',
+        finished_at: at,
+        can_recover: true,
+        error: 'The database is missing. Restore the backup into a new database.',
+    };
+    const action = 'Restore into a new database';
+    show(failed, { can_manage: false });
+    expect(buttons(action)).toHaveLength(0);
+    show(failed, {}, true);
+    expect(buttons(action)[0]?.disabled).toBe(true);
+    show(failed);
+    act(() => buttons(action)[0].click());
+    expect(document.querySelectorAll('dialog[open]')).toHaveLength(1);
+    const dialog = document.querySelector('dialog[open]')!;
+    expect(dialog.textContent).toContain('The site will use the new database only after you switch.');
+    expect(dialog.textContent).not.toContain('keeps its own');
+    expect(post).not.toHaveBeenCalled();
+    act(() => inDialog(action).click());
+    expect(post).toHaveBeenCalledWith('/backups/older/restore', { recover: ready.id }, expect.anything());
+});
+
+it('warns before a switch without an old database and finishes without offering to go back', () => {
+    const post = vi.spyOn(router, 'post').mockImplementation(() => {});
+    const copy = { ...ready, without_previous: true, live_bytes: null, live_tables: null };
+    show(copy);
+    expect(text()).not.toMatch(/Its data of today|uses its own|beside the site/);
+    act(() => buttons('Switch the site')[0].click());
+    const dialog = document.querySelector('dialog[open]')!;
+    expect(dialog.textContent).toContain('is not in this backup. There is no way back after this switch.');
+    expect(dialog.textContent).not.toContain('The old database is gone');
+    expect(dialog.textContent).not.toMatch(/you can go back|Its data of today|current one/);
+    expect(dialog.textContent).toContain('2 deploys since then');
+    act(() => inDialog('Switch the site').click());
+    expect(post.mock.calls[0][0]).toBe('/restores/restore-1/switch');
+    act(() => inDialog('Cancel').click());
+    show({ ...copy, status: 'live', switched_at: at, finished_at: at });
+    expect(text()).toContain('The site uses the restored database.');
+    expect(text()).not.toMatch(/Go back|go back|Remove the old|remove the old|Its data until/);
+    expect(document.querySelector('[aria-labelledby="restore-title"] details')!.nextElementSibling).toBeNull();
+    expect(buttons('Restore')[0].disabled).toBe(false);
+});
+
+it('does not draw a live database while a recovery waits or when the copy is discarded', () => {
+    const copy = { ...ready, without_previous: true, live_bytes: null, live_tables: null };
+    for (const status of ['restoring', 'switching'] as const) {
+        show({ ...copy, status });
+        expect(text()).not.toMatch(/uses its own|keeps using|change places|Its data of today/);
+    }
+    show(copy);
+    act(() => buttons('Remove')[0].click());
+    const dialog = document.querySelector('dialog[open]')!;
+    expect(dialog.textContent).toContain('Remove the restored database?');
+    expect(dialog.textContent).not.toContain('Its data of today');
+});
+
+it('offers the existing agent update instructions on the database server before recovery', () => {
+    const failed: Restore = {
+        ...ready,
+        status: 'failed',
+        finished_at: at,
+        can_recover: false,
+        update_agent: {
+            name: 'db-1',
+            ip: '192.0.2.5',
+            port: 2222,
+            updates: {
+                state: 'behind',
+                sources: [],
+                waiting: [],
+                agent_held: true,
+                old_files: [],
+                skipped: 0,
+                agent_needed: '0.22.0',
+                reloads_started: false,
+            },
+        },
+        error: 'The database is missing. Update sokmo-agent on db-1 to 0.22.0 or later first.',
+    };
+    show(failed);
+    expect(buttons('Restore into a new database')).toHaveLength(0);
+    act(() => buttons('Update the agent')[0].click());
+    const dialog = document.querySelector('dialog[open]')!;
+    expect(dialog.textContent).toContain('Update sokmo-agent on db-1');
+    expect(dialog.textContent).toContain('sokmo-agent is on hold');
+    expect(dialog.textContent).toContain('sudo apt-mark unhold sokmo-agent');
+    expect(dialog.textContent).toContain('ssh root@192.0.2.5 -p 2222');
+    expect(dialog.textContent).toContain('--only-upgrade');
+});

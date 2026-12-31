@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**When the PostgreSQL database of a site is gone, Sokmo restores the backup without it.** The failed restore offers
+**Restore into a new database**, and after you switch, the site uses that database under its old name. It needs
+sokmo-agent 0.22.0 ([#1302](https://github.com/sokmo-io/sokmo/issues/1302)).
+
 **The demo runs on your own computer with one command.** From `v0.2.0-rc.14` on, each version comes with an image for ARM
 and x86-64 at `ghcr.io/sokmo-io/sokmo`. It holds the panel and its database, and nothing stays when it stops
 ([#851](https://github.com/sokmo-io/sokmo/issues/851)).
@@ -2812,6 +2816,8 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 
 ### 0.22.0 — not published
 
+- A PostgreSQL backup can be restored and switched to when the live database is gone. The agent keeps a proof of that
+  switch, so an answer that got lost can be read again ([#1302](https://github.com/sokmo-io/sokmo/issues/1302)).
 - A PostgreSQL restore now says when the database owner or the mark on the login does not match the site
   ([#1302](https://github.com/sokmo-io/sokmo/issues/1302)).
 - A restore that cannot go on because of the database says why: the program cannot start or does not answer, the

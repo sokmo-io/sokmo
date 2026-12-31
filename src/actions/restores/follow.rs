@@ -8,7 +8,8 @@ const CLEANUP: &str = "Sokmo could not clean up the unfinished restore on";
 
 /// Whether the server waits only for the clean-up. After one lost look the restore can still be running.
 pub(crate) fn cleaning_up(restore: &BackupRestore) -> bool {
-    restore.status == RestoreStatus::Restoring && restore.error.as_ref().is_some_and(|error| error.starts_with(CLEANUP))
+    restore.status.phase() == RestoreStatus::Restoring
+        && restore.error.as_ref().is_some_and(|error| error.starts_with(CLEANUP))
 }
 
 /// Only the agent's known messages can name a program. Never display the command output.
@@ -30,12 +31,17 @@ fn pending_note(error: &str, server: &str) -> Option<String> {
 
 /// A test can stop before the job, and older agents can refuse it without a record.
 /// A refusal alone can also mean that the owner mark is wrong.
-pub(super) async fn database_problem(ssh: &Connection, server: &Server, site: &Site) -> Option<Why> {
+pub(super) async fn database_problem(
+    ssh: &Connection,
+    server: &Server,
+    site: &Site,
+    restore: &BackupRestore,
+) -> Option<Why> {
     let kind = site.database_program();
     if kept_databases::can_ask(server)
         && let Some(present) = kept_databases::exists(&*ssh.runner, kind, &site.database_name()).await
     {
-        return (!present).then(missing_database);
+        return (!present).then(|| missing_for(kind, server, restore));
     }
     let answers = database_answers::read(ssh).await.ok()?;
     let program = answers.programs.iter().find(|answer| answer.kind == kind)?;
@@ -59,6 +65,43 @@ fn unavailable(kind: DatabaseKind, state: Option<UnitState>, server: &str, id: U
         help: Some(RestoreHelp::Server(id)),
         fault: Fault::Other,
     }
+}
+
+pub(super) fn update_agent(server: &Server) -> Why {
+    let (major, minor, patch) = RECOVERY_AGENT;
+    Why {
+        text: format!(
+            "The database is missing. Update sokmo-agent on {} to {major}.{minor}.{patch} or later first.",
+            server.name
+        ),
+        help: Some(RestoreHelp::Server(server.public_id)),
+        fault: Fault::Missing,
+    }
+}
+
+fn missing_for(kind: DatabaseKind, server: &Server, restore: &BackupRestore) -> Why {
+    if kind != DatabaseKind::Postgresql || restore.purpose.is_test() || !can_stop(restore) {
+        return missing_database();
+    }
+    recovery_reason(server)
+}
+
+pub(super) fn recovery_reason(server: &Server) -> Why {
+    if !can_recover(server) {
+        return update_agent(server);
+    }
+    Why {
+        text: "The database is missing. Restore the backup into a new database.".to_owned(),
+        help: None,
+        fault: Fault::Missing,
+    }
+}
+
+pub(super) fn failure(status: &JobStatus, server: &Server, restore: &BackupRestore) -> Why {
+    if status.problem == Some(JobProblem::DatabaseMissing) {
+        return missing_for(status.database, server, restore);
+    }
+    explain(status, &server.name, server.public_id)
 }
 
 fn missing_database() -> Why {
@@ -136,12 +179,15 @@ fn gigabytes(bytes: u64) -> String {
 }
 
 /// What a step looks like in the output.
-fn words(job: &JobStatus) -> Option<(&'static str, RestoreStep)> {
+fn words(job: &JobStatus, status: RestoreStatus) -> Option<(&'static str, RestoreStep)> {
     Some(match job.step {
         JobStep::ReadingBackup => ("Opening the backup and looking for free disk space", RestoreStep::Check),
         JobStep::RestoringData => ("Reading the data into a new database", RestoreStep::Read),
         JobStep::BuildingIndexes => ("All data is in. Building indexes and checking keys", RestoreStep::Index),
         JobStep::CountingRows => ("Counting the rows of every table", RestoreStep::Count),
+        JobStep::SwitchingDatabase if status == RestoreStatus::Promoting => {
+            ("Giving the restored database the site's name", RestoreStep::Switch)
+        }
         JobStep::SwitchingDatabase => (
             "Closing the site's connections and changing the names",
             RestoreStep::Switch,
@@ -203,6 +249,10 @@ pub(super) async fn follow(remote: &dyn Remote, mut restore: BackupRestore) -> l
             return Ok(true);
         }
     };
+    if restore.status == RestoreStatus::Promoting && !outcome::promotion_answer(&status, &job.to_string()) {
+        let note = format!("{} did not confirm this switch. Sokmo keeps asking.", server.name);
+        return wait_with(&restore, note, None).await;
+    }
     let end = match status.state {
         JobState::Running => None,
         // A word from a newer agent. Only the end time tells whether it still works.
@@ -211,17 +261,17 @@ pub(super) async fn follow(remote: &dyn Remote, mut restore: BackupRestore) -> l
         JobState::Stopped => Some(End::Stopped(
             "It was stopped on the server. Nothing was changed.".to_owned(),
         )),
-        JobState::Failed | JobState::Unknown => Some(End::Failed(explain(&status, &server.name, server.public_id))),
+        JobState::Failed | JobState::Unknown => Some(End::Failed(failure(&status, &server, &restore))),
     };
     if let Some(end) = end {
         Box::pin(settle(&restore, end)).await?;
         return Ok(false);
     }
-    let log = match words(&status) {
+    let log = match words(&status, restore.status) {
         Some((words, part)) => with(&restore, step(words, Some(part))),
         None => restore.log.0.clone(),
     };
-    let bytes = if restore.status == RestoreStatus::Restoring {
+    let bytes = if restore.status.phase() == RestoreStatus::Restoring {
         i64::try_from(status.bytes).ok()
     } else {
         restore.bytes
@@ -239,7 +289,8 @@ pub(super) async fn follow(remote: &dyn Remote, mut restore: BackupRestore) -> l
 /// Whether the server said anything about the job that was sent at this time.
 fn told(restore: &BackupRestore, sent: Timestamp) -> bool {
     let progress = |line: &RestoreLine| line.step.is_some() && line.at >= sent;
-    restore.log.0.iter().any(progress) || (restore.status == RestoreStatus::Restoring && restore.bytes.is_some())
+    restore.log.0.iter().any(progress)
+        || (restore.status.phase() == RestoreStatus::Restoring && restore.bytes.is_some())
 }
 
 #[cfg(test)]
