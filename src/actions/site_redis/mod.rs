@@ -477,7 +477,11 @@ async fn dispatch(change_id: u64) {
 
 /// Every minute: goes on with the changes that a worker left, and asks what is there where nobody knows it.
 pub async fn move_along() -> laravel::Result<()> {
-    for change_id in SiteRedisChange::open().pluck(SiteRedisChange::id).await? {
+    for change_id in SiteRedisChange::open()
+        .filter(SiteRedisChange::site_id.is_in(Server::site_ids()))
+        .pluck(SiteRedisChange::id)
+        .await?
+    {
         (ChangeSiteRedis { change_id }).dispatch().await?;
     }
     let remote = laravel::resolve::<dyn Remote>().await?;

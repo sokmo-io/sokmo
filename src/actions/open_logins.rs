@@ -65,6 +65,7 @@ pub(crate) async fn take_over(job: &RevokeDatabaseAccess) -> laravel::Result<boo
 pub(crate) async fn close_due() {
     let due = OpenDatabaseLogin::query()
         .filter(OpenDatabaseLogin::next_try_at.le(laravel::now()))
+        .filter(OpenDatabaseLogin::server_id.is_in(Server::known_ids()))
         .filter(OpenDatabaseLogin::server_id.is_not_in(Server::unreachable_ids()))
         .order_by(OpenDatabaseLogin::next_try_at)
         .order_by(OpenDatabaseLogin::id)
@@ -94,7 +95,7 @@ async fn send(id: u64) -> laravel::Result<()> {
         };
         let server = Server::find_or_fail(login.server_id).await?;
         // A silent server is no try: it is asked in the minute in which it answers again.
-        if login.next_try_at > laravel::now().timestamp() || server.unreachable_since().is_some() {
+        if !server.known() || login.next_try_at > laravel::now().timestamp() || server.unreachable_since().is_some() {
             return Ok(None);
         }
         let tries = login.tries + 1;

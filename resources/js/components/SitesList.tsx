@@ -65,6 +65,7 @@ const stateFilters: Array<{ value: StateFilter; label: string }> = [
     { value: 'failed-deploy', label: 'Deploy failed' },
     { value: 'deploying', label: 'Deploying' },
     { value: 'unchecked', label: 'Not checked' },
+    { value: 'unknown', label: 'Unknown' },
     { value: 'up', label: 'Up' },
     { value: 'waiting', label: 'Waiting' },
 ];
@@ -542,7 +543,7 @@ function marksOf(sites: SiteRow[], unreachable: boolean): Pick<ComponentProps<ty
             ['bg-cell-bad', down],
             ['bg-cell-warn', count('slow')],
             ['bg-cell-info', count('deploying')],
-            ['cell-hollow', count('unchecked') + count('waiting')],
+            ['cell-hollow', count('unchecked') + count('unknown') + count('waiting')],
             ['bg-cell-quiet', count('up')],
         ],
     };
@@ -555,6 +556,7 @@ const statusDot: Record<SiteState, string> = {
     'failed-deploy': 'bg-attention-fg',
     deploying: 'bg-info-fg',
     unchecked: 'bg-fg-subtle',
+    unknown: 'bg-fg-subtle',
     waiting: 'bg-fg-subtle',
 };
 
@@ -804,6 +806,7 @@ const stateText: Record<CellState, string> = {
     info: 'text-info-fg',
     bad: 'text-danger-fg',
     unchecked: 'text-fg-muted',
+    unknown: 'text-fg-muted',
     off: 'text-fg-muted',
 };
 
@@ -814,5 +817,6 @@ const stateDot: Record<CellState, string> = {
     info: 'bg-info-fg',
     bad: 'bg-danger-fg',
     unchecked: 'bg-fg-subtle',
+    unknown: 'bg-fg-subtle',
     off: 'bg-fg-subtle',
 };

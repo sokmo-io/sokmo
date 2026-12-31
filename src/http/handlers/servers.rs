@@ -44,10 +44,13 @@ pub struct NewServer {
     #[serde(default = "default_ssh_port")]
     #[validate(between(1, 65535))]
     pub ssh_port: i32,
-    pub provider: Provider,
+    #[fill(skip)]
+    pub provider: String,
+    #[validate(not_one_of([ServerRole::Unknown]))]
     #[serde(default)]
     pub role: ServerRole,
     #[fill(skip)]
+    #[validate(not_one_of([WebServer::Unknown]))]
     #[serde(default = "WebServer::suggested")]
     pub web_server: WebServer,
     #[fill(skip)]
@@ -169,6 +172,7 @@ pub async fn store(
     let keys = ssh_keys::generate(&format!("sokmo@{}", input.name))?;
     let server = db::transaction(async |_| {
         let server = create!(Server {
+            provider: Provider::choice(input.provider.clone())?,
             team_id: user.current_team_id,
             project_id: project.id,
             size_label: input.size_label.as_deref().unwrap_or_default(),
@@ -199,8 +203,10 @@ pub async fn store(
 #[laravel::input]
 #[validate(authorize(ServerPolicy::provision, route))]
 pub struct EditServer {
-    provider: Option<Provider>,
+    provider: Option<String>,
+    #[validate(not_one_of([ServerRole::Unknown]))]
     role: Option<ServerRole>,
+    #[validate(not_one_of([WebServer::Unknown]))]
     web_server: Option<WebServer>,
     #[validate(required, max_length(64), regex(r"\A[a-z0-9][a-z0-9-]*\z").message("Use lowercase letters, digits and dashes."))]
     name: String,
@@ -223,24 +229,25 @@ pub async fn update(
         if current.adding_root_key() {
             return Err(laravel::abort(423));
         }
+        let status = current.known_status();
         let role = input.role.unwrap_or(current.role);
-        if role != current.role && current.status != ServerStatus::Waiting {
+        if role != current.role && status != ServerStatus::Waiting {
             invalid!(role => "You can only change the role before setup starts.");
         }
         let web_server = input.web_server.unwrap_or(current.web_server).on(role);
-        if web_server != current.web_server && current.status != ServerStatus::Waiting {
+        if web_server != current.web_server && status != ServerStatus::Waiting {
             invalid!(web_server => "You can only pick the web server before setup starts.");
         }
         let connection_changed =
             input.name != current.name || input.ip_address != current.ip_address || input.ssh_port != current.ssh_port;
         let provider_only = !connection_changed && input.provider.is_some();
         let role_only = !connection_changed && input.provider.is_none() && input.role.is_some();
-        if current.status != ServerStatus::Waiting && !(current.status == ServerStatus::Ready && provider_only) {
+        if status != ServerStatus::Waiting && !(status == ServerStatus::Ready && provider_only) {
             invalid!(server => "Setup has started. You can no longer edit this server.");
         }
         let has_droplet = Droplet::for_server(current.id).await?.is_some();
         if has_droplet
-            && current.status == ServerStatus::Waiting
+            && status == ServerStatus::Waiting
             && (input.ip_address != current.ip_address || input.ssh_port != current.ssh_port)
         {
             invalid!(ip_address => "The address comes from DigitalOcean. You can’t change it here.");
@@ -253,7 +260,7 @@ pub async fn update(
             invalid!(ip_address => problem);
         }
         // A droplet runs its command by itself, so editing must not take that command away.
-        if current.status == ServerStatus::Waiting
+        if status == ServerStatus::Waiting
             && !role_only
             && !has_droplet
             && let Some(mut token) = ConnectToken::for_server(current.id).await?
@@ -271,6 +278,8 @@ pub async fn update(
                 .await?;
             }
         }
+        let provider = input.provider.map(Provider::choice).transpose()?;
+        current.set_provider(provider).await?;
         update!(current {
             name: &input.name,
             role,
@@ -288,7 +297,6 @@ pub async fn update(
             second_ip_checked_at: current
                 .second_ip_checked_at
                 .filter(|_| current.ip_address == input.ip_address),
-            provider: input.provider.unwrap_or(current.provider),
             found: current.found.clone().filter(|_| current.ip_address == input.ip_address),
             ip_address: input.ip_address,
             ssh_port: input.ssh_port,
@@ -301,7 +309,7 @@ pub async fn update(
         Ok(())
     })
     .await?;
-    Ok(if server.status == ServerStatus::Ready {
+    Ok(if server.known_status() == ServerStatus::Ready {
         redirect!(show, &server, "settings")
     } else {
         redirect!(show, &server)
@@ -342,7 +350,7 @@ pub async fn show(
     } else {
         ServerLists::default()
     };
-    let can_manage = user.can(ServerPolicy::provision, &server).await?;
+    let can_manage = server.known() && user.can(ServerPolicy::provision, &server).await?;
     if page.tab == Some(ServerTab::Databases) && settled && question.add.is_some() && can_manage {
         lists.databases = true;
     }

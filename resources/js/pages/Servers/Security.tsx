@@ -196,7 +196,12 @@ function Tiles({ fleet }: { fleet: SecurityFleet }) {
     );
 }
 
-const roles = { app: 'App server', database: 'Database server', app_database: 'App and database server' } as const;
+const roles = {
+    app: 'App server',
+    database: 'Database server',
+    app_database: 'App and database server',
+    unknown: 'Unknown',
+} as const;
 
 /** One of a few servers: its five parts in words. */
 function ServerCard({ server, agent }: { server: SecurityFleetServer; agent: string }) {

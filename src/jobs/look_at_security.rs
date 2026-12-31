@@ -21,7 +21,7 @@ impl LookAtSecurity {
         let Some(server) = Server::find(self.server_id).await? else {
             return Ok(());
         };
-        if server.status != ServerStatus::Ready || !security::supported(&server) {
+        if server.known_status() != ServerStatus::Ready || !security::supported(&server) {
             return Ok(());
         }
         let connection = match remote.connect(&server).await {

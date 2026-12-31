@@ -36,7 +36,7 @@ use crate::actions::server_removal::{self, LoginElsewhere};
 use crate::actions::server_visitors::{self, Wish};
 use crate::actions::site_arrival::SiteArrival;
 use crate::actions::site_data::Seen;
-use crate::actions::site_domains::refuse_busy;
+use crate::actions::site_domains::other_work;
 use crate::actions::site_look::WhereItStops;
 use crate::actions::site_redis::Offer;
 pub use crate::actions::sites::NewSite;
@@ -512,6 +512,7 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
         .pluck(Site::name)
         .await?;
     let mut team_servers = Server::in_project(user.current_team_id, None)
+        .filter(Server::known_names())
         .with(Server::project)
         .order_by(Server::name)
         .with(Server::sites.query(|sites| sites.order_by(Site::domain)))
@@ -547,7 +548,7 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
         let taken_names = taken.remove(&server.id).unwrap_or_default();
         if !server.role.can_create_site() {
             has_database_servers |= server.role == crate::models::ServerRole::Database;
-            if server.status == ServerStatus::Ready {
+            if server.known_status() == ServerStatus::Ready {
                 database_servers.push(
                     json!({"project_id":server.project.public_id,"id": server.public_id, "name":server.name,"private_ip_address":server.private_ip_address,"databases":databases,"taken_names":taken_names}),
                 );
@@ -614,8 +615,8 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
             taken_names,
             ip_address: server.ip_address,
             id: server.public_id,
+            status: server.known_status(),
             name: server.name,
-            status: server.status,
         });
     }
 
@@ -723,7 +724,7 @@ pub async fn store(
     .await?;
 
     // A site on a server that is still provisioning is set up when provisioning ends.
-    if server.status == ServerStatus::Ready {
+    if server.known_status() == ServerStatus::Ready {
         inertia::flash(
             "started",
             format!("Setting up {}. This page shows each step.", site.domain),
@@ -1132,6 +1133,9 @@ pub async fn update(
             || input.queues.present().is_some_and(|queues| queues != &site.queues.0)
             || input.horizon.present().is_some_and(|horizon| *horizon != site.horizon);
 
+        if reconfigure && let Some(reason) = server.unknown_for(&site).await? {
+            invalid!(server => reason);
+        }
         if reconfigure || input.port.is_some() {
             check_port(port)?;
         }
@@ -1150,7 +1154,9 @@ pub async fn update(
             if site_changes::running(site.id).await? {
                 invalid!(domain => "Wait for the current change of this site to finish.");
             }
-            refuse_busy(&server, &site).await?;
+            if let Some(reason) = other_work(&server, &site).await? {
+                invalid!(domain => reason);
+            }
             if Site::query()
                 .filter(Site::server_id.eq(server.id) & Site::id.ne(site.id) & Site::port.eq(port))
                 .exists()
@@ -1208,12 +1214,8 @@ pub async fn update(
         return Ok(redirect!(show, &site, "settings"));
     }
 
-    let started = site.setup_status != SetupStatus::Pending;
-    if started {
+    if site.setup_status != SetupStatus::Pending {
         SetUpSite { site: site.clone() }.dispatch().await?;
-    }
-
-    if started {
         inertia::flash(
             "started",
             format!(

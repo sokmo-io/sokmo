@@ -349,7 +349,7 @@ async fn modify(
 
 pub(crate) async fn busy(site: &Site) -> laravel::Result<bool> {
     Ok(site.removing()
-        || site.setup_status == SetupStatus::Running
+        || site.setup_status.is_busy()
         || site.status == SiteStatus::Deploying
         || super::site_changes::running(site.id).await?
         || site.deployments().filter(Deployment::active()).exists().await?)
@@ -530,6 +530,9 @@ async fn save_checked(
                 })),
             )
             .await?;
+        }
+        if !Server::work_sites().filter(Site::id.eq(latest.id)).exists().await? {
+            invalid!(key => Server::UNKNOWN);
         }
         // Something runs, and there is no way to try the new address on it.
         if latest.pending_database_url.is_some() && latest.release_unknown() {

@@ -476,6 +476,8 @@ async fn plan_new_sites() -> laravel::Result<()> {
          JOIN sites ON sites.team_id = defaults.team_id AND sites.removing_at IS NULL AND sites.setup_status = 'ok'
          JOIN site_databases ON site_databases.site_id = sites.id AND site_databases.created_at > defaults.created_at
          JOIN servers ON servers.id = COALESCE(sites.database_server_id, sites.server_id) AND servers.ssh_user = {agent}
+            AND servers.status IN ('waiting', 'provisioning', 'ready', 'failed')
+            AND servers.role IN ('app', 'app_database', 'database') AND servers.web_server IN ('caddy', 'nginx')
          WHERE defaults.storage_connection_id IS NOT NULL AND sites.database_kind IN ('postgresql', 'mysql', 'mariadb')
             AND NOT EXISTS (SELECT 1 FROM backup_plans WHERE backup_plans.site_id = sites.id)
          ORDER BY sites.id"
@@ -611,6 +613,7 @@ pub async fn start_due() -> laravel::Result<()> {
         tracing::error!(%error, "could not plan the backups of new sites");
     }
     let due = BackupPlan::query()
+        .filter(BackupPlan::site_id.is_in(Server::database_site_ids()))
         .filter(BackupPlan::next_run_at.le(laravel::now().timestamp()))
         .order_by(BackupPlan::next_run_at)
         .pluck(BackupPlan::site_id)

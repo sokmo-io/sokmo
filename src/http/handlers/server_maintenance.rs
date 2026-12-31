@@ -54,7 +54,7 @@ async fn prepare(
     server: &Server,
     operation: Operation,
 ) -> laravel::Result<(Option<ServerDatabase>, &'static str, sokmo_engine::RemoteCommand)> {
-    if server.status != ServerStatus::Ready
+    if server.known_status() != ServerStatus::Ready
         || server.ssh_user != agent::USER
         || server.switching_agent
         || server.agent_phase.is_some()

@@ -212,6 +212,7 @@ async fn site_setup(site: &Site) -> Result<Option<sokmo_mcp::SiteSetup>> {
         SetupStatus::Ok => return Ok(actions::deployments::login_reason(site).map(failed)),
         SetupStatus::Failed => "failed",
         SetupStatus::Running => "running",
+        SetupStatus::Unknown => "unknown",
         SetupStatus::Pending => match standing(site).await.map_err(internal)? {
             Standing::Installing => "installing_database",
             _ => "waiting",
@@ -246,6 +247,7 @@ fn site_summary(site: &Site, projects: &HashMap<u64, String>) -> sokmo_mcp::Site
             SiteStatus::Deploying => sokmo_mcp::SiteState::Deploying,
             SiteStatus::Waiting => sokmo_mcp::SiteState::Waiting,
             SiteStatus::Unchecked => sokmo_mcp::SiteState::Unchecked,
+            SiteStatus::Unknown => sokmo_mcp::SiteState::Unknown,
         },
         current_release_sha: site.current_release.as_ref().map(|release| release.sha.clone()),
         last_check: site.latest_check.as_ref().map(check),
@@ -757,7 +759,7 @@ impl PanelApi for Panel {
     async fn create_database(&self, caller: &Caller, site_id: i64) -> Result<sokmo_mcp::DatabaseQueued> {
         self.context.clone().scope(async {
             let (user, site) = managed_site(&self.call, caller, site_id).await?;
-            if site.server.team_id != site.team_id || site.server.status != ServerStatus::Ready
+            if site.server.team_id != site.team_id || site.server.known_status() != ServerStatus::Ready
                 || site.server.switching_agent || site.removing() || site.revoking_database()
                 || actions::php_versions::site_busy(&site).await.map_err(internal)?
             {
@@ -773,7 +775,7 @@ impl PanelApi for Panel {
                             internal(error)
                         }
                     })?;
-                    if host.status != ServerStatus::Ready || host.switching_agent {
+                    if host.known_status() != ServerStatus::Ready || host.switching_agent {
                         return Err(PanelError::Conflict("Wait for the database server to be ready.".into()));
                     }
                 }
@@ -1112,7 +1114,7 @@ impl PanelApi for Panel {
                     None => None,
                 };
                 let whole = Box::pin(new_sites::fill_in(caller, &site)).await?;
-                if whole.server.status != ServerStatus::Ready {
+                if whole.server.known_status() != ServerStatus::Ready {
                     return Err(PanelError::Conflict("Choose a ready server.".into()));
                 }
                 let input = NewSite {
@@ -1245,6 +1247,13 @@ impl PanelApi for Panel {
                 Ok(servers
                     .into_iter()
                     .map(|server| sokmo_mcp::Server {
+                        status: match server.known_status() {
+                            ServerStatus::Waiting => sokmo_mcp::ServerStatus::Waiting,
+                            ServerStatus::Provisioning => sokmo_mcp::ServerStatus::Provisioning,
+                            ServerStatus::Ready => sokmo_mcp::ServerStatus::Ready,
+                            ServerStatus::Failed => sokmo_mcp::ServerStatus::Failed,
+                            ServerStatus::Unknown => sokmo_mcp::ServerStatus::Unknown,
+                        },
                         visitors: answers.remove(&server.id),
                         databases: programs
                             .remove(&server.id)
@@ -1281,7 +1290,11 @@ impl PanelApi for Panel {
                             server.ip_address.to_string()
                         },
                         second_ip_address: server.second_ip_address.map(|address| address.to_string()),
-                        role: server.role.provisioning().as_str().to_owned(),
+                        role: server
+                            .role
+                            .provisioning()
+                            .map_or("unknown", |role| role.as_str())
+                            .to_owned(),
                         provider: match server.provider {
                             crate::models::Provider::Digitalocean => sokmo_mcp::Provider::Digitalocean,
                             crate::models::Provider::Hetzner => sokmo_mcp::Provider::Hetzner,
@@ -1294,15 +1307,10 @@ impl PanelApi for Panel {
                             crate::models::Provider::Contabo => sokmo_mcp::Provider::Contabo,
                             crate::models::Provider::Ovh => sokmo_mcp::Provider::Ovh,
                             crate::models::Provider::Alibaba => sokmo_mcp::Provider::Alibaba,
+                            crate::models::Provider::Unknown(name) => sokmo_mcp::Provider::Unknown(name),
                             crate::models::Provider::Custom => sokmo_mcp::Provider::Custom,
                         },
                         size_label: Some(server.size_label).filter(|label| !label.is_empty()),
-                        status: match server.status {
-                            ServerStatus::Waiting => sokmo_mcp::ServerStatus::Waiting,
-                            ServerStatus::Provisioning => sokmo_mcp::ServerStatus::Provisioning,
-                            ServerStatus::Ready => sokmo_mcp::ServerStatus::Ready,
-                            ServerStatus::Failed => sokmo_mcp::ServerStatus::Failed,
-                        },
                         provision_step: u8::try_from(server.provision_step).unwrap_or_default(),
                     })
                     .collect())

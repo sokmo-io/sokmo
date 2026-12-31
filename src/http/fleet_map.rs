@@ -304,7 +304,7 @@ impl FoundSite {
             SiteStatus::Down => State::Down,
             SiteStatus::Deploying => State::Deploying,
             SiteStatus::Waiting => State::Waiting,
-            SiteStatus::Unchecked => State::Unchecked,
+            SiteStatus::Unchecked | SiteStatus::Unknown => State::Unchecked,
             SiteStatus::Up if self.response_ms.is_some_and(|ms| ms >= SLOW_MS) => State::Slow,
             SiteStatus::Up => State::Up,
         }
@@ -378,7 +378,7 @@ impl Host {
         let failing = self.failing();
         let (rank, sites) = if self.server.unreachable_since().is_some() {
             (0, states.down)
-        } else if self.server.status == ServerStatus::Failed {
+        } else if self.server.known_status() == ServerStatus::Failed {
             (1, 0)
         } else if self.stopped.is_some() {
             (2, states.down)
@@ -390,7 +390,7 @@ impl Host {
             (5, 0)
         } else if states.slow > 0 {
             (6, states.slow)
-        } else if self.server.status != ServerStatus::Ready {
+        } else if self.server.known_status() != ServerStatus::Ready {
             (7, 0)
         } else if states.unsettled() {
             (8, states.deploying)
@@ -462,7 +462,7 @@ impl FleetMap {
             host.sites.sort_by_key(FoundSite::state);
         }
 
-        let with_status = |status| hosts.iter().filter(|host| host.server.status == status).count();
+        let with_status = |status| hosts.iter().filter(|host| host.server.known_status() == status).count();
         let servers = ServerCounts {
             total: hosts.len(),
             waiting: with_status(ServerStatus::Waiting),
@@ -665,7 +665,7 @@ fn failed_servers(hosts: &[Host]) -> Vec<Trouble> {
         .collect();
     let failed: Vec<&Host> = hosts
         .iter()
-        .filter(|host| host.server.status == ServerStatus::Failed)
+        .filter(|host| host.server.known_status() == ServerStatus::Failed)
         .collect();
     let mut lines = fold(&unreachable, ServerProblem::Unreachable, |host| Trouble::Unreachable {
         server_id: host.server.public_id,
@@ -708,7 +708,7 @@ fn warnings(hosts: &[Host]) -> Vec<Trouble> {
     let alerts: Vec<&Host> = hosts
         .iter()
         .filter(|host| {
-            host.server.status == ServerStatus::Ready
+            host.server.known_status() == ServerStatus::Ready
                 && host.server.unreachable_since().is_none()
                 && !host.server.metric_alerts.open().is_empty()
         })
@@ -802,9 +802,9 @@ impl From<Host> for MapServer {
             open_alerts: server.metric_alerts.open(),
             stopped: stopped.map(|stopped| stopped.programs).unwrap_or_default(),
             id: server.public_id,
+            status: server.known_status(),
             name: server.name,
             role: server.role,
-            status: server.status,
             sites: sites
                 .into_iter()
                 .take(states.total() - states.up + GOOD_MARKS)

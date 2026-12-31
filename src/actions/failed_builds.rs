@@ -122,7 +122,7 @@ pub async fn open(team_id: u64, project_id: Option<u64>, site_id: Option<u64>) -
     let rows: Vec<OpenRow> = db::query!(
         "SELECT sites.public_id AS site_id, sites.name AS site_name, failed.repository, failed.github_run_id AS run_id,
                 failed.sha, failed.message, failed.reason, failed.failed_at, live.sha AS live_sha,
-                (sites.status = 'down' AND sites.current_release_id IS NULL) AS live_unknown
+                (sites.status NOT IN ('up', 'deploying', 'waiting') AND sites.current_release_id IS NULL) AS live_unknown
          FROM failed_builds AS failed
          JOIN sites ON sites.id = failed.site_id
          LEFT JOIN releases AS live ON live.id = sites.current_release_id

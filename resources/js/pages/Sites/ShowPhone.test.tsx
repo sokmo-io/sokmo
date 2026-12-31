@@ -443,6 +443,14 @@ it('keeps both ways after a failed deletion until the server confirms it began',
     expect(button('Continue', sheet()!)).toBeDefined();
 });
 
+it('says that the setup is unknown and offers nothing that would start beside it', () => {
+    show({ tab: 'overview', site: { ...site, status: 'unknown', setup_status: 'unknown' } });
+    expect(document.body.textContent).toContain('The status of the site setup is unknown');
+    expect(document.body.textContent).toContain('Unknown');
+    expect(button('Retry setup')).toBeUndefined();
+    expect(button('Deploy now')?.disabled ?? true).toBe(true);
+});
+
 it('offers the first deploy only when the server would take it', () => {
     const first = (more: Partial<SiteShowPageProps>) => {
         show({ tab: 'deployments', site: { ...site, release_id: null, release_sha: null }, ...more });

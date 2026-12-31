@@ -29,7 +29,7 @@ export default function SitesIndex({
     const roomy = useRoomy();
     const { projects = [] } = usePage().props;
     const up = sites.filter((site) => site.status === 'up').length;
-    const unchecked = sites.filter((site) => site.status === 'unchecked').length;
+    const unchecked = sites.filter((site) => site.status === 'unchecked' || site.status === 'unknown').length;
     const php = usePhpSites(php_filter, php_choices);
     const none = sites.length === 0 && !php.filter;
     const selection = useSelection(useMemo(() => sites.map((site) => site.id), [sites]));

@@ -147,7 +147,7 @@ async fn lock_server(user: &User, server: &Server) -> laravel::Result<Server> {
         .lock_for_update()
         .first_or_fail()
         .await?;
-    if current.status != ServerStatus::Waiting || current.provision_step >= 4 {
+    if current.known_status() != ServerStatus::Waiting || current.provision_step >= 4 {
         invalid!(ssh_key_id => "You can only add a root key before setup starts.");
     }
     if crate::models::ConnectToken::for_server(current.id)

@@ -11,7 +11,7 @@ use crate::services::dns::Addresses;
 use crate::services::jobs::newer_note;
 use laravel::auth::{Access, policy};
 use laravel::crypt::Encrypted;
-use laravel::db::{Builder, Json};
+use laravel::db::{self, Builder, Json};
 use laravel::model::{BelongsTo, Faker, HasMany, HasOne, IntoCreate, create, factory, model};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
@@ -234,6 +234,112 @@ impl laravel::model::Hooks for Server {
 }
 
 impl Server {
+    pub const UNKNOWN: &str = "This panel does not recognise the server settings. Update the panel first.";
+
+    pub fn known_status(&self) -> ServerStatus {
+        if self.role == ServerRole::Unknown || self.web_server == WebServer::Unknown {
+            ServerStatus::Unknown
+        } else {
+            self.status
+        }
+    }
+
+    pub fn known(&self) -> bool {
+        self.known_status() != ServerStatus::Unknown
+    }
+
+    pub(crate) fn ensure_known(&self) -> laravel::Result<()> {
+        if !self.known() {
+            return Err(laravel::Error::msg(Self::UNKNOWN));
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn set_provider(&mut self, choice: Option<Provider>) -> laravel::Result<()> {
+        if let Some(provider) = choice
+            && provider != self.provider
+        {
+            laravel::model::update!(self { provider }).await?;
+        }
+        Ok(())
+    }
+
+    fn known_settings() -> db::Condition {
+        Self::role.is_in(
+            ServerRole::VARIANTS
+                .iter()
+                .copied()
+                .filter(|role| *role != ServerRole::Unknown),
+        ) & Self::web_server.is_in(
+            WebServer::VARIANTS
+                .iter()
+                .copied()
+                .filter(|web| *web != WebServer::Unknown),
+        )
+    }
+
+    pub(crate) fn with_status(status: ServerStatus) -> db::Condition {
+        Self::known_settings() & Self::status.eq(status)
+    }
+
+    pub(crate) fn known_names() -> db::Condition {
+        Self::known_settings()
+            & Self::status.is_in(
+                ServerStatus::VARIANTS
+                    .iter()
+                    .copied()
+                    .filter(|status| *status != ServerStatus::Unknown),
+            )
+    }
+
+    pub(crate) fn known_ids() -> db::Builder {
+        Self::query().filter(Self::known_names()).select_column(Self::id)
+    }
+
+    pub(crate) fn database_site_ids() -> db::Builder {
+        Site::query()
+            .filter(
+                Site::database_server_id.is_in(Self::known_ids())
+                    | (Site::database_server_id.is_null() & Site::server_id.is_in(Self::known_ids())),
+            )
+            .select_column(Site::id)
+    }
+
+    pub(crate) fn work_sites() -> Builder<Site> {
+        Site::query().filter(Site::server_id.is_in(Self::known_ids()))
+    }
+
+    /// Setup and deployment can also change the site's database.
+    pub(crate) fn setup_sites() -> Builder<Site> {
+        Self::work_sites()
+            .filter(Site::database_server_id.is_null() | Site::database_server_id.is_in(Self::known_ids()))
+    }
+
+    pub(crate) fn deploy_site_ids() -> db::Builder {
+        Self::setup_sites().select_column(Site::id)
+    }
+
+    pub(crate) async fn unknown_for(&self, site: &Site) -> laravel::Result<Option<&'static str>> {
+        if !self.known() {
+            return Ok(Some(Self::UNKNOWN));
+        }
+        if let Some(id) = site.database_server_id
+            && !Self::query()
+                .filter(Self::id.eq(id) & Self::known_names())
+                .exists()
+                .await?
+        {
+            return Ok(Some(
+                "This panel does not recognise the database server settings. Update the panel first.",
+            ));
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn site_ids() -> db::Builder {
+        Self::work_sites().select_column(Site::id)
+    }
+
     /// The team's servers, or those whose own project is `project_id`.
     pub fn in_project(team_id: u64, project_id: Option<u64>) -> Builder<Self> {
         let servers = Self::query().filter(Self::team_id.eq(team_id));
@@ -257,19 +363,19 @@ impl Server {
 
     /// It is set up and its host key is known: from then on its page has parts.
     pub fn settled(&self) -> bool {
-        self.status == ServerStatus::Ready && self.host_key.is_some()
+        self.known_status() == ServerStatus::Ready && self.host_key.is_some()
     }
 
     pub fn unreachable_since(&self) -> Option<Timestamp> {
         self.metrics_failed_at
-            .filter(|_| self.status == ServerStatus::Ready && self.metrics_failures >= 2)
+            .filter(|_| self.known_status() == ServerStatus::Ready && self.metrics_failures >= 2)
     }
 
     /// The servers for which [`Self::unreachable_since`] has a time.
     pub fn unreachable_ids() -> laravel::db::Builder {
         Self::query()
             .filter(Self::metrics_failed_at.is_not_null())
-            .filter(Self::status.eq(ServerStatus::Ready) & Self::metrics_failures.ge(2))
+            .filter(Self::with_status(ServerStatus::Ready) & Self::metrics_failures.ge(2))
             .select_column(Self::id)
     }
 
@@ -294,7 +400,7 @@ impl Server {
 
     /// Its setup is in the queue and no worker has taken it yet.
     pub fn setup_waits(&self) -> bool {
-        self.status == ServerStatus::Provisioning && !self.maintenance_claimed
+        self.known_status() == ServerStatus::Provisioning && !self.maintenance_claimed
     }
 
     pub async fn required_agent(&self) -> laravel::Result<(u64, u64, u64)> {
@@ -367,7 +473,7 @@ impl Server {
                 return Ok(sokmo_engine::agent::DATABASE_TUNNEL_AGENT);
             }
         }
-        Ok(self.role.required_agent())
+        self.role.required_agent()
     }
 
     pub fn claimed_by(&self, user_id: u64, fingerprint: &str) -> bool {
@@ -431,7 +537,7 @@ impl Server {
     }
 
     pub(crate) fn checks_agent(&self) -> bool {
-        self.status == ServerStatus::Ready
+        self.known_status() == ServerStatus::Ready
             && self.on_agent()
             && !self.switching_agent
             && self.agent_phase.is_none()
@@ -454,7 +560,7 @@ impl Server {
     }
 
     pub fn can_switch_agent(&self) -> bool {
-        self.status == ServerStatus::Ready
+        self.known_status() == ServerStatus::Ready
             && (self.ssh_user == "root" || self.agent_phase == Some(AgentPhase::Verified))
     }
 }
@@ -466,29 +572,33 @@ pub enum ServerRole {
     AppDatabase,
     App,
     Database,
+    #[serde(other)]
+    Unknown,
 }
 
 impl ServerRole {
-    pub fn provisioning(self) -> sokmo_engine::provision::ProvisionRole {
+    pub fn provisioning(self) -> laravel::Result<sokmo_engine::provision::ProvisionRole> {
         use sokmo_engine::provision::ProvisionRole;
         match self {
-            Self::AppDatabase => ProvisionRole::AppDatabase,
-            Self::App => ProvisionRole::App,
-            Self::Database => ProvisionRole::Database,
+            Self::AppDatabase => Ok(ProvisionRole::AppDatabase),
+            Self::App => Ok(ProvisionRole::App),
+            Self::Database => Ok(ProvisionRole::Database),
+            Self::Unknown => Err(laravel::Error::msg(Server::UNKNOWN)),
         }
     }
 
-    pub fn required_agent(self) -> (u64, u64, u64) {
-        match self {
+    pub fn required_agent(self) -> laravel::Result<(u64, u64, u64)> {
+        Ok(match self {
             Self::AppDatabase => sokmo_engine::agent::REQUIRED_AGENT,
+            Self::Unknown => return Err(laravel::Error::msg(Server::UNKNOWN)),
             // App servers run sites only with agent 0.8.0, which drops the 0.7.5 guard.
             Self::App => sokmo_engine::agent::REQUIRED_AGENT.max(sokmo_engine::agent::REMOTE_DATABASE_AGENT),
             Self::Database => sokmo_engine::agent::REQUIRED_AGENT.max((0, 7, 5)),
-        }
+        })
     }
 
     pub fn can_create_site(self) -> bool {
-        self != Self::Database
+        matches!(self, Self::App | Self::AppDatabase)
     }
 }
 
@@ -498,6 +608,8 @@ pub enum WebServer {
     #[default]
     Caddy,
     Nginx,
+    #[serde(other)]
+    Unknown,
 }
 
 impl WebServer {
@@ -512,15 +624,16 @@ impl WebServer {
         if role.can_create_site() { self } else { Self::default() }
     }
 
-    pub fn engine(self) -> sokmo_engine::WebServer {
+    pub fn engine(self) -> laravel::Result<sokmo_engine::WebServer> {
         match self {
-            Self::Caddy => sokmo_engine::WebServer::Caddy,
-            Self::Nginx => sokmo_engine::WebServer::Nginx,
+            Self::Caddy => Ok(sokmo_engine::WebServer::Caddy),
+            Self::Nginx => Ok(sokmo_engine::WebServer::Nginx),
+            Self::Unknown => Err(laravel::Error::msg(Server::UNKNOWN)),
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Provider {
     Digitalocean,
@@ -536,6 +649,42 @@ pub enum Provider {
     Alibaba,
     #[default]
     Custom,
+    #[serde(untagged)]
+    Unknown(String),
+}
+
+impl Provider {
+    pub(crate) fn named(name: String) -> Option<Self> {
+        serde_json::from_value(name.into())
+            .ok()
+            .filter(|provider| !matches!(provider, Self::Unknown(_)))
+    }
+
+    pub(crate) fn choice(name: String) -> laravel::Result<Self> {
+        let Some(provider) = Self::named(name) else {
+            laravel::validation::invalid!(provider => "Unknown provider. Choose one from the list.");
+        };
+        Ok(provider)
+    }
+}
+
+impl db::Decode for Provider {
+    fn decode(row: &db::Row, index: usize) -> laravel::Result<Self> {
+        let name: String = row.try_get(index)?;
+        Ok(serde_json::from_value(name.into())?)
+    }
+}
+
+impl From<Provider> for db::Value<'_> {
+    fn from(provider: Provider) -> Self {
+        Self::__enum(provider)
+    }
+}
+
+impl From<&Provider> for db::Value<'_> {
+    fn from(provider: &Provider) -> Self {
+        Self::__enum(provider)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
@@ -546,6 +695,8 @@ pub enum ServerStatus {
     Provisioning,
     Ready,
     Failed,
+    #[serde(other)]
+    Unknown,
 }
 
 pub struct ServerPolicy;

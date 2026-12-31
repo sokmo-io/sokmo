@@ -186,6 +186,7 @@ pub trait Remote: Send + Sync {
 
     /// Opens a connection to the server with its selected key.
     async fn connect(&self, server: &Server) -> laravel::Result<Connection> {
+        server.ensure_known()?;
         Ok(self.connect_with_timeout(server, None).await?.guarded(server))
     }
 
@@ -194,6 +195,7 @@ pub trait Remote: Send + Sync {
     async fn connect_with_timeout(&self, server: &Server, timeout: Option<Duration>) -> laravel::Result<Connection>;
 
     async fn connect_for_poll(&self, server: &Server) -> laravel::Result<Connection> {
+        server.ensure_known()?;
         let connection = tokio::time::timeout(
             POLL_CONNECT_TIMEOUT,
             self.connect_with_timeout(server, Some(POLL_CONNECT_TIMEOUT)),
@@ -276,7 +278,10 @@ pub fn refused_address(address: IpAddr) -> Option<&'static str> {
 
 /// A server that is set up keeps working at the address it has.
 pub fn may_connect(server: &Server) -> Result<(), &'static str> {
-    if server.status == ServerStatus::Ready && !gives_credentials(server.ip_address) {
+    if !server.known() {
+        return Err(Server::UNKNOWN);
+    }
+    if server.known_status() == ServerStatus::Ready && !gives_credentials(server.ip_address) {
         return Ok(());
     }
     refused_address(server.ip_address).map_or(Ok(()), Err)
@@ -348,7 +353,7 @@ impl Remote for SshRemote {
             port: u16::try_from(server.ssh_port).map_err(|_| laravel::Error::msg("The SSH port is not valid."))?,
             user: server.ssh_user.clone(),
             key_path: key.path().to_owned(),
-            web_server: server.web_server.engine(),
+            web_server: server.web_server.engine()?,
         };
         target.validate()?;
 

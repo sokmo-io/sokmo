@@ -295,6 +295,10 @@ pub async fn retry(user: &User, pair: &ServerPair) -> laravel::Result<()> {
     {
         return Ok(());
     }
+    let hosts = Server::query().filter(Server::id.is_in([pair.app_server_id, pair.database_server_id]));
+    if hosts.filter(!Server::known_names()).exists().await? {
+        invalid!(pair => Server::UNKNOWN);
+    }
     if pair.problem == Some(PairProblem::Database) {
         let server = Server::find_or_fail(pair.database_server_id).await?;
         let added = ServerDatabase::on(server.id).await?;
@@ -342,6 +346,8 @@ async fn queue(server_id: u64) -> laravel::Result<()> {
 /// Every minute: goes on with pairs that a worker left, and closes what is still open.
 pub async fn follow_up() -> laravel::Result<()> {
     let left = ServerPair::query()
+        .filter(ServerPair::app_server_id.is_in(Server::known_ids()))
+        .filter(ServerPair::database_server_id.is_in(Server::known_ids()))
         .filter(ServerPair::state.is_in(PairState::OPEN) | ServerPair::opening.is_not_null())
         .pluck(ServerPair::id)
         .await?;
@@ -361,6 +367,9 @@ pub async fn advance(remote: &dyn Remote, id: u64) -> laravel::Result<Option<Spa
     }
     let mut app = Server::find_or_fail(pair.app_server_id).await?;
     let mut database = Server::find_or_fail(pair.database_server_id).await?;
+    if !app.known() || !database.known() {
+        return Ok(None);
+    }
     if !PairState::OPEN.contains(&pair.state) {
         if pair.opening.is_some() && claim(id).await? {
             let closed = Box::pin(close(remote, id, &app, &database, pair.program())).await;
@@ -371,7 +380,7 @@ pub async fn advance(remote: &dyn Remote, id: u64) -> laravel::Result<Option<Spa
     }
     if [&app, &database]
         .iter()
-        .any(|server| server.status != ServerStatus::Ready || server.switching_agent)
+        .any(|server| server.known_status() != ServerStatus::Ready || server.switching_agent)
     {
         return Ok(None);
     }

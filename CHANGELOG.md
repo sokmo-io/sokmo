@@ -7,6 +7,11 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**After an update rolls back, one server or site no longer breaks the pages.** A server with a status, a role or a web
+server that only the newer version understands is shown as "Unknown", and nothing runs on it. A site whose status or
+setup is unfamiliar is shown the same way: its health checks and alerts leave it alone, and its queued deploys wait for
+the newer version. All other servers and sites go on ([#1280](https://github.com/sokmo-io/sokmo/issues/1280)).
+
 **After an update rolls back, copies of Sokmo, channels and roles with an unfamiliar name no longer break their pages.**
 Sokmo shows them as "Unknown". A channel of an unfamiliar kind gets nothing while all others get their messages, a copy
 or an update that only the newer version understands counts as still busy, and a role or an access that Sokmo does not

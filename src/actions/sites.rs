@@ -436,6 +436,9 @@ pub async fn retry_setup(user: &User, site: Site) -> laravel::Result<()> {
     if site.environment_pending_at.is_some() {
         invalid!(setup => "Wait for the environment update to finish.");
     }
+    if site.setup_status == SetupStatus::Unknown {
+        invalid!(setup => "The status of the site setup is unknown. Update Sokmo, then try again.");
+    }
     if site.setup_status == SetupStatus::Running {
         invalid!(setup => "The setup is already running.");
     }
@@ -621,10 +624,11 @@ async fn save(user: &User, team_id: u64, input: NewSite) -> laravel::Result<(Sit
         let index = servers.iter().position(|s| s.public_id == input.server_id).or_abort(404)?;
         let server = servers.swap_remove(index);
 
+        if !server.known() { invalid!(server_id => Server::UNKNOWN); }
         if !server.role.can_create_site() {
             invalid!(server_id => "Choose an App or App + database server.");
         }
-        if server.status == ServerStatus::Waiting {
+        if server.known_status() == ServerStatus::Waiting {
             invalid!(server_id => "Connect this server first.");
         }
         if server.switching_agent {
@@ -672,7 +676,7 @@ async fn save(user: &User, team_id: u64, input: NewSite) -> laravel::Result<(Sit
                     invalid!(database_server_id => "Choose a ready database server.");
                 };
                 let Some(host) = servers.iter().find(|host| host.public_id == id
-                    && host.role == crate::models::ServerRole::Database && host.status == ServerStatus::Ready)
+                    && host.role == crate::models::ServerRole::Database && host.known_status() == ServerStatus::Ready)
                 else {
                     invalid!(database_server_id => "Choose a ready database server.");
                 };
@@ -956,7 +960,7 @@ async fn site_held(site: &Site) -> laravel::Result<bool> {
     let held = site.removing()
         || site.revoking_database()
         || site.environment_pending_at.is_some()
-        || site.setup_status == crate::models::SetupStatus::Running;
+        || site.setup_status.is_busy();
     Ok(held || site_changes::running(site.id).await?)
 }
 
@@ -1021,6 +1025,9 @@ pub async fn remove(
             .lock_for_update()
             .get()
             .await?;
+        if servers.iter().any(|server| !server.known()) {
+            invalid!(confirmation => Server::UNKNOWN);
+        }
         let app = servers
             .iter()
             .find(|server| server.id == site.server_id)

@@ -52,6 +52,7 @@ pub async fn of_site(site: &Site) -> laravel::Result<Vec<RestoreLeftover>> {
 /// Every minute: sends the servers what is due.
 pub async fn move_along() -> laravel::Result<()> {
     let mut servers = RestoreLeftover::query()
+        .filter(RestoreLeftover::server_id.is_in(Server::known_ids()))
         .filter(RestoreLeftover::next_try_at.le(laravel::now().timestamp()))
         .pluck(RestoreLeftover::server_id)
         .await?;
@@ -74,7 +75,10 @@ pub async fn clear(remote: &dyn Remote, server_id: u64) -> laravel::Result<()> {
     let Some(server) = Server::query().find(server_id).await? else {
         return Ok(());
     };
-    let answers = server.status == ServerStatus::Ready && server.unreachable_since().is_none();
+    if !server.known() {
+        return Ok(());
+    }
+    let answers = server.known_status() == ServerStatus::Ready && server.unreachable_since().is_none();
     let known = database_copies::known_to(&server);
     let ssh = if answers && known && !due.is_empty() {
         remote.connect_for_poll(&server).await.ok()

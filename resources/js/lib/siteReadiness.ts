@@ -13,7 +13,7 @@ export interface Readiness {
     /** The server has the site as the panel knows it, so its processes can be restarted. */
     setupDone: boolean;
     /** What a banner says about the setup. Once a removal has begun, only that counts. */
-    setupNews: Exclude<NonNullable<SiteDetail['setup_status']>, 'ok'> | null;
+    setupNews: Exclude<NonNullable<SiteDetail['setup_status']>, 'ok' | 'unknown'> | null;
     /** The setup ended well, but a removal that stopped closed the login of the database since then. */
     needsSetup: boolean;
     /** Before the first setup ends there is nothing to deploy to. Later a setup only writes new settings. */
@@ -35,9 +35,9 @@ export function siteReadiness({
         deploying: site.status === 'deploying' || deployments.some(underWay),
         environmentPending: site.environment_status === 'pending',
         setup,
-        setupBusy: setup === 'running' || setup === 'pending',
+        setupBusy: setup === 'running' || setup === 'pending' || setup === 'unknown',
         setupDone: setup === 'ok' && !removing,
-        setupNews: setup === 'ok' || removing ? null : setup,
+        setupNews: setup === 'ok' || setup === 'unknown' || removing ? null : setup,
         needsSetup,
         // The two come with different polls, and must not say the opposite.
         setUp:

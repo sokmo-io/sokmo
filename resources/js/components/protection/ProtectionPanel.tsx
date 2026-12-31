@@ -456,6 +456,7 @@ function titleOf(
 ): string {
     const { mode, alert } = protection;
     if (site.setup_status === 'failed') return 'The server does not have your last change yet.';
+    if (site.setup_status === 'unknown') return 'The status of the site setup is unknown.';
     if (site.setup_waiting || (site.setup_status && site.setup_status !== 'ok'))
         return 'Your change is on its way to the server.';
     if (mode === 'watch') return 'Sokmo only counts. Nobody is refused.';

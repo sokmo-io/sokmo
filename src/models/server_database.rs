@@ -158,13 +158,17 @@ impl Server {
                 .map(|(_, address)| *address)
                 .collect()
         };
-        let own = self.role.provisioning().needs("postgresql").then(|| ServerProgram {
-            kind: DatabaseKind::Postgresql,
-            version: self.postgres_version.to_string(),
-            state: ProgramState::Ready,
-            restart_pending: self.postgres_restart_pending,
-            unreachable_on: unreachable_on(DatabaseKind::Postgresql),
-        });
+        let own = self
+            .role
+            .provisioning()
+            .is_ok_and(|role| role.needs("postgresql"))
+            .then(|| ServerProgram {
+                kind: DatabaseKind::Postgresql,
+                version: self.postgres_version.to_string(),
+                state: ProgramState::Ready,
+                restart_pending: self.postgres_restart_pending,
+                unreachable_on: unreachable_on(DatabaseKind::Postgresql),
+            });
         let added = added.map(|added| ServerProgram {
             kind: added.program(),
             version: added.version.clone(),

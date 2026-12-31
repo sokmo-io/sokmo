@@ -69,7 +69,7 @@ impl From<Site> for SiteOption {
 impl ServerVisitors {
     /// `None` for a server without sites, and for one that is not set up.
     pub async fn of(server: &Server) -> laravel::Result<Option<Self>> {
-        if server.status != ServerStatus::Ready || !server.role.can_create_site() {
+        if server.known_status() != ServerStatus::Ready || !server.role.can_create_site() {
             return Ok(None);
         }
         let answers = VisitorAnswer::on(server.id).await?;

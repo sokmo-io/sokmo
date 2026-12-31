@@ -128,7 +128,7 @@ async fn split_roles_keep_eight_rows_and_enroll_the_agent(app: Application) -> l
         assert!(
             agent
                 .script
-                .contains(&format!("SOKMO_SERVER_ROLE='{}'", role.provisioning().as_str()))
+                .contains(&format!("SOKMO_SERVER_ROLE='{}'", role.provisioning()?.as_str()))
         );
         assert_eq!(
             commands.iter().any(|c| c.key == "provision.caddy"),

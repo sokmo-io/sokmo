@@ -90,7 +90,7 @@ impl ChangeMainDomain {
                 .lock_for_update()
                 .find_or_fail(change.id)
                 .await?;
-            if change.state != DomainChangeState::Queued {
+            if !server.known() || change.state != DomainChangeState::Queued {
                 return Ok(Claim::Gone);
             }
             if !change.unfinished() {
@@ -100,7 +100,7 @@ impl ChangeMainDomain {
                 return Ok(Claim::Refused("The domains of this site changed in the meantime."));
             }
             if server.switching_agent
-                || server.status != ServerStatus::Ready
+                || server.known_status() != ServerStatus::Ready
                 || site.setup_status != SetupStatus::Ok
                 || sites::busy(std::slice::from_ref(&site)).await?
             {

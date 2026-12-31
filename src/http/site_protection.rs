@@ -550,7 +550,7 @@ impl SiteList {
             mode: site_protection::shown_mode(site, &site.server).map(|mode| Listed::of(site, mode)),
             server: ServerName {
                 name: site.server.name.clone(),
-                provider: site.server.provider,
+                provider: site.server.provider.clone(),
             },
         });
         Ok(Self {

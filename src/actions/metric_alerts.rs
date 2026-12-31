@@ -15,7 +15,7 @@ pub async fn observe(metric: &ServerMetric, disk_default: u8) -> laravel::Result
         let Some(mut server) = Server::query().lock_for_update().find(metric.server_id).await? else {
             return Ok(());
         };
-        if server.status != ServerStatus::Ready {
+        if server.known_status() != ServerStatus::Ready {
             return Ok(());
         }
 

@@ -131,7 +131,7 @@ pub(super) async fn lock(site: &Site) -> laravel::Result<(Server, Site)> {
 }
 
 /// Setup skips a site that something else works on, so a change saved now would never reach the server.
-pub(crate) async fn refuse_busy(server: &Server, site: &Site) -> laravel::Result<()> {
+async fn refuse_busy(server: &Server, site: &Site) -> laravel::Result<()> {
     if let Some(reason) = busy_with(server, site).await? {
         invalid!(domain => reason);
     }
@@ -140,6 +140,13 @@ pub(crate) async fn refuse_busy(server: &Server, site: &Site) -> laravel::Result
 
 /// What works on the site now, as a sentence for the person who has to wait.
 pub(super) async fn busy_with(server: &Server, site: &Site) -> laravel::Result<Option<&'static str>> {
+    if let Some(reason) = server.unknown_for(site).await? {
+        return Ok(Some(reason));
+    }
+    other_work(server, site).await
+}
+
+pub(crate) async fn other_work(server: &Server, site: &Site) -> laravel::Result<Option<&'static str>> {
     if let Some(reason) = site.finish_removal() {
         return Ok(Some(reason));
     }

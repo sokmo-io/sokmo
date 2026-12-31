@@ -102,7 +102,7 @@ impl Offer {
 
 /// A server that is still being set up gets the newest agent, and nobody has read its memory yet.
 fn cannot(server: &Server, room: &Room) -> Option<String> {
-    let agent = || old_agent(server).filter(|_| server.status == ServerStatus::Ready);
+    let agent = || old_agent(server).filter(|_| server.known_status() == ServerStatus::Ready);
     agent().or_else(|| match room.suggested() {
         Some(_) => None,
         None => room.refusal(&server.name, LEAST_LIMIT),

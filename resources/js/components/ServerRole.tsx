@@ -4,6 +4,7 @@ import { cn } from '@/lib/cn';
 import type { ServerRole } from '@/types/models';
 
 const roles = {
+    unknown: { title: 'Unknown', description: '' },
     app_database: { title: 'App + database', description: 'Everything on one server. The simplest setup.' },
     app: { title: 'App only', description: 'Runs sites with a separate database or none.' },
     database: { title: 'Database only', description: 'PostgreSQL, MySQL or MariaDB for your app servers.' },
@@ -23,8 +24,8 @@ function RoleIcon({ role }: { role: ServerRole }) {
 export function RoleChip({ role }: { role: ServerRole }) {
     return (
         <span className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-line bg-subtle px-1.5 py-0.5 font-sans text-[11px] font-medium text-fg-2">
-            <RoleIcon role={role} />
-            {roles[role].title}
+            {role !== 'unknown' && <RoleIcon role={role} />}
+            {roleTitle(role)}
         </span>
     );
 }
@@ -33,7 +34,7 @@ export function RoleChoices({
     value,
     onChange,
     error,
-    only = Object.keys(roles) as ServerRole[],
+    only = ['app_database', 'app', 'database'],
 }: {
     value: ServerRole;
     onChange: (role: ServerRole) => void;

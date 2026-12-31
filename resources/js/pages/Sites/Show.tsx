@@ -13,7 +13,7 @@ import { useSiteRestart } from '@/components/site/restart';
 import { RestartDialog } from '@/components/site/RestartDialog';
 import { SetupBanner } from '@/components/site/SetupBanner';
 import { LaravelSecurity } from '@/components/site/LaravelSecurity';
-import { RemovalFailed, RepositoryLost } from '@/components/site/SiteBanners';
+import { RemovalFailed, RepositoryLost, SetupUnknown } from '@/components/site/SiteBanners';
 import { SiteHeader, type ReleaseActions } from '@/components/site/SiteHeader';
 import { SiteTabPanel } from '@/components/site/SiteTabPanel';
 import { useSitePolls } from '@/components/site/useSitePolls';
@@ -211,6 +211,7 @@ export default function SitesShow(page: SiteShowPageProps) {
                 title="Couldn’t do that"
                 messages={actionErrorKeys.map((key) => rollback.errors[key] ?? pageErrors?.[key])}
             />
+            {state.setup === 'unknown' && <SetupUnknown />}
             {state.setupNews && (
                 <SetupBanner
                     stage={page.setup_stage}

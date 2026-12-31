@@ -804,7 +804,7 @@ async fn locked(site: &Site, off: bool) -> laravel::Result<(Server, Site)> {
 /// While a setup runs, nothing can be changed, also when the server seems to have it already: that setup has
 /// read what was chosen before, and sends it.
 async fn refuse_busy(server: &Server, site: &Site, reaches: bool) -> laravel::Result<()> {
-    if !reaches && site.setup_status != SetupStatus::Running {
+    if !reaches && !site.setup_status.is_busy() {
         return Ok(());
     }
     if let Some(reason) = site_domains::busy_with(server, site).await? {

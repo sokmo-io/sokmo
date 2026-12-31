@@ -47,6 +47,8 @@ impl RemoveSite {
         // Start the timeout clock again on claim. A delayed delivery cannot claim a retry.
         let claim = laravel::str::uuid7();
         let claimed = update!(Site::query()
+            .filter(Site::server_id.is_in(Server::known_ids()))
+            .filter(Site::database_server_id.is_null() | Site::database_server_id.is_in(Server::known_ids()))
             .filter(Site::id.eq(self.site_id) & Site::removal_id.eq(self.removal_id))
             .filter(Site::removal_claimed.eq(false) & Site::removing_at.is_not_null()) {
             removal_claimed: true,

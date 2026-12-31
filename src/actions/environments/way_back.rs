@@ -120,7 +120,7 @@ async fn login(site: &Site) -> laravel::Result<Option<Login>> {
 impl Login {
     async fn open(&mut self, remote: &dyn Remote, site: &Site) -> laravel::Result<()> {
         let host = &mut self.host;
-        if host.status != ServerStatus::Ready || host.switching_agent {
+        if host.known_status() != ServerStatus::Ready || host.switching_agent {
             return Err(laravel::Error::msg("the database server is not ready"));
         }
         let grant = RemoteDatabase::Grant {

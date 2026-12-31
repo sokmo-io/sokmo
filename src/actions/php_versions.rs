@@ -76,7 +76,7 @@ pub(super) fn agent_refusal(server: &Server, what: &str, minimum: AgentVersion) 
     let (major, minor, patch) = minimum;
     if !server.on_agent() {
         // A server that is still being set up gets the newest agent.
-        return (server.status == ServerStatus::Ready).then(|| {
+        return (server.known_status() == ServerStatus::Ready).then(|| {
             format!("{what} the Sokmo agent, and {name} still works over root. Switch it on its server page first.")
         });
     }
@@ -509,7 +509,7 @@ pub async fn removing(server_id: u64) -> laravel::Result<bool> {
 
 /// Why nothing can start on the server now.
 pub(super) fn away(server: &Server) -> Option<String> {
-    if server.status != ServerStatus::Ready || server.switching_agent {
+    if server.known_status() != ServerStatus::Ready || server.switching_agent {
         return Some(format!("Wait until {} is ready.", server.name));
     }
     let silent = server.unreachable_since().is_some();
@@ -741,6 +741,7 @@ pub(super) async fn dispatch(change_id: u64) {
 pub async fn move_along() -> laravel::Result<()> {
     let removals = SitePhpChange::leftover.is_in(PhpLeftover::MOVING);
     let open = SitePhpChange::query()
+        .filter(SitePhpChange::site_id.is_in(Server::site_ids()))
         .filter(SitePhpChange::state.is_in(PhpChangeState::MOVING) | removals)
         .pluck(SitePhpChange::id)
         .await?;
@@ -752,7 +753,11 @@ pub async fn move_along() -> laravel::Result<()> {
 
 /// Sends the change to the server, or asks how it is going.
 pub async fn advance(remote: &dyn Remote, id: u64) -> laravel::Result<Next> {
-    let Some(change) = SitePhpChange::query().find(id).await? else {
+    let Some(change) = SitePhpChange::query()
+        .filter(SitePhpChange::site_id.is_in(Server::site_ids()))
+        .find(id)
+        .await?
+    else {
         return Ok(Next::Over);
     };
     if change.removing() {

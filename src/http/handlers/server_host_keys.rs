@@ -44,7 +44,7 @@ pub async fn store(
             .lock_for_update()
             .first_or_fail()
             .await?;
-        if current.host_key.is_some() || current.ip_address != server.ip_address || current.ssh_port != server.ssh_port
+        if !current.known() || current.host_key.is_some() || current.ip_address != server.ip_address || current.ssh_port != server.ssh_port
         {
             invalid!(fingerprint => "The server changed. Reload before verifying its key.");
         }
@@ -76,6 +76,9 @@ pub async fn store(
 pub async fn destroy(Authenticated(user): Authenticated<User>, mut server: Server) -> laravel::Result<Redirect> {
     user.authorize(ServerPolicy::pin_host_key, &server).await?;
 
+    if !server.known() {
+        invalid!(server => Server::UNKNOWN);
+    }
     let Some(previous) = server.host_key_fingerprint.clone() else {
         invalid!(server => "Sokmo has not pinned a host key for this server yet.");
     };

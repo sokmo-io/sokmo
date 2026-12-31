@@ -293,7 +293,7 @@ async fn ask_branch(site: &Site) -> laravel::Result<()> {
 /// Builds the push that waits on the site, when nothing else happens there. A build of an earlier push that still
 /// waits for its turn takes the newer commit instead. One that a person asked for keeps its own.
 pub async fn begin(site_id: u64) -> laravel::Result<()> {
-    let Some(site) = Site::find(site_id).await?.filter(|site| site.next_push.is_some()) else {
+    let Some(site) = SiteBuild::waiting_pushes().find(site_id).await? else {
         return Ok(());
     };
     if builds_here(&site) && site.next_push.as_ref().is_some_and(|push| push.unsure_since.is_some()) {
@@ -547,7 +547,7 @@ async fn with_rows<T>(site: &Site, work: impl AsyncFnOnce(Server, Site) -> larav
 
 async fn place(server: &Server, mut site: Site, want: Want<'_>) -> laravel::Result<Deployment> {
     let changing = want.help != Help::Extension && site_changes::running(site.id).await?;
-    if changing || deployments::site_taken(server, &site) || deployments::active(&site).await? {
+    if changing || deployments::site_taken(server, &site).await? || deployments::active(&site).await? {
         return Err(SiteBusy::Work.into());
     }
     if let Some(switch) = super::restores::held_by_switch(&site).await? {
@@ -633,17 +633,13 @@ async fn new_release(site: &Site, commit: &NextPush, branch: Option<&str>) -> la
 /// Every minute: goes on with the builds that a worker left, and begins with the pushes that wait.
 pub async fn move_along() -> laravel::Result<()> {
     // Not those that `advance` leaves alone.
-    let known = SiteBuild::open().filter(db::raw!(
+    let known = SiteBuild::on_known_servers().filter(db::raw!(
         "(site_builds.job_id IS NOT NULL OR site_builds.deployment_id IN (SELECT id FROM deployments WHERE status IN ('queued', 'running', 'succeeded', 'failed', 'rolled_back')))"
     ));
     for build_id in known.order_by(SiteBuild::id).pluck(SiteBuild::id).await? {
         BuildSite { build_id }.dispatch().await?;
     }
-    let waiting = Site::query()
-        .filter(Site::next_push.is_not_null())
-        .order_by(Site::id)
-        .pluck(Site::id)
-        .await?;
+    let waiting = SiteBuild::waiting_pushes().order_by(Site::id).pluck(Site::id).await?;
     for site_id in waiting {
         // One site's trouble must not keep the others waiting.
         if let Err(error) = Box::pin(begin(site_id)).await {
@@ -715,7 +711,7 @@ pub(super) fn trouble(code: TroubleCode, text: impl Into<String>) -> BuildTroubl
 
 /// Sends the build to the server when it is its turn, or asks how it is going.
 pub async fn advance(remote: &dyn Remote, github: &GitHub, id: u64) -> laravel::Result<Next> {
-    let Some(build) = SiteBuild::find(id).await?.filter(SiteBuild::is_open) else {
+    let Some(build) = SiteBuild::on_known_servers().find(id).await? else {
         return Ok(Next::Over);
     };
     let site = Site::find_or_fail(build.site_id).await?;

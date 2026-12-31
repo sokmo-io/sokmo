@@ -72,6 +72,9 @@ async fn managed_password(site: &Site) -> laravel::Result<Option<String>> {
 
 /// Why the site cannot have a new password at all, or not now.
 async fn refusal(site: &Site, server: &Server, host: Option<&Server>) -> laravel::Result<Option<String>> {
+    if !server.known() || host.is_some_and(|host| !host.known()) {
+        return Ok(Some(Server::UNKNOWN.to_owned()));
+    }
     if site.setup_status != SetupStatus::Ok || site.current_release_id.is_none() {
         return Ok(Some(
             "Deploy the site first. Its app must run to try the new password.".into(),
@@ -214,7 +217,7 @@ pub async fn move_along() -> laravel::Result<()> {
     for change_id in untold {
         Box::pin(tell(change_id)).await;
     }
-    for change in SitePasswordChange::open().get().await? {
+    for change in on_known_servers().get().await? {
         if due(&change) {
             dispatch(change.id).await;
         }
@@ -333,10 +336,16 @@ fn mine(change_id: u64, claim_id: Uuid) -> Builder<SitePasswordChange> {
     SitePasswordChange::open().filter(SitePasswordChange::id.eq(change_id) & SitePasswordChange::claim_id.eq(claim_id))
 }
 
+fn on_known_servers() -> Builder<SitePasswordChange> {
+    SitePasswordChange::open()
+        .filter(SitePasswordChange::site_id.is_in(Server::site_ids()))
+        .filter(SitePasswordChange::site_id.is_in(Server::database_site_ids()))
+}
+
 async fn claim(change_id: u64) -> laravel::Result<Option<Run>> {
     let claim_id = laravel::str::uuid();
     let run = db::transaction(async |_| {
-        let Some(change) = SitePasswordChange::find(change_id).await? else {
+        let Some(change) = on_known_servers().find(change_id).await? else {
             return Ok(None);
         };
         let Some(mut site) = Site::query().lock_for_update().find(change.site_id).await? else {

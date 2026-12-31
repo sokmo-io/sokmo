@@ -37,7 +37,9 @@ struct LogProblem {
 impl ServerLogs {
     /// The logs that this server has, the most useful one first.
     pub fn kept_by(server: &Server, programs: &[ServerProgram]) -> Vec<ServerLog> {
-        let role = server.role.provisioning();
+        let Ok(role) = server.role.provisioning() else {
+            return Vec::new();
+        };
         let mut logs = Vec::new();
         if server.role.can_create_site() {
             logs.push(ServerLog::WebServer);

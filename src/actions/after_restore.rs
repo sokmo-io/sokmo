@@ -227,9 +227,13 @@ async fn deploys(closed: &mut Closed) -> laravel::Result<()> {
     let running = Deployment::query()
         .filter(Deployment::status.eq(DeploymentStatus::Running))
         .select_column(Deployment::site_id);
-    update!(Site::query().filter(Site::id.is_in(running)) {
-        status: SiteStatus::Down,
-        current_release_id: None::<u64>,
+    let running = Site::query().filter(Site::id.is_in(running));
+    update!(running.clone() {
+        current_release_id: None::<u64>
+    })
+    .await?;
+    update!(running.filter(Site::status.is_in(SiteStatus::SAVED)) {
+        status: SiteStatus::Down
     })
     .await?;
     let steps = db::query!(
@@ -271,7 +275,8 @@ async fn deploys(closed: &mut Closed) -> laravel::Result<()> {
 async fn sites(closed: &mut Closed) -> laravel::Result<()> {
     let waiting =
         Site::setup_status.is_in([SetupStatus::Pending, SetupStatus::Running]) | Site::setup_waiting_at.is_not_null();
-    let ended = update!(Site::query().filter(waiting) {
+    let known = Site::setup_status.is_in(SetupStatus::KNOWN);
+    let ended = update!(Site::query().filter(waiting & known) {
         setup_status: SetupStatus::Failed,
         setup_started_at: None::<Timestamp>,
         setup_waiting_at: None::<Timestamp>,
@@ -360,24 +365,26 @@ async fn protection() -> laravel::Result<u64> {
 
 async fn servers(closed: &mut Closed) -> laravel::Result<()> {
     let steps = db::query!(
-        "UPDATE provision_steps SET output = output || {WENT_BACK} || E'\n', status = 'failed' WHERE status = 'running'"
+        "UPDATE provision_steps SET output = output || {WENT_BACK} || E'\n', status = 'failed' WHERE status = 'running'
+            AND server_id IN (SELECT id FROM servers WHERE status IN ('waiting', 'provisioning', 'ready', 'failed')
+                AND role IN ('app', 'app_database', 'database') AND web_server IN ('caddy', 'nginx'))"
     );
     steps.update().await?;
-    let setups = update!(Server::query().filter(Server::status.eq(ServerStatus::Provisioning)) {
+    let setups = update!(Server::query().filter(Server::with_status(ServerStatus::Provisioning)) {
         status: ServerStatus::Failed,
         provision_started_at: None::<Timestamp>,
         provision_error: Some(WENT_BACK),
     })
     .await?;
     closed.push(("server setups", setups));
-    let switches = update!(Server::query().filter(Server::switching_agent.eq(true)) {
+    let switches = update!(Server::query().filter(Server::known_names() & Server::switching_agent.eq(true)) {
         switching_agent: false,
         agent_switch_started_at: None::<Timestamp>,
         agent_error: Some(WENT_BACK),
     })
     .await?;
     closed.push(("agent switches", switches));
-    update!(Server::query().filter(Server::maintenance_id.is_not_null()) {
+    update!(Server::query().filter(Server::known_names() & Server::maintenance_id.is_not_null()) {
         maintenance_id: None::<Uuid>,
         maintenance_claimed: false,
     })

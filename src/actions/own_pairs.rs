@@ -134,7 +134,7 @@ pub async fn free(team_id: u64) -> laravel::Result<Vec<Server>> {
         .filter(ServerPair::app_server_id.eq(Server::id) | ServerPair::database_server_id.eq(Server::id));
     let keeps = Site::query().filter(Site::database_server_id.eq(Server::id));
     let mut servers = Server::query()
-        .filter(Server::team_id.eq(team_id) & Server::status.eq(ServerStatus::Ready))
+        .filter(Server::team_id.eq(team_id) & Server::with_status(ServerStatus::Ready))
         .filter(!exists(paired) & !exists(keeps))
         .with(Server::project)
         .with_count(Server::sites)
@@ -198,7 +198,7 @@ async fn known_servers(user: &User, input: &NewOwnPair) -> laravel::Result<[Opti
 /// Why a server that is in Sokmo already cannot be half of a new pair.
 async fn refusal(server: Option<&Server>) -> laravel::Result<Option<String>> {
     let Some(server) = server else { return Ok(None) };
-    if server.status != ServerStatus::Ready {
+    if server.known_status() != ServerStatus::Ready {
         return Ok(Some(format!("{} is not ready yet.", server.name)));
     }
     let paired = ServerPair::of(server.id).await?.is_some();

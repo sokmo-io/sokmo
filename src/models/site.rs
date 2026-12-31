@@ -359,6 +359,20 @@ pub enum SetupStatus {
     Running,
     Ok,
     Failed,
+    /// Only a newer panel knows it. It is never saved.
+    #[serde(other)]
+    Unknown,
+}
+
+impl SetupStatus {
+    /// No setup works on the site.
+    pub const RESTING: [Self; 3] = [Self::Pending, Self::Ok, Self::Failed];
+    pub const KNOWN: [Self; 4] = [Self::Pending, Self::Running, Self::Ok, Self::Failed];
+
+    /// A setup works on the site. Nobody here can say that of an unknown one, so it counts too.
+    pub fn is_busy(self) -> bool {
+        !Self::RESTING.contains(&self)
+    }
 }
 
 /// What a first deploy needs from a site, also when Overview reads only these columns.
@@ -411,9 +425,20 @@ pub enum SiteStatus {
     Waiting,
     /// Up at its last check, but that is too long ago. People see it; it is never saved.
     Unchecked,
+    /// Only a newer panel knows it. It is never saved.
+    #[serde(other)]
+    Unknown,
 }
 
 impl SiteStatus {
+    /// Those that this version saves.
+    pub const SAVED: [Self; 4] = [Self::Up, Self::Down, Self::Deploying, Self::Waiting];
+
+    /// What the site gets instead of this one. An unknown one stays, and `update!` writes only what changed.
+    pub fn replaced_by(self, next: Self) -> Self {
+        if self == Self::Unknown { self } else { next }
+    }
+
     /// What people see while a deploy is queued or runs. A site that is down stays down.
     pub fn with_deploy(self, deploying: bool) -> Self {
         if deploying && self != Self::Down {
@@ -494,8 +519,19 @@ impl Site {
         self.removing_at.is_some()
     }
 
+    /// A newer panel saved how far the setup is. What waits for its end stays queued for a version that knows it.
+    pub(crate) fn unfamiliar_setup() -> Builder<Self> {
+        Self::query().filter(Self::setup_status.is_not_in(SetupStatus::KNOWN))
+    }
+
+    /// Whether only a newer panel knows what the site does now, so its app is not restarted without a person.
+    pub fn is_unfamiliar(&self) -> bool {
+        self.status == SiteStatus::Unknown || self.setup_status == SetupStatus::Unknown
+    }
+
+    /// An unknown status does not say that the site never had a release.
     pub fn release_unknown(&self) -> bool {
-        self.status == SiteStatus::Down && self.current_release_id.is_none()
+        matches!(self.status, SiteStatus::Down | SiteStatus::Unknown) && self.current_release_id.is_none()
     }
 
     /// The commit that a part of the app still runs, when it is not the one of the live release.

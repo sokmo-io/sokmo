@@ -558,7 +558,7 @@ impl Picture {
             }
         }
         if needs.web {
-            programs.insert(1.min(programs.len()), server.web_server.engine().name().to_owned());
+            programs.insert(1.min(programs.len()), server.web_server.engine()?.name().to_owned());
         }
         let latest = |at: fn(&sokmo_engine::security::SiteBackup) -> Option<i64>| {
             needs.backups.iter().filter_map(at).max().and_then(moment)

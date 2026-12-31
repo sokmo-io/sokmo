@@ -45,6 +45,9 @@ pub async fn update(
     };
     laravel::db::transaction(async |_| {
         let mut current = Server::query().lock_for_update().find_or_fail(server.id).await?;
+        if !current.known() {
+            invalid!(server => Server::UNKNOWN);
+        }
         let mut alerts = current.metric_alerts;
         alerts.configure(limits, config.disk_alert_percent, laravel::now().timestamp());
         update!(current { metric_alerts: alerts }).await?;

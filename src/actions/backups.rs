@@ -31,7 +31,7 @@ use super::{
 use crate::jobs::{FollowBackup, StartBackup};
 use crate::models::{
     ActorType, AuditLog, Backup, BackupKey, BackupKind, BackupPart, BackupStatus, BackupTrigger, Deployment, FirstTry,
-    Server, ServerStatus, SetupStatus, Site, StopCause, StorageConnection, User, ending,
+    Server, ServerStatus, Site, StopCause, StorageConnection, User, ending,
 };
 use crate::services::jobs::{self, Start};
 use crate::services::object_storage::{Bucket, StorageError};
@@ -154,6 +154,7 @@ pub async fn request(user: &User, site: &Site, connection: Uuid) -> laravel::Res
             invalid!(backup => "This site has no database to back up.");
         }
         let server = Box::pin(Server::find_or_fail(database_server(&site))).await?;
+        if !server.known() { invalid!(backup => Server::UNKNOWN); }
         if !server.on_agent() {
             invalid!(backup => backup_plans::needs_agent(&[server.name]));
         }
@@ -393,7 +394,7 @@ async fn claim(id: u64) -> laravel::Result<Claim> {
         let (Some(server), Some(site), Some(mut backup)) = (server, site, backup) else {
             return Ok(Claim::Waits);
         };
-        if backup.status != BackupStatus::Queued || backup.claimed_at.is_some_and(|at| at >= lost) {
+        if !server.known() || backup.status != BackupStatus::Queued || backup.claimed_at.is_some_and(|at| at >= lost) {
             return Ok(Claim::Waits);
         }
         if backup.trigger == BackupTrigger::Schedule
@@ -403,10 +404,10 @@ async fn claim(id: u64) -> laravel::Result<Claim> {
             return Ok(Claim::Over);
         }
         let in_the_way = backup.start_after.is_some_and(|at| at > laravel::now().timestamp())
-            || server.status != ServerStatus::Ready
+            || server.known_status() != ServerStatus::Ready
             || server.switching_agent
             || site.removing()
-            || site.setup_status == SetupStatus::Running
+            || site.setup_status.is_busy()
             // A build does not touch the database, and the deploy after it makes a backup give way.
             || !deployments::only_building(&site).await?
             || site_changes::running(site.id).await?
@@ -751,6 +752,9 @@ pub async fn follow(remote: &dyn Remote, resolver: &Resolver, id: u64) -> larave
     let Some(mut backup) = backup else {
         return Ok(false);
     };
+    if backup.server.as_ref().is_some_and(|server| !server.known()) && backup.job_ended_at.is_none() {
+        return Ok(false);
+    }
     let progress = if backup.job_ended_at.is_some() {
         Progress::Done
     } else {
@@ -1363,6 +1367,12 @@ pub async fn move_along(resolver: &Resolver) -> laravel::Result<()> {
     let now = laravel::now();
     let unfinished = Backup::known()
         .filter(
+            Backup::server_id.is_null()
+                | Backup::server_id.is_in(Server::known_ids())
+                | Backup::job_ended_at.is_not_null()
+                | Backup::finished_at.is_not_null(),
+        )
+        .filter(
             Backup::status.is_in(BackupStatus::ACTIVE)
                 | (Backup::upload_open.eq(true) & Backup::clean_up_at.le(now.timestamp())),
         )
@@ -1374,18 +1384,26 @@ pub async fn move_along(resolver: &Resolver) -> laravel::Result<()> {
         .filter(|backup| backup.status == BackupStatus::Running && backup.job_ended_at.is_none())
         .filter_map(|backup| backup.server_id)
         .collect();
+    let unfamiliar: Vec<u64> = Site::unfamiliar_setup().pluck(Site::id).await?;
     for backup in unfinished {
         let backup_id = backup.id;
         // One backup's trouble must not keep the others waiting.
-        if let Err(error) = Box::pin(move_one(resolver, &backup, &busy, &now)).await {
+        if let Err(error) = Box::pin(move_one(resolver, &backup, &busy, &unfamiliar, &now)).await {
             tracing::error!(backup_id, %error, "could not go on with a backup");
         }
     }
     Ok(())
 }
 
-/// `busy` are the servers that worked on a backup when it was read, at `now`.
-async fn move_one(resolver: &Resolver, backup: &Backup, busy: &[u64], now: &ZonedDateTime) -> laravel::Result<()> {
+/// `busy` are the servers that worked on a backup when it was read, at `now`, and `unfamiliar` the sites whose setup
+/// only a newer panel knows.
+async fn move_one(
+    resolver: &Resolver,
+    backup: &Backup,
+    busy: &[u64],
+    unfamiliar: &[u64],
+    now: &ZonedDateTime,
+) -> laravel::Result<()> {
     let backup_id = backup.id;
     if backup.status != BackupStatus::Queued {
         if backup.status != BackupStatus::Running || backup.store_after.is_none_or(|at| at <= now.timestamp()) {
@@ -1401,6 +1419,7 @@ async fn move_one(resolver: &Resolver, backup: &Backup, busy: &[u64], now: &Zone
         Box::pin(finish(resolver, backup_id, BackupStatus::Failed, Some(reason))).await?;
     } else if backup.start_after.is_none_or(|at| at <= now.timestamp())
         && !backup.server_id.is_some_and(|server| busy.contains(&server))
+        && !backup.site_id.is_some_and(|site| unfamiliar.contains(&site))
     {
         StartBackup { backup_id }.dispatch().await?;
     }

@@ -16,12 +16,12 @@ export type PublicId = string;
 /** An ISO 8601 timestamp, as the backend serializes it. */
 export type Timestamp = string;
 
-export type ServerRole = 'app_database' | 'app' | 'database';
+export type ServerRole = 'unknown' | 'app_database' | 'app' | 'database';
 export type WebServer = 'caddy' | 'nginx';
-export type ServerStatus = 'waiting' | 'provisioning' | 'ready' | 'failed';
-export type ServerProvider = (typeof import('@/components/icons/Chips').providerChoices)[number];
-/** `unchecked`: up at its last check, but that is more than five minutes ago. */
-export type SiteStatus = 'up' | 'down' | 'deploying' | 'waiting' | 'unchecked';
+export type ServerStatus = 'unknown' | 'waiting' | 'provisioning' | 'ready' | 'failed';
+export type ServerProvider = string;
+/** `unchecked`: up at its last check, but that is more than five minutes ago. `unknown`: only a newer panel knows it. */
+export type SiteStatus = 'up' | 'down' | 'deploying' | 'waiting' | 'unchecked' | 'unknown';
 export type Runtime = 'rust' | 'go' | 'php';
 /** Here and in the next two, `unknown` is a name that only a newer panel knows. */
 export type DeploymentStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'rolled_back' | 'unknown';
@@ -35,8 +35,8 @@ export type LogKind = 'info' | 'warn' | 'err' | 'ok';
 export type DaemonKind = 'web' | 'worker' | 'scheduler';
 /** The daemons POST /sites/{site}/restart accepts; without one, both restart. */
 export type RestartableDaemon = Extract<DaemonKind, 'web' | 'worker'>;
-/** Whether the site's units, web server file, timer and database are on the server yet. */
-export type SetupStatus = 'pending' | 'running' | 'ok' | 'failed';
+/** Whether the site's units, web server file, timer and database are on the server yet. `unknown` as for a deploy. */
+export type SetupStatus = 'pending' | 'running' | 'ok' | 'failed' | 'unknown';
 
 /** A site's last 24 health checks in a list. It says only what differs from a 200 every minute. */
 export interface PulseStrip {
@@ -384,7 +384,7 @@ export interface ServerDetail extends Omit<ServerSummary, 'sites'> {
     /** The database programs it has or is getting, PostgreSQL first. */
     programs?: ServerProgram[];
     /** What serves its sites; null on a server without sites. */
-    web_server?: WebServer | null;
+    web_server?: WebServer | 'unknown' | null;
 }
 
 export type DatabaseKind = 'postgresql' | 'mysql' | 'mariadb';

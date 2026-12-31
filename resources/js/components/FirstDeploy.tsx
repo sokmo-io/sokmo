@@ -54,7 +54,9 @@ export function FirstDeploy({ site, keys, before, canManage, canDeploy, onEnviro
                           ? 'Not started yet.'
                           : setup === 'failed'
                             ? 'It stopped. The reason is above.'
-                            : null}
+                            : setup === 'unknown'
+                              ? 'Its status is unknown.'
+                              : null}
                 </Step>
                 {onGitHub && (
                     <Step

@@ -93,7 +93,7 @@ impl PushEnvironment {
 
     async fn claim(&self) -> laravel::Result<Option<Site>> {
         db::transaction(async |_| {
-            let Some(mut site) = Site::query().lock_for_update().find(self.site_id).await? else {
+            let Some(mut site) = Server::work_sites().lock_for_update().find(self.site_id).await? else {
                 return Ok(None);
             };
             // Jobs queued before the migration carried only the site's id. A newer save wins.

@@ -49,7 +49,7 @@ pub async fn enroll(remote: &dyn Remote, server: &mut Server) -> laravel::Result
     let mut imports = Vec::new();
     let mut applications = Vec::new();
     for site in &sites {
-        if site.setup_status == SetupStatus::Running || site.environment_pending_at.is_some() || site.removing() {
+        if site.setup_status.is_busy() || site.environment_pending_at.is_some() || site.removing() {
             return Err(laravel::Error::msg("Wait for site changes to finish before switching."));
         }
         if site.setup_status == SetupStatus::Ok {
@@ -59,7 +59,7 @@ pub async fn enroll(remote: &dyn Remote, server: &mut Server) -> laravel::Result
             site.shared_with.map(|id| id.to_string()),
             site.public_id.to_string(),
             &site.target()?,
-            server.web_server.engine(),
+            server.web_server.engine()?,
             None,
         )?);
     }
@@ -75,8 +75,8 @@ pub async fn enroll(remote: &dyn Remote, server: &mut Server) -> laravel::Result
             .await?;
         }
         let key = ssh_keys::public_key(crate::services::remote::private_key(&candidate(server))?)?;
-        let role = server.role.provisioning();
-        let bootstrap = agent::bootstrap(&key, &imports.join("\n"), role, server.web_server.engine());
+        let role = server.role.provisioning()?;
+        let bootstrap = agent::bootstrap(&key, &imports.join("\n"), role, server.web_server.engine()?);
         require(&root, &bootstrap).await?;
         update!(server {
             agent_phase: Some(AgentPhase::Bootstrapped)

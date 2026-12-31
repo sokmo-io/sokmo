@@ -18,10 +18,12 @@ use crate::scope::Scope;
 mod builds;
 mod deployments;
 mod failed_store;
+mod provider;
 
 pub use builds::{Build, BuildFrontend, BuildsOn, ChosenManager, FailedBuild, LastBuild, SetBuild};
 pub use deployments::{Deployment, Finding};
 pub use failed_store::FailedStore;
+pub use provider::Provider;
 
 /// Who is calling: the team and token behind a verified Bearer token.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -729,7 +731,7 @@ impl FailureKind {
     }
 }
 
-/// A server's provisioning state.
+/// A server's provisioning state. Unknown means the panel cannot use this server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ServerStatus {
@@ -737,40 +739,9 @@ pub enum ServerStatus {
     Waiting,
     /// Sokmo is still setting the server up.
     Provisioning,
-    /// The server is ready for sites.
     Ready,
-    /// Provisioning failed.
     Failed,
-}
-
-/// Where a server runs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum Provider {
-    /// A `DigitalOcean` droplet created by Sokmo.
-    Digitalocean,
-    /// A Hetzner Cloud server.
-    Hetzner,
-    /// An AWS EC2 instance.
-    Aws,
-    /// A Vultr server.
-    Vultr,
-    /// An Akamai (Linode) server.
-    Akamai,
-    /// A Google Cloud instance.
-    Google,
-    /// An UpCloud server.
-    Upcloud,
-    /// A Hostinger server.
-    Hostinger,
-    /// A Contabo server.
-    Contabo,
-    /// An OVHcloud server.
-    Ovh,
-    /// An Alibaba Cloud server.
-    Alibaba,
-    /// A server the team brought itself.
-    Custom,
+    Unknown,
 }
 
 /// A site's runtime.
@@ -785,7 +756,7 @@ pub enum Runtime {
     Php,
 }
 
-/// A site's state.
+/// A site's state. `unknown`: this version of Sokmo does not know it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SiteState {
@@ -799,6 +770,7 @@ pub enum SiteState {
     Waiting,
     /// The last health check passed, but it is more than five minutes old: the checks stopped.
     Unchecked,
+    Unknown,
 }
 
 /// What started a deployment.
@@ -1400,7 +1372,7 @@ pub struct SiteStatus {
 /// How far the setup of a site is.
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct SiteSetup {
-    /// waiting, installing_database, running or failed.
+    /// waiting, installing_database, running, failed or unknown.
     pub state: String,
     /// Why it failed, or why it has to run again.
     pub error: Option<String>,

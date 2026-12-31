@@ -49,6 +49,7 @@ function Reading({ what, use, className }: { what: 'Memory' | 'Storage'; use: Us
 
 /** What a row says under the name of its server. */
 function rowFacts(server: ProjectServer, note?: string): string {
+    if (server.status === 'unknown') return serverStatus.unknown.label;
     const state = server.unreachable_since
         ? 'Does not answer'
         : server.stopped.length > 0

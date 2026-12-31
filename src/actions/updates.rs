@@ -406,7 +406,9 @@ pub async fn notes(servers: &[Server]) -> laravel::Result<HashMap<u64, UpdatesNo
     let ready: Vec<&Server> = servers
         .iter()
         // The card already says that a server does not answer.
-        .filter(|server| server.status == crate::models::ServerStatus::Ready && server.unreachable_since().is_none())
+        .filter(|server| {
+            server.known_status() == crate::models::ServerStatus::Ready && server.unreachable_since().is_none()
+        })
         .collect();
     if ready.is_empty() {
         return Ok(HashMap::new());

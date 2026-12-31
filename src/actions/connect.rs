@@ -119,11 +119,11 @@ pub async fn draft(
             let detect_provider = token.detect_provider && provider.is_none();
             token.delete().await?;
             let name = name.unwrap_or(&server.name).to_owned();
+            server.set_provider(provider).await?;
             update!(server {
                 name,
                 role,
                 web_server: web_server.on(role),
-                provider: provider.unwrap_or(server.provider),
                 postgres_version: postgres_version.unwrap_or(server.postgres_version),
             })
             .await?;
@@ -140,7 +140,7 @@ pub async fn draft(
             postgres_version,
         )
         .await?;
-        if let Some(provider) = provider {
+        if let Some(provider) = &provider {
             update!(server { provider }).await?;
         }
         issue(user, &server, name.is_none(), provider.is_none()).await
@@ -260,7 +260,7 @@ pub async fn renew(user: &User, server: &Server) -> laravel::Result<Command> {
         {
             return Err(laravel::abort(409));
         }
-        if current.status != ServerStatus::Waiting
+        if current.known_status() != ServerStatus::Waiting
             || token.team_id != user.current_team_id
             || current.team_id != token.team_id
         {
@@ -362,7 +362,7 @@ pub(crate) async fn made_here(server: &Server) -> laravel::Result<bool> {
 
 /// Whether the setup of a connected server waits only for an owner to sign in once.
 pub(crate) async fn waits_for_sign_in(server: &Server, token: Option<&ConnectToken>) -> laravel::Result<bool> {
-    Ok(server.status == ServerStatus::Waiting
+    Ok(server.known_status() == ServerStatus::Waiting
         && server.provision_step < 4
         && !server.console_access
         && !server.adding_root_key()
@@ -375,7 +375,7 @@ pub(crate) async fn waits_for_sign_in(server: &Server, token: Option<&ConnectTok
 
 /// Whether the setup may turn off SSH passwords without another question.
 pub(crate) async fn access_proven(server: &Server, token: Option<&ConnectToken>) -> laravel::Result<bool> {
-    Ok(server.status == ServerStatus::Waiting
+    Ok(server.known_status() == ServerStatus::Waiting
         && server.provision_step < 4
         && !server.console_access
         && way_in(server, token).await? == WayIn::Proven)
@@ -420,6 +420,7 @@ async fn start_after_command(user: &User, server: Server) -> laravel::Result<()>
 }
 
 pub async fn start(mut server: Server, console_access: bool) -> laravel::Result<()> {
+    server.ensure_known()?;
     // The last gate: whoever starts it, nothing is changed under a program that runs there.
     if server.needs_an_answer() {
         return Err(laravel::abort(409));
@@ -597,9 +598,8 @@ pub(crate) fn claimable_keys(server: &Server, token: &ConnectToken) -> Vec<Repor
 }
 
 fn reported_provider<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Provider, D::Error> {
-    let value = Value::deserialize(deserializer)?;
-    Ok(match value {
-        Value::String(_) => serde_json::from_value(value).unwrap_or_default(),
+    Ok(match Value::deserialize(deserializer)? {
+        Value::String(name) => Provider::named(name).unwrap_or_default(),
         _ => Provider::Custom,
     })
 }
@@ -620,7 +620,7 @@ impl Report {
 
     fn provider_for(&self, current: Provider, detect: bool) -> Provider {
         if detect && current == Provider::Custom {
-            self.provider
+            self.provider.clone()
         } else {
             current
         }
@@ -1001,9 +1001,10 @@ pub(crate) async fn record(
         })
         .await?;
     }
+    let provider = report.provider_for(server.provider.clone(), token.detect_provider);
+    server.set_provider(Some(provider)).await?;
     update!(server {
         name: &name,
-        provider: report.provider_for(server.provider, token.detect_provider),
         ip_address: ip,
         second_ip_address: second,
         second_ip_answers: server.second_ip_answers.filter(|_| tried),

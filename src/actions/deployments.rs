@@ -136,6 +136,9 @@ pub fn check_set_up(site: impl Into<SiteSetup>) -> Result<(), NotSetUp> {
         SetupStatus::Pending | SetupStatus::Running => {
             Err(NotSetUp("This site is still being set up. Deploy when that is done."))
         }
+        SetupStatus::Unknown => Err(NotSetUp(
+            "The status of the site setup is unknown. Update Sokmo, then deploy.",
+        )),
     }
 }
 
@@ -743,12 +746,13 @@ pub(super) async fn only_building(site: &Site) -> laravel::Result<bool> {
 
 /// Whether something else than a deploy holds the site. Its setup shares the lock: it writes the units and
 /// `.env` a deploy relies on.
-pub(super) fn site_taken(server: &Server, site: &Site) -> bool {
-    server.status != ServerStatus::Ready
+pub(super) async fn site_taken(server: &Server, site: &Site) -> laravel::Result<bool> {
+    Ok(server.known_status() != ServerStatus::Ready
         || server.switching_agent
         || site.environment_pending_at.is_some()
         || site.removing()
-        || site.setup_status == SetupStatus::Running
+        || site.setup_status.is_busy()
+        || server.unknown_for(site).await?.is_some())
 }
 
 /// The rows for the steps of a deploy, from 1 on.
@@ -823,7 +827,7 @@ async fn enqueue(
             }
         }
 
-        if site_taken(&server, &locked) || super::php_versions::site_busy(&locked).await? {
+        if site_taken(&server, &locked).await? || super::php_versions::site_busy(&locked).await? {
             return Err(SiteBusy::Work.into());
         }
 

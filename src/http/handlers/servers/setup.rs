@@ -64,7 +64,7 @@ pub(super) struct Connecting {
 
 impl Connecting {
     pub(super) async fn of(user: &User, server: &Server) -> laravel::Result<Self> {
-        let token = if server.status == ServerStatus::Ready {
+        let token = if matches!(server.known_status(), ServerStatus::Ready | ServerStatus::Unknown) {
             None
         } else {
             ConnectToken::for_server(server.id).await?
@@ -106,7 +106,7 @@ async fn root_key_choices(
     server: &Server,
     token: Option<&ConnectToken>,
 ) -> laravel::Result<Option<Vec<RootKeyRow>>> {
-    let asked = server.status == ServerStatus::Waiting
+    let asked = server.known_status() == ServerStatus::Waiting
         && server.provision_step < 4
         && !server.console_access
         && server.ssh_user == "root"
@@ -176,19 +176,21 @@ pub(super) async fn steps(server: &Server, can_manage: bool) -> laravel::Result<
 
 /// The steps before provisioning first runs: the first `provision_step` are done, the rest wait...
 fn steps_to_come(server: &Server) -> Vec<ProvisionStepRow> {
-    let count = if server.status == ServerStatus::Ready && server.ssh_user == "root" {
+    let count = if server.known_status() == ServerStatus::Ready && server.ssh_user == "root" {
         7
     } else {
         PROVISION_STEPS.len()
     };
-    let role = server.role.provisioning();
-    let steps = role.steps(server.web_server.engine());
+    let (Ok(role), Ok(web)) = (server.role.provisioning(), server.web_server.engine()) else {
+        return Vec::new();
+    };
+    let steps = role.steps(web);
     let next = i16::from(role.progress(server.provision_step.clamp(0, 8) as u8)) + 1;
     steps[..count]
         .iter()
         .zip(1..)
         .map(|((key, label), position)| {
-            let status = match server.status {
+            let status = match server.known_status() {
                 _ if !role.needs(key) => StepStatus::Skipped,
                 ServerStatus::Ready => StepStatus::Ok,
                 _ if position <= server.provision_step => StepStatus::Ok,

@@ -116,7 +116,7 @@ async fn waiting(server: &Server) -> laravel::Result<Server> {
         .lock_for_update()
         .first_or_fail()
         .await?;
-    if current.status != ServerStatus::Waiting || !current.needs_an_answer() {
+    if current.known_status() != ServerStatus::Waiting || !current.needs_an_answer() {
         invalid!(server => "This server no longer waits for an answer. Reload the page.");
     }
     Ok(current)

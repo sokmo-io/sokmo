@@ -114,11 +114,11 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
                 .remove(&server.public_id)
                 .filter(|_| server.settled())
                 .unwrap_or_default(),
+            status: server.known_status(),
             provider: server.provider,
             role: server.role,
             id: server.public_id,
             name: server.name,
-            status: server.status,
             ip_address: if server.ip_address.is_unspecified() {
                 String::new()
             } else {
