@@ -479,6 +479,8 @@ function BackupRow({
     const [error, setError] = useState<string | null>(null);
     const mark = markOf(backup);
     const active = backupActive(backup);
+    const unknown = backup.status === 'unknown';
+    const bytes = ['succeeded', 'running'].includes(backup.status) ? backup.bytes : null;
     const at = backup.started_at ?? backup.created_at;
 
     function stop() {
@@ -499,7 +501,8 @@ function BackupRow({
                 <StateMark state={mark} />
                 <button
                     type="button"
-                    aria-haspopup="dialog"
+                    disabled={unknown}
+                    aria-haspopup={unknown ? undefined : 'dialog'}
                     onClick={onOpen}
                     className={cn(
                         'stretch-link grid min-w-0 flex-1 content-center items-baseline gap-x-3 text-left text-[12.5px]',
@@ -535,11 +538,9 @@ function BackupRow({
                             // Beside the button there is no room for it, and the card above says it.
                             active && !showSite && 'max-sm:hidden',
                         )}
-                        title={backup.bytes !== null ? exactBytes(backup.bytes) : undefined}
+                        title={bytes !== null ? exactBytes(bytes) : undefined}
                     >
-                        {backup.bytes !== null &&
-                            (backup.status === 'succeeded' || backup.status === 'running') &&
-                            formatBytes(backup.bytes)}
+                        {bytes !== null && formatBytes(bytes)}
                     </span>
                 </button>
                 <span
@@ -562,7 +563,7 @@ function BackupRow({
                         Stop
                     </Button>
                 ) : (
-                    <ChevronRight size={14} aria-hidden="true" className="shrink-0 text-fg-subtle" />
+                    !unknown && <ChevronRight size={14} aria-hidden="true" className="shrink-0 text-fg-subtle" />
                 )}
             </div>
             {backup.status === 'queued' && <p className="pb-1 pl-7 text-[12px] text-fg-muted">{waitingFor(backup)}</p>}

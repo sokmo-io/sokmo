@@ -117,7 +117,7 @@ pub(super) async fn after_first(site: &Site, backup: &Backup) -> laravel::Result
 /// turn, once. Call it with the plan of the site locked: the end of that copy locks it too, so one of the
 /// two sees the other.
 async fn first_is_next(test: &BackupRestore) -> laravel::Result<()> {
-    let first = newest_of(Backup::query(), Backup::site_id, test.site_id.unwrap_or_default())
+    let first = newest_of(Backup::known(), Backup::site_id, test.site_id.unwrap_or_default())
         .filter(Backup::first.eq(true) & Backup::status.eq(BackupStatus::Succeeded))
         .filter(Backup::restore_tested_at.is_null())
         .lock_for_update()
@@ -142,7 +142,7 @@ async fn first_is_next(test: &BackupRestore) -> laravel::Result<()> {
 
 /// Whether this is a test of a first copy.
 pub(super) async fn of_first(test: &BackupRestore) -> laravel::Result<bool> {
-    Backup::query()
+    Backup::known()
         .filter(Backup::id.eq(test.backup_id.unwrap_or_default()) & Backup::first.eq(true))
         .exists()
         .await
@@ -157,10 +157,12 @@ async fn for_first_copies(server_id: Option<u64>, id: Option<u64>) -> laravel::R
         "SELECT test.id, test.job_id IS NOT NULL FROM backup_restores test
          WHERE test.finished_at IS NULL AND test.purpose <> 'keep'
             AND ({server}::bigint IS NULL OR test.server_id = {server}) AND ({id}::bigint IS NULL OR test.id = {id})
-            AND (test.purpose = 'weekly_test' AND EXISTS (SELECT FROM backups WHERE id = test.backup_id AND first)
+            AND (test.purpose = 'weekly_test' AND EXISTS (
+                    SELECT FROM backups WHERE id = test.backup_id AND first AND kind = 'database' AND status = 'succeeded'
+                )
                 OR EXISTS (
                     SELECT FROM backups copy JOIN backup_plans plans ON plans.site_id = copy.site_id AND plans.every <> 'off'
-                    WHERE copy.site_id = test.site_id AND copy.first AND copy.status = 'succeeded'
+                    WHERE copy.site_id = test.site_id AND copy.first AND copy.kind = 'database' AND copy.status = 'succeeded'
                         AND copy.restore_tested_at IS NULL AND NOT EXISTS (
                             SELECT FROM backup_restores own WHERE own.backup_id = copy.id AND own.purpose <> 'keep'
                         )
@@ -299,7 +301,7 @@ async fn open(site: &Site) -> laravel::Result<bool> {
 
 /// The newest complete backup, locked so its file is not deleted while a test gets in line.
 async fn newest(site: &Site) -> laravel::Result<Option<Backup>> {
-    Backup::query()
+    Backup::known()
         .filter(Backup::site_id.eq(site.id) & Backup::status.eq(BackupStatus::Succeeded))
         .filter(Backup::storage_connection_id.is_not_null())
         .filter(Backup::database_kind.eq(&site.database_kind))
@@ -408,12 +410,16 @@ pub(super) async fn in_the_way(server_id: u64, test: &BackupRestore) -> laravel:
     let server = i64::try_from(server_id)?;
     let needed = !for_first_copies(None, Some(test.id)).await?.is_empty();
     let now = laravel::now().timestamp();
+    let copies = Backup::known()
+        .filter(Backup::server_id.eq(server_id) & Backup::status.eq(BackupStatus::Queued))
+        .filter(Backup::start_after.is_null() | Backup::start_after.le(now))
+        .filter(db::raw!("NOT (first AND {needed})"))
+        .filter(Backup::not_held());
+    if copies.exists().await? {
+        return Ok(true);
+    }
     let (found,): (bool,) = db::query!(
         "SELECT EXISTS (
-                SELECT FROM backups WHERE server_id = {server} AND status = 'queued'
-                    AND (start_after IS NULL OR start_after <= {now})
-                    AND NOT (first AND {needed})
-            ) OR EXISTS (
                 SELECT FROM server_databases WHERE server_id = {server} AND state = 'installing'
             ) OR EXISTS (
                 SELECT FROM sites WHERE (server_id = {server} OR database_server_id = {server})
@@ -639,7 +645,7 @@ pub(super) async fn restored(restore: &BackupRestore) -> laravel::Result<()> {
         .await?;
     }
     if let Some(backup_id) = restore.backup_id {
-        update!(Backup::query().filter(Backup::id.eq(backup_id)) {
+        update!(Backup::known().filter(Backup::id.eq(backup_id)) {
             restore_tested_at: Some(laravel::now().timestamp())
         })
         .await?;
@@ -657,8 +663,11 @@ async fn opens(site_id: u64, one: Option<u64>, since: Option<Timestamp>) -> lara
         "SELECT EXISTS (
             SELECT FROM backup_restores restore WHERE site_id = {site} AND ready_at IS NOT NULL
                 AND ({one}::bigint IS NULL OR id = {one}) AND ({since}::timestamptz IS NULL OR ready_at >= {since})
+                AND (backup_id IS NULL OR EXISTS (
+                    SELECT FROM backups WHERE id = restore.backup_id AND kind = 'database' AND status IN ('succeeded', 'expired')
+                ))
                 AND (purpose <> 'keep' OR NOT EXISTS (
-                    SELECT FROM backups newer WHERE newer.site_id = restore.site_id AND newer.status = 'succeeded'
+                    SELECT FROM backups newer WHERE newer.site_id = restore.site_id AND newer.status = 'succeeded' AND newer.kind = 'database'
                         AND newer.started_at > restore.backup_at AND newer.finished_at < restore.created_at
                 ))
         )"

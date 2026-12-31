@@ -17,9 +17,11 @@ pub async fn store(
 ) -> laravel::Result<Response> {
     user.authorize(BackupPolicy::download, &backup).await?;
     backup.load(Backup::storage_connection).await?;
-    let (BackupStatus::Succeeded, Some(connection), Some(key)) =
-        (backup.status, backup.storage_connection.as_ref(), &backup.object_key)
-    else {
+    let (BackupStatus::Succeeded, Some(connection), Some(key)) = (
+        backup.known_status(),
+        backup.storage_connection.as_ref(),
+        &backup.object_key,
+    ) else {
         return Err(laravel::abort(404));
     };
     let link = match storage::open(connection, &resolver).await {

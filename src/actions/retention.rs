@@ -208,7 +208,7 @@ async fn delete_releases(before: Timestamp) -> laravel::Result<u64> {
 /// One whose upload may still be open in storage stays until that is cleaned up.
 async fn delete_failed_backups(before: Timestamp) -> laravel::Result<u64> {
     delete_in_batches(
-        Backup::query()
+        Backup::known()
             .filter(Backup::status.is_in([BackupStatus::Failed, BackupStatus::Stopped]))
             .filter(Backup::upload_open.eq(false) & Backup::created_at.lt(before)),
         Backup::id,

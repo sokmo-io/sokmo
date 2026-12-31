@@ -79,6 +79,9 @@ pub async fn request(user: &User, backup: &Backup) -> laravel::Result<(Site, Bac
             .lock_for_update()
             .first_or_fail()
             .await?;
+        if backup.known_status() == BackupStatus::Unknown {
+            invalid!(restore => "Sokmo cannot read this backup. Update Sokmo before restoring it.");
+        }
         if backup.status == BackupStatus::Expired {
             invalid!(restore => "This backup is being deleted. Restore another one.");
         }
@@ -1145,6 +1148,14 @@ async fn still_wanted(
     Ok(true)
 }
 
+/// Why a restore on this site cannot use the backup at all.
+fn cannot_open(backup: &Backup, program: DatabaseKind) -> Option<String> {
+    if backup.known_status() == BackupStatus::Unknown {
+        return Some("This version of Sokmo cannot read the backup. Update Sokmo, then try again.".to_owned());
+    }
+    (backup.program() != program).then(|| format!("The backup is not of a database in {}.", program.name()))
+}
+
 /// Looks at the file before the server gets work: is it there, whole, and made for our key?
 async fn prepare(resolver: &Resolver, site: &Site, restore: &BackupRestore) -> Result<JobRequest, Why> {
     let id = restore.id;
@@ -1169,8 +1180,8 @@ async fn prepare(resolver: &Resolver, site: &Site, restore: &BackupRestore) -> R
     let (Some(backup), Some(connection)) = (backup, connection) else {
         return Err("The backup or its storage connection was removed.".to_owned().into());
     };
-    if backup.program() != program {
-        return Err(format!("The backup is not of a database in {}.", program.name()).into());
+    if let Some(reason) = cannot_open(&backup, program) {
+        return Err(reason.into());
     }
     let (Some(object), Some(bytes)) = (
         &backup.object_key,

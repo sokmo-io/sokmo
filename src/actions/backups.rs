@@ -15,7 +15,7 @@ use laravel::time::{Timestamp, ZonedDateTime};
 use laravel::validation::invalid;
 use serde_json::{Value, json};
 use sokmo_engine::database::DatabaseKind;
-use sokmo_engine::job::{BACKUP_AGENT, JobAnswer, JobProblem, JobRequest, JobState, Upload, plain_line};
+use sokmo_engine::job::{BACKUP_AGENT, JobAnswer, JobLimits, JobProblem, JobRequest, JobState, Upload, plain_line};
 use sokmo_engine::mysql::{agent_for, main_version};
 use tokio::time::timeout;
 
@@ -70,7 +70,7 @@ impl BackupPart {
         let reason = backup
             .error
             .as_deref()
-            .filter(|_| backup.status == BackupStatus::Failed)?;
+            .filter(|_| backup.known_status() == BackupStatus::Failed)?;
         let is = |problems: &[JobProblem]| {
             problems
                 .iter()
@@ -160,12 +160,14 @@ pub async fn request(user: &User, site: &Site, connection: Uuid) -> laravel::Res
         let Some(key) = saved_key(site.team_id).await? else {
             invalid!(backup => "The owner must download the backup key first. Without it, nobody can open a backup.");
         };
-        let active = Backup::query()
-            .filter(Backup::site_id.eq(site.id) & Backup::status.is_in(BackupStatus::ACTIVE))
+        let active = Backup::busy_on(&site)
             .lock_for_update()
-            .first()
+            .get()
             .await?;
-        let backup = match active {
+        if active.iter().any(|backup| backup.known_status() == BackupStatus::Unknown) {
+            invalid!(backup => "Sokmo cannot read an unfinished backup of this site. Update Sokmo before starting another.");
+        }
+        let backup = match active.into_iter().next() {
             Some(retry) if only_waits(&retry) => Box::pin(take_over(retry, user, connection.id)).await?,
             Some(_) => invalid!(backup => "A backup of this site is already on its way."),
             None => {
@@ -288,7 +290,7 @@ pub(super) async fn begin(servers: &[u64]) {
 /// [`go_on`] once a backup ended: also after one that is no first copy, a first one can wait. One that still
 /// waits or runs changes nothing.
 pub async fn after_job(id: u64) -> laravel::Result<()> {
-    let backup = Backup::query().find(id).await?;
+    let backup = Backup::known().find(id).await?;
     match backup.filter(|backup| !backup.status.active()) {
         Some(Backup {
             server_id: Some(server_id),
@@ -305,10 +307,11 @@ pub async fn go_on(server_id: u64) -> laravel::Result<()> {
         return Ok(());
     }
     let now = laravel::now().timestamp();
-    let next = Backup::query()
+    let next = Backup::known()
         // The state stands in the SQL, or PostgreSQL cannot use the index `backups_unfinished` for any state.
         .filter(Backup::server_id.eq(server_id) & Backup::first.eq(true) & db::raw!("backups.status = 'queued'"))
         .filter(Backup::start_after.is_null() | Backup::start_after.le(now))
+        .filter(Backup::not_held())
         .order_by(Backup::id)
         .first()
         .await?;
@@ -336,12 +339,24 @@ async fn waits_for_quiet(backup: &Backup) -> laravel::Result<bool> {
 /// Whether a server works on a backup, or is about to. One that only waits for storage is not its
 /// business any more.
 pub(super) async fn busy(server_id: u64) -> laravel::Result<bool> {
-    let taken = Backup::status.eq(BackupStatus::Queued) & Backup::claimed_at.ge(claims::lost());
+    let claimed = Backup::claimed_at.ge(claims::lost());
+    let taken = Backup::status.eq(BackupStatus::Queued) & claimed.clone();
+    let running = Backup::status.eq(BackupStatus::Running) & Backup::job_ended_at.is_null();
+    let known = Backup::kind.eq(BackupKind::Database) & (running | taken);
     Backup::query()
         .filter(Backup::server_id.eq(server_id))
-        .filter((Backup::status.eq(BackupStatus::Running) & Backup::job_ended_at.is_null()) | taken)
+        .filter(known | unknown_at_work())
         .exists()
         .await
+}
+
+/// One that only a newer panel knows, and that a server can still work on. As for restores, allow an hour beyond the
+/// server's limit for a job we cannot follow.
+fn unknown_at_work() -> db::Condition {
+    let limit = i64::from(JobLimits::STREAMED_DUMP.seconds) + 3600;
+    let since = laravel::now().minus(limit.seconds()).timestamp();
+    let sent = Backup::job_id.is_not_null() & Backup::started_at.gt(since);
+    Backup::unknown_work() & Backup::job_ended_at.is_null() & (sent | Backup::claimed_at.ge(claims::lost()))
 }
 
 enum Claim {
@@ -356,7 +371,7 @@ enum Claim {
 async fn claim(id: u64) -> laravel::Result<Claim> {
     let lost = claims::lost();
     db::transaction(async |_| {
-        let waiting = Backup::query().find(id).await?;
+        let waiting = Backup::known().find(id).await?;
         let Some((server_id, site_id)) = waiting.and_then(|backup| Some((backup.server_id?, backup.site_id?))) else {
             return Ok(Claim::Waits);
         };
@@ -370,7 +385,7 @@ async fn claim(id: u64) -> laravel::Result<Claim> {
             .lock_for_update()
             .first()
             .await?;
-        let backup = Backup::query()
+        let backup = Backup::known()
             .filter(Backup::id.eq(id))
             .lock_for_update()
             .first()
@@ -399,6 +414,7 @@ async fn claim(id: u64) -> laravel::Result<Claim> {
             || database_programs::installing(server.id).await?
             || waits_for_quiet(&backup).await?
             // This one is not taken: that was looked at above.
+            || Backup::unknown_on(site.id).exists().await?
             || busy(server.id).await?
             || restores::busy(server.id, None).await?
             // Each first copy is opened before the next one is made. Any other backup goes before the test,
@@ -450,7 +466,7 @@ impl claims::Claim for Mine {
             return Ok(false);
         }
         let now = Some(claims::time());
-        let waiting = Backup::query().filter(Backup::id.eq(self.id) & Backup::status.eq(BackupStatus::Queued));
+        let waiting = Backup::known().filter(Backup::id.eq(self.id) & Backup::status.eq(BackupStatus::Queued));
         let known = Backup::claimed_at.eq(self.times.at) | Backup::claimed_at.eq(self.times.sent);
         self.times.sent = now;
         let renewed = update!(waiting.clone().filter(known) {
@@ -475,7 +491,7 @@ async fn start_taken(remote: &dyn Remote, resolver: &Resolver, mut backup: Backu
             Swept::NoTurn => {
                 // The next minute asks again.
                 let queued = Backup::status.eq(BackupStatus::Queued);
-                update!(Backup::query().filter(Backup::id.eq(id) & queued) {
+                update!(Backup::known().filter(Backup::id.eq(id) & queued) {
                     claimed_at: None::<Timestamp>
                 })
                 .await?;
@@ -552,7 +568,7 @@ async fn launch(remote: &dyn Remote, resolver: &Resolver, backup: &mut Backup) -
     let upload = bucket.begin(&key).await.map_err(|error| error.to_string())?;
     // Someone can have stopped it since, and the clean-up found no upload then. With a time, the minute's
     // check finds this one, also when the panel stops now.
-    update!(Backup::query().filter(Backup::id.eq(id)) {
+    update!(Backup::known().filter(Backup::id.eq(id)) {
         upload_open: true,
         clean_up_at: Some(laravel::now().timestamp()),
         upload_id: Some(upload.clone()),
@@ -613,7 +629,7 @@ async fn start_job(
     let job_id: Uuid = request.id.parse().map_err(|_| "Could not name the job.".to_owned())?;
     // Either this is first and a stop finds the ID, or the stop is first and nothing is sent.
     let wanted = Backup::status.eq(BackupStatus::Queued) & Backup::stopping.is_null();
-    let running = update!(Backup::query().filter(Backup::id.eq(id) & wanted) {
+    let running = update!(Backup::known().filter(Backup::id.eq(id) & wanted) {
         status: BackupStatus::Running,
         job_id: Some(job_id),
         started_at: Some(laravel::now().timestamp()),
@@ -622,14 +638,14 @@ async fn start_job(
     .map_err(unexpected)?;
     if !won(
         running,
-        Backup::query().filter(Backup::id.eq(id) & Backup::job_id.eq(job_id)),
+        Backup::known().filter(Backup::id.eq(id) & Backup::job_id.eq(job_id)),
     )
     .await
     .map_err(unexpected)?
     {
         // Who wanted to stop it can be gone by now. Any other loss is the business of another worker.
         let left = Backup::status.eq(BackupStatus::Queued) & Backup::stopping.is_not_null();
-        let left = Backup::query().filter(Backup::id.eq(id) & left).exists().await;
+        let left = Backup::known().filter(Backup::id.eq(id) & left).exists().await;
         if left.map_err(unexpected)? {
             let reason = Some("It was stopped before it began.");
             Box::pin(finish(resolver, id, BackupStatus::Stopped, reason))
@@ -674,6 +690,12 @@ async fn send_job(
 /// A deploy or a person can have wanted to stop the backup before the job arrived there.
 async fn stop_unwanted(ssh: &Connection, resolver: &Resolver, id: u64, job: &str) -> laravel::Result<()> {
     let current = Backup::query().find(id).await?;
+    if current
+        .as_ref()
+        .is_some_and(|backup| backup.known_status() == BackupStatus::Unknown)
+    {
+        return Ok(());
+    }
     if current.is_none_or(|backup| backup.status != BackupStatus::Running || backup.stopping.is_some()) {
         jobs::stop(ssh, job).await?;
         clean_up(resolver, id).await?;
@@ -698,7 +720,7 @@ fn folder(domain: &str) -> String {
 /// How often to look before the next minute. Nobody waits for a scheduled backup, and the workers
 /// have other things to do at night. Somebody can be watching a first one.
 pub async fn looks(id: u64, most: u32) -> laravel::Result<u32> {
-    let backup = Backup::query().find(id).await?;
+    let backup = Backup::known().find(id).await?;
     let quiet = match backup {
         Some(backup) if backup.trigger == BackupTrigger::Schedule => !backup.first || !few_at_work().await?,
         _ => false,
@@ -711,7 +733,7 @@ const WATCHED: u64 = 4;
 
 /// Whether so few servers make or open a first copy that each can be watched closely.
 pub(super) async fn few_at_work() -> laravel::Result<bool> {
-    let copying = Backup::query()
+    let copying = Backup::known()
         .filter(Backup::status.eq(BackupStatus::Running) & Backup::first.eq(true))
         .count()
         .await?;
@@ -721,7 +743,7 @@ pub(super) async fn few_at_work() -> laravel::Result<bool> {
 /// Asks the server how a running backup is going, and ends it here when it ended there. Returns
 /// whether it is still running.
 pub async fn follow(remote: &dyn Remote, resolver: &Resolver, id: u64) -> laravel::Result<bool> {
-    let backup = Backup::query()
+    let backup = Backup::known()
         .with((Backup::server, Backup::storage_connection))
         .find(id)
         .await?
@@ -821,7 +843,7 @@ fn next_try(now: Timestamp, done: Timestamp, started: Timestamp, refused_since: 
 }
 
 fn running(id: u64) -> laravel::db::Builder<Backup> {
-    Backup::query().filter(Backup::id.eq(id) & Backup::status.eq(BackupStatus::Running))
+    Backup::known().filter(Backup::id.eq(id) & Backup::status.eq(BackupStatus::Running))
 }
 
 /// Whether the server is done with a backup, so that only storage has to answer. The next minute asks.
@@ -979,14 +1001,14 @@ async fn finish(resolver: &Resolver, id: u64, status: BackupStatus, reason: Opti
 /// locked first, as everywhere, so nothing else can put a backup of it in line meanwhile. See [`lock_sites`].
 async fn end(id: u64, status: BackupStatus, reason: Option<&str>) -> laravel::Result<bool> {
     db::transaction(async |_| {
-        let Some(site_id) = Backup::query().find(id).await?.map(|backup| backup.site_id) else {
+        let Some(site_id) = Backup::known().find(id).await?.map(|backup| backup.site_id) else {
             return Ok(false);
         };
         let site = match site_id {
             Some(site_id) => lock_sites(&[site_id]).await?.pop(),
             None => None,
         };
-        let backup = Backup::query()
+        let backup = Backup::known()
             .filter(Backup::id.eq(id))
             .lock_for_update()
             .first()
@@ -1019,7 +1041,7 @@ async fn end(id: u64, status: BackupStatus, reason: Option<&str>) -> laravel::Re
                 Box::pin(restore_tests::after_first(site, &backup)).await?;
             }
             if !given_up
-                && let Some(reason) = Box::pin(run_again(&backup)).await?
+                && let Some(reason) = Box::pin(run_again(site, &backup)).await?
                 && status == BackupStatus::Stopped
             {
                 let reason = format!("A deploy stopped it, and it does not run again. {reason}");
@@ -1040,7 +1062,7 @@ async fn end(id: u64, status: BackupStatus, reason: Option<&str>) -> laravel::Re
 /// Puts a stopped or failed backup in line again: after a deploy always, after a failure once and
 /// only for the schedule. A person who asked for a backup sees the failure and decides. Returns the reason
 /// when its storage is not for backups any more.
-async fn run_again(ended: &Backup) -> laravel::Result<Option<String>> {
+async fn run_again(site: &Site, ended: &Backup) -> laravel::Result<Option<String>> {
     let after_deploy = ended.status == BackupStatus::Stopped && ended.stopping == Some(StopCause::Deploy);
     let second_try =
         ended.status == BackupStatus::Failed && ended.trigger == BackupTrigger::Schedule && ended.attempt == 1;
@@ -1048,7 +1070,7 @@ async fn run_again(ended: &Backup) -> laravel::Result<Option<String>> {
         return Ok(None);
     }
     if ended.trigger == BackupTrigger::Schedule
-        && backup_plans::called_off(ended.site_id.unwrap_or_default(), ended.created_at, ended.first).await?
+        && backup_plans::called_off(site.id, ended.created_at, ended.first).await?
     {
         return Ok(None);
     }
@@ -1121,7 +1143,7 @@ async fn record_end(backup: &Backup) -> laravel::Result<()> {
 /// often, because the keys or the bucket can be gone for good. Before that time it does nothing.
 pub async fn clean_up(resolver: &Resolver, id: u64) -> laravel::Result<()> {
     let now = laravel::now().timestamp();
-    let backup = Backup::query().with(Backup::storage_connection).find(id).await?;
+    let backup = Backup::known().with(Backup::storage_connection).find(id).await?;
     let left = backup.filter(|backup| backup.upload_open && !backup.status.active());
     let Some(mut backup) = left.filter(|backup| backup.clean_up_at.is_none_or(|at| at <= now)) else {
         return Ok(());
@@ -1234,7 +1256,7 @@ pub async fn stop(
     cause: StopCause,
     reason: &str,
 ) -> laravel::Result<bool> {
-    let active = Backup::query().filter(Backup::id.eq(backup.id) & Backup::status.is_in(BackupStatus::ACTIVE));
+    let active = Backup::known().filter(Backup::id.eq(backup.id) & Backup::status.is_in(BackupStatus::ACTIVE));
     // A person's stop is final, so a deploy does not take it back.
     let active = match cause {
         StopCause::Deploy => active.filter(Backup::stopping.is_null()),
@@ -1242,7 +1264,7 @@ pub async fn stop(
     };
     update!(active { stopping: Some(cause) }).await?;
     // Its job can have been sent since it was read. From here on none is.
-    let now = Backup::query().find(backup.id).await?;
+    let now = Backup::known().find(backup.id).await?;
     let Some(backup) = now.filter(|backup| backup.status.active()) else {
         return Ok(true);
     };
@@ -1271,6 +1293,10 @@ const GIVE_WAY_PAUSE: Duration = Duration::from_secs(3);
 ///
 /// Tries twice. Returns the server on which the backup still runs then.
 pub async fn give_way(remote: &dyn Remote, resolver: &Resolver, site: &Site) -> laravel::Result<Option<String>> {
+    // Nobody here can stop one that only a newer panel knows.
+    if let Some(server) = server_of(site, Backup::query().filter(unknown_at_work())).await? {
+        return Ok(Some(server));
+    }
     // One that only waits for storage holds no lock any more.
     let at_work = || {
         let started = Backup::status.eq(BackupStatus::Running) | Backup::claimed_at.is_not_null();
@@ -1286,10 +1312,15 @@ pub async fn give_way(remote: &dyn Remote, resolver: &Resolver, site: &Site) -> 
             tokio::time::sleep(GIVE_WAY_PAUSE).await;
         }
     }
-    let left = Backup::query()
+    let known = Backup::known().filter(Backup::status.is_in(BackupStatus::ACTIVE));
+    server_of(site, known.filter(at_work())).await
+}
+
+/// The server of the first of these backups that the site has.
+async fn server_of(site: &Site, which: db::Builder<Backup>) -> laravel::Result<Option<String>> {
+    let left = which
         .with(Backup::server)
-        .filter(Backup::site_id.eq(site.id) & Backup::status.is_in(BackupStatus::ACTIVE))
-        .filter(at_work())
+        .filter(Backup::site_id.eq(site.id))
         .first()
         .await?;
     Ok(left.map(|backup| {
@@ -1313,7 +1344,7 @@ async fn stop_active(
     cause: StopCause,
     reason: &str,
 ) -> laravel::Result<()> {
-    let active = Backup::query()
+    let active = Backup::known()
         .filter(Backup::site_id.eq(site.id) & Backup::status.is_in(BackupStatus::ACTIVE))
         .filter(which)
         .get()
@@ -1330,7 +1361,7 @@ pub async fn move_along(resolver: &Resolver) -> laravel::Result<()> {
         tracing::error!(%error, "could not start the scheduled backups");
     }
     let now = laravel::now();
-    let unfinished = Backup::query()
+    let unfinished = Backup::known()
         .filter(
             Backup::status.is_in(BackupStatus::ACTIVE)
                 | (Backup::upload_open.eq(true) & Backup::clean_up_at.le(now.timestamp())),
@@ -1404,6 +1435,9 @@ pub async fn remove(
             .lock_for_update()
             .first_or_fail()
             .await?;
+        if backup.known_status() == BackupStatus::Unknown {
+            invalid!(backup => "Sokmo cannot read this backup. Update Sokmo before removing it.");
+        }
         if backup.status.active() {
             invalid!(backup => "This backup is still on its way. Stop it first.");
         }
@@ -1442,7 +1476,7 @@ pub async fn remove(
             Ok(())
         };
         if let Err(error) = removed {
-            let marked = Backup::query()
+            let marked = Backup::known()
                 .filter(Backup::id.eq(backup.id) & Backup::status.eq(BackupStatus::Expired))
                 .filter(Backup::clean_up_at.eq(until));
             if error.unsure && !backup.upload_open {
@@ -1490,7 +1524,7 @@ async fn delete_for_sure(bucket: &Bucket<'_>, key: &str) -> Result<(), StorageEr
 }
 
 async fn forget(user: &User, backup: &Backup, keep_file: bool) -> laravel::Result<()> {
-    Backup::query().filter(Backup::id.eq(backup.id)).delete().await?;
+    Backup::known().filter(Backup::id.eq(backup.id)).delete().await?;
     note_delete(user, backup, "succeeded", keep_file).await
 }
 

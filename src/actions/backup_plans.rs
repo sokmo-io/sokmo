@@ -246,15 +246,16 @@ async fn first_copies(sites: &[&Site], connection_id: u64, key: &BackupKey) -> l
     let ids: Vec<u64> = sites.iter().map(|site| site.id).collect();
     let listed = array(&ids);
     // That was the first one of a schedule before this one.
-    db::query!("UPDATE backups SET first = false WHERE site_id = ANY({listed}::bigint[]) AND first")
-        .update()
-        .await?;
+    update!(Backup::known().filter(db::raw!("site_id = ANY({listed}::bigint[]) AND first")) {
+        first: false
+    })
+    .await?;
     let recent = laravel::now().minus(COUNTS_MINUTES.minutes()).timestamp();
     let good = Backup::status.eq(BackupStatus::Succeeded) & Backup::started_at.ge(recent);
     // Locked, so that nobody deletes one that counts. One that is being deleted is not found.
     let found = Backup::query()
         .filter(Backup::site_id.is_in(&ids))
-        .filter(Backup::status.is_in(BackupStatus::ACTIVE) | good)
+        .filter(Backup::status.is_in(BackupStatus::ACTIVE) | good | Backup::unknown_work())
         .order_by(Backup::id.desc())
         .lock_for_update()
         .get()
@@ -263,6 +264,9 @@ async fn first_copies(sites: &[&Site], connection_id: u64, key: &BackupKey) -> l
     for site in sites {
         let server = backups::database_server(site);
         let of_site = || found.iter().filter(|backup| backup.site_id == Some(site.id));
+        if of_site().any(|backup| backup.finished_at.is_none() && backup.known_status() == BackupStatus::Unknown) {
+            continue;
+        }
         let on_its_way = of_site().find(|backup| backup.status.active());
         if on_its_way.is_some_and(|backup| !counts_for(backup, site, Some(connection_id))) {
             // A site has one backup at a time: the first one follows with [`make_room_for_first`].
@@ -288,7 +292,10 @@ async fn first_copies(sites: &[&Site], connection_id: u64, key: &BackupKey) -> l
 
 /// Whether this backup holds what the schedule copies, in the `place` where it goes.
 pub(super) fn counts_for(backup: &Backup, site: &Site, place: Option<u64>) -> bool {
-    place.is_some() && backup.storage_connection_id == place && backup.database_kind == site.database_kind
+    backup.known_status() != BackupStatus::Unknown
+        && place.is_some()
+        && backup.storage_connection_id == place
+        && backup.database_kind == site.database_kind
 }
 
 /// The storage connection where the schedule of this site sends its backups, while it is on.
@@ -312,10 +319,7 @@ pub(super) async fn make_room_for_first(site: &Site, ended: &Backup) -> laravel:
         return Ok(());
     };
     // One that a deploy stopped is in line again, and goes first.
-    let another = Backup::query()
-        .filter(Backup::site_id.eq(site.id) & Backup::status.is_in(BackupStatus::ACTIVE))
-        .exists()
-        .await?;
+    let another = Backup::busy_on(site).exists().await?;
     if !another
         && Box::pin(waits_for_first(site)).await?
         && let Some(key) = backups::saved_key(site.team_id).await?
@@ -356,10 +360,7 @@ pub(super) async fn try_again_at_home(site: &Site, ended: &Backup) -> laravel::R
     };
     // One that a deploy stopped is in line again, and goes first. And a schedule that was turned on since then
     // has made its own beginning.
-    let another = Backup::query()
-        .filter(Backup::site_id.eq(site.id) & Backup::status.is_in(BackupStatus::ACTIVE))
-        .exists()
-        .await?;
+    let another = Backup::busy_on(site).exists().await?;
     if !another
         && !called_off(site.id, ended.created_at, ended.first).await?
         && let Some(key) = backups::saved_key(site.team_id).await?
@@ -387,7 +388,7 @@ pub(super) async fn waits_for_first(site: &Site) -> laravel::Result<bool> {
         "SELECT EXISTS (
             SELECT FROM backup_plans plans WHERE site_id = {site_id} AND every <> 'off' AND turned_on_at IS NOT NULL
                 AND NOT EXISTS (
-                    SELECT FROM backups WHERE backups.site_id = plans.site_id AND status = 'succeeded'
+                    SELECT FROM backups WHERE backups.site_id = plans.site_id AND status = 'succeeded' AND kind = 'database'
                         AND (first OR created_at >= plans.turned_on_at) AND database_kind = {kind}
                         AND storage_connection_id IS NOT DISTINCT FROM plans.storage_connection_id
                 )
@@ -579,7 +580,7 @@ async fn stop_waiting(site_ids: &[u64]) -> laravel::Result<()> {
     db::query!(
         "UPDATE backups SET status = 'stopped', error = {TURNED_OFF}, finished_at = {now},
              clean_up_at = CASE WHEN upload_open THEN {now}::timestamptz END, updated_at = {now}
-         WHERE site_id = ANY({ids}::bigint[]) AND status = 'queued' AND trigger = 'schedule'"
+         WHERE site_id = ANY({ids}::bigint[]) AND status = 'queued' AND kind = 'database' AND trigger = 'schedule'"
     )
     .update()
     .await?;
@@ -641,11 +642,7 @@ async fn start_one(site_id: u64) -> laravel::Result<()> {
             return Ok(());
         };
         // One that is on its way may count for this run, but only once it is good.
-        if Backup::query()
-            .filter(Backup::site_id.eq(site.id) & Backup::status.is_in(BackupStatus::ACTIVE))
-            .exists()
-            .await?
-        {
+        if Backup::busy_on(&site).exists().await? {
             return Ok(());
         }
         // Of several runs that waited, the last one says how new the data has to be.
@@ -673,7 +670,7 @@ async fn start_one(site_id: u64) -> laravel::Result<()> {
 
 /// The good backups that hold what the schedule copies, in the `place` where it goes. See [`counts_for`].
 fn good_in(site: &Site, place: Option<u64>) -> db::Builder<Backup> {
-    Backup::query().filter(Backup::site_id.eq(site.id) & ended_in(site, place, BackupStatus::Succeeded))
+    Backup::known().filter(Backup::site_id.eq(site.id) & ended_in(site, place, BackupStatus::Succeeded))
 }
 
 fn ended_in(site: &Site, place: Option<u64>, status: BackupStatus) -> db::Condition {
@@ -708,7 +705,7 @@ pub async fn failing_because(site: &Site, plan: &BackupPlan) -> laravel::Result<
     let Some(since) = plan.failing_since else {
         return Ok(None);
     };
-    let newest = newest_of(Backup::query(), Backup::site_id, site.id)
+    let newest = newest_of(Backup::known(), Backup::site_id, site.id)
         .filter(ended_in(site, plan.storage_connection_id, BackupStatus::Failed) & Backup::finished_at.ge(since))
         .first()
         .await?;
@@ -725,7 +722,7 @@ async fn settled(site: &Site, place: Option<u64>, due: Timestamp, next: Option<T
         return Ok(true);
     }
     // The backup of the schedule that was still on its way when this run was due.
-    let late = newest_of(Backup::query(), Backup::site_id, site.id)
+    let late = newest_of(Backup::known(), Backup::site_id, site.id)
         .filter(Backup::trigger.eq(BackupTrigger::Schedule) & Backup::finished_at.ge(due))
         .first()
         .await?;
@@ -821,7 +818,7 @@ async fn news(team: Option<i64>) -> laravel::Result<Vec<News>> {
         "SELECT * FROM (
             SELECT plans.id AS plan_id, plans.team_id, sites.public_id AS site_id, sites.name, sites.domain,
                 good.started_at AS last_good_at,
-                (SELECT error FROM backups WHERE site_id = plans.site_id AND status = 'failed'
+                (SELECT error FROM backups WHERE site_id = plans.site_id AND status = 'failed' AND kind = 'database'
                     AND storage_connection_id = plans.storage_connection_id AND database_kind = sites.database_kind
                     AND finished_at >= COALESCE(plans.failing_since, good.finished_at, plans.turned_on_at)
                     ORDER BY id DESC LIMIT 1) AS reason,
@@ -833,7 +830,7 @@ async fn news(team: Option<i64>) -> laravel::Result<Vec<News>> {
                 CASE WHEN plans.failing_since IS NULL AND told.at IS NOT NULL
                     AND (plans.recovered_told_at IS NULL OR plans.recovered_told_at < told.at)
                 THEN EXISTS (
-                    SELECT FROM backups WHERE site_id = plans.site_id AND status = 'succeeded'
+                    SELECT FROM backups WHERE site_id = plans.site_id AND status = 'succeeded' AND kind = 'database'
                         AND storage_connection_id = plans.storage_connection_id
                         AND database_kind = sites.database_kind AND finished_at >= told.at
                 ) ELSE false END AS recovered,
@@ -842,7 +839,7 @@ async fn news(team: Option<i64>) -> laravel::Result<Vec<News>> {
             FROM backup_plans plans
             JOIN sites ON sites.id = plans.site_id AND sites.removing_at IS NULL
             LEFT JOIN LATERAL (
-                SELECT started_at, finished_at FROM backups WHERE site_id = plans.site_id AND status = 'succeeded'
+                SELECT started_at, finished_at FROM backups WHERE site_id = plans.site_id AND status = 'succeeded' AND kind = 'database'
                 ORDER BY started_at DESC, id DESC LIMIT 1
             ) good ON true
             CROSS JOIN LATERAL (SELECT GREATEST(good.started_at, plans.turned_on_at) AS at) since

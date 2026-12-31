@@ -67,7 +67,7 @@ impl Copies {
                  COALESCE(sum(bytes) FILTER (WHERE good), 0)::bigint, max(at) FILTER (WHERE good), bool_or(panel)
              FROM (
                  SELECT storage_connection_id AS connection, COALESCE(site_id::text, domain) AS site, bytes,
-                     started_at AS at, status = 'succeeded' AS good, false AS panel
+                     started_at AS at, kind = 'database' AND status = 'succeeded' AS good, false AS panel
                  FROM backups WHERE status NOT IN ('failed', 'stopped')
                  UNION ALL
                  SELECT storage_connection_id, NULL, bytes, started_at, true, true

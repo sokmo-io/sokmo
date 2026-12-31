@@ -4,6 +4,7 @@
 mod support;
 
 mod after_restore;
+mod backup_names;
 mod backup_nights;
 mod backup_parts;
 mod backup_plans;

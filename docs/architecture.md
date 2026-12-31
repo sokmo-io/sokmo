@@ -623,8 +623,9 @@ made safe, so a new name there needs step 2 first.
 | Reason why a build never began (`failed_builds`) | Shows the build as failed | Open |
 | Reason of a leftover database, state of a sent message | Shows it as unknown | Open |
 | Status of a deploy, a build or a step | Busy. No other deploy or build starts beside it | Open |
-| Status of a backup or a copy of the panel | Busy. Its file stays | Open |
-| Kind or trigger of a backup | Leaves that backup alone and goes on with the others | Open |
+| Kind or status of a backup | Shows **Unknown** in history. Leaves the row and file alone and never counts it as a good copy. Its site waits for `finished_at`. The server waits up to 7 hours for a sent job or 90 seconds after a claim | Done |
+| Status of a copy of the panel | Busy. Its file stays | Open |
+| Trigger of a backup | Leaves that backup alone and goes on with the others | Open |
 | Backup of a restore whose status, purpose or stop cause is unknown | Stays until `finished_at` is set | Done |
 | Status, purpose or stop cause in the restore loop and weekly tests | Leaves the row alone. The site waits until `finished_at` is set. The server waits up to 13 hours for a sent job or 90 seconds after the last claim. Backups shows only the restores it can read | Done |
 | Step, kind or state of a change of Redis, a password, PHP, a domain, a server's settings or a pair | Busy until it has ended | Open |

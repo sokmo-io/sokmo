@@ -537,6 +537,9 @@ async fn backups(server: &Server) -> laravel::Result<Vec<SiteBackup>> {
     let tests: Vec<Tested> = db::query!(
         "SELECT sites.public_id AS site, sites.id AS site_id, max(tests.ready_at) AS passed
          FROM sites LEFT JOIN backup_restores tests ON tests.site_id = sites.id
+             AND (tests.backup_id IS NULL OR EXISTS (
+                 SELECT FROM backups WHERE id = tests.backup_id AND kind = 'database' AND status IN ('succeeded', 'expired')
+             ))
          WHERE sites.server_id = {server_id} OR sites.database_server_id = {server_id}
          GROUP BY sites.id"
     )

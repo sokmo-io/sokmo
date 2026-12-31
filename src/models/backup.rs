@@ -1,6 +1,6 @@
 use laravel::auth::{Access, policy};
 use laravel::crypt::Encrypted;
-use laravel::db::Json;
+use laravel::db::{Builder, Condition, Json};
 use laravel::model::{BelongsTo, model};
 use laravel::prelude::*;
 use laravel::str::Uuid;
@@ -145,6 +145,8 @@ pub struct Backup {
 #[serde(rename_all = "snake_case")]
 pub enum BackupKind {
     Database,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Enum)]
@@ -201,6 +203,8 @@ pub enum BackupStatus {
     Stopped,
     /// It was good and is past its time. Its file is being deleted, and then the row.
     Expired,
+    #[serde(other)]
+    Unknown,
 }
 
 impl BackupStatus {
@@ -212,6 +216,48 @@ impl BackupStatus {
 }
 
 impl Backup {
+    /// A name from a newer panel can be shown in history, but says nothing about the file.
+    pub(crate) fn known_status(&self) -> BackupStatus {
+        match self.kind {
+            BackupKind::Database => self.status,
+            BackupKind::Unknown => BackupStatus::Unknown,
+        }
+    }
+
+    fn known_names() -> Condition {
+        let statuses = BackupStatus::VARIANTS
+            .iter()
+            .copied()
+            .filter(|s| *s != BackupStatus::Unknown);
+        Self::kind.eq(BackupKind::Database) & Self::status.is_in(statuses)
+    }
+
+    pub(crate) fn known() -> Builder<Self> {
+        Self::query().filter(Self::known_names())
+    }
+
+    pub(crate) fn unknown_work() -> Condition {
+        Self::finished_at.is_null() & !Self::known_names()
+    }
+
+    pub(crate) fn unknown_on(site_id: u64) -> Builder<Self> {
+        Self::query().filter(Self::site_id.eq(site_id) & Self::unknown_work())
+    }
+
+    /// One that waits for unknown work on its own site cannot start, so it has no turn before others.
+    pub(crate) fn not_held() -> Condition {
+        let held = Self::query()
+            .filter(Self::unknown_work() & Self::site_id.is_not_null())
+            .select_column(Self::site_id);
+        Self::site_id.is_null() | Self::site_id.is_not_in(held)
+    }
+
+    pub(crate) fn busy_on(site: &Site) -> Builder<Self> {
+        Self::query()
+            .filter(Self::site_id.eq(site.id))
+            .filter(Self::status.is_in(BackupStatus::ACTIVE) | Self::unknown_work())
+    }
+
     /// The backups that need their storage connection: those with a file, and the ones on their way.
     pub fn is_held() -> impl laravel::db::IntoCondition {
         !Self::status.is_in([BackupStatus::Failed, BackupStatus::Stopped])

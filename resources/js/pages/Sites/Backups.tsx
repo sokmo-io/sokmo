@@ -126,6 +126,18 @@ export function BackupsPanel({
     );
 }
 
+function unfinishedUnknown(backups: SiteBackups) {
+    return backups.rows.some((copy) => copy.status === 'unknown' && copy.finished_at === null);
+}
+
+function startBlock(backups: SiteBackups) {
+    if (unfinishedUnknown(backups)) {
+        return 'Update Sokmo before starting another backup.';
+    }
+    if (backups.needs_agent) return `${backups.needs_agent.name} needs the Sokmo agent first`;
+    if (!backups.backup_key?.downloaded_at) return 'The backup key must be downloaded first';
+}
+
 function testBlock(backups: SiteBackups, blocked?: string) {
     if (backups.tests.unknown_restore) return 'Update Sokmo before starting another restore or test.';
     return backups.needs_agent ? blocked : undefined;
@@ -157,11 +169,7 @@ function LoadedPanel({
         [rows, last_good],
     );
     const hasKey = Boolean(backups.backup_key?.downloaded_at);
-    const blocked = backups.needs_agent
-        ? `${backups.needs_agent.name} needs the Sokmo agent first`
-        : hasKey
-          ? undefined
-          : 'The backup key must be downloaded first';
+    const blocked = startBlock(backups);
     const testBlocked = testBlock(backups, blocked);
     const restoreBlocked = testBlocked ?? (restoreOpen(restore) ? 'Finish the open restore first' : undefined);
     const canBackUp = ready && storage.length > 0;
@@ -289,6 +297,7 @@ function LoadedPanel({
                     <FirstStep
                         ready={storage.length > 0}
                         stopped={run?.state === 'stopped'}
+                        unknown={rows.some((copy) => copy.status === 'unknown')}
                         step={nextStep({ ready, backups, keyProps, on, turnOn, backUp })}
                     />
                 ) : (
@@ -394,16 +403,30 @@ function LoadedPanel({
 }
 
 /** Before the first copy: the data is in one place only, with one step to do. */
-function FirstStep({ ready, stopped, step }: { ready: boolean; stopped: boolean; step: NextStep }) {
+function FirstStep({
+    ready,
+    stopped,
+    unknown,
+    step,
+}: {
+    ready: boolean;
+    stopped: boolean;
+    unknown: boolean;
+    step: NextStep;
+}) {
     return (
         <AnswerCard
             id="no-copies-title"
             tone="plain"
             way={ready ? 'ready' : 'nowhere'}
-            title="No copies yet"
+            title={unknown ? 'No confirmed copy yet' : 'No copies yet'}
             actions={step.action}
         >
-            <p>{stopped && 'The first copy was stopped. '}If this server is lost today, its data is lost with it.</p>
+            {!unknown && (
+                <p>
+                    {stopped && 'The first copy was stopped. '}If this server is lost today, its data is lost with it.
+                </p>
+            )}
             <div className="text-fg-muted">{step.words}</div>
         </AnswerCard>
     );
@@ -456,6 +479,9 @@ function nextStep({
     backUp: (label: string, variant: 'primary' | 'invisible') => ReactNode;
 }): NextStep {
     const { storage, needs_agent: old, backup_key, can_start, can_manage } = backups;
+    if (unfinishedUnknown(backups)) {
+        return { words: 'Sokmo cannot read an unfinished backup. Update Sokmo before starting another one.' };
+    }
     if (!ready) return { words: 'Finish the site setup first.' };
     if (storage.length === 0) {
         return can_manage

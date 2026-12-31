@@ -90,7 +90,7 @@ async fn keys_fit() -> laravel::Result<()> {
 
 async fn backups(closed: &mut Closed) -> laravel::Result<()> {
     // The file stays: it can be the good one that the panel counted later.
-    let ended = update!(Backup::query().filter(Backup::status.is_in(BackupStatus::ACTIVE)) {
+    let ended = update!(Backup::known().filter(Backup::status.is_in(BackupStatus::ACTIVE)) {
         status: BackupStatus::Failed,
         error: Some(BACKUP),
         upload_open: false,

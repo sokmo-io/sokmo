@@ -174,6 +174,7 @@ export const backupStatus: Record<BackupStatus, StatusLook> = {
     failed: { label: 'Failed', tone: 'bad', icon: 'badge-failed' },
     stopped: { label: 'Stopped', tone: 'neutral', icon: 'pause' },
     expired: { label: 'Deleting', tone: 'neutral', icon: 'pending' },
+    unknown: { label: 'Unknown', tone: 'neutral', icon: 'pending' },
 };
 
 export const restoreStatus: Record<RestoreStatus, StatusLook> = {

@@ -140,7 +140,7 @@ impl BackupRow {
             site_name: backup.site_name.clone(),
             domain: backup.domain.clone(),
             database: backup.database_name.clone(),
-            status: backup.status,
+            status: backup.known_status(),
             error: backup.error.clone(),
             actor: backup.actor.clone(),
             bytes: backup.bytes,
@@ -216,7 +216,11 @@ impl RestoreState {
             id: restore.public_id,
             status: restore.status,
             actor: restore.actor.clone(),
-            backup_id: restore.backup.as_ref().map(|backup| backup.public_id),
+            backup_id: restore
+                .backup
+                .as_ref()
+                .filter(|backup| backup.known_status() == BackupStatus::Succeeded)
+                .map(|backup| backup.public_id),
             backup_at: restore.backup_at,
             backup_bytes: restore.backup_bytes,
             database: restore.database_name.clone(),
