@@ -5533,7 +5533,7 @@ dependencies = [
 
 [[package]]
 name = "sokmo"
-version = "0.2.0-rc.14"
+version = "0.2.0-rc.15"
 dependencies = [
  "age",
  "age-core",
@@ -5591,7 +5591,7 @@ dependencies = [
 
 [[package]]
 name = "sokmo-engine"
-version = "0.2.0-rc.14"
+version = "0.2.0-rc.15"
 dependencies = [
  "async-trait",
  "base64ct",
@@ -5609,7 +5609,7 @@ dependencies = [
 
 [[package]]
 name = "sokmo-github"
-version = "0.2.0-rc.14"
+version = "0.2.0-rc.15"
 dependencies = [
  "hex",
  "hmac 0.12.1",
@@ -5625,7 +5625,7 @@ dependencies = [
 
 [[package]]
 name = "sokmo-mcp"
-version = "0.2.0-rc.14"
+version = "0.2.0-rc.15"
 dependencies = [
  "bytes",
  "http",
