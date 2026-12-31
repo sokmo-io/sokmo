@@ -1,13 +1,16 @@
 # Sokmo to try on your own computer. What the release archive holds, with PostgreSQL beside it:
 #
 #   docker build --build-context release=<folder> --tag sokmo docker
-#   docker run --rm -p 127.0.0.1:8000:8000 -e SOKMO_DEMO=true sokmo
+#   docker run --rm -p 127.0.0.1:8000:8000 -e SOKMO_DEMO=true sokmo              the demo
+#   docker run -d --name sokmo -p 127.0.0.1:8000:8000 -v sokmo-data:/data sokmo  a panel of one's own
 #
 # <folder> has one folder per kind of machine, amd64 or arm64, each with sokmo, public/, resources/ and ops/.
 # Debian 13, because the release is built on Ubuntu 24.04 and needs its glibc or a newer one.
 FROM postgres:18-trixie
 
 ARG TARGETARCH
+# A panel of one's own reaches its servers with the ssh of the system, and others over HTTPS.
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates openssh-client && rm -rf /var/lib/apt/lists/*
 RUN useradd --system --user-group --no-create-home --home-dir /nonexistent sokmo
 WORKDIR /app
 COPY --from=release /${TARGETARCH}/ .

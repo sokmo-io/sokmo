@@ -1,5 +1,6 @@
 #!/bin/bash
-# Runs PostgreSQL and the panel in one container, and ends the container when one of them ends.
+# Runs PostgreSQL and the panel in one container, and ends the container when one of them ends. With SOKMO_DEMO=true
+# it is the demo, otherwise a panel of one's own that keeps its data in /data.
 set -euo pipefail
 
 files=/data/postgresql/18
@@ -14,14 +15,31 @@ if [[ ${1:-} == check ]]; then
     exit
 fi
 
-if [[ ${SOKMO_DEMO:-} != true ]]; then
-    echo 'This image shows the demo. Start it with: -e SOKMO_DEMO=true' >&2
+kind=own
+[[ ${SOKMO_DEMO:-} != true ]] || kind=demo
+# The first images made only demos and wrote no kind.
+before=$(cat /data/kind 2>/dev/null || { [[ ! -e /data/key ]] || echo demo; })
+if [[ -n $before && $before != "$kind" ]]; then
+    if [[ $before == demo ]]; then
+        echo 'The data in /data belongs to the demo. Start your own panel with another volume.' >&2
+    else
+        echo 'The data in /data belongs to a panel of your own. Start the demo without that volume.' >&2
+    fi
     exit 64
 fi
-# The example owner has no phone to confirm a sign-in with.
-export SOKMO_REQUIRE_TWO_FACTOR=false
+if [[ $kind == demo ]]; then
+    # The example owner has no phone to confirm a sign-in with.
+    export SOKMO_REQUIRE_TWO_FACTOR=false
+elif ! mountpoint -q /data; then
+    cat >&2 <<'EOF'
+Your panel needs a place to keep its data. Start it with a volume:
+  docker run -d --name sokmo -p 127.0.0.1:8000:8000 -v sokmo-data:/data <image>
+Only want to look around? Start the demo with: -e SOKMO_DEMO=true
+EOF
+    exit 64
+fi
 
-database='' panel='' step=''
+database='' step='' panel=()
 # Bash answers a signal only between two commands, but at once while it waits for one in the background.
 run() {
     "$@" &
@@ -37,15 +55,30 @@ stop() {
         (sleep 4 && kill -KILL "$step") 2>/dev/null &
         wait "$step" || true
     fi
-    if [[ -n $panel ]] && kill -TERM "$panel" 2>/dev/null; then
-        # A page that is open keeps the panel for longer than Docker waits.
-        (sleep 4 && kill -KILL "$panel") 2>/dev/null &
-        wait "$panel" || true
+    if ((${#panel[@]})) && kill -TERM "${panel[@]}" 2>/dev/null; then
+        # An open page or a long job keeps the panel for longer than Docker waits. The next start picks up such a job.
+        (sleep 4 && kill -KILL "${panel[@]}") 2>/dev/null &
+        wait "${panel[@]}" || true
     fi
     if [[ -n $database ]] && kill -INT "$database" 2>/dev/null; then wait "$database" || true; fi
 }
 trap stop EXIT
 trap 'exit 0' TERM INT
+
+mkdir -p /data
+echo "$kind" >/data/kind.new
+mv /data/kind.new /data/kind
+if [[ ! -s /data/key ]]; then
+    if [[ $kind == own && -s $files/PG_VERSION ]]; then
+        echo 'The file /data/key is missing. Without it nobody can read the keys of your servers. Put it back.' >&2
+        exit 1
+    fi
+    (umask 077 && echo "base64:$(head -c 32 /dev/urandom | base64)" >/data/key.new)
+    sync /data/key.new
+    mv /data/key.new /data/key
+fi
+APP_KEY=$(</data/key)
+export APP_KEY
 
 if [[ ! -s $files/PG_VERSION ]]; then
     # In a folder beside it, because one that was cut off halfway looks like a database and never starts.
@@ -55,41 +88,65 @@ if [[ ! -s $files/PG_VERSION ]]; then
     mv "$files.new" "$files"
 fi
 install -d -o postgres -g postgres -m 755 /run/postgresql
+options=(-c listen_addresses= -c shared_buffers=64MB -c log_checkpoints=off)
 # The examples can be made again, so nothing waits for the disk. A process that is killed still loses nothing.
-gosu postgres postgres -D "$files" -c listen_addresses= -c shared_buffers=64MB -c log_checkpoints=off \
-    -c fsync=off -c full_page_writes=off &
+[[ $kind == own ]] || options+=(-c fsync=off -c full_page_writes=off)
+gosu postgres postgres -D "$files" "${options[@]}" &
 database=$!
 until as_database pg_isready -q; do
     kill -0 "$database" || exit 1
     sleep 0.1
 done
 
-if [[ ! -s /data/key ]]; then
-    (umask 077 && echo "base64:$(head -c 32 /dev/urandom | base64)" >/data/key.new && mv /data/key.new /data/key)
-fi
-APP_KEY=$(</data/key)
-export APP_KEY
-
-if [[ ! -e /data/ready ]]; then
-    echo 'Making the examples. This takes a few seconds.'
-    # Also after a first start that was cut off halfway.
-    PGOPTIONS='-c client_min_messages=warning' as_database psql -q -d postgres -c 'DROP DATABASE IF EXISTS sokmo' -c 'DROP ROLE IF EXISTS sokmo' \
-        -c 'CREATE ROLE sokmo LOGIN' -c 'CREATE DATABASE sokmo OWNER sokmo'
-    run gosu sokmo ./sokmo migrate --force --quiet
-    run gosu sokmo ./sokmo db:seed --force --quiet demo_past
-    touch /data/ready
-fi
-
+work() {
+    gosu sokmo ./sokmo "$@" &
+    panel+=("$!")
+}
+make_demo() {
+    if [[ ! -e /data/ready ]]; then
+        echo 'Making the examples. This takes a few seconds.'
+        # Also after a first start that was cut off halfway.
+        PGOPTIONS='-c client_min_messages=warning' as_database psql -q -d postgres \
+            -c 'DROP DATABASE IF EXISTS sokmo' -c 'DROP ROLE IF EXISTS sokmo' \
+            -c 'CREATE ROLE sokmo LOGIN' -c 'CREATE DATABASE sokmo OWNER sokmo'
+        run gosu sokmo ./sokmo migrate --force --quiet
+        run gosu sokmo ./sokmo db:seed --force --quiet demo_past
+        touch /data/ready
+    fi
+    fresh
+    while sleep 60; do fresh || echo 'The times of the examples were not moved.' >&2; done &
+}
 fresh() { as_panel psql -q -d sokmo -v ON_ERROR_STOP=1 -f demo/fresh.sql; }
-fresh
-while sleep 60; do fresh || echo 'The times of the examples were not moved.' >&2; done &
+has() { [[ $(as_database psql -d postgres -Atc "SELECT 1 FROM $1") == 1 ]]; }
+make_own() {
+    has "pg_roles WHERE rolname = 'sokmo'" || as_database psql -q -d postgres -c 'CREATE ROLE sokmo LOGIN'
+    has "pg_database WHERE datname = 'sokmo'" ||
+        as_database psql -q -d postgres -c 'CREATE DATABASE sokmo OWNER sokmo'
+    # At each start, because the image may be newer than the data.
+    run gosu sokmo ./sokmo migrate --force --quiet
+    # The queues of the units in ops/install.sh.
+    work queue:work --queue=high --concurrency=2 --sleep=1
+    work queue:work --queue=maintenance --concurrency=4 --sleep=1
+    work queue:work --queue=default,background --concurrency=8 --sleep=1
+    work schedule:work
+}
+if [[ $kind == demo ]]; then make_demo; else make_own; fi
+work serve --host 0.0.0.0 --port 8000
 
-gosu sokmo ./sokmo serve --host 0.0.0.0 --port 8000 &
-panel=$!
 # Last, so that it is what a person sees.
-(until "$0" check 2>/dev/null; do sleep 0.2; done && echo "Sokmo is ready. Open $APP_URL") &
+welcome() {
+    until "$0" check 2>/dev/null; do sleep 0.2; done
+    local token=''
+    [[ $kind == demo ]] || token=$(as_panel ./sokmo sokmo:setup-token)
+    if [[ -n $token ]]; then
+        echo "Sokmo is ready. Create your account within 24 hours: $APP_URL/login#setup=$token"
+    else
+        echo "Sokmo is ready. Open $APP_URL"
+    fi
+}
+welcome &
 
 # Whichever ends first. Nobody should look at half a panel.
-wait -n "$database" "$panel" || true
-echo 'The panel or its database ended, so the container ends too.' >&2
+wait -n "$database" "${panel[@]}" || true
+echo 'A part of the panel or its database ended, so the container ends too.' >&2
 exit 1
