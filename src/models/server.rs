@@ -306,6 +306,10 @@ impl Server {
             .select_column(Site::id)
     }
 
+    pub(crate) fn sites_for_work(&self) -> Builder<Site> {
+        self.sites().filter(Site::known_runtime())
+    }
+
     pub(crate) fn work_sites() -> Builder<Site> {
         Site::query().filter(Site::server_id.is_in(Self::known_ids()))
     }
@@ -317,7 +321,9 @@ impl Server {
     }
 
     pub(crate) fn deploy_site_ids() -> db::Builder {
-        Self::setup_sites().select_column(Site::id)
+        Self::setup_sites()
+            .filter(Site::known_runtime())
+            .select_column(Site::id)
     }
 
     pub(crate) async fn unknown_for(&self, site: &Site) -> laravel::Result<Option<&'static str>> {

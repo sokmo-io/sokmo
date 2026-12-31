@@ -399,7 +399,7 @@ async fn save_checked(
     };
     // Boxed: with the request around it, the future would be too large for the stack of a worker.
     let result = Box::pin(boxed_transaction(async || {
-        let mut latest = databases::lock_placement(site).await?;
+        let mut latest = site.lock_for_work(site.team_id).await?;
         if let Some(reason) = latest.finish_removal() {
             invalid!(key => reason);
         }

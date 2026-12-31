@@ -70,7 +70,7 @@ async fn site() -> laravel::Result<(User, Team, Site)> {
 
 fn job(site: &Site, run_id: u64, run_attempt: u64) -> NoteFailedBuild {
     NoteFailedBuild {
-        site: site.clone(),
+        site_id: site.id,
         run: FailedRun {
             installation_id: 77,
             repository: site.repository.to_lowercase(),
@@ -147,7 +147,7 @@ async fn a_failed_build_of_the_sites_branch_is_checked_and_deploys_nothing(app: 
             .await
             .assert_status(202);
         queue.assert_pushed_where::<NoteFailedBuild>(|job| {
-            job.site.id == site.id
+            job.site_id == site.id
                 && job.run.run_id == run_id
                 && job.run.reason == reason
                 && job.run.sha == SHA
@@ -243,7 +243,7 @@ async fn a_failed_build_needs_a_valid_signature_and_stays_in_its_team(app: Appli
         .await
         .assert_status(202);
     queue.assert_pushed_times::<NoteFailedBuild>(1);
-    queue.assert_pushed_where::<NoteFailedBuild>(|job| job.site.id == site.id);
+    queue.assert_pushed_where::<NoteFailedBuild>(|job| job.site_id == site.id);
     Ok(())
 }
 
@@ -519,5 +519,31 @@ async fn the_deploy_page_offers_a_rollback_only_on_the_newest_deploy(app: Applic
         assert_eq!(shown["rollback_sha"], Value::Null);
         assert_eq!(shown["env_keys"], json!([]));
     }
+    Ok(())
+}
+
+#[laravel::test]
+async fn failed_builds_skip_an_unknown_runtime(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (_, team, known) = site().await?;
+    let mut future = Site::factory().recycle(&team).create().await?;
+    update!(future {
+        server_id: known.server_id,
+        repository: &known.repository
+    })
+    .await?;
+    let id = future.id.cast_signed();
+    laravel::db::query!("UPDATE sites SET runtime = 'future' WHERE id = {id}")
+        .update()
+        .await?;
+
+    assert_eq!(failed_builds::check(team.id, &job(&known, 12, 1).run).await?, 1);
+    queue.assert_pushed_where::<NoteFailedBuild>(|job| job.site_id == known.id);
+    let http = workflow_on_github(&app, 200, BUILD_WORKFLOW);
+    note(&app, &future, 12, 1).await;
+    assert!(http.requests().is_empty());
+    note(&app, &known, 12, 1).await;
+    assert_eq!(noted(&known).await?, Some((12, 1)));
+    assert_eq!(noted(&future).await?, None);
     Ok(())
 }

@@ -42,6 +42,7 @@ pub enum Of<'a> {
     Project(u64),
     /// Its sites. Of a server that only keeps databases: the sites that these belong to.
     Server(&'a Server),
+    Upkeep(&'a Server),
     Site(u64),
 }
 
@@ -257,6 +258,8 @@ impl SiteCoverage {
         let (mut server, mut keeper, mut changed_since) = (None, None, None);
         let mut also = String::from("{}");
         let mut with_news = String::from("{}");
+        let upkeep = matches!(of, Of::Upkeep(_));
+        let runtimes = serde_json::to_value(Runtime::KNOWN)?;
         match of {
             Of::Team(id) => team = Some(i64::try_from(id)?),
             Of::Changed { team_id, since, late } => {
@@ -267,8 +270,8 @@ impl SiteCoverage {
                 with_news = sites_with_news(team_id, since).await?;
             }
             Of::Project(id) => project = Some(i64::try_from(id)?),
-            Of::Server(of) if of.role == ServerRole::Database => keeper = Some(i64::try_from(of.id)?),
-            Of::Server(of) => server = Some(i64::try_from(of.id)?),
+            Of::Server(of) | Of::Upkeep(of) if of.role == ServerRole::Database => keeper = Some(i64::try_from(of.id)?),
+            Of::Server(of) | Of::Upkeep(of) => server = Some(i64::try_from(of.id)?),
             Of::Site(id) => site = Some(i64::try_from(id)?),
         }
         let agent = sokmo_engine::agent::USER;
@@ -324,6 +327,7 @@ impl SiteCoverage {
              ) opened ON made.id IS NOT NULL
              WHERE sites.removing_at IS NULL AND (sites.team_id = {team} OR sites.project_id = {project} OR sites.id = {site}
                     OR sites.server_id = {server} OR (sites.database_server_id = {keeper} AND sites.database_network IS NOT NULL))
+                AND (NOT {upkeep} OR jsonb_exists({runtimes}::jsonb, sites.runtime))
                 AND ({changed_since}::timestamptz IS NULL
                     OR sites.updated_at >= {changed_since}::timestamptz OR plans.updated_at >= {changed_since}::timestamptz
                     OR sites.public_id = ANY({also}::uuid[])

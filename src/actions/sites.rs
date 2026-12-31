@@ -234,7 +234,7 @@ pub async fn retry_setup(user: &User, site: Site) -> laravel::Result<()> {
             return Ok(());
         }
     }
-    if (SetUpSite { site }).dispatch().await?.is_none() {
+    if (SetUpSite { site_id: site.id }).dispatch().await?.is_none() {
         invalid!(setup => "A setup of this site is queued already. If it does not start, try again in an hour.");
     }
     AuditLog::user(user, "site.setup", &domain, "queued", None).await?;
@@ -588,7 +588,7 @@ async fn save(user: &User, team_id: u64, input: NewSite) -> laravel::Result<(Sit
         // Dispatched inside the transaction, it is pushed once the site is committed. The end of an
         // installation sends it for a site that waits for one.
         if !waits {
-            SetUpSite { site: site.clone() }.dispatch().await?;
+            SetUpSite { site_id: site.id }.dispatch().await?;
         }
 
         Ok((site, server, installation))
@@ -810,11 +810,7 @@ pub async fn remove(
             .iter()
             .find(|server| server.id == site.server_id)
             .or_abort(404)?;
-        let mut site = Site::query()
-            .filter(Site::id.eq(site.id) & Site::team_id.eq(app.team_id))
-            .lock_for_update()
-            .first_or_fail()
-            .await?;
+        let mut site = site.lock_for_work(app.team_id).await?;
         if confirmation != site.name {
             invalid!(confirmation => "Enter the site name to confirm.");
         }

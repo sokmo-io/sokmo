@@ -114,16 +114,20 @@ async fn stopped_on(
     let names: Vec<StoppedSite> = if ids.is_empty() {
         Vec::new()
     } else {
-        // The IDs come from the server, so only its own sites may answer to them.
-        Site::query()
+        // The IDs come from the server, so only its own sites may answer to them. The names alone, because a site
+        // in a language that this version does not know has stopped all the same.
+        let found: Vec<(i64, String)> = Site::query()
             .filter(Site::server_id.eq(server.id) & Site::id.is_in(ids))
             .order_by(Site::name)
+            .select_column(Site::id)
+            .add_select(["name"])
             .get()
-            .await?
+            .await?;
+        found
             .into_iter()
-            .map(|site| StoppedSite {
-                id: site.id,
-                name: site.name,
+            .map(|(id, name)| StoppedSite {
+                id: id.cast_unsigned(),
+                name,
             })
             .collect()
     };
@@ -515,7 +519,7 @@ pub async fn wanted(server: &Server) -> laravel::Result<bool> {
     let failing = SiteMonitor::query()
         .filter(SiteMonitor::consecutive_failures.gt(0) & SiteMonitor::down_since.is_null())
         .select_column(SiteMonitor::site_id);
-    let sites = Site::query()
+    let sites = Site::for_work()
         .filter(Site::server_id.eq(server.id) | Site::database_server_id.eq(server.id))
         .filter(Site::id.is_in(failing))
         .get()
@@ -554,7 +558,7 @@ pub async fn tell_sites(change: &ServerChange, asked: &Site) -> laravel::Result<
         )
         .statement()
         .await?;
-        let sites = Site::query()
+        let sites = Site::for_work()
             .filter(Site::server_id.eq(server.id) | Site::database_server_id.eq(server.id))
             .filter(Site::team_id.eq(server.team_id) & Site::status.eq(SiteStatus::Down))
             .order_by(Site::domain)

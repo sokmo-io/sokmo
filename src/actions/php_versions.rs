@@ -575,11 +575,7 @@ async fn ask_for(user: &User, site: &Site, want: Want<'_>) -> laravel::Result<Si
             .lock_for_update()
             .first_or_fail()
             .await?;
-        let site = Site::query()
-            .filter(Site::id.eq(site.id) & Site::team_id.eq(server.team_id))
-            .lock_for_update()
-            .first_or_fail()
-            .await?;
+        let site = site.lock_for_work(server.team_id).await?;
         let (from, to) = match possible(&server, &site, want).await? {
             Ok(versions) => versions,
             Err(reason) => match want {
@@ -742,6 +738,7 @@ pub async fn move_along() -> laravel::Result<()> {
     let removals = SitePhpChange::leftover.is_in(PhpLeftover::MOVING);
     let open = SitePhpChange::query()
         .filter(SitePhpChange::site_id.is_in(Server::site_ids()))
+        .filter(SitePhpChange::site_id.is_in(Site::work_ids()))
         .filter(SitePhpChange::state.is_in(PhpChangeState::MOVING) | removals)
         .pluck(SitePhpChange::id)
         .await?;
@@ -755,6 +752,7 @@ pub async fn move_along() -> laravel::Result<()> {
 pub async fn advance(remote: &dyn Remote, id: u64) -> laravel::Result<Next> {
     let Some(change) = SitePhpChange::query()
         .filter(SitePhpChange::site_id.is_in(Server::site_ids()))
+        .filter(SitePhpChange::site_id.is_in(Site::work_ids()))
         .find(id)
         .await?
     else {
@@ -766,10 +764,9 @@ pub async fn advance(remote: &dyn Remote, id: u64) -> laravel::Result<Next> {
     if !change.moving() {
         return Ok(Next::Over);
     }
-    let site = Site::query()
-        .filter(Site::id.eq(change.site_id))
-        .first_or_fail()
-        .await?;
+    let Some(site) = Site::for_job(change.site_id).await? else {
+        return Ok(Next::Over);
+    };
     let server = Server::find_or_fail(site.server_id).await?;
     if change.job_id.is_some() {
         return Box::pin(follow(remote, change, &site, &server)).await;

@@ -439,7 +439,7 @@ async fn a_setup_goes_on_with_the_key_of_the_server(app: Application) -> laravel
     })
     .await?;
     let runner = server(&app);
-    app.job(SetUpSite { site: site.clone() }).await.assert_succeeded();
+    app.job(SetUpSite { site_id: site.id }).await.assert_succeeded();
     let site = Site::find_or_fail(site.id).await?;
     assert_eq!(site.setup_status, SetupStatus::Ok, "{:?}", site.setup_error);
     let file = written(&runner).unwrap();
@@ -837,7 +837,7 @@ async fn a_confirmed_key_goes_in_with_the_next_setup(app: Application) -> larave
         if fails {
             runner.on_key("site.env", FakeResponse::exit(1).stderr(sokmo_engine::ENV_UNCHANGED));
         }
-        let ran = app.job(SetUpSite { site: site.clone() }).await;
+        let ran = app.job(SetUpSite { site_id: site.id }).await;
         if !fails {
             ran.assert_succeeded();
         }
@@ -1163,7 +1163,7 @@ async fn the_first_file_of_a_setup_leaves_a_waiting_key_out(app: Application) ->
         if stops {
             runner.on_key("site.app_key", FakeResponse::exit(255));
         }
-        let _ = app.job(SetUpSite { site: site.clone() }).await;
+        let _ = app.job(SetUpSite { site_id: site.id }).await;
         let first = runner
             .history()
             .into_iter()
@@ -1191,7 +1191,7 @@ async fn a_setup_that_cannot_read_the_key_says_which_step_failed(app: Applicatio
     .await?;
     let runner = support::FakeRemote::new().install(&app);
     runner.on_key("site.app_key", FakeResponse::exit(255).stderr("Connection timed out"));
-    let _ = app.job(SetUpSite { site: site.clone() }).await;
+    let _ = app.job(SetUpSite { site_id: site.id }).await;
     let site = Site::find_or_fail(site.id).await?;
     assert_eq!(site.setup_status, SetupStatus::Failed);
     let said = site.setup_error.unwrap();

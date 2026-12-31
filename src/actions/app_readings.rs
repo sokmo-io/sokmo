@@ -66,8 +66,8 @@ pub async fn read(github: &GitHub, site: &Site, release: &Release) -> laravel::R
 
 /// Reads the live release for the protection of its site, and whether it has Horizon. The reading above stays: what is new in an app is
 /// about its last deploy, and that can have failed.
-pub async fn read_live(github: &GitHub, site: &Site) -> laravel::Result<()> {
-    let Some(site) = Site::find(site.id).await? else {
+pub async fn read_live(github: &GitHub, site_id: u64) -> laravel::Result<()> {
+    let Some(site) = Site::for_job(site_id).await? else {
         return Ok(());
     };
     let Some(id) = site.current_release_id.filter(|_| live_code(&site).is_none()) else {

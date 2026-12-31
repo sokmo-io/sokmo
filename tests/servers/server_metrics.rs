@@ -1510,7 +1510,7 @@ async fn a_lock_that_was_left_behind_ends_after_the_job_would_have(app: Applicat
     let upkeep = || ServerUpkeep {
         server_id: site.server_id,
     };
-    let favicon = || app::jobs::FetchFavicon { site: site.clone() };
+    let favicon = || app::jobs::FetchFavicon { site_id: site.id };
     assert!(upkeep().dispatch().await?.is_some() && favicon().dispatch().await?.is_some());
 
     app.travel(14.minutes());
@@ -1703,5 +1703,23 @@ async fn only_managers_on_this_team_can_save_valid_limits(app: Application) -> l
         .await
         .assert_inertia()
         .equals("metric_limits", valid);
+    Ok(())
+}
+
+#[laravel::test]
+async fn metrics_skip_an_unknown_runtime(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let server = Server::factory().create().await?;
+    let (future, left) = deployed(&server, 8101).await?;
+    let (known, checked) = deployed(&server, 8102).await?;
+    let id = future.id.cast_signed();
+    laravel::db::query!("UPDATE sites SET runtime = 'future' WHERE id = {id}")
+        .update()
+        .await?;
+
+    poll_schedulers(&app, &server, &scheduler(&known, "@9950", "@100")).await;
+    queue.assert_pushed_times::<ServerUpkeep>(1);
+    assert!(Daemon::find_or_fail(checked.id).await?.checked_at.is_some());
+    assert!(Daemon::find_or_fail(left.id).await?.checked_at.is_none());
     Ok(())
 }

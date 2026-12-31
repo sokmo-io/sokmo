@@ -58,9 +58,10 @@ impl RunDeployment {
         // A build and the wait in the queue can both predate this attempt.
         let deadline = Instant::now() + Self::PLAN;
         if !self.claim().await? {
-            // Only an unknown server or site setup can leave it queued after the claim. Its name may already be known again.
+            // A server or setup may be known again on the next try.
             if Deployment::query()
                 .use_write_connection()
+                .filter(Deployment::site_id.is_in(Site::work_ids()))
                 .filter(Deployment::id.eq(self.deployment.id) & Deployment::status.eq(DeploymentStatus::Queued))
                 .exists()
                 .await?

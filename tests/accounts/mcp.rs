@@ -789,7 +789,7 @@ async fn an_admin_creates_a_site_with_form_defaults_and_the_same_validation(app:
     assert!(duplicate.to_string().contains("Try store-2"), "{duplicate}");
     assert_eq!((site.server_id, site.port, site.workers), (mine.id, 8001, 1));
     assert_eq!(site.health_path, "/up");
-    queue.assert_pushed_where::<app::jobs::SetUpSite>(|job| job.site.id == site.id);
+    queue.assert_pushed_where::<app::jobs::SetUpSite>(|job| job.site_id == site.id);
     let shop = create!(app::models::Project {
         team: &team,
         name: "Shop"
@@ -2043,7 +2043,7 @@ async fn create_database_queues_panel_setup_only_for_an_admin_and_never_returns_
     let data = &body["result"]["structuredContent"];
     assert_eq!(data["database"], site.database_name());
     assert!(data["connection_details"].as_str().unwrap().contains("Database tab"));
-    queue.assert_pushed_where::<app::jobs::SetUpSite>(|job| job.site.id == site.id);
+    queue.assert_pushed_where::<app::jobs::SetUpSite>(|job| job.site_id == site.id);
     app.assert_database_has(
         "audit_logs",
         json!({"action":"site.setup","target":site.domain,"result":"queued"}),

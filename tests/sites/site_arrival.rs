@@ -55,7 +55,7 @@ async fn page(app: &Application, shop: &Shop) -> laravel::Result<Value> {
 
 async fn set_up(app: &Application, shop: &Shop) -> laravel::Result<Site> {
     let site = shop.fresh().await?;
-    Box::pin(app.job(SetUpSite { site }).into_future())
+    Box::pin(app.job(SetUpSite { site_id: site.id }).into_future())
         .await
         .assert_succeeded();
     shop.fresh().await

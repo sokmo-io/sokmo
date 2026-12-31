@@ -176,7 +176,7 @@ async fn a_domain_is_added_changed_and_removed(app: Application) -> laravel::Res
     assert_eq!(site.redirects.0, [NEW]);
     assert_eq!(site.hostnames(), [OLD, NEW]);
     queue.assert_pushed_times::<SetUpSite>(1);
-    app.job(SetUpSite { site }).await.assert_succeeded();
+    app.job(SetUpSite { site_id: site.id }).await.assert_succeeded();
     assert!(shop.sent("site.apply")[0].contains(&format!(r#""redirects":["{NEW}"]"#)));
 
     shop.add(&app, NEW, "serve").await.assert_invalid(&["domain"]);
@@ -900,7 +900,7 @@ async fn a_new_branch_counts_from_the_next_build(app: Application) -> laravel::R
     let http = Arc::new(sokmo_github::FakeHttpClient::new());
     app.swap(GitHub::fake(Arc::clone(&http)));
     app.job(DeployWorkflowRun {
-        site: site.clone(),
+        site_id: site.id,
         sha: old.sha.clone(),
         run_id: 555,
         run_attempt: Some(1),

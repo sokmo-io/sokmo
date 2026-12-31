@@ -133,7 +133,7 @@ pub async fn start(user: &User, site: &Site) -> laravel::Result<SitePasswordChan
             .lock_for_update()
             .get()
             .await?;
-        let mut site = databases::lock_placement(site).await?;
+        let mut site = site.lock_for_work(site.team_id).await?;
         let find = |id: u64| servers.iter().find(|server| server.id == id);
         let server = find(site.server_id).or_abort(409)?;
         let host = match site.database_server_id {
@@ -180,6 +180,7 @@ pub async fn start(user: &User, site: &Site) -> laravel::Result<SitePasswordChan
 pub async fn retry(site: &Site, change_id: u64) -> laravel::Result<()> {
     let ready = db::transaction(async |_| {
         let mut change = SitePasswordChange::query()
+            .filter(SitePasswordChange::site_id.is_in(Site::work_ids()))
             .filter(SitePasswordChange::site_id.eq(site.id))
             .lock_for_update()
             .find_or_fail(change_id)
@@ -211,6 +212,7 @@ async fn dispatch(change_id: u64) {
 /// could not be told.
 pub async fn move_along() -> laravel::Result<()> {
     let untold = SitePasswordChange::query()
+        .filter(SitePasswordChange::site_id.is_in(Site::work_ids()))
         .filter(SitePasswordChange::to_tell.eq(true))
         .pluck(SitePasswordChange::id)
         .await?;
@@ -245,7 +247,9 @@ async fn tell(change_id: u64) {
         let Some(mut change) = change.filter(|change| change.to_tell) else {
             return Ok(());
         };
-        let site = Site::find_or_fail(change.site_id).await?;
+        let Some(site) = Site::for_job(change.site_id).await? else {
+            return Ok(());
+        };
         let reason = change.error.clone().unwrap_or_default();
         let notice = if change.finished_at.is_some() {
             notifications::environment_failure(&site, &reason)
@@ -339,6 +343,7 @@ fn mine(change_id: u64, claim_id: Uuid) -> Builder<SitePasswordChange> {
 fn on_known_servers() -> Builder<SitePasswordChange> {
     SitePasswordChange::open()
         .filter(SitePasswordChange::site_id.is_in(Server::site_ids()))
+        .filter(SitePasswordChange::site_id.is_in(Site::work_ids()))
         .filter(SitePasswordChange::site_id.is_in(Server::database_site_ids()))
 }
 
@@ -348,7 +353,7 @@ async fn claim(change_id: u64) -> laravel::Result<Option<Run>> {
         let Some(change) = on_known_servers().find(change_id).await? else {
             return Ok(None);
         };
-        let Some(mut site) = Site::query().lock_for_update().find(change.site_id).await? else {
+        let Some(mut site) = Site::for_work().lock_for_update().find(change.site_id).await? else {
             return Ok(None);
         };
         let Some(mut change) = SitePasswordChange::query().lock_for_update().find(change_id).await? else {

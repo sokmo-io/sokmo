@@ -14,7 +14,7 @@ use serde_json::json;
 use super::{backup_plans::MISSING_AFTER_DAYS, storage};
 use crate::jobs::DeleteOldBackups;
 use crate::models::{
-    ActorType, AuditLog, Backup, BackupEvery, BackupPlan, BackupRestore, BackupStatus, StorageConnection,
+    ActorType, AuditLog, Backup, BackupEvery, BackupPlan, BackupRestore, BackupStatus, Runtime, StorageConnection,
 };
 use crate::services::object_storage::{Bucket, StorageError};
 use crate::services::public_http::Resolver;
@@ -88,13 +88,14 @@ async fn past(only: Option<i64>) -> laravel::Result<Vec<(i64,)>> {
     let recent = now.minus(MISSING_AFTER_DAYS.days()).timestamp();
     let now = now.timestamp();
     let kept = ALWAYS_KEPT;
+    let runtimes = serde_json::to_value(Runtime::KNOWN)?;
     db::query!(
         "WITH live AS (
             SELECT plans.site_id, plans.keep_days, plans.storage_connection_id, sites.database_kind
             FROM backup_plans plans
             JOIN sites ON sites.id = plans.site_id
             WHERE plans.every <> 'off' AND plans.failing_since IS NULL AND plans.test_failing_since IS NULL
-                AND sites.removing_at IS NULL
+                AND sites.removing_at IS NULL AND jsonb_exists({runtimes}::jsonb, sites.runtime)
                 AND ({only}::bigint IS NULL OR plans.site_id = (SELECT site_id FROM backups WHERE id = {only}))
             ORDER BY plans.id
             FOR SHARE OF plans
@@ -130,7 +131,7 @@ fn has_reader() -> db::Condition {
 }
 
 fn expired() -> db::Builder<Backup> {
-    Backup::known()
+    Backup::for_work()
         .filter(Backup::status.eq(BackupStatus::Expired))
         .filter(Backup::clean_up_at.le(laravel::now().timestamp()))
         .filter(!has_reader())
@@ -191,7 +192,7 @@ pub async fn delete_from(resolver: &Resolver, connection_id: u64) -> laravel::Re
 }
 
 fn this(backup: &Backup) -> db::Builder<Backup> {
-    Backup::known().filter(Backup::id.eq(backup.id) & Backup::status.eq(BackupStatus::Expired))
+    Backup::for_work().filter(Backup::id.eq(backup.id) & Backup::status.eq(BackupStatus::Expired))
 }
 
 /// Takes one file for this worker. The time in the condition is what a second worker loses on.

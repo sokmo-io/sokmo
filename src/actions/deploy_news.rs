@@ -63,6 +63,7 @@ impl Stopped {
 pub async fn tell(id: u64, stopped: Option<Stopped>) -> laravel::Result<()> {
     db::transaction(async |_| {
         let deployment = Deployment::query()
+            .filter(Deployment::site_id.is_in(Site::work_ids()))
             .filter(Deployment::id.eq(id))
             .lock_for_update()
             .first()
@@ -150,7 +151,7 @@ async fn in_the_diary(deployment: &Deployment) -> laravel::Result<bool> {
 pub(super) async fn tell_late() -> laravel::Result<()> {
     let now = laravel::now();
     // During a new deploy, nobody can say how the site stands.
-    let resting = Site::query()
+    let resting = Site::for_work()
         .filter(Site::status.ne(SiteStatus::Deploying))
         .select_column(Site::id);
     let untold = Deployment::query()

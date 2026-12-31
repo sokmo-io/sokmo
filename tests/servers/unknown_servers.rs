@@ -321,8 +321,8 @@ async fn changes_wait_for_a_known_database_server(app: Application) -> laravel::
     .await?;
     // The database keeps fewer digits of a second than the clock.
     site.refresh().await?;
-    app.job(SetUpSite { site: site.clone() }).await.assert_succeeded();
-    SetUpSite { site: site.clone() }
+    app.job(SetUpSite { site_id: site.id }).await.assert_succeeded();
+    SetUpSite { site_id: site.id }
         .failed(&laravel::Error::msg("Too many attempts"))
         .await?;
     app.travel(4.hours());

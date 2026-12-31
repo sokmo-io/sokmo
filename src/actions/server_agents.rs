@@ -15,6 +15,28 @@ use crate::services::{
 #[error("{0}")]
 struct TooOld(String);
 
+/// All sites of the server, when none of them is in the middle of a deploy.
+async fn sites_at_rest(server: &Server) -> laravel::Result<Vec<Site>> {
+    // The switch takes away the login that a site uses until it is registered, so none may be left out.
+    if server.sites().filter(!Site::known_runtime()).exists().await? {
+        return Err(laravel::Error::msg(
+            "A newer version of Sokmo set up a site on this server. Update this Sokmo first, then try again.",
+        ));
+    }
+    let sites = server.sites().order_by(Site::id).get().await?;
+    let ids = sites.iter().map(|site| site.id).collect::<Vec<_>>();
+    if !ids.is_empty()
+        && Deployment::query()
+            .filter(Deployment::site_id.is_in(ids))
+            .filter(Deployment::active())
+            .exists()
+            .await?
+    {
+        return Err(laravel::Error::msg("Wait for deployments to finish before switching."));
+    }
+    Ok(sites)
+}
+
 pub async fn enroll(remote: &dyn Remote, server: &mut Server) -> laravel::Result<()> {
     if server.ssh_user == agent::USER {
         let (connection, _) = verify(remote, server).await?;
@@ -35,17 +57,7 @@ pub async fn enroll(remote: &dyn Remote, server: &mut Server) -> laravel::Result
     }
 
     bootstrap_key(server)?;
-    let sites = server.sites().order_by(Site::id).get().await?;
-    let ids = sites.iter().map(|site| site.id).collect::<Vec<_>>();
-    if !ids.is_empty()
-        && Deployment::query()
-            .filter(Deployment::site_id.is_in(ids))
-            .filter(Deployment::active())
-            .exists()
-            .await?
-    {
-        return Err(laravel::Error::msg("Wait for deployments to finish before switching."));
-    }
+    let sites = sites_at_rest(server).await?;
     let mut imports = Vec::new();
     let mut applications = Vec::new();
     for site in &sites {
@@ -192,12 +204,12 @@ pub async fn finish(server: &mut Server) -> laravel::Result<()> {
     })
     .await?;
     let waiting = server
-        .sites()
+        .sites_for_work()
         .filter(Site::setup_status.is_in([SetupStatus::Pending, SetupStatus::Failed]) & Site::setup_held.eq(false))
         .get()
         .await?;
     for site in waiting {
-        crate::jobs::SetUpSite { site }.dispatch().await?;
+        crate::jobs::SetUpSite { site_id: site.id }.dispatch().await?;
     }
     Ok(())
 }

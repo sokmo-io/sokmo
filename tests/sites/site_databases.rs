@@ -155,7 +155,7 @@ async fn mysql_is_installed_before_the_setup_of_the_site(app: Application) -> la
 
     // A setup that starts too early leaves the site as it is.
     let runner = support::FakeRemote::new().install(&app);
-    Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+    Box::pin(app.job(SetUpSite { site_id: site.id }).into_future())
         .await
         .assert_succeeded();
     assert!(runner.history().is_empty());
@@ -526,7 +526,7 @@ async fn sqlite_is_a_file_that_a_deploy_never_replaces(app: Application) -> lara
     );
     post(&app, &owner, rust).await.assert_redirect();
     let api = Site::first_where(Site::name.eq("api")).await?.or_abort(500)?;
-    Box::pin(app.job(SetUpSite { site: api.clone() }).into_future())
+    Box::pin(app.job(SetUpSite { site_id: api.id }).into_future())
         .await
         .assert_succeeded();
     let api = Site::find_or_fail(api.id).await?;
@@ -1913,7 +1913,7 @@ async fn a_program_that_is_found_after_a_restore_starts_no_old_setup(app: Applic
         again.assert_redirect().assert_session_missing("errors");
         if found {
             queue.assert_pushed_times::<SetUpSite>(1);
-            queue.assert_pushed_where::<SetUpSite>(|job| job.site.id == ids[0]);
+            queue.assert_pushed_where::<SetUpSite>(|job| job.site_id == ids[0]);
         } else {
             // It waits for the program, and the other one stays.
             assert_eq!(statuses().await?, [SetupStatus::Pending, SetupStatus::Failed]);

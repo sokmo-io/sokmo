@@ -129,17 +129,20 @@ pub(super) async fn settle_all(remote: &dyn Remote) -> laravel::Result<()> {
     let changing = SiteRedisChange::open().pluck(SiteRedisChange::site_id).await?;
     let next = open()
         .filter(SiteRedis::site_id.is_in(Server::site_ids()))
+        .filter(SiteRedis::site_id.is_in(Site::work_ids()))
         .filter(SiteRedis::site_id.is_not_in(changing))
         .order_by(SiteRedis::updated_at)
         .limit(20)
         .get()
         .await?;
     for mut redis in next {
+        let Some(site) = Site::for_job(redis.site_id).await? else {
+            continue;
+        };
         update!(redis {
             updated_at: laravel::now()
         })
         .await?;
-        let site = Site::find_or_fail(redis.site_id).await?;
         let server = Server::find_or_fail(site.server_id).await?;
         settle(remote, &site, &server).await?;
     }

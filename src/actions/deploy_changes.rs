@@ -31,7 +31,11 @@ const NAMES: usize = 100;
 
 /// Keeps what was new in a deploy that went live. A second run changes nothing.
 pub async fn note(github: &GitHub, deployment_id: u64) -> laravel::Result<()> {
-    let Some(mut deployment) = Deployment::find(deployment_id).await? else {
+    let Some(mut deployment) = Deployment::query()
+        .filter(Deployment::site_id.is_in(Site::work_ids()))
+        .find(deployment_id)
+        .await?
+    else {
         return Ok(());
     };
     if !deployment.has_worked()

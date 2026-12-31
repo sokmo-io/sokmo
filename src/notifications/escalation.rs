@@ -4,6 +4,7 @@ use laravel::db;
 use laravel::model::{create, model};
 use laravel::time::{Dates, Timestamp, ToSpan};
 
+use crate::models::Site;
 use crate::notifications::outages::{Outage, quiet_since};
 use crate::notifications::{Channel, EventType, Fact, Message, Severity, deliver, events, panel_url};
 
@@ -47,6 +48,7 @@ async fn escalate_to(channel: &Channel) -> laravel::Result<()> {
             .select_column(OutageEscalation::outage_id);
         // The lock makes a click on "I am on it" and this message come one after the other.
         let due = Outage::open_for_team(channel.team_id)
+            .filter(Outage::site_id.is_null() | Outage::site_id.is_in(Site::work_ids()))
             .filter(Outage::reacted_at.is_null() & Outage::answers_since.is_null())
             .filter(Outage::created_at.le(&told_before) & Outage::last_failed_at.ge(fresh(false)))
             .filter(Outage::site_id.is_null() | Outage::last_failed_at.ge(fresh(true)))

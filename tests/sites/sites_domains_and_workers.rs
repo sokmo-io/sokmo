@@ -235,7 +235,7 @@ async fn saving_the_settings_sets_the_site_up_again(app: Application) -> laravel
     assert_eq!(site.aliases.0, ["shop.example.net"]);
     assert!(site.www_redirect);
     assert_eq!((site.workers, site.queues.0.clone()), (2, vec!["emails".to_owned()]));
-    queue.assert_pushed_where::<SetUpSite>(|job| job.site.id == site.id);
+    queue.assert_pushed_where::<SetUpSite>(|job| job.site_id == site.id);
     let audit = AuditLog::first_where(AuditLog::action.eq("site.update"))
         .await?
         .or_abort(404)?;
@@ -515,7 +515,7 @@ async fn placement_is_limited_to_the_teams_ready_database_hosts(app: Application
         let site = Site::first_where(Site::name.eq(choice)).await?.or_abort(500)?;
         assert_eq!(site.database, choice);
         assert_eq!(site.database_server_id, host.map(|s| s.id));
-        queue.assert_pushed_where::<SetUpSite>(|job| job.site.id == site.id);
+        queue.assert_pushed_where::<SetUpSite>(|job| job.site_id == site.id);
     }
     for role in [TeamRole::Viewer, TeamRole::Deployer] {
         let (member, team) = support::member(role).await?;
@@ -593,7 +593,7 @@ async fn the_setup_writes_aliases_the_redirect_and_every_worker(app: Application
     })
     .await?;
 
-    app.job(SetUpSite { site: site.clone() }).await.assert_succeeded();
+    app.job(SetUpSite { site_id: site.id }).await.assert_succeeded();
 
     let site = Site::find_or_fail(site.id).await?;
     assert_eq!(site.setup_status, SetupStatus::Ok, "{:?}", site.setup_error);

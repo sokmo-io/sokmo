@@ -112,7 +112,7 @@ async fn new_shop(app: &Application) -> laravel::Result<Shop> {
 impl Shop {
     async fn set_up(&self, app: &Application) -> laravel::Result<Site> {
         let site = Site::find_or_fail(self.site.id).await?;
-        Box::pin(app.job(SetUpSite { site }).into_future())
+        Box::pin(app.job(SetUpSite { site_id: site.id }).into_future())
             .await
             .assert_succeeded();
         Site::find_or_fail(self.site.id).await
@@ -734,7 +734,7 @@ async fn one_server_makes_the_login_again_after_a_lost_answer(app: Application) 
     let asked = || runner.keys().iter().filter(|key| *key == "site.database").count();
     let set_up = async || {
         let current = Site::find_or_fail(site.id).await?;
-        Box::pin(app.job(SetUpSite { site: current }).into_future())
+        Box::pin(app.job(SetUpSite { site_id: current.id }).into_future())
             .await
             .assert_succeeded();
         Site::find_or_fail(site.id).await

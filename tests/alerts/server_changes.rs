@@ -405,6 +405,25 @@ async fn a_panel_that_was_off_finds_out_from_the_agent(app: Application) -> lara
 }
 
 #[laravel::test]
+async fn a_site_in_an_unknown_language_counts_as_stopped(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let fleet = Fleet::new(&app, 2, "0.15.0").await?;
+    let id = fleet.sites[0].id;
+    let row = id.cast_signed();
+    laravel::db::query!("UPDATE sites SET runtime = 'future' WHERE id = {row}")
+        .update()
+        .await?;
+    let change = record(7, 50 * 60, json!({"programs": nginx(), "sites": 2, "stopped": [id]}));
+    let status: UpdatesStatus = serde_json::from_value(answer(false, json!([change])).unwrap())?;
+    server_changes::keep(&fleet.server, &status).await?;
+    assert_eq!(
+        fleet.changes().await?[0].said_sites().as_deref(),
+        Some("1 of 2 sites stopped answering")
+    );
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_service_that_does_not_come_back_is_named_once(app: Application) -> laravel::Result<()> {
     let _queue = queue::fake();
     let mut fleet = Fleet::new(&app, 1, "0.15.0").await?;

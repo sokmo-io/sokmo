@@ -1215,7 +1215,7 @@ pub async fn update(
     }
 
     if site.setup_status != SetupStatus::Pending {
-        SetUpSite { site: site.clone() }.dispatch().await?;
+        SetUpSite { site_id: site.id }.dispatch().await?;
         inertia::flash(
             "started",
             format!(

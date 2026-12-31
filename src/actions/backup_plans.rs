@@ -13,7 +13,7 @@ use super::status_report::array;
 use super::{backups, restore_tests, storage};
 use crate::models::{
     ActorType, AuditLog, Backup, BackupDefault, BackupEvery, BackupKey, BackupPlan, BackupStatus, BackupTrigger,
-    Server, Site, SiteDatabase, StopCause, StorageConnection, Team, User, newest_of,
+    Runtime, Server, Site, SiteDatabase, StopCause, StorageConnection, Team, User, newest_of,
 };
 use crate::notifications::{FailedBackups, backups_failed, backups_missing, backups_recovered, notify};
 use crate::support::counted;
@@ -65,11 +65,11 @@ pub async fn configure(
     let on = choice.every != BackupEvery::Off;
     let (changed, first) = db::transaction(async |_| {
         let team_id = user.current_team_id;
-        let known = Site::query()
+        let known = Site::for_work()
             .filter(Site::team_id.eq(team_id) & Site::public_id.is_in(&ids))
             .pluck(Site::id)
             .await?;
-        let sites = backups::lock_sites(&known).await?;
+        let sites = backups::lock_for_backup(&known).await?;
         if sites.len() != ids.len() {
             return Err(laravel::abort(404));
         }
@@ -471,6 +471,7 @@ async fn plan_later(
 /// that ever had a plan keeps its own, also when it is off.
 async fn plan_new_sites() -> laravel::Result<()> {
     let agent = sokmo_engine::agent::USER;
+    let runtimes = serde_json::to_value(Runtime::KNOWN)?;
     let new: Vec<(i64,)> = db::query!(
         "SELECT sites.id FROM backup_defaults defaults
          JOIN sites ON sites.team_id = defaults.team_id AND sites.removing_at IS NULL AND sites.setup_status = 'ok'
@@ -479,6 +480,7 @@ async fn plan_new_sites() -> laravel::Result<()> {
             AND servers.status IN ('waiting', 'provisioning', 'ready', 'failed')
             AND servers.role IN ('app', 'app_database', 'database') AND servers.web_server IN ('caddy', 'nginx')
          WHERE defaults.storage_connection_id IS NOT NULL AND sites.database_kind IN ('postgresql', 'mysql', 'mariadb')
+            AND jsonb_exists({runtimes}::jsonb, sites.runtime)
             AND NOT EXISTS (SELECT 1 FROM backup_plans WHERE backup_plans.site_id = sites.id)
          ORDER BY sites.id"
     )
@@ -496,7 +498,7 @@ async fn plan_new_sites() -> laravel::Result<()> {
 async fn plan_new_site(site_id: u64) -> laravel::Result<()> {
     let first = db::transaction(async |_| {
         // The lock that `configure` and a second scheduler wait for.
-        let site = backups::lock_sites(&[site_id]).await?.pop();
+        let site = backups::lock_for_backup(&[site_id]).await?.pop();
         let Some(site) = site.filter(|site| !site.removing()) else {
             return Ok(Vec::new());
         };
@@ -613,6 +615,7 @@ pub async fn start_due() -> laravel::Result<()> {
         tracing::error!(%error, "could not plan the backups of new sites");
     }
     let due = BackupPlan::query()
+        .filter(BackupPlan::site_id.is_in(Site::work_ids()))
         .filter(BackupPlan::site_id.is_in(Server::database_site_ids()))
         .filter(BackupPlan::next_run_at.le(laravel::now().timestamp()))
         .order_by(BackupPlan::next_run_at)
@@ -630,7 +633,7 @@ pub async fn start_due() -> laravel::Result<()> {
 /// The locks make a second scheduler wait, and then find that the next run is in the future.
 async fn start_one(site_id: u64) -> laravel::Result<()> {
     db::transaction(async |_| {
-        let site = backups::lock_sites(&[site_id]).await?.pop();
+        let site = backups::lock_for_backup(&[site_id]).await?.pop();
         let plan = BackupPlan::query()
             .filter(BackupPlan::site_id.eq(site_id))
             .lock_for_update()
@@ -816,6 +819,7 @@ struct LastTold {
 /// The CASE is for its order: only for the few schedules whose team waits for good news does PostgreSQL look
 /// through the copies of the site.
 async fn news(team: Option<i64>) -> laravel::Result<Vec<News>> {
+    let runtimes = serde_json::to_value(Runtime::KNOWN)?;
     let long_ago = laravel::now().minus(MISSING_AFTER_DAYS.days()).timestamp();
     db::query!(
         "SELECT * FROM (
@@ -847,7 +851,8 @@ async fn news(team: Option<i64>) -> laravel::Result<Vec<News>> {
             ) good ON true
             CROSS JOIN LATERAL (SELECT GREATEST(good.started_at, plans.turned_on_at) AS at) since
             CROSS JOIN LATERAL (SELECT GREATEST(plans.failed_told_at, plans.missing_told_at) AS at) told
-            WHERE plans.every <> 'off' AND ({team}::bigint IS NULL OR plans.team_id = {team})
+            WHERE jsonb_exists({runtimes}::jsonb, sites.runtime)
+                AND plans.every <> 'off' AND ({team}::bigint IS NULL OR plans.team_id = {team})
         ) plans
         WHERE failed OR missing OR recovered
         ORDER BY domain, plan_id"

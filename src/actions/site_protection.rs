@@ -847,8 +847,7 @@ pub async fn read_code(site: &Site) -> laravel::Result<()> {
     }
     let protected = site.protection_mode != ProtectionMode::Off;
     if protected || site.runtime == Runtime::Php {
-        let site = site.clone();
-        ReadLiveCode { site }.dispatch().await?;
+        ReadLiveCode { site_id: site.id }.dispatch().await?;
     }
     Ok(())
 }

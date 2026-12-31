@@ -459,3 +459,30 @@ async fn a_first_backup_that_waits_for_an_unfamiliar_one_lets_the_next_site_go(
         .assert_pushed_where::<StartBackup>(move |job| job.backup_id == next);
     Ok(())
 }
+
+#[laravel::test]
+async fn backups_skip_an_unknown_runtime(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (_, team) = owner().await?;
+    let future = site(&team).await?;
+    let mut known = site(&team).await?;
+    update!(known {
+        server_id: future.server_id
+    })
+    .await?;
+    let held = queued(&future).await?;
+    let next = queued(&known).await?;
+    let id = future.id.cast_signed();
+    db::query!("UPDATE sites SET runtime = 'future' WHERE id = {id}")
+        .update()
+        .await?;
+
+    backups::move_along(&Resolver::default()).await?;
+    queue.assert_pushed_times::<StartBackup>(1);
+    queue.assert_pushed_where::<StartBackup>(|job| job.backup_id == next);
+    app.job(StartBackup { backup_id: held }).await.assert_succeeded();
+    let saved = Backup::find_or_fail(held).await?;
+    assert_eq!(saved.status, BackupStatus::Queued);
+    assert!(saved.claimed_at.is_none());
+    Ok(())
+}

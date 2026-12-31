@@ -93,7 +93,12 @@ impl PushEnvironment {
 
     async fn claim(&self) -> laravel::Result<Option<Site>> {
         db::transaction(async |_| {
-            let Some(mut site) = Server::work_sites().lock_for_update().find(self.site_id).await? else {
+            let Some(mut site) = Server::work_sites()
+                .filter(Site::known_runtime())
+                .lock_for_update()
+                .find(self.site_id)
+                .await?
+            else {
                 return Ok(None);
             };
             // Jobs queued before the migration carried only the site's id. A newer save wins.
@@ -131,7 +136,7 @@ impl PushEnvironment {
 
     async fn finish(&self, outcome: Outcome, claimed: bool) -> laravel::Result<()> {
         db::transaction(async |_| {
-            let Some(mut site) = Site::query()
+            let Some(mut site) = Site::for_work()
                 .filter(Site::id.eq(self.site_id) & Site::environment_id.eq(self.environment_id))
                 .filter(Site::environment_pending_at.is_not_null() & Site::environment_claimed.eq(claimed))
                 .lock_for_update()

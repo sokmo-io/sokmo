@@ -120,7 +120,7 @@ async fn a_build_without_a_message_goes_live_once(app: Application) -> laravel::
     let job = &jobs[0];
     assert_eq!(
         (
-            job.site.id,
+            job.site_id,
             job.sha.as_str(),
             job.run_id,
             job.run_attempt,
@@ -151,7 +151,7 @@ async fn a_build_without_a_message_goes_live_once(app: Application) -> laravel::
     // The job, and then the one of the message that came late after all.
     for found in [job.found, None] {
         app.job(DeployWorkflowRun {
-            site: world.site.clone(),
+            site_id: world.site.id,
             sha: SHA.into(),
             run_id: 555,
             run_attempt: Some(1),
@@ -312,7 +312,7 @@ impl World {
     async fn tried(&self, app: &Application) -> laravel::testing::TestJobResult {
         self.has(&[run(555, SHA, "push", 15)], &[(9001, 555, 20)]);
         app.job(DeployWorkflowRun {
-            site: Site::find_or_fail(self.site.id).await.unwrap(),
+            site_id: self.site.id,
             sha: SHA.into(),
             run_id: 555,
             run_attempt: Some(1),
@@ -390,7 +390,7 @@ async fn a_found_build_is_never_another_attempt(app: Application) -> laravel::Re
     let queue = queue::fake();
     world.has(&[run(555, SHA, "push", 15)], &[(9002, 555, 20)]);
     app.job(DeployWorkflowRun {
-        site: world.site.clone(),
+        site_id: world.site.id,
         sha: SHA.into(),
         run_id: 555,
         run_attempt: Some(1),
@@ -486,7 +486,7 @@ async fn work(app: &Application, queue: &queue::QueueFake) -> (u64, laravel::tes
     let job = queue.pushed::<DeployWorkflowRun>().pop().unwrap();
     let outcome = app
         .job(DeployWorkflowRun {
-            site: job.site.clone(),
+            site_id: job.site_id,
             sha: job.sha.clone(),
             message: job.message.clone(),
             branch: job.branch.clone(),
@@ -590,7 +590,7 @@ async fn a_run_that_was_started_again_after_the_list_waits_for_its_end(app: Appl
         world.http.always("/runs/555/artifacts", 200, list.to_string());
     };
     let job = || DeployWorkflowRun {
-        site: world.site.clone(),
+        site_id: world.site.id,
         sha: SHA.into(),
         run_id: 555,
         run_attempt: Some(1),
@@ -978,7 +978,7 @@ async fn a_late_message_does_not_deploy_the_next_attempt_again(app: Application)
     .await?;
     world.has(&[run(555, SHA, "push", 15)], &[(9001, 555, 20)]);
     app.job(DeployWorkflowRun {
-        site: world.site.clone(),
+        site_id: world.site.id,
         sha: SHA.into(),
         run_id: 555,
         run_attempt: Some(1),
@@ -1075,7 +1075,7 @@ async fn one_question_answers_for_all_sites_of_a_repository(app: Application) ->
     let mut sites: Vec<_> = queue
         .pushed::<DeployWorkflowRun>()
         .iter()
-        .map(|job| job.site.id)
+        .map(|job| job.site_id)
         .collect();
     sites.sort_unstable();
     assert_eq!(sites, [world.site.id, second.id]);

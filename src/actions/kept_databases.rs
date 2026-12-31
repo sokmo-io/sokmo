@@ -195,13 +195,20 @@ async fn save_answers(server: &Server, answers: Vec<(KeptDatabase, Option<bool>)
     };
     let local = Site::server_id.eq(host.id) & Site::database_server_id.is_null() & Site::database.eq("local");
     let names = answers.iter().map(|(kept, _)| kept.name.as_str());
-    let sites = Site::query()
+    // A name is reserved even when a newer panel is needed to read the site.
+    let sites: Vec<(i64, Option<String>)> = Site::query()
         .filter(local | Site::database_server_id.eq(host.id))
         .filter(Site::database_role.is_in(names) | Site::database_role.is_null())
         .order_by(Site::id)
         .lock_for_update()
+        .select_column(Site::id)
+        .add_select(["database_role"])
         .get()
         .await?;
+    let reserved = sites
+        .into_iter()
+        .map(|(id, role)| role.unwrap_or_else(|| sokmo_engine::database::database_name(id.cast_unsigned())))
+        .collect::<Vec<_>>();
     let rows = KeptDatabase::query()
         .filter(KeptDatabase::server_id.eq(host.id))
         .filter(KeptDatabase::id.is_in(answers.iter().map(|(kept, _)| kept.id)))
@@ -215,7 +222,7 @@ async fn save_answers(server: &Server, answers: Vec<(KeptDatabase, Option<bool>)
         }) else {
             continue;
         };
-        if *answer == Some(false) && !sites.iter().any(|site| site.database_name() == row.name) {
+        if *answer == Some(false) && !reserved.contains(&row.name) {
             row.delete().await?;
         } else {
             record(&mut row, *answer == Some(true)).await?;

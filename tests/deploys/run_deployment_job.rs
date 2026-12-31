@@ -643,7 +643,7 @@ async fn rolling_back_runs_the_engines_rollback_plan(app: Application) -> larave
     let after = Site::find_or_fail(site.id).await?;
     assert_eq!(after.current_release_id, Some(releases[0].id));
 
-    queue.assert_pushed_where::<FetchFavicon>(|job| job.site.id == site.id);
+    queue.assert_pushed_where::<FetchFavicon>(|job| job.site_id == site.id);
     Ok(())
 }
 

@@ -27,20 +27,24 @@ use crate::support::writes::boxed_transaction;
 /// again, longer than a deploy can hold the site, and no deploy starts while it runs. A setup that fails is not repeated.
 #[derive(Queueable)]
 pub struct SetUpSite {
-    pub site: Site,
+    #[serde(rename = "site")]
+    pub site_id: u64,
 }
 
 #[job(name = "sites.set_up", queue = "high", tries = 640, max_errors = 1, timeout = SetUpSite::TIMEOUT_MINUTES.minutes(), unique_for = (SetUpSite::TIMEOUT_MINUTES + 10).minutes())]
 impl SetUpSite {
     fn unique_id(&self) -> u64 {
-        self.site.id
+        self.site_id
     }
 
     async fn handle(self, remote: Inject<dyn Remote>, attempt: &Attempt) -> laravel::Result<()> {
-        if !Box::pin(can_start(&self.site)).await? {
+        let Some(site) = Site::for_job(self.site_id).await? else {
+            return Ok(());
+        };
+        if !Box::pin(can_start(&site)).await? {
             return Ok(());
         }
-        let site = match Box::pin(claim(self.site.server_id, self.site.id)).await? {
+        let site = match Box::pin(claim(site.server_id, site.id)).await? {
             Claim::Taken(site) => site,
             Claim::Busy => {
                 attempt.release(SetUpSite::AGAIN_SECONDS.seconds());
@@ -55,7 +59,12 @@ impl SetUpSite {
     /// Only a setup that still waits ends here. One that started reports its own end.
     pub async fn failed(self, _error: &laravel::Error) -> laravel::Result<()> {
         db::transaction(async |_| {
-            let Some(mut site) = Server::setup_sites().lock_for_update().find(self.site.id).await? else {
+            let Some(mut site) = Server::setup_sites()
+                .filter(Site::known_runtime())
+                .lock_for_update()
+                .find(self.site_id)
+                .await?
+            else {
                 return Ok(());
             };
             if site.setup_waiting_at.is_none() || site.setup_status == SetupStatus::Unknown {
@@ -107,11 +116,9 @@ async fn claim(server_id: u64, site_id: u64) -> laravel::Result<Claim> {
             .lock_for_update()
             .first_or_fail()
             .await?;
-        let mut site = Site::query()
-            .filter(Site::id.eq(site_id))
-            .lock_for_update()
-            .first_or_fail()
-            .await?;
+        let Some(mut site) = Site::for_work().lock_for_update().find(site_id).await? else {
+            return Ok(Claim::Over);
+        };
 
         let deploying = Deployment::query()
             .filter(Deployment::site_id.eq(site_id))

@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 
 use laravel::auth::{Access, policy};
 use laravel::crypt::Encrypted;
-use laravel::db::{Builder, Json};
+use laravel::db::{self, Builder, Json};
 use laravel::model::{BelongsTo, Faker, HasMany, HasOne, IntoCreate, create, factory, model};
 use laravel::prelude::*;
 use laravel::str::Uuid;
@@ -342,6 +342,10 @@ pub enum Runtime {
     Php,
 }
 
+impl Runtime {
+    pub const KNOWN: [Self; 3] = [Self::Rust, Self::Go, Self::Php];
+}
+
 impl From<Runtime> for sokmo_engine::Runtime {
     fn from(runtime: Runtime) -> Self {
         match runtime {
@@ -517,6 +521,31 @@ impl Site {
 
     pub fn removing(&self) -> bool {
         self.removing_at.is_some()
+    }
+
+    pub(crate) fn known_runtime() -> db::Condition {
+        Self::runtime.is_in(Runtime::KNOWN)
+    }
+
+    pub(crate) fn for_work() -> Builder<Self> {
+        Self::query().filter(Self::known_runtime())
+    }
+
+    pub(crate) fn work_ids() -> db::Builder {
+        Self::for_work().select_column(Self::id)
+    }
+
+    pub(crate) async fn lock_for_work(&self, team_id: u64) -> laravel::Result<Self> {
+        Self::for_work()
+            .filter(Self::id.eq(self.id) & Self::team_id.eq(team_id))
+            .lock_for_update()
+            .first_or_fail()
+            .await
+    }
+
+    /// A queued model would be read before the job could check its language.
+    pub(crate) async fn for_job(id: u64) -> laravel::Result<Option<Self>> {
+        Self::for_work().use_write_connection().find(id).await
     }
 
     /// A newer panel saved how far the setup is. What waits for its end stays queued for a version that knows it.

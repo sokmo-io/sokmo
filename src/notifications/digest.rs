@@ -73,6 +73,7 @@ async fn digest(channel: &Channel, now: &ZonedDateTime) -> laravel::Result<Messa
     let now = now.timestamp();
 
     let outages = Outage::query()
+        .filter(Outage::site_id.is_null() | Outage::site_id.is_in(Site::work_ids()))
         .filter(Outage::team_id.eq(channel.team_id))
         // What answered again before the last summary was in that one, also when it was not sure yet.
         .filter(db::raw!(
@@ -113,7 +114,7 @@ async fn digest(channel: &Channel, now: &ZonedDateTime) -> laravel::Result<Messa
         .filter(SiteIncident::automatic.eq(true) & SiteIncident::last_failed_at.gt(since))
         .filter(
             SiteIncident::site_id.is_in(
-                Site::query()
+                Site::for_work()
                     .filter(Site::team_id.eq(channel.team_id))
                     .select_column(Site::id),
             ),
@@ -124,6 +125,7 @@ async fn digest(channel: &Channel, now: &ZonedDateTime) -> laravel::Result<Messa
         .await?;
     let failing = failing(&incidents, &down, now).await?;
 
+    let left_out = not_checked(channel.team_id).await?;
     let mut facts = Vec::new();
     let mut parts = Vec::new();
     if !down.is_empty() {
@@ -151,6 +153,7 @@ async fn digest(channel: &Channel, now: &ZonedDateTime) -> laravel::Result<Messa
     if deploys.failed > 0 {
         parts.push(count(usize::try_from(deploys.failed)?, "failed deploy"));
     }
+    parts.extend(left_out.iter().map(|(title, _)| title.clone()));
     let trouble = !parts.is_empty();
     if deploys.done > 0 || deploys.failed > 0 {
         facts.push(Fact::new(
@@ -168,6 +171,7 @@ async fn digest(channel: &Channel, now: &ZonedDateTime) -> laravel::Result<Messa
                 failing: &failing,
                 alerts: &alerts,
                 deploys: &deploys,
+                left_out: left_out.as_ref(),
             };
             Some(Picture::Day(day(channel, seen, since, now).await?))
         }
@@ -177,12 +181,9 @@ async fn digest(channel: &Channel, now: &ZonedDateTime) -> laravel::Result<Messa
         .to_zoned_datetime(channel.zone())
         .strftime("%H:%M on %-d %B")
         .to_string();
-    // A quiet day still gets its line: silence would look the same as a broken channel or panel.
-    let (title, text) = if trouble {
-        (parts.join(", "), format!("What happened since {since}."))
-    } else {
-        ("no problems".to_owned(), format!("No problems since {since}."))
-    };
+    // The email says it beside its picture.
+    let left_out = left_out.filter(|_| picture.is_none()).map(|(_, text)| text);
+    let (title, text) = said(&parts, &since, left_out);
     Ok(Message {
         title: truncate(&format!("Daily summary: {title}"), 250),
         text,
@@ -235,12 +236,46 @@ async fn failing(incidents: &[SiteIncident], down: &[&Outage], now: Timestamp) -
     if ids.is_empty() {
         return Ok(Vec::new());
     }
-    let sites = Site::query()
+    let sites = Site::for_work()
         .filter(Site::id.is_in(ids))
         .order_by(Site::name)
         .get()
         .await?;
     Ok(sites.into_iter().map(|site| (site.id, site.name)).collect())
+}
+
+/// The title and the text, from the parts that need a look.
+fn said(parts: &[String], since: &str, left_out: Option<String>) -> (String, String) {
+    let (title, text) = if parts.is_empty() {
+        // A quiet day still gets its line: silence would look the same as a broken channel or panel.
+        ("no problems".to_owned(), format!("No problems since {since}."))
+    } else {
+        (parts.join(", "), format!("What happened since {since}."))
+    };
+    match left_out {
+        Some(left_out) => (title, format!("{text} {left_out}")),
+        None => (title, text),
+    }
+}
+
+/// The title's part and the sentence about sites that nobody checks, or "No problems" would speak for them too.
+async fn not_checked(team_id: u64) -> laravel::Result<Option<(String, String)>> {
+    let sites = Site::query()
+        .filter(Site::team_id.eq(team_id) & !Site::known_runtime())
+        .count()
+        .await?;
+    let (were, them) = match sites {
+        0 => return Ok(None),
+        1 => ("was", "it"),
+        _ => ("were", "them"),
+    };
+    let sites = counted(sites, "site");
+    Ok(Some((
+        format!("{sites} not checked"),
+        format!(
+            "{sites} {were} not checked, because a newer version of Sokmo set {them} up. Update Sokmo to check {them} again."
+        ),
+    )))
 }
 
 /// What the summary found in its time.
@@ -250,6 +285,7 @@ struct Seen<'a> {
     failing: &'a [(u64, String)],
     alerts: &'a [(&'a Server, String)],
     deploys: &'a Deploys,
+    left_out: Option<&'a (String, String)>,
 }
 
 /// The same day for the email: what was down as lines, and what needs somebody.
@@ -260,6 +296,7 @@ async fn day(channel: &Channel, seen: Seen<'_>, since: Timestamp, now: Timestamp
         failing,
         alerts,
         deploys,
+        left_out,
     } = seen;
     // Those that are down now stand first.
     let (down, over) = down_and_over(outages);
@@ -400,26 +437,21 @@ async fn day(channel: &Channel, seen: Seen<'_>, since: Timestamp, now: Timestamp
     rows.iter_mut().for_each(|(about, row)| named(*about, &mut row.name));
     needs.iter_mut().for_each(|(about, need)| named(*about, &mut need.name));
 
-    let only_sites = needs.iter().all(|(about, _)| matches!(about, About::Site(_)));
-    let title = match needs.len() {
-        0 if outages.is_empty() && incidents.is_empty() => "No problems".to_owned(),
-        0 => "Everything is up again".to_owned(),
-        1 if only_sites => "1 site needs a look".to_owned(),
-        1 => "1 thing needs a look".to_owned(),
-        many if only_sites => format!("{many} sites need a look"),
-        many => format!("{many} things need a look"),
+    let quiet = needs.is_empty() && outages.is_empty() && incidents.is_empty();
+    let title = match left_out {
+        Some((title, _)) if quiet => title.clone(),
+        _ => day_title(&needs, quiet),
     };
 
-    let sites = Site::query().filter(Site::team_id.eq(channel.team_id)).count().await?;
+    let sites = Site::for_work()
+        .filter(Site::team_id.eq(channel.team_id))
+        .count()
+        .await?;
     let own = outages.iter().filter_map(|outage| outage.site_id);
     let troubled: HashSet<u64> = own.chain(incidents.iter().map(|incident| incident.site_id)).collect();
-    let line = match troubled.len() {
-        0 if sites == 0 && needs.is_empty() && outages.is_empty() => Some("Everything worked.".to_owned()),
-        _ if sites == 0 => None,
-        0 if sites == 1 => Some("Your site had no outage.".to_owned()),
-        0 => Some(format!("None of your {sites} sites had an outage.")),
-        many => Some(format!("{many} of {} had an outage.", counted(sites, "site"))),
-    };
+    let left_out = left_out.map(|(_, text)| text.as_str());
+    let quiet = needs.is_empty() && outages.is_empty() && left_out.is_none();
+    let line = outage_line(troubled.len(), sites, quiet, left_out);
 
     let team_id = i64::try_from(channel.team_id)?;
     let backups = db::query!(
@@ -450,6 +482,31 @@ async fn day(channel: &Channel, seen: Seen<'_>, since: Timestamp, now: Timestamp
         more_needs,
         also: (!also.is_empty()).then(|| format!("In the same period, {}.", also.join(" and "))),
     })
+}
+
+fn day_title(needs: &[(About, Need)], quiet: bool) -> String {
+    let only_sites = needs.iter().all(|(about, _)| matches!(about, About::Site(_)));
+    match needs.len() {
+        0 if quiet => "No problems".to_owned(),
+        0 => "Everything is up again".to_owned(),
+        1 if only_sites => "1 site needs a look".to_owned(),
+        1 => "1 thing needs a look".to_owned(),
+        many if only_sites => format!("{many} sites need a look"),
+        many => format!("{many} things need a look"),
+    }
+}
+
+fn outage_line(troubled: usize, sites: u64, quiet: bool, left_out: Option<&str>) -> Option<String> {
+    let line = match troubled {
+        0 if sites == 0 && quiet => Some("Everything worked.".to_owned()),
+        _ if sites == 0 => None,
+        0 if sites == 1 => Some("Your site had no outage.".to_owned()),
+        0 => Some(format!("None of your {sites} sites had an outage.")),
+        many => Some(format!("{many} of {} had an outage.", counted(sites, "site"))),
+    };
+    let said = [line.as_deref(), left_out];
+    let said: Vec<_> = said.into_iter().flatten().collect();
+    (!said.is_empty()).then(|| said.join(" "))
 }
 
 /// What a line is about. Two things may have the same name.

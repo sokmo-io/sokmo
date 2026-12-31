@@ -109,6 +109,14 @@ pub(crate) fn database_server(site: &Site) -> u64 {
 /// Locks sites that get a backup or a restore. Their servers come first, as for a deploy: a new row holds
 /// its server, so the other way round this and a deploy could wait for each other.
 pub(super) async fn lock_sites(ids: &[u64]) -> laravel::Result<Vec<Site>> {
+    lock_in(ids, Site::query()).await
+}
+
+pub(super) async fn lock_for_backup(ids: &[u64]) -> laravel::Result<Vec<Site>> {
+    lock_in(ids, Site::for_work()).await
+}
+
+async fn lock_in(ids: &[u64], sites: db::Builder<Site>) -> laravel::Result<Vec<Site>> {
     let listed = array(ids);
     let servers: Vec<(i64,)> = db::query!(
         "SELECT id FROM servers WHERE id IN (
@@ -117,7 +125,7 @@ pub(super) async fn lock_sites(ids: &[u64]) -> laravel::Result<Vec<Site>> {
     )
     .select_as()
     .await?;
-    let sites = Site::query()
+    let sites = sites
         .filter(Site::id.is_in(ids))
         .order_by(Site::id)
         .lock_for_update()
@@ -139,7 +147,7 @@ pub(super) async fn lock_sites(ids: &[u64]) -> laravel::Result<Vec<Site>> {
 pub async fn request(user: &User, site: &Site, connection: Uuid) -> laravel::Result<Backup> {
     // Boxed: with the request around it, the future would be too large for the stack of a worker.
     let backup = Box::pin(db::transaction(async |_| {
-        let site = lock_sites(&[site.id]).await?.pop().or_abort(404)?;
+        let site = lock_for_backup(&[site.id]).await?.pop().or_abort(404)?;
         // Locked, so it cannot be removed or pointed elsewhere while it gets a backup.
         let connection = StorageConnection::query()
             .filter(StorageConnection::public_id.eq(connection) & StorageConnection::team_id.eq(site.team_id))
@@ -291,7 +299,7 @@ pub(super) async fn begin(servers: &[u64]) {
 /// [`go_on`] once a backup ended: also after one that is no first copy, a first one can wait. One that still
 /// waits or runs changes nothing.
 pub async fn after_job(id: u64) -> laravel::Result<()> {
-    let backup = Backup::known().find(id).await?;
+    let backup = Backup::for_work().find(id).await?;
     match backup.filter(|backup| !backup.status.active()) {
         Some(Backup {
             server_id: Some(server_id),
@@ -308,7 +316,7 @@ pub async fn go_on(server_id: u64) -> laravel::Result<()> {
         return Ok(());
     }
     let now = laravel::now().timestamp();
-    let next = Backup::known()
+    let next = Backup::for_work()
         // The state stands in the SQL, or PostgreSQL cannot use the index `backups_unfinished` for any state.
         .filter(Backup::server_id.eq(server_id) & Backup::first.eq(true) & db::raw!("backups.status = 'queued'"))
         .filter(Backup::start_after.is_null() | Backup::start_after.le(now))
@@ -372,7 +380,7 @@ enum Claim {
 async fn claim(id: u64) -> laravel::Result<Claim> {
     let lost = claims::lost();
     db::transaction(async |_| {
-        let waiting = Backup::known().find(id).await?;
+        let waiting = Backup::for_work().find(id).await?;
         let Some((server_id, site_id)) = waiting.and_then(|backup| Some((backup.server_id?, backup.site_id?))) else {
             return Ok(Claim::Waits);
         };
@@ -381,12 +389,12 @@ async fn claim(id: u64) -> laravel::Result<Claim> {
             .lock_for_update()
             .first()
             .await?;
-        let site = Site::query()
+        let site = Site::for_work()
             .filter(Site::id.eq(site_id))
             .lock_for_update()
             .first()
             .await?;
-        let backup = Backup::known()
+        let backup = Backup::for_work()
             .filter(Backup::id.eq(id))
             .lock_for_update()
             .first()
@@ -744,7 +752,7 @@ pub(super) async fn few_at_work() -> laravel::Result<bool> {
 /// Asks the server how a running backup is going, and ends it here when it ended there. Returns
 /// whether it is still running.
 pub async fn follow(remote: &dyn Remote, resolver: &Resolver, id: u64) -> laravel::Result<bool> {
-    let backup = Backup::known()
+    let backup = Backup::for_work()
         .with((Backup::server, Backup::storage_connection))
         .find(id)
         .await?
@@ -1147,7 +1155,7 @@ async fn record_end(backup: &Backup) -> laravel::Result<()> {
 /// often, because the keys or the bucket can be gone for good. Before that time it does nothing.
 pub async fn clean_up(resolver: &Resolver, id: u64) -> laravel::Result<()> {
     let now = laravel::now().timestamp();
-    let backup = Backup::known().with(Backup::storage_connection).find(id).await?;
+    let backup = Backup::for_work().with(Backup::storage_connection).find(id).await?;
     let left = backup.filter(|backup| backup.upload_open && !backup.status.active());
     let Some(mut backup) = left.filter(|backup| backup.clean_up_at.is_none_or(|at| at <= now)) else {
         return Ok(());
@@ -1365,7 +1373,7 @@ pub async fn move_along(resolver: &Resolver) -> laravel::Result<()> {
         tracing::error!(%error, "could not start the scheduled backups");
     }
     let now = laravel::now();
-    let unfinished = Backup::known()
+    let unfinished = Backup::for_work()
         .filter(
             Backup::server_id.is_null()
                 | Backup::server_id.is_in(Server::known_ids())

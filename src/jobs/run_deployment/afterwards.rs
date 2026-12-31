@@ -67,7 +67,7 @@ impl Run {
             log_failure(site_id, reading, "could not queue the reading of the live release");
         } else {
             let reading = ReadRelease {
-                site: self.site.clone(),
+                site_id,
                 release: self.release,
             };
             log_failure(
@@ -82,7 +82,7 @@ impl Run {
             log_failure(site_id, noting, "could not queue the list of what is new in the deploy");
         }
         if ending.status == DeploymentStatus::Succeeded {
-            let fetching = FetchFavicon { site: self.site }.dispatch().await;
+            let fetching = FetchFavicon { site_id }.dispatch().await;
             log_failure(site_id, fetching, "could not queue the site favicon");
         }
     }

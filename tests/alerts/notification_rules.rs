@@ -753,3 +753,48 @@ async fn only_owners_and_admins_change_the_settings(app: Application) -> laravel
     }
     Ok(())
 }
+
+#[laravel::test]
+async fn scheduled_alerts_skip_an_unknown_runtime(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    let (_, team) = support::owner().await?;
+    let start = at("2026-12-22T01:00:00Z");
+    app.travel_to(start);
+    let mut pager = channel(&team, vec![]).await?;
+    update!(pager {
+        escalate_after: Some(5),
+        digest_at: Some(clock("01:08")),
+        next_digest_at: Some(start.plus(8.minutes())),
+    })
+    .await?;
+    let (future, _) = support::site_with_releases(&team, 1).await?;
+    let (mut known, _) = support::site_with_releases(&team, 1).await?;
+    update!(known {
+        server_id: future.server_id
+    })
+    .await?;
+    for minute in 0..=8 {
+        app.travel_to(start.plus(minute.minutes()));
+        observe(&future, 500).await;
+        observe(&known, 500).await;
+    }
+    let id = future.id.cast_signed();
+    laravel::db::query!("UPDATE sites SET runtime = 'future' WHERE id = {id}")
+        .update()
+        .await?;
+
+    app::notifications::escalate_outages().await?;
+    send_digests().await?;
+    let sent = all(&pager).await?;
+    assert_eq!(sent.len(), 2);
+    assert_eq!(
+        sent[0].message.title,
+        format!("{} is still down and nobody has reacted", known.name)
+    );
+    assert_eq!(facts(&sent[1]), [format!("Down now: {} (8 minutes)", known.name)]);
+    let left_out =
+        "1 site was not checked, because a newer version of Sokmo set it up. Update Sokmo to check it again.";
+    assert!(sent[1].message.text.ends_with(left_out), "{}", sent[1].message.text);
+    assert_eq!(sent[1].message.title, "Daily summary: 1 down now, 1 site not checked");
+    Ok(())
+}

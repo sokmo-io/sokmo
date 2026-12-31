@@ -43,7 +43,6 @@
         "src/actions/protection_sums.rs > count": 110,
         "src/actions/restores.rs": 1700,
         "src/actions/restores.rs > prepare": 110,
-        "src/actions/server_agents.rs > enroll": 110,
         "src/actions/server_builds.rs": 1600,
         "src/actions/server_builds.rs > explain": 120,
         "src/actions/sites.rs > remove": 150,
@@ -216,7 +215,6 @@
         "src/actions/releases.rs > poll": 30,
         "src/http/handlers/backups.rs > index": 30,
         "src/jobs/provision_server.rs > handle": 30,
-        "src/jobs/server_upkeep.rs > handle": 75,
-        "src/notifications/digest.rs > day": 30
+        "src/jobs/server_upkeep.rs > handle": 75
     }
 }

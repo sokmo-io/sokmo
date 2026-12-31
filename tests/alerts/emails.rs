@@ -227,6 +227,34 @@ async fn a_quiet_day_says_so_in_one_line(app: Application) -> laravel::Result<()
 }
 
 #[laravel::test(app = with_mailer)]
+async fn a_day_without_a_check_is_not_a_quiet_day(app: Application) -> laravel::Result<()> {
+    let (mail, _queue) = (mail::fake(), queue::fake());
+    let (_, team) = support::owner().await?;
+    app.travel_to(at("2026-12-25T00:00:00Z"));
+    summaries(&team, "2026-12-24T00:00:00Z", "2026-12-25T00:00:00Z").await?;
+    for name in ["shop", "blog"] {
+        let id = site(&team, name).await?.id.cast_signed();
+        laravel::db::query!("UPDATE sites SET runtime = 'future' WHERE id = {id}")
+            .update()
+            .await?;
+    }
+    send_digests().await?;
+
+    let [delivery] = Delivery::query().get().await?.try_into().unwrap();
+    assert_eq!(delivery.title, "Daily summary: 2 sites not checked");
+    let html = html(&app, &mail).await;
+    has(
+        &html,
+        &[
+            "2 sites not checked",
+            "2 sites were not checked, because a newer version of Sokmo set them up. Update Sokmo to check them again.",
+        ],
+    );
+    assert!(!html.contains("No problems") && !html.contains("Everything worked"));
+    Ok(())
+}
+
+#[laravel::test(app = with_mailer)]
 async fn an_invitation_says_who_what_and_until_when(_app: Application) -> laravel::Result<()> {
     let email = mail::render(InvitationEmail {
         team: "Acme Studio".to_owned(),

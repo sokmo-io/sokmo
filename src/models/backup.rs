@@ -236,6 +236,10 @@ impl Backup {
         Self::query().filter(Self::known_names())
     }
 
+    pub(crate) fn for_work() -> Builder<Self> {
+        Self::known().filter(Self::site_id.is_null() | Self::site_id.is_in(Site::work_ids()))
+    }
+
     pub(crate) fn unknown_work() -> Condition {
         Self::finished_at.is_null() & !Self::known_names()
     }

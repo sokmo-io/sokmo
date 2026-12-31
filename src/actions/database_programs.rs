@@ -449,7 +449,7 @@ pub(super) async fn begin(
         }
     };
     // The sites that failed without it go on when it is there, whichever page asked for the new try.
-    update!(sites_in(server.id, kind).filter(Site::setup_status.eq(SetupStatus::Failed) & Site::setup_held.eq(false)) {
+    update!(work_in(server.id, kind).filter(Site::setup_status.eq(SetupStatus::Failed) & Site::setup_held.eq(false)) {
         setup_status: SetupStatus::Pending,
         setup_error: None::<String>,
         setup_error_code: None::<String>,
@@ -459,6 +459,10 @@ pub(super) async fn begin(
     let meta = json!({ "program": name, "version": version });
     AuditLog::on_server(user, server, ACTION, "started", Some(meta)).await?;
     Ok(Some(id))
+}
+
+pub(super) fn work_in(server_id: u64, kind: DatabaseKind) -> db::Builder<Site> {
+    sites_in(server_id, kind).filter(Site::known_runtime())
 }
 
 /// The sites that have, or will have, their database in this program of the server.
@@ -557,6 +561,7 @@ pub async fn move_along() -> laravel::Result<()> {
 /// it too, and this is for a panel that stopped just then.
 async fn wake_sites() -> laravel::Result<()> {
     let waiting = Server::setup_sites()
+        .filter(Site::known_runtime())
         .filter(Site::setup_status.eq(SetupStatus::Pending) & Site::removing_at.is_null())
         .with(Site::server)
         .get()
@@ -584,14 +589,14 @@ pub async fn send_setups(sites: Vec<Site>) -> laravel::Result<()> {
         }
         // A worker can have done it since. It marks the site before its message leaves the queue.
         db::transaction(async |_| {
-            let waiting = Site::query()
+            let waiting = Site::for_work()
                 .filter(Site::id.eq(site.id) & Site::setup_status.eq(SetupStatus::Pending))
                 .filter(Site::removing_at.is_null())
                 .lock_for_update()
                 .first()
                 .await?;
             match waiting {
-                Some(site) => (SetUpSite { site }).dispatch().await.map(|_| ()),
+                Some(site) => (SetUpSite { site_id: site.id }).dispatch().await.map(|_| ()),
                 None => Ok(()),
             }
         })
