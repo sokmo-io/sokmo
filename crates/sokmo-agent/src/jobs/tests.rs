@@ -152,6 +152,11 @@ impl Host for Server {
                 if input.starts_with(b"SELECT COUNT(*) FROM pg_database") {
                     return Ok(u8::from(!self.missing.get()).to_string());
                 }
+                if input.starts_with(b"SELECT count(*), count(*) FILTER") {
+                    let present = !self.missing.get();
+                    let owned = present && self.owned.get();
+                    return Ok(format!("{}|{}\n", u8::from(present), u8::from(owned)));
+                }
                 assert!(input.starts_with(b"SELECT count(*)"));
                 format!("{}\n", u8::from(self.owned.get() && !self.missing.get()))
             }

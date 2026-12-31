@@ -98,6 +98,8 @@ pub enum JobProblem {
     DatabaseUnavailable,
     /// The server no longer has the database of this site.
     DatabaseMissing,
+    /// The database has a different owner or the site's mark is missing or wrong.
+    DatabaseNotOwned,
     /// The restore could not read the live database.
     DatabaseUnreadable,
     /// The database program could not prepare the temporary database or its login.
@@ -381,6 +383,9 @@ impl JobProblem {
             Self::DatabaseMissing => {
                 "The database of this site is not on the server any more. Put the backup back by hand."
             }
+            Self::DatabaseNotOwned => {
+                "The database owner or the mark on the login does not match this site. Check both on the server."
+            }
             Self::DatabaseUnreadable => {
                 "Sokmo could not read the database of this site. Check the database log on the server, then try again."
             }
@@ -485,6 +490,7 @@ impl JobProblem {
             | Self::DiskFiles
             | Self::DatabaseUnavailable
             | Self::DatabaseMissing
+            | Self::DatabaseNotOwned
             | Self::DatabaseUnreadable
             | Self::DatabaseSetupFailed
             | Self::RestoreFailed

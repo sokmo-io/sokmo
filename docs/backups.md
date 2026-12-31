@@ -284,6 +284,7 @@ Good to know:
 | The program is running but is not accepting connections | Check its log on the server, then try again |
 | The program could not prepare a temporary database | Check its log on the server, then try again |
 | The database of this site is not on the server any more | The panel needs the site's database for a restore. [Put the backup back by hand](#restore-by-hand) |
+| The database owner or the mark on the login does not match this site | Check that the site's PostgreSQL login owns the database and still has the mark Sokmo gave it |
 | PostgreSQL, MySQL or MariaDB could not read the database of this site | Check the log of the database program on the server, then try again |
 | The file is damaged or cut off | Restore an older backup |
 | Made with another key | The backup is from another panel or team. [Restore it by hand](#restore-by-hand) with that key |

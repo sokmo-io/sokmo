@@ -54,6 +54,30 @@ fn a_missing_postgres_database_has_its_own_reason() {
 }
 
 #[test]
+fn a_postgres_restore_refuses_a_database_without_the_sites_mark() {
+    let fixture = Fixture::new();
+    fixture.server.owned.set(false);
+    let request = restore_request(DatabaseKind::Postgresql, 1);
+    let answer = fixture.send(&request).unwrap();
+    let status = job(answer.clone());
+    assert_eq!(status.state, JobState::Failed);
+    assert_eq!(serde_json::to_value(status.problem).unwrap(), "database_not_owned");
+    assert_eq!(fixture.started(), 0);
+    assert_eq!(fixture.jobs().status(&request.id).unwrap(), answer);
+    keep("job-start.database-not-owned", &answer);
+}
+
+#[test]
+fn a_failed_psql_does_not_prove_the_database_is_missing() {
+    let fixture = Fixture::new();
+    fixture.server.missing.set(true);
+    fixture.server.postgres_down.set(true);
+    let status = job(fixture.send(&restore_request(DatabaseKind::Postgresql, 1)).unwrap());
+    assert_eq!(status.problem, Some(JobProblem::DatabaseUnavailable));
+    assert_eq!(fixture.started(), 0);
+}
+
+#[test]
 fn a_missing_mysql_database_is_not_its_marked_account() {
     for kind in [DatabaseKind::Mysql, DatabaseKind::Mariadb] {
         failure(kind, "database_missing", "job-start.database-missing");

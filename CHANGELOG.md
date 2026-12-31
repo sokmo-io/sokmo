@@ -2803,6 +2803,8 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 
 ### 0.22.0 — not published
 
+- A PostgreSQL restore now says when the database owner or the mark on the login does not match the site
+  ([#1302](https://github.com/sokmo-io/sokmo/issues/1302)).
 - A restore that cannot go on because of the database says why: the program cannot start or does not answer, the
   database is gone or cannot be read, or the temporary copy cannot be prepared or checked. One that stopped before it
   made a copy no longer waits for a clean-up ([#1302](https://github.com/sokmo-io/sokmo/issues/1302)).
