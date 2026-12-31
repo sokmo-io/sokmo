@@ -31,16 +31,18 @@ case ${1:-} in
         mountpoint -q /copy || refuse 'Say in which folder the copy goes, such as: -v /home/me:/copy'
         [[ $(cat /data/kind 2>/dev/null) == own ]] || refuse 'There is no panel of your own in this volume.'
         take_volume
-        name=sokmo-$(date -u +%Y-%m-%d-%H%M%S).tar.gz
+        # The last part keeps the copies of two panels apart that are made in the same second.
+        name=sokmo-$(date -u +%Y-%m-%d-%H%M%S)-$(od -An -N3 -tx1 /dev/urandom | tr -d ' ').tar.gz
         (umask 077 && tar -czf "/copy/$name.new" -C /data --exclude=./lock .)
         sync "/copy/$name.new"
         mv "/copy/$name.new" "/copy/$name"
+        sync /copy
         echo "The copy is $name. Whoever has it can open your servers."
         exit
         ;;
     restore)
         file=/copy/${2:-}
-        [[ -f $file ]] || refuse 'Name a copy that is in the folder, such as: restore sokmo-2027-01-31-120000.tar.gz'
+        [[ -f $file ]] || refuse 'Name a copy that is in the folder, such as: restore sokmo-2027-01-31-120000-3fa9c1.tar.gz'
         take_volume
         is_new || refuse 'This volume has data already. Restore into a new one.'
         # A volume that was filled only halfway never starts.
@@ -49,6 +51,7 @@ case ${1:-} in
         [[ $(cat /data/kind) == own ]] || refuse 'This is not a copy of a panel.'
         sync
         mv /data/restoring /data/restored
+        sync /data
         echo 'The copy is back. Start the panel with this volume.'
         exit
         ;;

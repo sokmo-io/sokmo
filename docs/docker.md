@@ -64,7 +64,7 @@ The copy is one file in the folder where you are. Whoever has it can open your s
 To put it back, name a volume that does not exist yet, and start the panel with that one:
 
 ```shell
-docker run --rm -v sokmo-data-2:/data -v "$PWD:/copy" ghcr.io/sokmo-io/sokmo:next restore sokmo-2027-01-31-120000.tar.gz
+docker run --rm -v sokmo-data-2:/data -v "$PWD:/copy" ghcr.io/sokmo-io/sokmo:next restore sokmo-2027-01-31-120000-3fa9c1.tar.gz
 ```
 
 Work that was unfinished in the copy, such as a deploy, does not go on. Never run the old panel and the restored one at the
