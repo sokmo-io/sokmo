@@ -1,14 +1,13 @@
 import type { ReactNode } from 'react';
 
-import { CopyButton } from '@/components/Actions';
 import { CertificateTimes, certificateText } from '@/components/CertificateReason';
-import { Skeleton } from '@/components/Skeleton';
+import { DnsRecordFields } from '@/components/DnsRecordFields';
 import { StatusMark } from '@/components/StatusLed';
 import { Time } from '@/components/Time';
 import { useNow } from '@/hooks/useNow';
 import { formatList } from '@/lib/format';
 import type { Tone } from '@/lib/status';
-import { recordsFor, type DnsRecord } from '@/lib/statusDomain';
+import { recordsFor } from '@/lib/statusDomain';
 import type { CertificateReason, DnsTarget, StatusPageDomain } from '@/types/models';
 
 /** How long the first certificate can take before something is probably wrong. */
@@ -44,9 +43,9 @@ export function DomainSteps({ domain, record, children }: DomainStepsProps) {
                         stay as they are.
                         <div className="mt-2 flex flex-col gap-2">
                             {records.length > 0 ? (
-                                records.map((one) => <Record key={one.type + one.value} record={one} />)
+                                records.map((one) => <DnsRecordFields key={one.type + one.value} record={one} />)
                             ) : (
-                                <Record />
+                                <DnsRecordFields />
                             )}
                         </div>
                         {short && (
@@ -75,30 +74,6 @@ function Step({ number, children }: { number: number; children: ReactNode }) {
             </span>
             <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">{children}</div>
         </li>
-    );
-}
-
-function Record({ record }: { record?: DnsRecord }) {
-    return (
-        <dl className="@container flex flex-col divide-y divide-line rounded-md border border-line bg-sunken">
-            {(['type', 'name', 'value'] as const).map((part) => (
-                <div key={part} className="flex min-h-10 items-center gap-3 px-3 py-1.5">
-                    <dt className="w-10 shrink-0 text-[11.5px] text-fg-muted capitalize">{part}</dt>
-                    <dd className="min-w-0 flex-1 font-mono text-[12px] text-fg">
-                        {record ? record[part] : <Skeleton className="w-28" />}
-                    </dd>
-                    {part !== 'type' && record && (
-                        <CopyButton
-                            size="sm"
-                            value={record[part]}
-                            aria-label={`Copy the ${part}`}
-                            // Only the icon in a narrow card, so an address stays on one line.
-                            className="@max-[17rem]:[&_.trim-text]:hidden"
-                        />
-                    )}
-                </div>
-            ))}
-        </dl>
     );
 }
 

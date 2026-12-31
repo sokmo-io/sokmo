@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**DNS records are easier to add.** Name and value have their own Copy button, and the page says what to enter when your
+DNS provider adds the domain by itself. A new site behind Cloudflare is no longer told that its domain leads to another
+server ([#1336](https://github.com/sokmo-io/sokmo/issues/1336)).
+
 **A site in a language that only a newer version knows no longer stops the others.** After you go back to the previous
 version, checks, backups, setups and deploys go on for all other sites. That site is left as it is, and the
 daily summary says that it was not checked. Work that waited for it may have to be started again after the next update

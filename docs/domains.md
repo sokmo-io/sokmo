@@ -3,6 +3,14 @@
 A site has one main domain. Each other domain either shows the same site or redirects to the main one. You change this
 in the site's **Settings**, under **Domains**. The change of the main domain itself is **Make main**.
 
+## Adding a DNS record
+
+When you create a site or open **Domains**, choose the **Type** at your DNS provider and copy **Name** and **Value**, each with its own button.
+If your DNS provider adds `example.com` to the name, enter `shop` for `shop.example.com` or `@` for `example.com` itself.
+
+Both checks recognise Cloudflare's addresses. Cloudflare hides the server behind them, so check that the record
+in Cloudflare points to your server. Sokmo still flags any other address that leads elsewhere.
+
 ## When `shop.com` and `www.shop.com` change places
 
 Say that `www.shop.com` redirected to `shop.com`, now or some time ago, and you now make `www.shop.com` the main domain.

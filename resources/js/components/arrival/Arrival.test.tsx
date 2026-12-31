@@ -68,7 +68,7 @@ async function show(given: SiteArrival | undefined, canManage = true, more: Part
                     behind: now,
                     state: (at === 0 && state) || usual,
                     addresses: [],
-                    records: [],
+                    records: [{ record_type: 'AAAA', value: '2001:db8::7', optional: false, found: false }],
                     wrong: [],
                 };
             }),
@@ -105,6 +105,20 @@ function type(at: number, value: string) {
     });
 }
 const refuse = (errors: Record<string, string>) => act(async () => put.mock.lastCall![2]!.onError!(errors));
+
+it.each(['phone', 'desktop'])('copies each DNS field in Domains on a %s', async (screen) => {
+    wide = screen === 'desktop';
+    state = 'waiting';
+    await show(arrival([null]));
+    if (!wide) press(names[0]);
+    const card = wide ? document : dialog()!;
+    for (const [field, value] of Object.entries({ name: names[0], value: '2001:db8::7' })) {
+        const label = `Copy the ${field} of the AAAA record for ${names[0]}`;
+        const copy = card.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+        await act(async () => copy!.click());
+        expect(await navigator.clipboard.readText()).toBe(value);
+    }
+});
 
 it('keeps a site without a proxy to one line, and says nothing for a panel that does not know it', async () => {
     await show(arrival([null]));

@@ -1,3 +1,4 @@
+use crate::actions::site_domains;
 use crate::models::{Server, SitePolicy, User};
 use crate::services::{dns, github::GitHub};
 use laravel::prelude::*;
@@ -102,7 +103,7 @@ pub mod records {
             .first_or_fail()
             .await?;
         Ok(Json(
-            dns::status(&*resolver, &query.domain, &server.public_addresses()).await?,
+            site_domains::dns_of(&query.domain, &server.public_addresses(), &*resolver).await?,
         ))
     }
 }
