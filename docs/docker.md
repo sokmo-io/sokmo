@@ -21,8 +21,8 @@ docker run -d --name sokmo --restart unless-stopped -p 127.0.0.1:8000:8000 -v so
 docker logs -f sokmo
 ```
 
-Wait for **Sokmo is ready**. That line has the link for your account, and Ctrl+C ends the reading. It works for 24 hours, and each start prints a new one until the
-account exists.
+Wait for **Sokmo is ready**. That line has the link for your account, and Ctrl+C ends the reading. The link works for 24
+hours or until the next start, which prints a new one. Always take the last one.
 
 **`sokmo-data` holds everything:** the database, and the key that opens the saved secrets. Without it nobody can read the
 keys of your servers.
@@ -48,21 +48,27 @@ Is the proxy in another container? Then name its address or network with `-e SOK
 docker pull ghcr.io/sokmo-io/sokmo:next
 ```
 
-Then remove the container and start it again, as above. The new version changes the database when it starts. Copy the data
-first, because an older version may not read it afterwards:
+Then remove the container and start it again, as above. The new version changes the database when it starts, and an older
+version may not read it afterwards. So make a copy first.
+
+### Copy the data and put it back
 
 ```shell
 docker stop sokmo
-docker run --rm -v sokmo-data:/data:ro -v "$PWD:/copy" --entrypoint tar ghcr.io/sokmo-io/sokmo:next -czf /copy/sokmo-data.tar.gz -C /data .
+docker run --rm -v sokmo-data:/data -v "$PWD:/copy" ghcr.io/sokmo-io/sokmo:next copy
+docker start sokmo
 ```
 
-To put a copy back into an empty volume, before the container starts:
+The copy is one file in the folder where you are. Whoever has it can open your servers, so keep it as you keep a password.
+
+To put it back, name a volume that does not exist yet, and start the panel with that one:
 
 ```shell
-docker run --rm -v sokmo-data:/data -v "$PWD:/copy:ro" --entrypoint tar ghcr.io/sokmo-io/sokmo:next -xzf /copy/sokmo-data.tar.gz -C /data
+docker run --rm -v sokmo-data-2:/data -v "$PWD:/copy" ghcr.io/sokmo-io/sokmo:next restore sokmo-2027-01-31-120000.tar.gz
 ```
 
-Whoever has this file can open your servers. Keep it as you keep a password.
+Work that was unfinished in the copy, such as a deploy, does not go on. Never run the old panel and the restored one at the
+same time.
 
 ### Remove it
 
@@ -80,4 +86,4 @@ The second command deletes your account and the keys of your servers for good. T
 | `Your panel needs a place to keep its data` | Add `-v sokmo-data:/data` |
 | `The data in /data belongs to the demo` | Use another name for the volume |
 | `Another container uses this volume` | Remove the old container first: `docker rm -f sokmo` |
-| `The file /data/key is missing` or `The database … is not complete` | Put your copy back into an empty volume, as above. Sokmo changed nothing |
+| `The file /data/key is missing` or `The database … is not complete` | Put your copy back into a new volume, as above. Sokmo changed nothing |

@@ -67,7 +67,7 @@ function Container({ setting }: { setting: string }) {
                 <Line text="docker rm -f sokmo" />
             </Step>
             <Step number={3}>
-                Start it again with your address, and open the panel there:
+                Start it again as you did before, now with your address. With the names of the guide, that is:
                 <Line
                     text={`docker run -d --name sokmo --restart unless-stopped -p 127.0.0.1:8000:8000 -v sokmo-data:/data -e ${setting} ghcr.io/sokmo-io/sokmo:next`}
                 />

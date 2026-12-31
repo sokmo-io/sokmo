@@ -109,9 +109,9 @@ docker stop "$name" >/dev/null
 refused 'panel of your own' --env SOKMO_DEMO=1
 in_data 'mv /data/key /data/away'
 refused 'key is missing'
-in_data 'mv /data/away /data/key; mv /data/postgresql/18/PG_VERSION /data/away'
+in_data 'mv /data/away /data/key; mv /data/panel/18/PG_VERSION /data/away'
 refused 'not complete'
-in_data 'mv /data/away /data/postgresql/18/PG_VERSION; mv /data/kind /data/away'
+in_data 'mv /data/away /data/panel/18/PG_VERSION; mv /data/kind /data/away'
 refused 'does not know' --env SOKMO_DEMO=true
 in_data ': >/data/kind'
 refused 'cannot be read' --env SOKMO_DEMO=true
@@ -119,4 +119,18 @@ in_data 'mv /data/away /data/kind'
 docker start "$name" >/dev/null
 for _ in $(seq 60); do sql 'SELECT 1' >/dev/null 2>&1 && break; sleep 0.5; done
 [[ $(sql 'SELECT count(*) FROM kept') == 0 ]] || fail 'A refused start changed the data.'
+docker stop "$name" >/dev/null
+copies=$(mktemp -d)
+helper() { docker run --rm --volume "$1:/data" --volume "$copies:/copy" "$image" "${@:2}"; }
+helper "$data" copy >/dev/null
+copy=$(basename "$copies"/sokmo-*.tar.gz)
+! helper "$data" restore "$copy" >/dev/null 2>&1 || fail 'It put a copy over data.'
+docker rm "$name" >/dev/null
+docker volume rm "$data" >/dev/null
+helper "$data" restore "$copy" >/dev/null
+rm -r "$copies"
+in_data '[[ -e /data/restored ]]' || fail 'The panel would not know that its data is a copy.'
+own "$address"
+[[ $(sql 'SELECT count(*) FROM kept') == 0 ]] || fail 'The copy does not have the data.'
+docker exec "$name" test ! -e /data/restored || fail 'It did not end the unfinished work of the copy.'
 echo 'ok  keeps the data of a panel of one'"'"'s own, and refuses what would harm it'

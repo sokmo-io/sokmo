@@ -9,8 +9,10 @@ use laravel::head::{self, Head};
 use laravel::inertia::{self, Page};
 use laravel::prelude::*;
 use laravel::validation::ValidRequest;
+use serde_json::json;
 
 use super::two_factor;
+use crate::config::sokmo::Sokmo;
 use crate::models::{OwnerSetup, User};
 use crate::services::trusted_devices;
 
@@ -45,7 +47,8 @@ pub async fn create(session: Session) -> laravel::Result<Page> {
     };
     if opened.is_none() {
         head::merge(Head::new().title("This link no longer works"));
-        return Ok(inertia::render("Auth/SetupLink", ()).with_status(404));
+        let docker = laravel::config().section::<Sokmo>().docker;
+        return Ok(inertia::render("Auth/SetupLink", json!({ "docker": docker })).with_status(404));
     }
     head::merge(Head::new().title("Create the owner account"));
     Ok(inertia::render("Auth/Owner", ()))

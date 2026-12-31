@@ -3,7 +3,6 @@
 # it is the demo, otherwise a panel of one's own that keeps its data in /data.
 set -euo pipefail
 
-files=/data/postgresql/18
 as_database() { gosu postgres "$@"; }
 as_panel() { gosu sokmo "$@"; }
 refuse() {
@@ -18,6 +17,42 @@ if [[ ${1:-} == check ]]; then
     [[ $status == 200 ]]
     exit
 fi
+
+# Two containers with one volume would each make a key or a database. The lock ends with this container.
+take_volume() {
+    mkdir -p /data
+    exec 9>/data/lock
+    flock -n 9 || refuse 'Another container uses this volume. Stop it first.'
+}
+is_new() { [[ ! -e /data/kind && ! -e /data/key && ! -e /data/postgresql && ! -e /data/panel && ! -e /data/restoring ]]; }
+
+case ${1:-} in
+    copy)
+        mountpoint -q /copy || refuse 'Say in which folder the copy goes, such as: -v /home/me:/copy'
+        [[ $(cat /data/kind 2>/dev/null) == own ]] || refuse 'There is no panel of your own in this volume.'
+        take_volume
+        name=sokmo-$(date -u +%Y-%m-%d-%H%M%S).tar.gz
+        (umask 077 && tar -czf "/copy/$name.new" -C /data --exclude=./lock .)
+        sync "/copy/$name.new"
+        mv "/copy/$name.new" "/copy/$name"
+        echo "The copy is $name. Whoever has it can open your servers."
+        exit
+        ;;
+    restore)
+        file=/copy/${2:-}
+        [[ -f $file ]] || refuse 'Name a copy that is in the folder, such as: restore sokmo-2027-01-31-120000.tar.gz'
+        take_volume
+        is_new || refuse 'This volume has data already. Restore into a new one.'
+        # A volume that was filled only halfway never starts.
+        touch /data/restoring
+        tar -xzf "$file" -C /data
+        [[ $(cat /data/kind) == own ]] || refuse 'This is not a copy of a panel.'
+        sync
+        mv /data/restoring /data/restored
+        echo 'The copy is back. Start the panel with this volume.'
+        exit
+        ;;
+esac
 
 # The words that the panel itself takes for yes and no, so that both mean the same.
 case ${SOKMO_DEMO:-} in
@@ -68,10 +103,8 @@ stop() {
 trap stop EXIT
 trap 'exit 0' TERM INT
 
-mkdir -p /data
-# Two containers with one volume would each make a key or a database. The lock ends with this container.
-exec 9>/data/lock
-flock -n 9 || refuse 'Another container uses this volume. Stop it first.'
+take_volume
+[[ ! -e /data/restoring ]] || refuse 'The copy was not put back completely. Restore it into a new volume.'
 
 # Nothing that is there already is ever written over: only an empty volume gets a kind, a key and a database.
 if [[ -e /data/kind ]]; then
@@ -79,7 +112,7 @@ if [[ -e /data/kind ]]; then
 elif [[ -e /data/ready ]]; then
     # The first images made only demos and wrote no kind.
     before=demo
-elif [[ -e /data/key || -e $files ]]; then
+elif ! is_new; then
     refuse 'Sokmo does not know the data in /data, so it changed nothing. Use another volume.'
 else
     before=$kind
@@ -93,6 +126,9 @@ case $before in
     own) refuse 'The data in /data belongs to a panel of your own. Start the demo without that volume.' ;;
     *) refuse 'The file /data/kind cannot be read, so Sokmo changed nothing. It says own or demo.' ;;
 esac
+# Not in the folder of the demo: its first images empty a database there without asking whose it is.
+files=/data/postgresql/18
+[[ $kind == demo ]] || files=/data/panel/18
 if [[ -e $files && ! -s $files/PG_VERSION ]]; then
     refuse "The database in $files is not complete, so Sokmo changed nothing. Put your copy back."
 fi
@@ -109,7 +145,7 @@ export APP_KEY
 if [[ ! -e $files ]]; then
     # In a folder beside it, because one that was cut off halfway looks like a database and never starts.
     rm -rf "$files.new"
-    install -d -o postgres -g postgres -m 700 /data/postgresql "$files.new"
+    install -d -o postgres -g postgres -m 700 "${files%/*}" "$files.new"
     run gosu postgres initdb -D "$files.new" --auth=peer --encoding=UTF8 --locale=C.UTF-8 >/dev/null
     mv "$files.new" "$files"
 fi
@@ -150,6 +186,12 @@ make_own() {
         as_database psql -q -d postgres -c 'CREATE DATABASE sokmo OWNER sokmo'
     # At each start, because the image may be newer than the data.
     run gosu sokmo ./sokmo migrate --force --quiet
+    # In a copy, work still waits or runs that ended long ago. No worker may go on with it, such as buy a server again.
+    if [[ -e /data/restored ]]; then
+        ended=$(as_panel ./sokmo sokmo:after-restore)
+        [[ -z $ended ]] || echo "Work that was unfinished in the copy does not go on (${ended//$'\n'/, })."
+        rm /data/restored
+    fi
     # Empty when there is an account.
     token=$(as_panel ./sokmo sokmo:setup-token)
     # The queues of the units in ops/install.sh.
@@ -167,6 +209,7 @@ welcome() {
     until "$0" check 2>/dev/null; do sleep 0.2; done
     if [[ -n $token ]]; then
         echo "Sokmo is ready. Create your account within 24 hours: $APP_URL/login#setup=$token"
+        echo 'The next start prints a new link, and this one ends.'
     else
         echo "Sokmo is ready. Open $APP_URL"
     fi

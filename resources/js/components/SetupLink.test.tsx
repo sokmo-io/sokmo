@@ -18,7 +18,7 @@ let root: Root;
 beforeEach(async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     root = createRoot(document.body.appendChild(document.createElement('div')));
-    await act(async () => root.render(<SetupLink />));
+    await act(async () => root.render(<SetupLink docker={false} />));
 });
 
 afterEach(() => {
@@ -49,4 +49,16 @@ it('says when the browser does not let it copy a command', async () => {
     expect(copy).toHaveLength(2);
     await act(async () => copy[0].click());
     expect(document.body.textContent).toContain('Select the text and copy it by hand.');
+});
+
+it('leads to the log of the container when the panel runs in Docker', async () => {
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    await act(async () => root.render(<SetupLink docker />));
+    expect([...container.querySelectorAll('code')].map((command) => command.textContent)).toEqual([
+        'docker restart sokmo',
+        'docker logs -f --tail 5 sokmo',
+    ]);
+    expect(container.textContent).not.toContain('installer');
+    await act(async () => root.unmount());
 });
