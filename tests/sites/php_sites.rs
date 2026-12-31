@@ -1026,7 +1026,12 @@ async fn a_version_is_only_offered_for_removal_when_the_failed_try_brought_it(ap
     for (why, had, has, offered) in [
         ("the server had it", &both[..], versions(&both, on), false),
         ("apt could not install it", &both[..1], versions(&both[..1], on), false),
-        ("a site uses it", &both[..1], with(json!({ "sites": [99] })), false),
+        (
+            "a site uses it",
+            &both[..1],
+            with(json!({ "sites": [site.id + 1] })),
+            false,
+        ),
         ("a process uses it", &both[..1], with(json!({ "in_use": true })), false),
         (
             "the terminal uses it",
