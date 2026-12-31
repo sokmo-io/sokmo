@@ -50,6 +50,16 @@ If this last health check fails, Sokmo restores the previous release, unless the
 - Backups of MySQL and MariaDB cannot be restored from the panel yet. A server has one of the two, not both.
 - Backups contain databases only, not uploaded files.
 
+## Try the demo
+
+With [Docker](https://docs.docker.com/get-started/get-docker/), one command opens Sokmo with example servers and sites. It connects to no server and needs no account.
+
+```shell
+docker run --rm -p 127.0.0.1:8000:8000 -e SOKMO_DEMO=true ghcr.io/sokmo-io/sokmo:next
+```
+
+Open <http://localhost:8000>. Press Ctrl+C to end the demo and remove its data. The [guide](https://sokmo.io/docs/try-sokmo) says what to look at.
+
 ## Running Sokmo locally
 
 The installer will be available with v0.2. To run Sokmo from source, you need Rust 1.99 or later, Node.js 24.11 (or 26 and later) and PostgreSQL.
