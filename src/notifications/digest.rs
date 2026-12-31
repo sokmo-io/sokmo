@@ -125,7 +125,7 @@ async fn digest(channel: &Channel, now: &ZonedDateTime) -> laravel::Result<Messa
         .await?;
     let failing = failing(&incidents, &down, now).await?;
 
-    let left_out = left_out(channel.team_id).await?;
+    let left_out = not_checked(channel.team_id).await?;
     let mut facts = Vec::new();
     let mut parts = Vec::new();
     if !down.is_empty() {
@@ -153,6 +153,7 @@ async fn digest(channel: &Channel, now: &ZonedDateTime) -> laravel::Result<Messa
     if deploys.failed > 0 {
         parts.push(count(usize::try_from(deploys.failed)?, "failed deploy"));
     }
+    parts.extend(left_out.iter().map(|(title, _)| title.clone()));
     let trouble = !parts.is_empty();
     if deploys.done > 0 || deploys.failed > 0 {
         facts.push(Fact::new(
@@ -170,7 +171,7 @@ async fn digest(channel: &Channel, now: &ZonedDateTime) -> laravel::Result<Messa
                 failing: &failing,
                 alerts: &alerts,
                 deploys: &deploys,
-                left_out: left_out.as_deref(),
+                left_out: left_out.as_ref(),
             };
             Some(Picture::Day(day(channel, seen, since, now).await?))
         }
@@ -181,7 +182,7 @@ async fn digest(channel: &Channel, now: &ZonedDateTime) -> laravel::Result<Messa
         .strftime("%H:%M on %-d %B")
         .to_string();
     // The email says it beside its picture.
-    let left_out = left_out.filter(|_| picture.is_none());
+    let left_out = left_out.filter(|_| picture.is_none()).map(|(_, text)| text);
     let (title, text) = said(&parts, &since, left_out);
     Ok(Message {
         title: truncate(&format!("Daily summary: {title}"), 250),
@@ -257,22 +258,24 @@ fn said(parts: &[String], since: &str, left_out: Option<String>) -> (String, Str
     }
 }
 
-/// Says that sites are missing, or "No problems" would speak for them too.
-async fn left_out(team_id: u64) -> laravel::Result<Option<String>> {
+/// The title's part and the sentence about sites that nobody checks, or "No problems" would speak for them too.
+async fn not_checked(team_id: u64) -> laravel::Result<Option<(String, String)>> {
     let sites = Site::query()
         .filter(Site::team_id.eq(team_id) & !Site::known_runtime())
         .count()
         .await?;
-    Ok(match sites {
-        0 => None,
-        1 => Some(
-            "1 site is not in this summary, because a newer version of Sokmo set it up. Update Sokmo to see it."
-                .to_owned(),
+    let (were, them) = match sites {
+        0 => return Ok(None),
+        1 => ("was", "it"),
+        _ => ("were", "them"),
+    };
+    let sites = counted(sites, "site");
+    Ok(Some((
+        format!("{sites} not checked"),
+        format!(
+            "{sites} {were} not checked, because a newer version of Sokmo set {them} up. Update Sokmo to check {them} again."
         ),
-        many => Some(format!(
-            "{many} sites are not in this summary, because a newer version of Sokmo set them up. Update Sokmo to see them."
-        )),
-    })
+    )))
 }
 
 /// What the summary found in its time.
@@ -282,7 +285,7 @@ struct Seen<'a> {
     failing: &'a [(u64, String)],
     alerts: &'a [(&'a Server, String)],
     deploys: &'a Deploys,
-    left_out: Option<&'a str>,
+    left_out: Option<&'a (String, String)>,
 }
 
 /// The same day for the email: what was down as lines, and what needs somebody.
@@ -434,14 +437,10 @@ async fn day(channel: &Channel, seen: Seen<'_>, since: Timestamp, now: Timestamp
     rows.iter_mut().for_each(|(about, row)| named(*about, &mut row.name));
     needs.iter_mut().for_each(|(about, need)| named(*about, &mut need.name));
 
-    let only_sites = needs.iter().all(|(about, _)| matches!(about, About::Site(_)));
-    let title = match needs.len() {
-        0 if outages.is_empty() && incidents.is_empty() => "No problems".to_owned(),
-        0 => "Everything is up again".to_owned(),
-        1 if only_sites => "1 site needs a look".to_owned(),
-        1 => "1 thing needs a look".to_owned(),
-        many if only_sites => format!("{many} sites need a look"),
-        many => format!("{many} things need a look"),
+    let quiet = needs.is_empty() && outages.is_empty() && incidents.is_empty();
+    let title = match left_out {
+        Some((title, _)) if quiet => title.clone(),
+        _ => day_title(&needs, quiet),
     };
 
     let sites = Site::for_work()
@@ -450,7 +449,9 @@ async fn day(channel: &Channel, seen: Seen<'_>, since: Timestamp, now: Timestamp
         .await?;
     let own = outages.iter().filter_map(|outage| outage.site_id);
     let troubled: HashSet<u64> = own.chain(incidents.iter().map(|incident| incident.site_id)).collect();
-    let line = outage_line(troubled.len(), sites, needs.is_empty() && outages.is_empty(), left_out);
+    let left_out = left_out.map(|(_, text)| text.as_str());
+    let quiet = needs.is_empty() && outages.is_empty() && left_out.is_none();
+    let line = outage_line(troubled.len(), sites, quiet, left_out);
 
     let team_id = i64::try_from(channel.team_id)?;
     let backups = db::query!(
@@ -481,6 +482,18 @@ async fn day(channel: &Channel, seen: Seen<'_>, since: Timestamp, now: Timestamp
         more_needs,
         also: (!also.is_empty()).then(|| format!("In the same period, {}.", also.join(" and "))),
     })
+}
+
+fn day_title(needs: &[(About, Need)], quiet: bool) -> String {
+    let only_sites = needs.iter().all(|(about, _)| matches!(about, About::Site(_)));
+    match needs.len() {
+        0 if quiet => "No problems".to_owned(),
+        0 => "Everything is up again".to_owned(),
+        1 if only_sites => "1 site needs a look".to_owned(),
+        1 => "1 thing needs a look".to_owned(),
+        many if only_sites => format!("{many} sites need a look"),
+        many => format!("{many} things need a look"),
+    }
 }
 
 fn outage_line(troubled: usize, sites: u64, quiet: bool, left_out: Option<&str>) -> Option<String> {

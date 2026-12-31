@@ -215,7 +215,6 @@
         "src/actions/releases.rs > poll": 30,
         "src/http/handlers/backups.rs > index": 30,
         "src/jobs/provision_server.rs > handle": 30,
-        "src/jobs/server_upkeep.rs > handle": 75,
-        "src/notifications/digest.rs > day": 30
+        "src/jobs/server_upkeep.rs > handle": 75
     }
 }

@@ -792,7 +792,9 @@ async fn scheduled_alerts_skip_an_unknown_runtime(app: Application) -> laravel::
         format!("{} is still down and nobody has reacted", known.name)
     );
     assert_eq!(facts(&sent[1]), [format!("Down now: {} (8 minutes)", known.name)]);
-    let left_out = "1 site is not in this summary, because a newer version of Sokmo set it up. Update Sokmo to see it.";
+    let left_out =
+        "1 site was not checked, because a newer version of Sokmo set it up. Update Sokmo to check it again.";
     assert!(sent[1].message.text.ends_with(left_out), "{}", sent[1].message.text);
+    assert_eq!(sent[1].message.title, "Daily summary: 1 down now, 1 site not checked");
     Ok(())
 }
