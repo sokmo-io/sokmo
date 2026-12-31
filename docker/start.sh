@@ -21,11 +21,22 @@ fi
 # The example owner has no phone to confirm a sign-in with.
 export SOKMO_REQUIRE_TWO_FACTOR=false
 
-database='' panel=''
+database='' panel='' step=''
+# Bash answers a signal only between two commands, but at once while it waits for one in the background.
+run() {
+    "$@" &
+    step=$!
+    wait "$step"
+    step=''
+}
 # shellcheck disable=SC2329 # The trap below calls it.
 # The panel first, so that the database has nobody left to wait for.
 stop() {
     trap '' TERM INT
+    if [[ -n $step ]] && kill -TERM "$step" 2>/dev/null; then
+        (sleep 4 && kill -KILL "$step") 2>/dev/null &
+        wait "$step" || true
+    fi
     if [[ -n $panel ]] && kill -TERM "$panel" 2>/dev/null; then
         # A page that is open keeps the panel for longer than Docker waits.
         (sleep 4 && kill -KILL "$panel") 2>/dev/null &
@@ -37,13 +48,16 @@ trap stop EXIT
 trap 'exit 0' TERM INT
 
 if [[ ! -s $files/PG_VERSION ]]; then
-    install -d -o postgres -g postgres -m 700 /data/postgresql "$files"
-    as_database initdb -D "$files" --auth=peer --encoding=UTF8 --locale=C.UTF-8 >/dev/null
+    # In a folder beside it, because one that was cut off halfway looks like a database and never starts.
+    rm -rf "$files" "$files.new"
+    install -d -o postgres -g postgres -m 700 /data/postgresql "$files.new"
+    run gosu postgres initdb -D "$files.new" --auth=peer --encoding=UTF8 --locale=C.UTF-8 >/dev/null
+    mv "$files.new" "$files"
 fi
 install -d -o postgres -g postgres -m 755 /run/postgresql
 # The examples can be made again, so nothing waits for the disk. A process that is killed still loses nothing.
 gosu postgres postgres -D "$files" -c listen_addresses= -c shared_buffers=64MB -c log_checkpoints=off \
-    -c fsync=off -c full_page_writes=off -c synchronous_commit=off &
+    -c fsync=off -c full_page_writes=off &
 database=$!
 until as_database pg_isready -q; do
     kill -0 "$database" || exit 1
@@ -59,10 +73,10 @@ export APP_KEY
 if [[ ! -e /data/ready ]]; then
     echo 'Making the examples. This takes a few seconds.'
     # Also after a first start that was cut off halfway.
-    as_database psql -q -d postgres -c 'DROP DATABASE IF EXISTS sokmo' -c 'DROP ROLE IF EXISTS sokmo' \
-        -c 'CREATE ROLE sokmo LOGIN' -c 'CREATE DATABASE sokmo OWNER sokmo' 2>/dev/null
-    as_panel ./sokmo migrate --force --quiet
-    as_panel ./sokmo db:seed --force --quiet demo_past
+    PGOPTIONS='-c client_min_messages=warning' as_database psql -q -d postgres -c 'DROP DATABASE IF EXISTS sokmo' -c 'DROP ROLE IF EXISTS sokmo' \
+        -c 'CREATE ROLE sokmo LOGIN' -c 'CREATE DATABASE sokmo OWNER sokmo'
+    run gosu sokmo ./sokmo migrate --force --quiet
+    run gosu sokmo ./sokmo db:seed --force --quiet demo_past
     touch /data/ready
 fi
 

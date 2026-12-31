@@ -160,15 +160,21 @@ jobs:
               id: names
               run: |
                   version=${GITHUB_REF_NAME#v}
-                  if ! grep -qx "version = \"$version\"" Cargo.toml; then
+                  if ! grep -Fqx "version = \"$version\"" Cargo.toml; then
                       echo "::error::Tag $GITHUB_REF_NAME does not match the version in Cargo.toml."
                       exit 1
                   fi
+                  # A build that took longer than a newer one leaves the shared names alone. With "~", a
+                  # candidate comes before its release.
+                  git ls-remote --refs "https://github.com/$GITHUB_REPOSITORY" 'refs/tags/v*' |
+                      sed 's#.*refs/tags/v##; s/-/~/' | sort -V > dist/versions
+                  next=$(tail -n 1 dist/versions | tr '~' '-')
+                  latest=$(sed '/~/d' dist/versions | tail -n 1)
                   {
                       echo 'tags<<END'
                       echo "$IMAGE:$version"
-                      echo "$IMAGE:next"
-                      if [[ $version != *-* ]]; then echo "$IMAGE:latest"; fi
+                      if [[ $version == "$next" ]]; then echo "$IMAGE:next"; fi
+                      if [[ $version == "$latest" ]]; then echo "$IMAGE:latest"; fi
                       echo END
                       echo "version=$version"
                   } >> "$GITHUB_OUTPUT"
@@ -208,3 +214,4 @@ jobs:
                   subject-name: ${{ env.IMAGE }}
                   subject-digest: ${{ steps.push.outputs.digest }}
                   push-to-registry: true
+                  create-storage-record: false
