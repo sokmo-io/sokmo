@@ -11,7 +11,7 @@ use url::Url;
 
 use super::databases::{SOCKET_FOLDERS, placed_database, tunnel_address};
 use super::environments;
-use crate::models::{AuditLog, Runtime, Site, User};
+use crate::models::{AuditLog, Runtime, Server, Site, User};
 use crate::support::redact::urlencoding_decode;
 
 /// The port on a person's own computer that the SSH tunnel opens.
@@ -348,6 +348,20 @@ pub(super) struct OwnDatabase {
 }
 
 impl OwnDatabase {
+    pub fn on(site: &Site, host: &Server) -> Self {
+        let here = site.database_server_id.is_none();
+        Self {
+            kind: site.database_program(),
+            name: site.database_name(),
+            addresses: here
+                .then_some(Ipv4Addr::LOCALHOST.into())
+                .into_iter()
+                .chain([host.ip_address])
+                .chain(host.private_ip_address)
+                .collect(),
+        }
+    }
+
     /// Whether an address leads to it. `None` when it cannot be told.
     fn is_at(&self, raw: &str, php: bool) -> Option<bool> {
         let url = Url::parse(raw).ok()?;

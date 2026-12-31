@@ -213,7 +213,7 @@ impl SiteBackups {
             plan,
             nights,
             tests,
-            restore: shown_restore(site, &asked_for, deploy_again).await?,
+            restore: shown_restore(site, &server, &asked_for, deploy_again, role.can_manage()).await?,
             leftovers: restore_leftovers::of_site(site)
                 .await?
                 .iter()
@@ -238,23 +238,29 @@ impl SiteBackups {
 
 async fn shown_restore(
     site: &Site,
+    server: &Server,
     asked_for: &[BackupRestore],
     deploy_again: bool,
+    can_manage: bool,
 ) -> laravel::Result<Option<RestoreState>> {
     let Some(mut restore) = restores::shown(asked_for) else {
         return Ok(None);
     };
     restore.load(BackupRestore::backup).await?;
-    let has_redis = restore.status == RestoreStatus::Ready
+    let has_redis = restore.status.phase() == RestoreStatus::Ready
         && SiteRedis::of(site.id)
             .await?
             .is_some_and(|redis| redis.ever_ran() && !redis.unsure);
-    Ok(Some(RestoreState::of(
+    let mut state = RestoreState::of(
         &restore,
         restores::deploys_since(&restore).await?,
         deploy_again && restores::deploy_again(&restore).await?,
         has_redis,
-    )))
+    );
+    if restore.status == RestoreStatus::Missing && restore.server_id == Some(server.id) {
+        state.missing(server, can_manage).await?;
+    }
+    Ok(Some(state))
 }
 
 #[laravel::input]

@@ -1985,6 +1985,9 @@ export interface RestoreLine {
 
 /** A backup restored beside the site's database. */
 export interface Restore {
+    can_recover?: boolean;
+    update_agent?: { name: string; ip: string; port: number; updates: ServerUpdates };
+    without_previous?: boolean;
     id: PublicId;
     status: RestoreStatus;
     actor: string;

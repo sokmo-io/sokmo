@@ -1,5 +1,6 @@
 use laravel::inertia;
 use laravel::prelude::*;
+use laravel::str::Uuid;
 use laravel::validation::invalid;
 
 use crate::actions::restores;
@@ -7,17 +8,27 @@ use crate::models::{Backup, BackupPolicy, BackupRestore, BackupRestorePolicy, Us
 use crate::services::jobs;
 use crate::services::remote::Remote;
 
-/// Restores a backup into a new database. The site keeps its own.
-pub async fn store(Authenticated(user): Authenticated<User>, backup: Backup) -> laravel::Result<Redirect> {
-    user.authorize(BackupPolicy::restore, &backup).await?;
-    let (site, _) = Box::pin(restores::request(&user, &backup)).await?;
-    inertia::flash(
-        "started",
+#[laravel::input]
+#[validate(authorize(BackupPolicy::restore, route))]
+pub struct StartRestore {
+    pub recover: Option<Uuid>,
+}
+
+pub async fn store(
+    Authenticated(user): Authenticated<User>,
+    backup: Backup,
+    Valid(input): Valid<StartRestore>,
+) -> laravel::Result<Redirect> {
+    let (site, _) = Box::pin(restores::request_for(&user, &backup, input.recover)).await?;
+    let message = if input.recover.is_some() {
+        format!("Restoring a backup of {} into a new database.", site.name)
+    } else {
         format!(
             "Restoring a backup of {} beside its database. Nothing changes for the site yet.",
             site.name
-        ),
-    )?;
+        )
+    };
+    inertia::flash("started", message)?;
 
     Ok(Redirect::to(format!("/sites/{}/backups", site.public_id)))
 }

@@ -408,8 +408,8 @@ pub(super) async fn in_the_way(server_id: u64, test: &BackupRestore) -> laravel:
         .filter(BackupRestore::server_id.eq(server_id) & BackupRestore::finished_at.is_null())
         .filter(BackupRestore::purpose.eq(RestorePurpose::Keep))
         .filter(db::raw!(
-            "status NOT IN ('ready', 'live')
-             AND NOT (status = 'removing' AND job_id IS NULL AND waits_for_agent)
+            "status NOT IN ('ready', 'live', 'recovered')
+             AND NOT (status IN ('removing', 'discarding') AND job_id IS NULL AND waits_for_agent)
              AND (job_id IS NULL OR (sent_at > {works_since} AND unsure_since IS NULL))"
         ));
     if waiting.exists().await? {
@@ -623,7 +623,7 @@ pub(super) async fn ended(mut test: BackupRestore, end: &End) -> laravel::Result
             let status = match why.fault {
                 Fault::Backup | Fault::Unsure => RestoreStatus::Failed,
                 Fault::Space => RestoreStatus::Skipped,
-                Fault::Other => RestoreStatus::NotRun,
+                Fault::Other | Fault::Missing => RestoreStatus::NotRun,
             };
             (status, Some(why.text.as_str()))
         }

@@ -22,7 +22,7 @@ use sokmo_engine::restore::{Download, Restored, Space};
 use super::download::{Got, Object, Plain, open};
 use super::sweep::checked_read;
 use super::{Cleanup, PROGRESS};
-use crate::copies::{FINISHED, Unfinished, working_sql};
+use crate::copies::{FINISHED, Unfinished, switch_proved, working_sql};
 use crate::database::BUSY;
 use crate::host::Host;
 use crate::logins;
@@ -875,7 +875,7 @@ pub fn switch_happened(host: &impl Host, id: &str, cleanup: Cleanup) -> Result<b
 fn switched(host: &impl Host, id: &str, cleanup: Cleanup) -> Result<bool> {
     let old =
         format!("SELECT count(*) FROM pg_database WHERE shobj_description(oid, 'pg_database') LIKE 'sokmo:%:{id}'");
-    promotion::proved(host, cleanup, &old, &format!("job = '{id}'"))
+    switch_proved(host, &cleanup.seconds()?, &old, &format!("job = '{id}'"))
 }
 
 fn is_extension(name: &str) -> bool {

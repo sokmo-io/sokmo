@@ -2,26 +2,6 @@ use sokmo_engine::database::{login_names_sql, login_rights_sql};
 
 use super::*;
 
-// The maintenance database stays outside site dumps. Text keys give neither the role nor the
-// database a dependency, and a later switch cannot copy or overwrite this job's proof.
-pub(super) fn proved(host: &impl Host, cleanup: Cleanup, old: &str, condition: &str) -> Result<bool> {
-    let sql = format!(
-        r"{old} \gset old_
-SELECT to_regclass('sokmo.missing_switches') IS NOT NULL AS recorded \gset
-\if :recorded
-SELECT :old_count + EXISTS (SELECT FROM sokmo.missing_switches WHERE {condition})::int;
-\else
-SELECT :old_count;
-\endif
-"
-    );
-    match query_for(host, &cleanup.seconds()?, "postgres", &sql)?.trim() {
-        "0" => Ok(false),
-        "1" => Ok(true),
-        _ => anyhow::bail!("Unexpected switch count from PostgreSQL"),
-    }
-}
-
 impl<H: Host> Restore<'_, H> {
     pub(super) fn absent(&self, copy: &str, job: Option<&str>) -> Result<Option<JobProblem>> {
         let DatabaseIdentity { name, owner, .. } = self.database;
@@ -33,7 +13,7 @@ impl<H: Host> Restore<'_, H> {
             condition.push_str(&format!(" AND job = '{job}'"));
         }
         Ok(
-            proved(self.host, Cleanup::Unit, "SELECT 0 AS count", &condition)?
+            switch_proved(self.host, &Cleanup::Unit.seconds()?, "SELECT 0 AS count", &condition)?
                 .then_some(JobProblem::NoPreviousDatabase),
         )
     }
@@ -48,7 +28,7 @@ impl<H: Host> Restore<'_, H> {
             "job = '{}' AND owner = '{}' AND restored = '{copy}' AND previous = '{keep_as}'",
             self.id, self.database.owner
         );
-        if proved(self.host, Cleanup::Unit, "SELECT 0 AS count", &condition)? {
+        if switch_proved(self.host, &Cleanup::Unit.seconds()?, "SELECT 0 AS count", &condition)? {
             return Ok(None);
         }
         let Some(login) = login else {

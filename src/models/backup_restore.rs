@@ -179,6 +179,15 @@ pub enum RestoreStatus {
     Removing,
     /// Only the database the site uses is left.
     Removed,
+    /// A person can try the restore again without a live database.
+    Missing,
+    /// Keep these steps distinct so an older panel cannot turn a recovery into a swap.
+    RecoveryQueued,
+    Recovering,
+    Recovered,
+    Promoting,
+    Promoted,
+    Discarding,
     /// For a test: the backup is bad.
     Failed,
     Stopped,
@@ -193,7 +202,11 @@ pub enum RestoreStatus {
 
 impl RestoreStatus {
     /// A server works for it, or will.
-    pub const MOVING: [Self; 5] = [
+    pub const MOVING: [Self; 9] = [
+        Self::RecoveryQueued,
+        Self::Recovering,
+        Self::Promoting,
+        Self::Discarding,
         Self::Queued,
         Self::Restoring,
         Self::Switching,
@@ -201,9 +214,14 @@ impl RestoreStatus {
         Self::Removing,
     ];
     /// For some seconds the site's database can be away.
-    pub const SWITCHES: [Self; 2] = [Self::Switching, Self::Returning];
+    pub const SWITCHES: [Self; 3] = [Self::Switching, Self::Returning, Self::Promoting];
     /// Only these states are known to have no further use for the backup file.
-    const DONE_READING: [Self; 11] = [
+    const DONE_READING: [Self; 16] = [
+        Self::Missing,
+        Self::Recovered,
+        Self::Promoting,
+        Self::Promoted,
+        Self::Discarding,
         Self::Ready,
         Self::Switching,
         Self::Live,
@@ -216,10 +234,41 @@ impl RestoreStatus {
         Self::Skipped,
         Self::NotRun,
     ];
+
+    /// The same progress and controls as a normal restore, except for the missing database.
+    pub fn phase(self) -> Self {
+        match self {
+            Self::Missing => Self::Failed,
+            Self::RecoveryQueued => Self::Queued,
+            Self::Recovering => Self::Restoring,
+            Self::Recovered => Self::Ready,
+            Self::Promoting => Self::Switching,
+            Self::Promoted => Self::Live,
+            Self::Discarding => Self::Removing,
+            other => other,
+        }
+    }
+
+    pub fn without_previous(self) -> bool {
+        self != Self::Missing && self != self.phase()
+    }
+
+    pub(crate) fn started(self) -> Self {
+        match self {
+            Self::Queued => Self::Restoring,
+            Self::RecoveryQueued => Self::Recovering,
+            other => other,
+        }
+    }
 }
 
 impl BackupRestore {
-    const READING: [RestoreStatus; 2] = [RestoreStatus::Queued, RestoreStatus::Restoring];
+    const READING: [RestoreStatus; 4] = [
+        RestoreStatus::Queued,
+        RestoreStatus::Restoring,
+        RestoreStatus::RecoveryQueued,
+        RestoreStatus::Recovering,
+    ];
 
     pub fn help(&self) -> Option<RestoreHelp> {
         let last = self.log.last()?;
@@ -270,7 +319,9 @@ impl BackupRestore {
 
     /// What it was before the current job, and is again when that job fails.
     pub fn resting(&self) -> RestoreStatus {
-        if self.kept_name.is_some() && self.switched_at.is_some() {
+        if self.status.without_previous() {
+            RestoreStatus::Recovered
+        } else if self.kept_name.is_some() && self.switched_at.is_some() {
             RestoreStatus::Live
         } else {
             RestoreStatus::Ready
@@ -308,11 +359,14 @@ impl BackupRestore {
 
     /// Nobody knows how the last job ended, or whether the restored database is whole.
     pub fn unsure(&self) -> bool {
-        self.unsure_since.is_some() || (self.status == RestoreStatus::Ready && self.ready_at.is_none())
+        self.unsure_since.is_some() || (self.status.phase() == RestoreStatus::Ready && self.ready_at.is_none())
     }
 
     /// The names that the database beside the site's own can have.
     pub fn copies(&self) -> Vec<&str> {
+        if self.status == RestoreStatus::Promoted {
+            return Vec::new();
+        }
         match &self.kept_name {
             Some(kept) if self.unsure_switch() => vec![&self.restored_name, kept],
             _ => vec![self.copy()],

@@ -13,6 +13,8 @@ import { Card, CardHeader, CardBody } from '@/components/Card';
 import { Dialog } from '@/components/Dialog';
 import { FormAlert } from '@/components/FormAlert';
 import { ChevronRight } from '@/components/icons';
+import { sshCommand } from '@/components/Ident';
+import { FixDialog } from '@/components/server/FixDialog';
 import { StepChecklist, StepIcon, type ChecklistItem } from '@/components/Steps';
 import { Time } from '@/components/Time';
 import { cn } from '@/lib/cn';
@@ -28,7 +30,8 @@ const wide = 'w-[min(560px,calc(100vw-2rem))]';
 export const restoreMoving = (restore: Restore | null) => restore !== null && moving.includes(restore.status);
 
 /** There is a second database, or one is on its way. The site can have only one. */
-export const restoreOpen = (restore: Restore | null) => restore !== null && !over.includes(restore.status);
+export const restoreOpen = (restore: Restore | null) =>
+    restore !== null && !restore.finished_at && !over.includes(restore.status);
 
 /** Keeps what a dialog shows until it has closed. */
 export function useShown<T>(value: T | null): T | null {
@@ -65,12 +68,33 @@ interface RestoreStartProps {
     /** Shows the older copies of the site. Left out when there is none. */
     onOlder?: () => void;
     /** Opens the steps for a restore without Sokmo. */
-    onHand: (backup: Backup) => void;
+    onHand?: (backup: Backup) => void;
+    recovery?: Restore | null;
     onClose: () => void;
 }
 
+const recoverLabel = 'Restore into a new database';
+
+function startWords(silent: string | null, recovery?: Restore | null) {
+    if (recovery) {
+        return {
+            title: `${recoverLabel}?`,
+            description: 'The site will use the new database only after you switch.',
+        };
+    }
+    return silent
+        ? {
+              title: `${silent} does not answer`,
+              description: 'Sokmo can’t restore this backup while the server is away. Nothing has changed.',
+          }
+        : {
+              title: 'Restore this backup?',
+              description: 'It goes into a new database first. The site keeps its own until you switch.',
+          };
+}
+
 /** Nothing starts before the person has seen where the copy goes, and whether there is room for it. */
-export function RestoreStartDialog({ backup, disk, onOlder, onHand, onClose }: RestoreStartProps) {
+export function RestoreStartDialog({ backup, disk, onOlder, onHand, onClose, recovery }: RestoreStartProps) {
     const shown = useShown(backup);
     const { busy, error, clear, visit } = useAsk();
     /** The person wants to try a server that did not answer. */
@@ -86,18 +110,18 @@ export function RestoreStartDialog({ backup, disk, onOlder, onHand, onClose }: R
 
     return (
         <Dialog
-            open={backup !== null}
+            open={backup !== null || Boolean(recovery)}
             onClose={close}
             locked={busy}
             className={wide}
-            title={silent ? `${silent} does not answer` : 'Restore this backup?'}
-            description={
-                silent
-                    ? 'Sokmo can’t restore this backup while the server is away. Nothing has changed.'
-                    : 'It goes into a new database first. The site keeps its own until you switch.'
-            }
+            {...startWords(silent, recovery)}
             guide={!silent && 'restore'}
         >
+            {recovery && (
+                <p className="text-[13px] leading-relaxed text-fg">
+                    The backup holds data up to <Time at={recovery.backup_at} mode="near" />.
+                </p>
+            )}
             {silent && <SilentServer onAnyway={() => setAnyway(true)} />}
             {shown && !silent && (
                 <WhatHappens
@@ -118,7 +142,7 @@ export function RestoreStartDialog({ backup, disk, onOlder, onHand, onClose }: R
             <FormAlert messages={[error]} />
             {silent ? (
                 <ActionBar cancel={close} focusCancel>
-                    <Button variant="default" onClick={() => shown && onHand(shown)}>
+                    <Button variant="default" onClick={() => shown && onHand?.(shown)}>
                         By hand
                     </Button>
                     <Button variant="primary" href="/sites/create">
@@ -134,9 +158,14 @@ export function RestoreStartDialog({ backup, disk, onOlder, onHand, onClose }: R
                         autoFocus={anyway && !tight}
                         loading={busy}
                         loadingText="Starting"
-                        onClick={() => backup && router.post(`/backups/${backup.id}/restore`, {}, visit(close))}
+                        onClick={() => {
+                            const id = recovery?.backup_id ?? backup?.id;
+                            if (!id) return;
+                            const data = recovery ? { recover: recovery.id } : {};
+                            router.post(`/backups/${id}/restore`, data, visit(close));
+                        }}
                     >
-                        {tight ? 'Try anyway' : 'Restore'}
+                        {recovery ? recoverLabel : tight ? 'Try anyway' : 'Restore'}
                     </Button>
                 </ActionBar>
             )}
@@ -248,6 +277,7 @@ export function RestoreCard({
         ? ({ tone: 'warn', label: 'Not known' } as const)
         : lookFor(restoreStatus, restore.status);
     const { status } = restore;
+    const finishedRecovery = status === 'live' && restore.without_previous;
     const path = `/restores/${restore.id}`;
     // The reason stands above the output, so it is not in there again.
     const lines = restore.log.filter(({ text }, index) => index < restore.log.length - 1 || text !== restore.error);
@@ -265,7 +295,9 @@ export function RestoreCard({
                 <p className="text-[13px] leading-relaxed text-fg" role="status">
                     {sentence(restore)}
                 </p>
-                {!over.includes(status) && <Databases restore={restore} siteName={siteName} />}
+                {!over.includes(status) && !restore.without_previous && (
+                    <Databases restore={restore} siteName={siteName} />
+                )}
                 {status === 'ready' && restore.deploy_again && (
                     <p
                         role="alert"
@@ -294,7 +326,7 @@ export function RestoreCard({
                     <Output lines={lines} live={moving.includes(status)} open={moving.includes(status)} />
                 )}
                 <FormAlert messages={[error]} />
-                {canManage ? (
+                {canManage && !finishedRecovery ? (
                     <ActionBar className="flex-wrap">
                         {(status === 'queued' || status === 'restoring') && (
                             <Button
@@ -332,18 +364,7 @@ export function RestoreCard({
                                 </Button>
                             </>
                         )}
-                        {over.includes(status) && restore.backup_id && (
-                            <Button
-                                variant="default"
-                                loading={busy}
-                                loadingText="Starting"
-                                disabled={Boolean(retryBlocked)}
-                                title={retryBlocked}
-                                onClick={() => router.post(`/backups/${restore.backup_id}/restore`, {}, visit())}
-                            >
-                                Try again
-                            </Button>
-                        )}
+                        <Retry restore={restore} blocked={retryBlocked} />
                     </ActionBar>
                 ) : (
                     restoreOpen(restore) && (
@@ -374,6 +395,53 @@ export function RestoreCard({
     );
 }
 
+function Retry({ restore, blocked }: { restore: Restore; blocked?: string }) {
+    const [asking, setAsking] = useState<'agent' | 'recover' | null>(null);
+    const { busy, error, visit } = useAsk();
+    if (!over.includes(restore.status) || !restore.backup_id) return null;
+    const agent = restore.update_agent;
+    return (
+        <>
+            <FormAlert messages={[error]} />
+            {agent && (
+                <>
+                    <Button variant="primary" aria-haspopup="dialog" onClick={() => setAsking('agent')}>
+                        Update the agent
+                    </Button>
+                    <FixDialog
+                        kind={asking === 'agent' ? 'agent' : null}
+                        onClose={() => setAsking(null)}
+                        server={agent.name}
+                        ssh={sshCommand(agent.ip, agent.port)}
+                        sites={[]}
+                        updates={agent.updates}
+                    />
+                </>
+            )}
+            <Button
+                variant={restore.can_recover ? 'primary' : 'default'}
+                aria-haspopup={restore.can_recover ? 'dialog' : undefined}
+                loading={busy}
+                loadingText="Starting"
+                disabled={Boolean(blocked)}
+                title={blocked}
+                onClick={() => {
+                    if (restore.can_recover) setAsking('recover');
+                    else router.post(`/backups/${restore.backup_id}/restore`, {}, visit());
+                }}
+            >
+                {restore.can_recover ? recoverLabel : 'Try again'}
+            </Button>
+            <RestoreStartDialog
+                backup={null}
+                disk={null}
+                recovery={asking === 'recover' && restore.can_recover ? restore : null}
+                onClose={() => setAsking(null)}
+            />
+        </>
+    );
+}
+
 /** Nobody knows which of the two databases the site uses. */
 const isLost = (restore: Restore) =>
     restore.unsure && (restore.status === 'switching' || restore.status === 'returning');
@@ -383,11 +451,13 @@ function sentence(restore: Restore): ReactNode {
         return 'Sokmo starts no new deploy until it knows which database is live. Check PostgreSQL and the connection to the server, then wait for Sokmo to confirm the switch result.';
     }
     if (restore.unsure && restore.status === 'restoring') {
+        if (restore.without_previous) return 'Sokmo keeps asking the server how the restore ended.';
         return 'Sokmo keeps asking the server how the restore ended. The site keeps using its own database.';
     }
     if (restore.unsure && restore.status === 'ready') {
         return 'Sokmo does not know whether the restored database is whole, so the site can’t switch to it. Remove it and restore the backup again.';
     }
+    if (restore.without_previous) return recoverySentence(restore);
     switch (restore.status) {
         case 'queued':
             return 'Waiting to start. Another job on the server can go first.';
@@ -407,6 +477,28 @@ function sentence(restore: Restore): ReactNode {
             return 'The server removes the database that the site does not use.';
         default:
             return 'The restore did not finish. The site was not touched, and the server kept nothing of it.';
+    }
+}
+
+function recoverySentence(restore: Restore): ReactNode {
+    switch (restore.status) {
+        case 'queued':
+            return 'Waiting to restore the backup into a new database.';
+        case 'restoring':
+            return 'The server is restoring the backup into a new database.';
+        case 'ready':
+            return (
+                <>
+                    The backup is in <b className="break-all">{restore.restored_name}</b>. Switch when you want the site
+                    to use it.
+                </>
+            );
+        case 'switching':
+            return 'The server is giving the restored database the name the site uses.';
+        case 'live':
+            return 'The site uses the restored database. The old database is gone.';
+        case 'removing':
+            return 'The server is removing the restored database.';
     }
 }
 
@@ -655,24 +747,38 @@ function SwitchDialog({
                 fromLabel="Backup"
                 deploys={restore.deploys}
                 holder="the backup"
-                what="will be missing from the site. It stays in the old database, so you can go back."
+                what={
+                    restore.without_previous
+                        ? 'is not in this backup. There is no way back after this switch.'
+                        : 'will be missing from the site. It stays in the old database, so you can go back.'
+                }
             />
-            <DatabasePicture
-                label={`${siteName} uses its own database now, and the restored one after the switch.`}
-                site={siteName}
-                boxes={asked(
-                    restore,
-                    1,
-                    <StatusPill tone="info" pulse={false}>
-                        After the switch
-                    </StatusPill>,
-                )}
-                used={0}
-                next={1}
-            />
+            {!restore.without_previous && (
+                <DatabasePicture
+                    label={`${siteName} uses its own database now, and the restored one after the switch.`}
+                    site={siteName}
+                    boxes={asked(
+                        restore,
+                        1,
+                        <StatusPill tone="info" pulse={false}>
+                            After the switch
+                        </StatusPill>,
+                    )}
+                    used={0}
+                    next={1}
+                />
+            )}
             <Points deployed={restore.deploys.length > 0}>
-                <li>The restored database takes the name of the current one, so the app needs no new setting.</li>
-                <li>The site has no database for a few seconds.</li>
+                {restore.without_previous ? (
+                    <li>The restored database takes the name the app already uses.</li>
+                ) : (
+                    <>
+                        <li>
+                            The restored database takes the name of the current one, so the app needs no new setting.
+                        </li>
+                        <li>The site has no database for a few seconds.</li>
+                    </>
+                )}
                 <li>Jobs that waited in the database at backup time can run again.</li>
                 {restore.has_redis && (
                     <li>
@@ -819,12 +925,16 @@ function RemoveDialog({
                     : 'The backup stays where it is. Changes made in this database are lost.'
             }
         >
-            <DatabasePicture
-                label={`${siteName} keeps the database it uses. The other one goes away.`}
-                site={siteName}
-                boxes={boxes}
-                used={live ? 1 : 0}
-            />
+            {restore.without_previous ? (
+                <p className="break-all text-[13px] text-fg">{restore.restored_name}</p>
+            ) : (
+                <DatabasePicture
+                    label={`${siteName} keeps the database it uses. The other one goes away.`}
+                    site={siteName}
+                    boxes={boxes}
+                    used={live ? 1 : 0}
+                />
+            )}
             <RoomBar disk={disk} needed={live ? restore.live_bytes : restore.restored_bytes} back />
             <FormAlert messages={[moved ? 'This restore has moved on. Look at the page again.' : error]} />
             <ActionBar cancel={close} busy={busy} focusCancel>

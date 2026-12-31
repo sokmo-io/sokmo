@@ -85,7 +85,7 @@ const TEST_SECONDS: u32 = 3 * 60 * 60;
 
 /// A new job that restores a backup into a second database of the site. Without a name to keep, it
 /// is a test: the server removes the database after it counted the rows.
-pub fn restore_database(site: &Site, download: Download, keep_as: Option<&str>) -> JobRequest {
+pub fn restore_database(site: &Site, download: Download, keep_as: Option<&str>, allow_missing: bool) -> JobRequest {
     let limits = match keep_as {
         Some(_) => JobLimits::RESTORE,
         None => JobLimits {
@@ -96,7 +96,7 @@ pub fn restore_database(site: &Site, download: Download, keep_as: Option<&str>) 
     JobRequest {
         id: laravel::str::uuid7().to_string(),
         work: JobWork::RestoreDatabase {
-            allow_missing: false,
+            allow_missing,
             database: site.database_identity(),
             download,
             keep_as: keep_as.map(str::to_owned),
@@ -106,11 +106,11 @@ pub fn restore_database(site: &Site, download: Download, keep_as: Option<&str>) 
 }
 
 /// A new job that gives a copy the name of the site's database, and that one another name.
-pub fn switch_database(site: &Site, copy: &str, keep_as: &str) -> JobRequest {
+pub fn switch_database(site: &Site, copy: &str, keep_as: &str, allow_missing: bool) -> JobRequest {
     JobRequest {
         id: laravel::str::uuid7().to_string(),
         work: JobWork::SwitchDatabase {
-            allow_missing: false,
+            allow_missing,
             database: site.database_identity(),
             copy: copy.to_owned(),
             keep_as: keep_as.to_owned(),

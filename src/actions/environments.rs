@@ -7,7 +7,7 @@ mod way_back;
 mod write;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::IpAddr;
 use std::sync::LazyLock;
 
 use laravel::db;
@@ -835,18 +835,8 @@ pub(crate) async fn cancel_revoke(site: &mut Site) -> laravel::Result<()> {
 
 /// The site's database, with every address where the app can reach it.
 pub(super) async fn own_database(site: &Site) -> laravel::Result<Option<OwnDatabase>> {
-    let here = site.database_server_id.is_none();
     let host = Server::find(site.database_server_id.unwrap_or(site.server_id)).await?;
-    Ok(host.map(|host| OwnDatabase {
-        kind: site.database_program(),
-        name: site.database_name(),
-        addresses: here
-            .then_some(Ipv4Addr::LOCALHOST.into())
-            .into_iter()
-            .chain([host.ip_address])
-            .chain(host.private_ip_address)
-            .collect(),
-    }))
+    Ok(host.map(|host| OwnDatabase::on(site, &host)))
 }
 
 /// Whether an app with this `environment` uses the site's database on another server.
