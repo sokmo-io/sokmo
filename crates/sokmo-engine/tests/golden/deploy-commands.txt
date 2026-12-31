@@ -121,16 +121,18 @@ get() {
     i=$((i + 1))
   done
   failed=0
-  reply=$(nice -n 10 curl --disable --silent --show-error --fail-early "$@") || failed=1
+  reply=$(nice -n 10 curl --disable --silent --show-error --fail-early "$@") || failed=$?
   while read -r code _; do
     case "$code:$scheme" in
       200:*|206:*|000:=file) ;;
-      :*|000:*) failed=1 ;;
+      :*|000:*) [ "$failed" -ne 0 ] || failed=1 ;;
       *) fail "The artifact store returned HTTP $code. Try the deploy again." ;;
     esac
   done <<EOF
 $reply
 EOF
+  # curl says only that it could not write. A write of our own says why, before the parts are removed.
+  [ "$failed" -ne 23 ] || LC_ALL=C head -c 1048576 /dev/zero > "$tmp/.room" || true
   [ "$failed" -eq 0 ] || fail "A part of the artifact download failed. Try the deploy again."
 }
 
@@ -718,16 +720,18 @@ get() {
     i=$((i + 1))
   done
   failed=0
-  reply=$(nice -n 10 curl --disable --silent --show-error --fail-early "$@") || failed=1
+  reply=$(nice -n 10 curl --disable --silent --show-error --fail-early "$@") || failed=$?
   while read -r code _; do
     case "$code:$scheme" in
       200:*|206:*|000:=file) ;;
-      :*|000:*) failed=1 ;;
+      :*|000:*) [ "$failed" -ne 0 ] || failed=1 ;;
       *) fail "The artifact store returned HTTP $code. Try the deploy again." ;;
     esac
   done <<EOF
 $reply
 EOF
+  # curl says only that it could not write. A write of our own says why, before the parts are removed.
+  [ "$failed" -ne 23 ] || LC_ALL=C head -c 1048576 /dev/zero > "$tmp/.room" || true
   [ "$failed" -eq 0 ] || fail "A part of the artifact download failed. Try the deploy again."
 }
 
@@ -1275,16 +1279,18 @@ get() {
     i=$((i + 1))
   done
   failed=0
-  reply=$(nice -n 10 curl --disable --silent --show-error --fail-early "$@") || failed=1
+  reply=$(nice -n 10 curl --disable --silent --show-error --fail-early "$@") || failed=$?
   while read -r code _; do
     case "$code:$scheme" in
       200:*|206:*|000:=file) ;;
-      :*|000:*) failed=1 ;;
+      :*|000:*) [ "$failed" -ne 0 ] || failed=1 ;;
       *) fail "The artifact store returned HTTP $code. Try the deploy again." ;;
     esac
   done <<EOF
 $reply
 EOF
+  # curl says only that it could not write. A write of our own says why, before the parts are removed.
+  [ "$failed" -ne 23 ] || LC_ALL=C head -c 1048576 /dev/zero > "$tmp/.room" || true
   [ "$failed" -eq 0 ] || fail "A part of the artifact download failed. Try the deploy again."
 }
 

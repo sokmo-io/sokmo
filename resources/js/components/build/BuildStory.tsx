@@ -163,7 +163,7 @@ export function BuildStory({
                         </>
                     }
                     said={story.said}
-                    help={<GuideLink to="failed-deploy" className="mt-1.5" />}
+                    help={<GuideLink to={story.guide} className="mt-1.5" />}
                     actions={
                         <>
                             {canDeploy && ![story.step, ...story.more].some((step) => step?.kind === 'redeploy') && (

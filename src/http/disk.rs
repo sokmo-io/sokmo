@@ -8,7 +8,7 @@ use laravel::time::Timestamp;
 use serde::Serialize;
 
 use crate::http::resources::METRICS_FRESH_SECONDS;
-use crate::models::METRICS_KEPT_DAYS;
+use crate::models::{ALMOST_FULL_PERCENT, METRICS_KEPT_DAYS};
 
 /// One reading in this many hours is enough for a line through a week.
 const READING_HOURS: i64 = 3;
@@ -20,7 +20,6 @@ const STEADY: f64 = 0.9;
 /// A week of readings cannot tell what happens after this.
 const AHEAD_DAYS: f64 = 60.0;
 const SOON_DAYS: f64 = 30.0;
-const ALMOST_FULL_PERCENT: i16 = 90;
 
 /// The fuller of `/` and `/home`.
 #[derive(Serialize)]

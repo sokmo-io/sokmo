@@ -1,0 +1,4 @@
+Downloading the artifact
+curl: (23) Failure writing output to destination, passed 16384 returned 0
+head: error writing 'standard output': No space left on device
+A part of the artifact download failed. Try the deploy again.

@@ -26,7 +26,10 @@ use sokmo_engine::look::UnitState;
 use super::database_programs::sites_in;
 use super::log_sources::has_agent;
 use super::server_changes;
-use crate::models::{DatabaseMonitor, MissedChecks, Server, ServerStatus, Site, SiteStatus};
+use crate::models::{
+    ALMOST_FULL_PERCENT, DatabaseMonitor, METRICS_FRESH_SECONDS, MissedChecks, Server, ServerMetric, ServerStatus,
+    Site, SiteStatus,
+};
 use crate::notifications::{
     Answered, NotificationSettings, Outage, SiteMonitor, Subject, database_down, database_recovered,
     database_unchecked, notify, notify_with, outage_answered, outage_ended, outage_failed,
@@ -314,10 +317,25 @@ async fn record(server: &Server, answer: &DatabaseAnswer, busy: bool, now: Times
         {
             return Ok(());
         }
-        Box::pin(notify(database_down(server, &monitor, &sites, change.as_ref()))).await?;
+        let disk = almost_full_disk(server, now).await?;
+        Box::pin(notify(database_down(server, &monitor, &sites, change.as_ref(), disk))).await?;
         Ok(())
     })
     .await
+}
+
+/// How full the disk of a server is, in percent, when that can be why its database stopped.
+async fn almost_full_disk(server: &Server, now: Timestamp) -> laravel::Result<Option<i16>> {
+    let fresh = now.minus(METRICS_FRESH_SECONDS.seconds());
+    let reading = ServerMetric::query()
+        .filter(ServerMetric::server_id.eq(server.id) & ServerMetric::captured_at.ge(fresh))
+        .order_by(ServerMetric::captured_at.desc())
+        .order_by(ServerMetric::id.desc())
+        .first()
+        .await?;
+    Ok(reading
+        .and_then(|reading| reading.disk_used_percent())
+        .filter(|used| *used >= ALMOST_FULL_PERCENT))
 }
 
 /// One more failed check of a program that the team was told about. Call it in a transaction, with `monitor` locked.

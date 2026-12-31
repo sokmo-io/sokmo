@@ -346,6 +346,9 @@ async fn a_release_with_a_link_out_of_the_site_is_refused() {
         // PHP could move this one into public/.
         ("vendor/composer/later", secret),
         ("public/sokmo:switched\nx", "/etc".into()),
+        // No error of a write.
+        ("public/disk full.txt", "/etc".into()),
+        ("public/No space left on device", "/etc".into()),
     ];
     let count = cases.len();
     for (n, (link, to)) in (1..).zip(cases) {

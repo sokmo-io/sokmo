@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
 import { DeployDialog, previewDeploy } from '@/components/deploy/DeployDialog';
 import DeploymentShow from '@/pages/Deployments/Show';
+import { guideHref } from '@/lib/guides';
 import { siteDetail } from '@/lib/siteTesting';
 import type { DeploymentDetail } from '@/types/models';
 
@@ -79,6 +80,28 @@ it('calls a stopped build stopped, and explains no failure', () => {
     expect(text()).not.toMatch(/failed/i);
     expect(document.querySelector('.text-danger-fg')).toBeNull();
     expect([...document.querySelectorAll('button')].some((one) => one.textContent === 'Deploy again')).toBe(true);
+});
+
+it('shows a full disk with the way to the server and its guide, and what is still live', () => {
+    const findings = [{ message: 'The disk of the server is full', action: 'Free some space, then deploy again.' }];
+    act(() =>
+        root.render(
+            <DeploymentShow
+                deployment={{ ...deployment, cause: 'server', findings }}
+                site={{ ...site, server_id: 'fra' }}
+                steps={[{ position: 1, key: 'download', label: 'Download the release', status: 'failed' }]}
+                log={[]}
+                can_deploy
+            />,
+        ),
+    );
+    expect(text()).toContain('The disk of the server is full. Free some space, then deploy again.');
+    const links = [...document.querySelectorAll('a')].map((one) => one.getAttribute('href'));
+    expect(links).toContain('/servers/fra');
+    expect(links).toContain(guideHref('disk-full'));
+    expect(links).not.toContain(guideHref('failed-deploy'));
+    expect(text()).toContain('server problem');
+    expect(text()).toContain('current');
 });
 
 it('has only the first line of the commit as its title, in every state', () => {

@@ -107,7 +107,7 @@ impl DeployPlan {
         prepare: impl AsyncFnOnce(Instant) -> bool,
     ) -> DeployOutcome {
         let ready = ready(deadline, self.switch_reserve(), prepare);
-        run::deploy(self, runner, health, observer, ready).await
+        run::deploy(self, runner, health, observer, Some(deadline), ready).await
     }
 }
 

@@ -15,7 +15,7 @@ use app::services::dns::Resolver;
 use app::services::github::GitHub;
 use app::services::remote::Remote;
 use laravel::http::client;
-use laravel::model::update;
+use laravel::model::{create, update};
 use laravel::queue;
 use laravel::testing::prelude::*;
 use sokmo_engine::{Arrival, FakeHealth, FakeHealthChecker, FakeResponse, Network};
@@ -891,6 +891,85 @@ async fn a_server_problem_keeps_the_new_release_and_stores_only_findings(app: Ap
     let after = Site::find_or_fail(site.id).await?;
     assert_eq!(after.current_release_id, Some(releases[1].id));
     assert_eq!(after.status, SiteStatus::Down);
+    Ok(())
+}
+
+/// Nothing was switched, so the site goes on as before, and the page and the alert name the disk once.
+#[laravel::test]
+async fn a_full_disk_during_the_download_is_named_and_the_site_stays_up(app: Application) -> laravel::Result<()> {
+    use app::notifications::{Channel, ChannelKind, ChannelSecrets, Delivery, EventType};
+
+    const FULL: &str = "The disk of the server is full. Free some space, then deploy again.";
+    let runner = support::FakeRemote::new().install(&app);
+    let (site, releases, deployment, _) = queued_deploy(&app).await?;
+    let _queue = queue::fake();
+    let user = User::query().first_or_fail().await?;
+    create!(Channel {
+        team_id: site.team_id,
+        kind: ChannelKind::Slack,
+        name: "deploys",
+        target: "hooks.slack.com/…",
+        secrets: (ChannelSecrets::Slack {
+            url: "https://hooks.slack.com/services/T0/B0/deploys".into(),
+        }),
+        events: vec![EventType::DeployFailed],
+    })
+    .await?;
+    runner.on_key(
+        "deploy.download",
+        FakeResponse::exit(1)
+            .stderr("head: error writing 'standard output': No space left on device")
+            .stderr("A part of the artifact download failed. Try the deploy again."),
+    );
+    app.job(RunDeployment {
+        deployment: deployment.clone(),
+    })
+    .await
+    .assert_succeeded();
+
+    let deployment = Deployment::find_or_fail(deployment.id).await?;
+    assert_eq!(deployment.status, DeploymentStatus::Failed);
+    assert_eq!(deployment.cause.as_deref(), Some("server"));
+    let after = Site::find_or_fail(site.id).await?;
+    assert_eq!(after.current_release_id, Some(releases[0].id));
+    assert_eq!(after.status, SiteStatus::Up);
+    let first = steps(&deployment).await?.remove(0);
+    assert!(first.output.ends_with(&format!("[Sokmo] {FULL}\n")), "{}", first.output);
+
+    let page = app
+        .get(format!("/deployments/{}", deployment.public_id))
+        .acting_as(&user)
+        .await;
+    let props = page.assert_ok().assert_inertia().page().props.clone();
+    let marked: Vec<_> = props["log"]
+        .as_array()
+        .or_abort(500)?
+        .iter()
+        .filter(|line| line["kind"] == "err")
+        .filter_map(|line| line["msg"].as_str())
+        .collect();
+    assert_eq!(
+        marked,
+        ["head: error writing 'standard output': No space left on device"]
+    );
+
+    let sent = Delivery::query().get().await?;
+    let message = &sent.first().or_abort(500)?.message;
+    assert_eq!(
+        message.text.matches("The disk of the server is full").count(),
+        1,
+        "{}",
+        message.text
+    );
+    assert!(
+        message
+            .text
+            .starts_with("The step \"Download the release\" failed. The release that was live before is still live."),
+        "{}",
+        message.text
+    );
+    assert!(message.text.ends_with(FULL), "{}", message.text);
+    assert!(!message.text.contains("rolled back") && !message.text.contains("Try the deploy again"));
     Ok(())
 }
 

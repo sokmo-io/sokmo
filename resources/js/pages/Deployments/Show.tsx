@@ -223,11 +223,10 @@ function releasesFor(deployment: DeploymentDetail, site: SiteDetail): TouchedRel
             if (deployment.cause === 'app') {
                 return [{ sha, state: 'failed', note: 'failed', tone: 'bad' }];
             }
-            if (deployment.cause === 'server') {
-                return [{ sha, state: 'failed', note: 'server problem', tone: 'warn' }];
-            }
             return [
-                { sha, state: 'failed', note: 'failed', tone: 'bad' },
+                deployment.cause === 'server'
+                    ? { sha, state: 'failed', note: 'server problem', tone: 'warn' }
+                    : { sha, state: 'failed', note: 'failed', tone: 'bad' },
                 ...(previous && restored
                     ? [{ sha: previous, state: 'live' as const, note: 'current', tone: 'ok' as const }]
                     : []),
@@ -713,7 +712,6 @@ export default function DeploymentsShow({
                     site={site}
                     hashes={[deployment.full_sha, deployment.previous_sha]}
                     said={story.said}
-                    guide="failed-deploy"
                     onRedeploy={redeploy}
                     onLogLine={(at) => goToLines({ from: at, to: at })}
                 />

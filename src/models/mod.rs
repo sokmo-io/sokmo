@@ -109,7 +109,9 @@ pub use server::{
 pub use server_change::{LostService, ServerChange, StoppedSite};
 pub use server_database::{ProgramState, ServerDatabase, ServerDatabaseReport, ServerProgram, second};
 pub(crate) use server_metric::MetricAlert;
-pub use server_metric::{METRICS_KEPT_DAYS, MetricAlerts, MetricLimits, ServerMetric};
+pub use server_metric::{
+    ALMOST_FULL_PERCENT, METRICS_FRESH_SECONDS, METRICS_KEPT_DAYS, MetricAlerts, MetricLimits, ServerMetric,
+};
 pub use server_pair::{Opening, PairNetwork, PairProblem, PairState, ServerPair, ServerPairPolicy};
 pub use server_php_report::{ExtensionReport, ServerPhpReport};
 pub use server_security::{SecurityAcceptance, ServerSecurity};

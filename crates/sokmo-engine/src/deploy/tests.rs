@@ -10,6 +10,7 @@ use crate::step::{StepEvent, StepStatus};
 mod built;
 mod deadline;
 mod download;
+mod full_disk;
 mod health;
 mod php;
 mod sequence;
@@ -2886,8 +2887,13 @@ awk() {
 }
 pg_lsclusters() { echo '18 main 5432 down postgres /data /var/log/postgresql/log'; }
 df() {
-    test "$*" = "-B1 --output=avail,pcent,target -- / /home /data" || exit 1
-    printf 'Avail Use%% Mounted on\n999999999 20%% /\n999999999 20%% /\n999999999 40%% /data\n'
+    case "$*" in
+        "-B1 --output=avail,pcent,target -- / /home /data")
+            printf 'Avail Use%% Mounted on\n999999999 20%% /\n999999999 20%% /\n999999999 40%% /data\n' ;;
+        "--output=itotal,iavail,target -- / /home /data")
+            printf 'Inodes IFree Mounted on\n6000 5000 /\n6000 5000 /\n0 0 /data\n' ;;
+        *) exit 1 ;;
+    esac
 }
 journalctl() {
     test "$*" = "--since=@12345 --no-pager -q -o cat -n 40 _UID=1234 _SYSTEMD_UNIT=example-com-web.service" && echo 'site log'
@@ -2917,7 +2923,9 @@ journalctl() {
     );
     assert_eq!(data["app_log"][0], "site log");
     assert_eq!(data["workers"][0]["Id"], "example-com-worker@1.service");
+    assert_eq!(data["disks"][0]["free_files"], 5000);
     assert_eq!(data["disks"][1]["mount"], "/data");
+    assert!(data["disks"][1].get("free_files").is_none());
     assert_eq!(data["oom_kills"]["web"], 0);
 }
 

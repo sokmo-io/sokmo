@@ -5,7 +5,7 @@ mod changes;
 mod redis;
 
 pub(crate) use agent::{AgentRepair, agent_recovered, agent_silent};
-use changes::about_change;
+use changes::{about_change, almost_full_disk};
 pub(crate) use changes::{services_stopped, sites_stopped};
 pub(crate) use redis::{redis_has_room, redis_nearly_full};
 use std::time::Duration;
@@ -445,12 +445,13 @@ pub(crate) fn database_unchecked(
 }
 
 /// The one alert for a database program that takes no connections. `change` is an update or a restart of
-/// the server that it did not come back from.
+/// the server that it did not come back from. `almost_full` is the used part of a disk with little room.
 pub(crate) fn database_down(
     server: &Server,
     monitor: &DatabaseMonitor,
     sites: &[Site],
     change: Option<&ServerChange>,
+    almost_full: Option<i16>,
 ) -> Notice {
     let name = monitor.program().name();
     let since = clock(monitor.failing_since);
@@ -477,6 +478,7 @@ pub(crate) fn database_down(
         _ => " Pages that need data fail, even on sites that pass their health check.",
     });
     let verb = if monitor.runs() { "Restart" } else { "Start" };
+    text.push_str(&almost_full.map(almost_full_disk).unwrap_or_default());
     text.push_str(&format!(
         " {verb} it on the server's page. Sokmo tells you when it works again."
     ));

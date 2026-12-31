@@ -61,6 +61,9 @@ fi
 
 echo '[disks]'
 df -B1 --output=avail,pcent,target -- / /home "$data" || true
+# A disk can have space and no free place for one more file. Some file systems have no such limit and say 0 of 0.
+echo '[files]'
+df --output=itotal,iavail,target -- / /home "$data" || true
 
 # Keep untrusted messages last so they cannot supply another measurement.
 echo '[journal]'
