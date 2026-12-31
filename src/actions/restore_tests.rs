@@ -390,7 +390,7 @@ pub(super) fn never_started(restore: &BackupRestore) -> Why {
 /// program, or a site that is being set up.
 ///
 /// A build goes before it only on the server that builds. Elsewhere the deploy of that site has not begun, and
-/// it stops the test when it does.
+/// it stops the test when it does. Of one with an unknown status nobody knows that.
 ///
 /// First copies of other sites do not go before a test that one needs: each is opened soon after it was sent.
 /// The removal of a copy that waits for a newer agent does not go first either: that can take days.
@@ -424,11 +424,12 @@ pub(super) async fn in_the_way(server_id: u64, test: &BackupRestore) -> laravel:
             ) OR EXISTS (
                 SELECT FROM sites WHERE (server_id = {server} OR database_server_id = {server})
                     AND (setup_status = 'running' OR EXISTS (
-                        SELECT FROM deployments WHERE site_id = sites.id AND status IN ('queued', 'running')
-                            AND NOT EXISTS (
+                        SELECT FROM deployments WHERE site_id = sites.id AND status NOT IN ('succeeded', 'failed', 'rolled_back')
+                            AND (finished_at IS NULL OR status IN ('queued', 'running'))
+                            AND NOT (status IN ('queued', 'running') AND EXISTS (
                                 SELECT FROM site_builds WHERE deployment_id = deployments.id
                                     AND state IN ('waiting', 'running') AND server_id <> {server}
-                            )
+                            ))
                     ) OR EXISTS (
                         SELECT FROM site_php_changes WHERE site_id = sites.id
                             AND (state IN ('queued', 'running') OR leftover IN ('queued', 'removing'))

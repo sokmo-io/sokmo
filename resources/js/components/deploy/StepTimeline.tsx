@@ -62,7 +62,7 @@ export function StepTimeline({ steps, deploymentId, onSelect, hasLog }: Timeline
                 const state = step.key === 'rollback' && step.status === 'ok' ? 'rolled-back' : step.status;
                 const status = state === 'rolled-back' ? 'rolled back' : stepStatusLabel[state];
                 const selectable = hasLog?.(step.position) ?? step.status !== 'pending';
-                const timed = step.duration_ms != null && state !== 'skipped' && state !== 'pending';
+                const timed = step.duration_ms != null && !['skipped', 'pending', 'unknown'].includes(state);
                 const ticking = state === 'running' && step.started_at;
                 const content = (
                     <>

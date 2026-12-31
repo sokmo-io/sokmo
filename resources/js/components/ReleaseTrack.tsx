@@ -6,7 +6,7 @@ import { useScrub } from '@/components/charts/Scrub';
 import { cn } from '@/lib/cn';
 import { firstLine } from '@/lib/commit';
 import { formatDuration, formatNumber, shortSha } from '@/lib/format';
-import { wentLive, type Tone } from '@/lib/status';
+import { underWay, wentLive, type Tone } from '@/lib/status';
 import type { DeploymentRow } from '@/types/models';
 
 /** So many have room for their commit and a large mark on a phone, and so many on a wide card. */
@@ -39,10 +39,9 @@ export function servingDeploy(deployments: DeploymentRow[], release?: number | n
     );
 }
 
-const underWay = ({ status }: DeploymentRow) => status === 'queued' || status === 'running';
-
-/** How the last deploys ended, in one sentence. */
+/** How the last deploys ended, in one sentence. None when nobody knows it of one. */
 function summary(deployments: DeploymentRow[]): string {
+    if (deployments.some(({ status }) => status === 'unknown')) return '';
     const ended = deployments.filter((deployment) => !underWay(deployment));
     const live = ended.filter(wentLive).length;
     const all = formatNumber(ended.length);

@@ -16,8 +16,8 @@ use crate::actions::php_versions::today;
 use crate::actions::server_builds::builds_here;
 use crate::actions::site_protection::{self, live_code};
 use crate::models::{
-    BuildsOn, Deployment, DeploymentStatus, GitHubApp, HealthCheck, OUT_OF_REACH, Project, ProtectionMode, Provider,
-    Runtime, ServerStatus, SetupStatus, Site, SiteStatus, VisitorAnswer, VisitorQuestion,
+    BuildsOn, Deployment, GitHubApp, HealthCheck, OUT_OF_REACH, Project, ProtectionMode, Provider, Runtime,
+    ServerStatus, SetupStatus, Site, SiteStatus, VisitorAnswer, VisitorQuestion,
 };
 
 #[derive(Serialize)]
@@ -378,9 +378,9 @@ pub(crate) fn response_ms(site: &Site) -> Option<i32> {
 /// Its status, or that a deploy waits or runs.
 fn status_now(site: &Site) -> SiteStatus {
     site.status.with_deploy(
-        site.latest_deployment.as_ref().is_some_and(|deployment| {
-            matches!(deployment.status, DeploymentStatus::Queued | DeploymentStatus::Running)
-        }),
+        site.latest_deployment
+            .as_ref()
+            .is_some_and(|deployment| deployment.status.is_active(deployment.finished_at)),
     )
 }
 

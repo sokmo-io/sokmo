@@ -36,6 +36,7 @@ pub(super) fn deployment(deployment: &Deployment, redactor: &Redactor) -> sokmo_
             Trigger::Push => sokmo_mcp::Trigger::Push,
             Trigger::Manual => sokmo_mcp::Trigger::Manual,
             Trigger::Mcp => sokmo_mcp::Trigger::Mcp,
+            Trigger::Unknown => sokmo_mcp::Trigger::Unknown,
         },
         actor: deployment.actor.clone(),
         status: status(deployment.status),

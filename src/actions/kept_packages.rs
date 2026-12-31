@@ -72,7 +72,7 @@ pub async fn can_do_without(
     let stays = match deployment.status {
         DeploymentStatus::Succeeded => site.current_release_id == Some(deployment.release_id),
         DeploymentStatus::Failed | DeploymentStatus::RolledBack => true,
-        DeploymentStatus::Queued | DeploymentStatus::Running => false,
+        DeploymentStatus::Queued | DeploymentStatus::Running | DeploymentStatus::Unknown => false,
     };
     if !stays {
         return Ok(false);

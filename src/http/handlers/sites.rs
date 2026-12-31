@@ -309,7 +309,8 @@ async fn row_details(sites: &[i64]) -> laravel::Result<HashMap<i64, RowDetails>>
             live.created_at AS last_deploy_at, site_monitors.down_since,
             EXISTS (
                 SELECT 1 FROM deployments
-                WHERE deployments.site_id = sites.id AND deployments.status IN ('queued', 'running')
+                WHERE deployments.site_id = sites.id AND deployments.status NOT IN ('succeeded', 'failed', 'rolled_back')
+                    AND (deployments.finished_at IS NULL OR deployments.status IN ('queued', 'running'))
             ) AS deploying,
             COALESCE((
                 SELECT status IN ('failed', 'rolled_back') AND NOT build_stopped

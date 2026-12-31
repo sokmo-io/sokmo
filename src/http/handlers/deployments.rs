@@ -56,9 +56,6 @@ struct DeploymentDetail {
 
 const PER_PAGE: u64 = 25;
 
-/// Deploys that wait or run. They have their own group, so the pages below only hold finished ones.
-const ACTIVE: [DeploymentStatus; 2] = [DeploymentStatus::Running, DeploymentStatus::Queued];
-
 #[laravel::query]
 pub struct Filters {
     site: Option<Uuid>,
@@ -254,14 +251,14 @@ pub async fn index(
         None => Deployment::in_project(team.id, project.as_ref().map(|project| project.id)),
     };
 
-    // Read before the finished ones: a deploy that ends in between shows twice until the next poll,
-    // instead of not at all.
+    // Their own group. Read before the finished ones: a deploy that ends in between shows twice until the next
+    // poll, instead of not at all.
     let mut active = Vec::new();
     if matches!(filters.result, None | Some(ResultFilter::Running)) {
         active = Box::pin(
             deployments
                 .clone()
-                .filter(Deployment::status.is_in(ACTIVE))
+                .filter(Deployment::active())
                 .with((Deployment::site.with(Site::favicon_version), Deployment::release))
                 .order_by(Deployment::created_at.desc())
                 .order_by(Deployment::id.desc())
@@ -272,7 +269,7 @@ pub async fn index(
     }
 
     let finished = match filters.result {
-        None => Some(deployments.filter(Deployment::status.is_not_in(ACTIVE))),
+        None => Some(deployments.filter(!Deployment::active())),
         // A build that somebody stopped is not a failure.
         Some(result) => result
             .finished_status()
@@ -517,7 +514,12 @@ fn log(deployment: &Deployment, steps: &[DeploymentStep]) -> Vec<LogLine> {
     let mut lines = Vec::new();
     let mut elapsed_ms: i64 = 0;
 
-    for step in steps.iter().filter(|step| step.status != StepStatus::Pending) {
+    let began = |step: &&DeploymentStep| match step.status {
+        StepStatus::Pending => false,
+        StepStatus::Unknown => step.started_at.is_some(),
+        _ => true,
+    };
+    for step in steps.iter().filter(began) {
         let (start, end) = step_clock(
             started_at,
             elapsed_ms,
@@ -651,7 +653,10 @@ async fn step_rows(deployment: &Deployment, mut steps: Vec<StepRow>) -> laravel:
     for step in &mut steps {
         step.typical_duration_ms = typical.get(&step.key).copied();
         let Some(started) = deployment.started_at else { continue };
-        if matches!(step.status, StepStatus::Pending | StepStatus::Skipped) {
+        if matches!(
+            step.status,
+            StepStatus::Pending | StepStatus::Skipped | StepStatus::Unknown
+        ) {
             continue;
         }
 

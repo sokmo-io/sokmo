@@ -12,7 +12,7 @@ pub use refusals::{AgeUnknown, LiveUnknown, NewerBuildLive, NoLongerWanted, NotF
 use crate::jobs::RunDeployment;
 use crate::models::{
     ActorType, AuditLog, BuildCommands, Deployment, DeploymentStatus, DeploymentStep, OUT_OF_REACH, Release, Runtime,
-    Server, ServerStatus, SetupStatus, Site, SiteSetup, StepStatus, Trigger, User,
+    Server, ServerStatus, SetupStatus, Site, SiteBuild, SiteSetup, StepStatus, Trigger, User,
 };
 
 /// The steps of a deploy as `(key, label)`, in the engine's order (`sokmo_engine::DeployPlan`). A site that
@@ -729,7 +729,16 @@ pub(crate) async fn active(site: &Site) -> laravel::Result<bool> {
 }
 
 pub(super) fn is_active() -> db::Condition {
-    Deployment::status.is_in([DeploymentStatus::Queued, DeploymentStatus::Running])
+    Deployment::active()
+}
+
+/// Whether no deploy works on the site, or only a build that has not become one yet. The build of a deploy with an
+/// unknown status does not say that.
+pub(super) async fn only_building(site: &Site) -> laravel::Result<bool> {
+    let open = SiteBuild::open().filter(SiteBuild::site_id.eq(site.id));
+    let building = Deployment::id.is_in(open.select_column(SiteBuild::deployment_id))
+        & Deployment::status.is_in([DeploymentStatus::Queued, DeploymentStatus::Running]);
+    Ok(!site.deployments().filter(is_active() & !building).exists().await?)
 }
 
 /// Whether something else than a deploy holds the site. Its setup shares the lock: it writes the units and

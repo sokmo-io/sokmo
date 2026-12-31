@@ -10,6 +10,8 @@
 //! Who may take, replace or end a build follows from its state, its job and who asked for it. The table is in
 //! the decision; [`begin`], [`claim`] and [`close`] are the three places that keep to it.
 
+pub mod newer_deploys;
+
 use laravel::db::{self, Json};
 use laravel::model::{create, update};
 use laravel::prelude::*;
@@ -374,7 +376,8 @@ async fn waiting_push(site_id: u64) -> laravel::Result<Option<(Deployment, SiteB
         .await?;
     let Some(build) = waiting else { return Ok(None) };
     let deployment = Deployment::find_or_fail(build.deployment_id).await?;
-    Ok(of_a_push(&deployment).then_some((deployment, build)))
+    let known = deployment.status != DeploymentStatus::Unknown;
+    Ok((known && of_a_push(&deployment)).then_some((deployment, build)))
 }
 
 /// Ends the push that waits, in the transaction that gives the site another branch or place. The site is locked, and
@@ -629,7 +632,11 @@ async fn new_release(site: &Site, commit: &NextPush, branch: Option<&str>) -> la
 
 /// Every minute: goes on with the builds that a worker left, and begins with the pushes that wait.
 pub async fn move_along() -> laravel::Result<()> {
-    for build_id in SiteBuild::open().order_by(SiteBuild::id).pluck(SiteBuild::id).await? {
+    // Not those that `advance` leaves alone.
+    let known = SiteBuild::open().filter(db::raw!(
+        "(site_builds.job_id IS NOT NULL OR site_builds.deployment_id IN (SELECT id FROM deployments WHERE status IN ('queued', 'running', 'succeeded', 'failed', 'rolled_back')))"
+    ));
+    for build_id in known.order_by(SiteBuild::id).pluck(SiteBuild::id).await? {
         BuildSite { build_id }.dispatch().await?;
     }
     let waiting = Site::query()
@@ -713,10 +720,13 @@ pub async fn advance(remote: &dyn Remote, github: &GitHub, id: u64) -> laravel::
     };
     let site = Site::find_or_fail(build.site_id).await?;
     let server = Server::find_or_fail(build.server_id).await?;
+    let deployment = Deployment::find_or_fail(build.deployment_id).await?;
+    if deployment.status == DeploymentStatus::Unknown {
+        return newer_deploys::look(remote, &build, &server).await;
+    }
     if build.job_id.is_some() {
         return Box::pin(follow(remote, build, &site, &server)).await;
     }
-    let deployment = Deployment::find_or_fail(build.deployment_id).await?;
     if site.next_push.is_some() && of_a_push(&deployment) {
         Box::pin(begin(site.id)).await?;
         if Site::find_or_fail(site.id).await?.next_push.is_some() {
@@ -739,16 +749,18 @@ pub async fn advance(remote: &dyn Remote, github: &GitHub, id: u64) -> laravel::
 }
 
 /// The builds of a server that wait for their turn, in the order of it. A push that only GitHub can explain is
-/// not in line, so it holds up no other site. The state stands in the SQL, or PostgreSQL cannot use the index
-/// `site_builds_open` once it plans the question for any state, and reads every build.
+/// not in line, so it holds up no other site. Nor is one whose deploy has an unknown status. The state stands in the
+/// SQL, or PostgreSQL cannot use the index `site_builds_open` once it plans the question for any state, and reads
+/// every build.
 fn in_line(server_id: u64) -> db::Builder<SiteBuild> {
     SiteBuild::query()
         .filter(SiteBuild::server_id.eq(server_id))
         .filter(db::raw!(
             "site_builds.state = 'waiting' AND NOT EXISTS (
                 SELECT FROM sites JOIN deployments ON deployments.site_id = sites.id
-                WHERE deployments.id = site_builds.deployment_id AND deployments.trigger = 'push'
-                  AND sites.next_push ->> 'unsure_since' IS NOT NULL
+                WHERE deployments.id = site_builds.deployment_id
+                  AND (deployments.status NOT IN ('queued', 'running')
+                    OR deployments.trigger = 'push' AND sites.next_push ->> 'unsure_since' IS NOT NULL)
             )"
         ))
         .order_by(SiteBuild::id)
@@ -1752,17 +1764,6 @@ pub async fn packed(deployment_id: u64) -> laravel::Result<Option<String>> {
     let build = SiteBuild::of(deployment_id).await?;
     let build = build.filter(|build| build.state == BuildState::Built);
     Ok(build.and_then(|build| Some(build.job_id?.to_string())))
-}
-
-/// Whether no deploy works on the site, or only a build that has not become one yet.
-pub(super) async fn only_building(site: &Site) -> laravel::Result<bool> {
-    let open = SiteBuild::open().filter(SiteBuild::site_id.eq(site.id));
-    let building = open.select_column(SiteBuild::deployment_id);
-    let others = site
-        .deployments()
-        .filter(Deployment::status.is_in([DeploymentStatus::Queued, DeploymentStatus::Running]))
-        .filter(Deployment::id.is_not_in(building));
-    Ok(!others.exists().await?)
 }
 
 /// Before the removal of a site: ends its build, and removes a packed release that no deploy took.

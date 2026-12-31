@@ -30,7 +30,8 @@ const DEPLOY_LOG: &str = "Show each step of a deployment with its status, durati
 const DEPLOY_SITE: &str = "Deploy the newest recorded build of a full SHA. Check site_status and confirm the SHA first. \
     A site that its own server builds (get_build) takes the newest commit of its branch and builds it. \
     Returns the deployment_id at once while the deploy runs in the background: \
-    poll deploy_log until its status is succeeded, failed or rolled_back. A deploy \
+    poll deploy_log until its status is succeeded, failed or rolled_back, or unknown with finished_at set: \
+    then the deploy is over and its outcome is unknown. A deploy \
     rolls back after a failed health check unless diagnosis finds a server problem. Needs a token with the deploy \
     scope.";
 

@@ -143,13 +143,14 @@ async fn delete_deployments(before: Timestamp) -> laravel::Result<u64> {
                                    AND (deployments.started_at IS NULL OR bool_or(step.status = 'failed'))
                             FROM deployment_steps AS step WHERE step.deployment_id = deployments.id
                         ) IS TRUE)), MAX(id))]) FROM deployments
-                        WHERE status NOT IN ('queued', 'running') AND release_id = ANY(ARRAY(
+                        WHERE status IN ('succeeded', 'failed', 'rolled_back') AND release_id = ANY(ARRAY(
                             SELECT id FROM releases
                             WHERE site_id = sites.id
                               AND (kept_position IS NOT NULL OR id = sites.current_release_id
                                    OR EXISTS (
                                        SELECT 1 FROM deployments active
-                                       WHERE active.site_id = sites.id AND active.status IN ('queued', 'running')
+                                       WHERE active.site_id = sites.id AND active.status NOT IN ('succeeded', 'failed', 'rolled_back')
+                                         AND (active.finished_at IS NULL OR active.status IN ('queued', 'running'))
                                          AND releases.id IN (active.release_id, active.previous_release_id)
                                    ))
                         ))
@@ -161,7 +162,7 @@ async fn delete_deployments(before: Timestamp) -> laravel::Result<u64> {
                     WHERE site_id = sites.id
                         AND created_at < {before}
                         AND (created_at, id) < (last_kept.created_at, last_kept.id)
-                        AND status NOT IN ('queued', 'running')
+                        AND status IN ('succeeded', 'failed', 'rolled_back')
                         AND id <> ALL (last_attempts.ids)
                     LIMIT {batch}
                 ) AS old

@@ -78,7 +78,7 @@ async fn queued_deploy(
     let actor = match trigger {
         Trigger::Mcp => Actor::Agent("claude-code"),
         Trigger::Push => Actor::GitHub,
-        Trigger::Manual => Actor::User(&user),
+        Trigger::Manual | Trigger::Unknown => Actor::User(&user),
     };
     let deployment = actions::deployments::deploy(&site, &releases[1], trigger, actor).await?;
 

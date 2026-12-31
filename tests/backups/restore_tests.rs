@@ -653,6 +653,14 @@ async fn a_build_on_another_server_does_not_hold_up_a_test(app: Application) -> 
         state: BuildState::Running
     })
     .await?;
+    let id = deployment.id.cast_signed();
+    laravel::db::query!("UPDATE deployments SET status = 'dreaming' WHERE id = {id}")
+        .update()
+        .await?;
+    waits("only a newer panel knows what its deploy does").await?;
+    laravel::db::query!("UPDATE deployments SET status = 'running' WHERE id = {id}")
+        .update()
+        .await?;
     Box::pin(it.sent()).await?;
     Ok(())
 }

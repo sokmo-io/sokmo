@@ -9,8 +9,7 @@ use crate::http::resources::release_sha;
 use crate::http::server_contents::ServerLists;
 use crate::http::server_marks::ServerMarks;
 use crate::models::{
-    Deployment, DeploymentStatus, Project, Provider, Runtime, Server, ServerRole, ServerStatus, Site, SiteStatus, Team,
-    User,
+    Deployment, Project, Provider, Runtime, Server, ServerRole, ServerStatus, Site, SiteStatus, Team, User,
 };
 
 /// Every site and server of the team, by name, for the search (Cmd+K) and the fields that pick a
@@ -64,7 +63,7 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
     // Counted as in `FleetCounts`: a queued deploy says so before the site's own status does.
     let deploying = Deployment::query()
         .filter(Deployment::team_id.eq(team.id))
-        .filter(Deployment::status.is_in([DeploymentStatus::Queued, DeploymentStatus::Running]))
+        .filter(Deployment::active())
         .pluck(Deployment::site_id)
         .await?;
     let projects: HashMap<_, _> = Project::for_team(team.id)

@@ -302,6 +302,7 @@ fn status(status: Status) -> sokmo_mcp::DeploymentStatus {
         Status::Succeeded => sokmo_mcp::DeploymentStatus::Succeeded,
         Status::Failed => sokmo_mcp::DeploymentStatus::Failed,
         Status::RolledBack => sokmo_mcp::DeploymentStatus::RolledBack,
+        Status::Unknown => sokmo_mcp::DeploymentStatus::Unknown,
     }
 }
 
@@ -1481,6 +1482,7 @@ impl PanelApi for Panel {
                                 StepStatus::Ok => sokmo_mcp::StepStatus::Ok,
                                 StepStatus::Failed => sokmo_mcp::StepStatus::Failed,
                                 StepStatus::Skipped => sokmo_mcp::StepStatus::Skipped,
+                                StepStatus::Unknown => sokmo_mcp::StepStatus::Unknown,
                             },
                             output: plain_output(&redactor.redact(&step.output)),
                             duration_ms: step.duration_ms.and_then(|ms| u64::try_from(ms).ok()),

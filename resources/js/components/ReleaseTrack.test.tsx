@@ -74,3 +74,9 @@ it('does not call a release serving while its site is down', () => {
     expect(text).toContain('Down');
     expect(text).not.toContain('Serving');
 });
+
+it('does not say how many went live when nobody knows it of one', () => {
+    const [unknown, ...known] = deploys('unknown', 'succeeded', 'succeeded');
+    for (const finished_at of [undefined, '2026-12-21T10:01:00Z'])
+        expect(show([{ ...unknown!, finished_at }, ...known], 9)).not.toContain('went live');
+});

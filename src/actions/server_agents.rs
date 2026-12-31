@@ -2,7 +2,7 @@
 use laravel::model::update;
 use sokmo_engine::agent;
 
-use crate::models::{AgentPhase, Daemon, DaemonKind, Deployment, DeploymentStatus, Server, SetupStatus, Site};
+use crate::models::{AgentPhase, Daemon, DaemonKind, Deployment, Server, SetupStatus, Site};
 use crate::services::{
     commands::require,
     jobs,
@@ -40,7 +40,7 @@ pub async fn enroll(remote: &dyn Remote, server: &mut Server) -> laravel::Result
     if !ids.is_empty()
         && Deployment::query()
             .filter(Deployment::site_id.is_in(ids))
-            .filter(Deployment::status.is_in([DeploymentStatus::Queued, DeploymentStatus::Running]))
+            .filter(Deployment::active())
             .exists()
             .await?
     {

@@ -622,7 +622,10 @@ made safe, so a new name there needs step 2 first.
 | Event of a message, and the events of a channel | Keeps it. The message is not held back | Done |
 | Reason why a build never began (`failed_builds`) | Shows the build as failed | Open |
 | Reason of a leftover database, state of a sent message | Shows it as unknown | Open |
-| Status of a deploy, a build or a step | Busy. No other deploy or build starts beside it | Open |
+| Status of a deploy | Busy until `finished_at` is set. No other deploy starts beside it, and a person can stop its open build. A build that was sent ends when the server says so, and the deploy stays as it is | Done |
+| Trigger of a deploy | Goes on, and names no trigger | Done |
+| Status of a step of a deploy | Shows it as unknown. The step has not finished | Done |
+| Status of a build (`site_builds.state`) | Busy. No other build starts beside it | Open |
 | Kind or status of a backup | Shows **Unknown** in history. Leaves the row and file alone and never counts it as a good copy. Its site waits for `finished_at`. The server waits up to 7 hours for a sent job or 90 seconds after a claim | Done |
 | Status of a copy of the panel | Busy. Its file stays | Open |
 | Trigger of a backup | Leaves that backup alone and goes on with the others | Open |

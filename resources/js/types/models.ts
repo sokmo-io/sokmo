@@ -23,9 +23,10 @@ export type ServerProvider = (typeof import('@/components/icons/Chips').provider
 /** `unchecked`: up at its last check, but that is more than five minutes ago. */
 export type SiteStatus = 'up' | 'down' | 'deploying' | 'waiting' | 'unchecked';
 export type Runtime = 'rust' | 'go' | 'php';
-export type DeploymentStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'rolled_back';
-export type DeploymentTrigger = 'push' | 'manual' | 'mcp';
-export type StepStatus = 'pending' | 'running' | 'ok' | 'failed' | 'skipped';
+/** Here and in the next two, `unknown` is a name that only a newer panel knows. */
+export type DeploymentStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'rolled_back' | 'unknown';
+export type DeploymentTrigger = 'push' | 'manual' | 'mcp' | 'unknown';
+export type StepStatus = 'pending' | 'running' | 'ok' | 'failed' | 'skipped' | 'unknown';
 export type ActorType = 'user' | 'agent' | 'github' | 'sokmo';
 export type TokenScope = 'read' | 'deploy' | 'admin';
 export type LogKind = 'info' | 'warn' | 'err' | 'ok';
@@ -1374,6 +1375,8 @@ export interface DeploymentRow {
     live_at?: Timestamp;
     /** When the release from before was back. Only on a deploy that was rolled back. */
     went_back_at?: Timestamp;
+    /** Only with an unknown status, which does not say whether the deploy is over. */
+    finished_at?: Timestamp | null;
     created_at: Timestamp;
 }
 

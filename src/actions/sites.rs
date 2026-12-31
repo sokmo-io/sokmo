@@ -24,7 +24,7 @@ use crate::actions::database_programs::{self, Asked, Standing};
 use crate::actions::server_removal::LoginElsewhere;
 use crate::actions::server_visitors::{Checked, Wish};
 use crate::actions::{
-    database_copies, kept_databases, metrics, open_logins, php_versions, restores, server_builds, server_removal,
+    database_copies, deployments, kept_databases, metrics, open_logins, php_versions, restores, server_removal,
     site_changes, site_redis,
 };
 use crate::jobs::{RemoveSite, SetUpSite};
@@ -938,7 +938,7 @@ fn first_free_port(existing: &[Site]) -> Option<i32> {
 
 /// Whether a job is working on any of these sites.
 pub(crate) async fn busy(sites: &[Site]) -> laravel::Result<bool> {
-    use crate::models::{Deployment, DeploymentStatus};
+    use crate::models::Deployment;
     for site in sites {
         if site_held(site).await? {
             return Ok(true);
@@ -946,7 +946,7 @@ pub(crate) async fn busy(sites: &[Site]) -> laravel::Result<bool> {
     }
     Deployment::query()
         .filter(Deployment::site_id.is_in(sites.iter().map(|site| site.id)))
-        .filter(Deployment::status.is_in([DeploymentStatus::Queued, DeploymentStatus::Running]))
+        .filter(Deployment::active())
         .exists()
         .await
 }
@@ -1045,7 +1045,7 @@ pub async fn remove(
             invalid!(confirmation => "This site is already being removed.");
         }
         // The job ends a build that runs. The rest has to end first.
-        let holds = site_held(&site).await? || !server_builds::only_building(&site).await?;
+        let holds = site_held(&site).await? || !deployments::only_building(&site).await?;
         if app.switching_agent || holds {
             invalid!(confirmation => "Wait for setup and deployments to finish.");
         }

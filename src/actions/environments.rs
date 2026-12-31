@@ -28,8 +28,8 @@ use super::database_logins::OwnDatabase;
 use super::{baseline, databases};
 use crate::jobs::PushEnvironment;
 use crate::models::{
-    ActorType, AuditLog, Deployment, DeploymentStatus, KeyChange, Runtime, Server, SetupStatus, Site, SitePolicy,
-    SiteStatus, StorageConnection, User, environment_key,
+    ActorType, AuditLog, Deployment, KeyChange, Runtime, Server, SetupStatus, Site, SitePolicy, SiteStatus,
+    StorageConnection, User, environment_key,
 };
 use crate::services::commands;
 use crate::services::remote::{Connection, Remote};
@@ -352,11 +352,7 @@ pub(crate) async fn busy(site: &Site) -> laravel::Result<bool> {
         || site.setup_status == SetupStatus::Running
         || site.status == SiteStatus::Deploying
         || super::site_changes::running(site.id).await?
-        || site
-            .deployments()
-            .filter(Deployment::status.is_in([DeploymentStatus::Queued, DeploymentStatus::Running]))
-            .exists()
-            .await?)
+        || site.deployments().filter(Deployment::active()).exists().await?)
 }
 
 /// Saves every change or none. Without changes, a retry uses the last saved input, including its

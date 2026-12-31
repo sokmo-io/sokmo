@@ -36,6 +36,8 @@ export function stepsInOneLine(steps: DeploymentStep[]): { state: StepState; tex
     if (failed) return { state: 'failed', text: `Stopped at ${stepName(failed)}` };
     const running = steps.find((step) => step.status === 'running');
     if (running) return { state: 'running', text: `Now at ${stepName(running)}` };
+    const unknown = steps.find((step) => step.status === 'unknown');
+    if (unknown) return { state: 'unknown', text: `${stepName(unknown)}: unknown` };
     if (steps.every((step) => step.status === 'ok' || step.status === 'skipped')) {
         return { state: 'ok', text: 'Every step is done' };
     }
@@ -74,6 +76,7 @@ export function DeploySteps({
     onSelect,
     hasLog,
     packages,
+    unknown = false,
 }: {
     /** In order. */
     steps: DeploymentStep[];
@@ -81,10 +84,13 @@ export function DeploySteps({
     onSelect: (position: number) => void;
     hasLog: (position: number) => boolean;
     packages?: PackagesOrigin[];
+    /** Nobody knows what the deploy does, so nothing here says that it starts. */
+    unknown?: boolean;
 }) {
     const [open, setOpen] = useState(false);
     const done = steps.filter((step) => step.status === 'ok').length;
-    const line = stepsInOneLine(steps);
+    const known = stepsInOneLine(steps);
+    const line = unknown && known.state === 'pending' ? { state: 'unknown' as const, text: 'Unknown' } : known;
     return (
         <Card as="section" aria-labelledby="steps-title">
             <CardHeader
@@ -123,7 +129,7 @@ export function DeploySteps({
                 </>
             ) : (
                 <p className="mx-4 mb-4 rounded-md border border-dashed border-line-strong/70 px-3 py-3 text-[12px] text-fg-subtle">
-                    Waiting in the queue. The steps appear as soon as the deploy starts.
+                    {unknown ? 'Unknown' : 'Waiting in the queue. The steps appear as soon as the deploy starts.'}
                 </p>
             )}
             <PackagesUsed packages={packages} />

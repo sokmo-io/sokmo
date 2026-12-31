@@ -15,9 +15,7 @@ use crate::actions::sites::Turn;
 use crate::actions::{
     agent_updates, databases, environments, kept_databases, php_versions, restore_tests, site_changes, site_redis,
 };
-use crate::models::{
-    ActorType, AuditLog, Deployment, DeploymentStatus, Server, ServerStatus, SetupStatus, Site, SiteDatabase,
-};
+use crate::models::{ActorType, AuditLog, Deployment, Server, ServerStatus, SetupStatus, Site, SiteDatabase};
 use crate::services::commands;
 use crate::services::remote::{Connection, Remote};
 use crate::support::redact::Redactor;
@@ -115,7 +113,7 @@ async fn claim(server_id: u64, site_id: u64) -> laravel::Result<Claim> {
 
         let deploying = Deployment::query()
             .filter(Deployment::site_id.eq(site_id))
-            .filter(Deployment::status.is_in([DeploymentStatus::Queued, DeploymentStatus::Running]))
+            .filter(Deployment::active())
             .exists()
             .await?;
         // The end of an agent switch sends a first or failed setup again, but not a change of a site.

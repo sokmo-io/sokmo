@@ -1,6 +1,6 @@
 use laravel::auth::{Access, policy};
 use laravel::crypt::Encrypted;
-use laravel::db::{Builder, Condition};
+use laravel::db::{self, Builder, Condition};
 use laravel::model::{BelongsTo, Faker, HasMany, IntoCreate, create, factory, model};
 use laravel::prelude::*;
 use laravel::str::Uuid;
@@ -72,6 +72,9 @@ pub enum Trigger {
     Push,
     Manual,
     Mcp,
+    /// Only a newer panel knows it. It is never saved.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
@@ -82,12 +85,36 @@ pub enum DeploymentStatus {
     Succeeded,
     Failed,
     RolledBack,
+    /// Only a newer panel knows it. It is never saved.
+    #[serde(other)]
+    Unknown,
+}
+
+impl DeploymentStatus {
+    /// Waits or runs. An unknown one counts until the deploy has ended.
+    pub fn is_active(self, finished_at: Option<Timestamp>) -> bool {
+        match self {
+            Self::Queued | Self::Running => true,
+            Self::Unknown => finished_at.is_none(),
+            Self::Succeeded | Self::Failed | Self::RolledBack => false,
+        }
+    }
 }
 
 /// The `cause` of a deploy whose release works and stays live, while visitors do not reach its server.
 pub const OUT_OF_REACH: &str = "domain";
 
 impl Deployment {
+    /// [`DeploymentStatus::is_active`] in SQL. The queries that are text say the same. The names stand in it, or
+    /// PostgreSQL cannot use the index `deployments_open_index` once it plans the question for any names.
+    pub fn active() -> Condition {
+        db::raw!(
+            "(deployments.status NOT IN ('succeeded', 'failed', 'rolled_back')
+                AND (deployments.finished_at IS NULL OR deployments.status IN ('queued', 'running')))"
+        )
+        .into()
+    }
+
     /// Somebody has to look at why. A release that visitors cannot reach works, and its site is down until they can.
     pub fn went_wrong(&self) -> bool {
         matches!(self.status, DeploymentStatus::Failed | DeploymentStatus::RolledBack)
@@ -200,6 +227,9 @@ pub enum StepStatus {
     Ok,
     Failed,
     Skipped,
+    /// Only a newer panel knows it. It is never saved, and the step has not finished.
+    #[serde(other)]
+    Unknown,
 }
 
 pub struct DeploymentPolicy;

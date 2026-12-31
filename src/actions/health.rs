@@ -179,7 +179,9 @@ impl Unchecked {
              ) c ON true
              -- Only the last few deploys of a site without a check: every page asks this. By time, see newest.rs.
              LEFT JOIN LATERAL (
-                SELECT max(finished_at) AS finished_at, bool_or(status IN ('queued', 'running')) AS active FROM (
+                SELECT max(finished_at) AS finished_at,
+                    bool_or(status NOT IN ('succeeded', 'failed', 'rolled_back')
+                        AND (finished_at IS NULL OR status IN ('queued', 'running'))) AS active FROM (
                     SELECT finished_at, status FROM deployments
                     WHERE site_id = s.id AND (c.checked_at IS NULL OR c.checked_at < {silent})
                     ORDER BY created_at DESC, id DESC LIMIT 5

@@ -1,6 +1,8 @@
 import type { SiteDetail } from '@/types/models';
 import type { SiteShowPageProps } from '@/types/pages';
 
+import { underWay } from './status';
+
 /** What a site can do now, decided once for its buttons, shortcuts, banners and empty pages. */
 export interface Readiness {
     removing: boolean;
@@ -30,8 +32,7 @@ export function siteReadiness({
     const needsSetup = setup === 'ok' && !removing && (site.set_up === false || Boolean(database_host?.needs_setup));
     return {
         removing,
-        deploying:
-            site.status === 'deploying' || deployments.some((d) => d.status === 'running' || d.status === 'queued'),
+        deploying: site.status === 'deploying' || deployments.some(underWay),
         environmentPending: site.environment_status === 'pending',
         setup,
         setupBusy: setup === 'running' || setup === 'pending',

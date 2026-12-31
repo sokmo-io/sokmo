@@ -15,6 +15,7 @@ async fn deployment_history_and_active_runs_are_indexed(_app: Application) -> la
     .await?
     .or_abort(404)?;
     assert!(predicate.contains("queued") && predicate.contains("running"));
+    assert!(db.schema().has_index("deployments", "deployments_open_index").await?);
     Ok(())
 }
 
