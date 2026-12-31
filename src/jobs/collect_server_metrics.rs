@@ -4,7 +4,7 @@ use laravel::queue::{Queueable, job};
 
 use crate::actions::metrics;
 use crate::config::sokmo::Sokmo;
-use crate::models::{Server, ServerStatus};
+use crate::models::{CHECK_LOCK_MINUTES, Server, ServerStatus};
 use crate::services::remote::Remote;
 
 /// Runs the health scripts on one server and stores the snapshot. Only one poll per server at a time.
@@ -13,7 +13,7 @@ pub struct CollectServerMetrics {
     pub server: Server,
 }
 
-#[job(name = "servers.metrics", queue = "background", tries = 1, timeout = 4.minutes(), unique_for = 5.minutes())]
+#[job(name = "servers.metrics", queue = "background", tries = 1, timeout = 4.minutes(), unique_for = CHECK_LOCK_MINUTES.minutes())]
 impl CollectServerMetrics {
     fn unique_id(&self) -> u64 {
         self.server.id

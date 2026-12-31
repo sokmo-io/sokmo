@@ -15,6 +15,7 @@ mod php_tunnels;
 mod provision_server_job;
 mod server_addresses;
 mod server_agents;
+mod server_checks;
 mod server_databases;
 mod server_host_keys;
 mod server_installs;

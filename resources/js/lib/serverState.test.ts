@@ -67,6 +67,9 @@ it('is quiet while all is well', () => {
     expect(look(web, [site('shop', { status: 'waiting', response_ms: undefined })], fine, reading())[3]).toBe(
         'Works well',
     );
+    // Old enough that a check failed since, and the server may have started again.
+    const before = reading({ at: ago(7 * 60_000), uptime_seconds: 41 * 86_400 });
+    expect(look(web, [site('shop')], fine, before)[3]).toBe('Works well');
     // No reading yet.
     expect(look(web, [], null)[2]).toBe('Ready');
 });

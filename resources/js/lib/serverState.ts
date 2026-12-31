@@ -139,15 +139,22 @@ export interface ServerAnswer {
 
 const DAY = 86_400;
 
+/** A server that answers has a reading every five minutes. After an older one it may have started again. */
+const UPTIME_MS = 6 * 60_000;
+
 const lower = (name: string) => name.replace(/^(Memory|Disk)/, (word) => word.toLowerCase());
 
 /** Such as "MySQL does not listen on 10.0.0.5". */
 export const notListening = ({ kind, unreachable_on: on = [] }: Pick<ServerProgram, 'kind' | 'unreachable_on'>) =>
     `${partName(kind)} does not listen on ${formatList(on)}`;
 
+/** The server answers, and one of the two does not take the key of the other. */
+export const refusesSokmo = ({ connection_problem: problem }: Pick<ServerDetail, 'connection_problem'>) =>
+    problem === 'host_key' || problem === 'key_refused';
+
 /** How a server is, in words. */
 export function serverAnswer(
-    server: Pick<ServerDetail, 'name' | 'unreachable_since' | 'open_alerts' | 'programs'>,
+    server: Pick<ServerDetail, 'name' | 'unreachable_since' | 'connection_problem' | 'open_alerts' | 'programs'>,
     sites: SiteUnit[],
     disk?: DiskOutlook | null,
     reading?: ServerReading | null,
@@ -176,7 +183,9 @@ export function serverAnswer(
 
     switch (trouble) {
         case 'silent':
-            return say('Does not answer', `${server.name} does not answer`, down);
+            return refusesSokmo(server)
+                ? say('Cannot sign in', `Sokmo cannot sign in to ${server.name}`, down)
+                : say('Does not answer', `${server.name} does not answer`, down);
         case 'database': {
             const names = formatList(stopped.map(({ kind }) => partName(kind)));
             const verb = pluralWord(stopped.length, 'does', 'do');
@@ -248,7 +257,8 @@ export function serverAnswer(
         }
     }
     if (!reading) return say('Ready', 'Set up, and waiting for its first readings');
-    const days = Math.floor((reading.uptime_seconds ?? 0) / DAY);
+    const known = Date.now() - Date.parse(reading.at) < UPTIME_MS;
+    const days = known ? Math.floor((reading.uptime_seconds ?? 0) / DAY) : 0;
     return say('Works', days > 0 ? `Works well, for ${plural(days, 'day')} without a restart` : 'Works well');
 }
 

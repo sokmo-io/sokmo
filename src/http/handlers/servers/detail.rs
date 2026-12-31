@@ -12,10 +12,12 @@ use super::tabs::{Open, ServerTab};
 use crate::actions::droplets::STALLED_MINUTES;
 use crate::actions::found_programs::FoundRow;
 use crate::models::{
-    Droplet, DropletProblem, DropletState, Provider, Server, ServerProgram, ServerRole, ServerStatus, User, WebServer,
+    CheckState, Droplet, DropletProblem, DropletState, Provider, Server, ServerProgram, ServerRole, ServerStatus, User,
+    WebServer,
 };
 use crate::notifications::AgentRepair;
 use crate::services::digitalocean::SCOPES;
+use crate::support::connection_problem::ConnectionProblem;
 
 /// The droplet Sokmo creates or created for this server.
 #[derive(Serialize)]
@@ -106,6 +108,11 @@ pub(super) struct ServerDetail {
     unreachable_since: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     metrics_error: Option<String>,
+    /// Only while it does not answer. `null` when its host key was verified and nobody tried since.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    connection_problem: Option<Option<ConnectionProblem>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    check: Option<CheckState>,
     open_alerts: Vec<&'static str>,
     provision_step: i16,
     /// The database programs it has or is getting, PostgreSQL first.
@@ -173,6 +180,7 @@ impl ServerDetail {
         } else {
             None
         };
+        let away = server.unreachable_since();
         let setup_waits = server.setup_waits();
         let agent_too_new = server.newer_agent().is_some();
         let programs_there = if matches!(status, ServerStatus::Ready | ServerStatus::Unknown) {
@@ -190,8 +198,10 @@ impl ServerDetail {
             droplet,
             project_id: server.project.public_id,
             open_alerts: server.metric_alerts.open(),
-            unreachable_since: server.unreachable_since(),
-            metrics_error: server.unreachable_since().and(server.metrics_error),
+            unreachable_since: away,
+            connection_problem: away.map(|_| server.metrics_error.as_deref().map(ConnectionProblem::of)),
+            check: away.map(|_| server.check_state()),
+            metrics_error: away.and(server.metrics_error),
             root_key_choices: connecting.root_key_choices,
             connection: connecting.connection,
             public_key: server.ssh_public_key,

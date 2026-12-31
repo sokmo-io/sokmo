@@ -319,7 +319,14 @@ export interface FoundProgram {
     new?: boolean;
 }
 
+/** Why Sokmo cannot connect to a server. The panel decides it, for the alert too. */
+export type ConnectionProblem = 'host_key' | 'key_refused' | 'refused' | 'silent' | 'unknown';
+
 export interface ServerDetail extends Omit<ServerSummary, 'sites'> {
+    /** Only while it does not answer. Null when its host key was verified and nobody tried since. */
+    connection_problem?: ConnectionProblem | null;
+    /** Only while it does not answer. `late`: a check is due for minutes. It may still run, or the schedule starts the next one. */
+    check?: 'planned' | 'running' | 'late';
     /** Only while the server is not ready. */
     found?: {
         programs: FoundProgram[];

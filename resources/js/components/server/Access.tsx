@@ -16,11 +16,14 @@ import { HostKeyCard } from './HostKey';
 /** How Sokmo gets into the server, and how it knows that it is the right one. */
 export function Access({ page }: { page: ServerShowPageProps }) {
     const { server } = page;
+    const changed = server.connection_problem === 'host_key';
+    const hostKey = server.host_key_fingerprint && <HostKeyCard server={server} mismatch={changed} />;
     return (
         <>
+            {changed && hostKey}
             <OwnLogin server={server} />
             <PanelAccess server={server} canManage={page.can_manage} />
-            {server.host_key_fingerprint && <HostKeyCard server={server} mismatch={false} />}
+            {!changed && hostKey}
         </>
     );
 }
