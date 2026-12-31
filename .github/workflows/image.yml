@@ -1,0 +1,210 @@
+# Builds the image for trying Sokmo on one's own computer, tests it on ARM and x86-64, and publishes it with each
+# release at ghcr.io/sokmo-io/sokmo:
+#
+#   :0.2.0 (or :0.2.0-rc.1)   that version
+#   :latest                   the newest release
+#   :next                     the newest version, also a candidate for tests
+#
+# A pull request that changes the image builds and tests it and publishes nothing.
+name: Image
+
+on:
+    push:
+        tags: ['v*']
+    pull_request:
+        paths:
+            - 'docker/**'
+            - 'scripts/test-image.sh'
+            - '.github/workflows/image.yml'
+
+permissions:
+    contents: read
+
+concurrency:
+    group: image-${{ github.ref }}
+    cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+    licences:
+        name: Collect the licences
+        runs-on: ubuntu-24.04
+        timeout-minutes: 20
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  persist-credentials: false
+
+            - uses: dtolnay/rust-toolchain@stable
+
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: 24
+
+            - name: Collect the licences
+              run: |
+                  cargo install --locked --version =0.9.3 --features cli cargo-about
+                  npm ci --ignore-scripts
+                  mkdir -p dist
+                  node scripts/licences.mjs panel dist/licences.txt
+
+            - uses: actions/upload-artifact@v7
+              with:
+                  name: licences
+                  path: dist/licences.txt
+                  if-no-files-found: error
+                  retention-days: 7
+
+    build:
+        name: Build and test for ${{ matrix.machine }}
+        needs: licences
+        strategy:
+            matrix:
+                include:
+                    # The same Ubuntu release as the servers. The image has a newer glibc.
+                    - { machine: amd64, runner: ubuntu-24.04 }
+                    - { machine: arm64, runner: ubuntu-24.04-arm }
+        runs-on: ${{ matrix.runner }}
+        timeout-minutes: 60
+        env:
+            CARGO_TERM_COLOR: always
+            CARGO_INCREMENTAL: 0
+            CARGO_BUILD_BUILD_DIR: '{workspace-root}/target'
+            STAGE: dist/release/${{ matrix.machine }}
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  persist-credentials: false
+
+            - uses: dtolnay/rust-toolchain@stable
+
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: 24
+
+            # No build caches here: what is published is built from the tagged sources alone.
+            - name: Build the pages
+              run: |
+                  npm ci
+                  npm run build
+
+            - name: Build the panel
+              run: cargo build --release --locked --package sokmo --bin sokmo
+
+            - uses: actions/download-artifact@v8
+              with:
+                  name: licences
+                  path: dist
+
+            - name: Collect the files
+              run: |
+                  mkdir -p "$STAGE/resources"
+                  install -m 755 target/release/sokmo "$STAGE/sokmo"
+                  cp -a public "$STAGE/public"
+                  install -m 644 dist/licences.txt "$STAGE/public/licences.txt"
+                  rm -f "$STAGE/public/hot"
+                  cp -a resources/views "$STAGE/resources/views"
+                  cp -a ops "$STAGE/ops"
+
+            - name: Build the image
+              run: docker build --build-context release=dist/release --tag sokmo:test docker
+
+            - name: Test the image
+              run: bash scripts/test-image.sh sokmo:test
+
+            # In an archive, because an artifact forgets which file can be run.
+            - name: Pack the files
+              run: tar -C dist/release -cf "dist/${{ matrix.machine }}.tar" "${{ matrix.machine }}"
+
+            - uses: actions/upload-artifact@v7
+              with:
+                  name: files-${{ matrix.machine }}
+                  path: dist/${{ matrix.machine }}.tar
+                  if-no-files-found: error
+                  retention-days: 7
+
+    publish:
+        name: Publish the image
+        needs: build
+        if: github.event_name == 'push'
+        runs-on: ubuntu-24.04
+        timeout-minutes: 20
+        permissions:
+            contents: read
+            packages: write
+            # Build provenance: `gh attestation verify oci://ghcr.io/<owner>/sokmo:<version> --repo <owner>/sokmo`.
+            id-token: write
+            attestations: write
+        env:
+            IMAGE: ghcr.io/${{ github.repository }}
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  persist-credentials: false
+                  sparse-checkout: |
+                      Cargo.toml
+                      docker
+                  sparse-checkout-cone-mode: false
+
+            - uses: actions/download-artifact@v8
+              with:
+                  pattern: files-*
+                  path: dist
+                  merge-multiple: true
+
+            - name: Unpack the files
+              run: |
+                  mkdir -p dist/release
+                  for machine in amd64 arm64; do tar -C dist/release -xf "dist/$machine.tar"; done
+
+            - name: Choose the names
+              id: names
+              run: |
+                  version=${GITHUB_REF_NAME#v}
+                  if ! grep -qx "version = \"$version\"" Cargo.toml; then
+                      echo "::error::Tag $GITHUB_REF_NAME does not match the version in Cargo.toml."
+                      exit 1
+                  fi
+                  {
+                      echo 'tags<<END'
+                      echo "$IMAGE:$version"
+                      echo "$IMAGE:next"
+                      if [[ $version != *-* ]]; then echo "$IMAGE:latest"; fi
+                      echo END
+                      echo "version=$version"
+                  } >> "$GITHUB_OUTPUT"
+
+            # Only for the few lines of the Dockerfile that make a user. The panel was built on a real machine.
+            - uses: docker/setup-qemu-action@v4
+
+            - uses: docker/setup-buildx-action@v4
+
+            - uses: docker/login-action@v4
+              with:
+                  registry: ghcr.io
+                  username: ${{ github.actor }}
+                  password: ${{ github.token }}
+
+            - name: Build and publish
+              id: push
+              uses: docker/build-push-action@v7
+              with:
+                  context: docker
+                  build-contexts: release=dist/release
+                  platforms: linux/amd64,linux/arm64
+                  push: true
+                  tags: ${{ steps.names.outputs.tags }}
+                  provenance: mode=max
+                  sbom: true
+                  labels: |
+                      org.opencontainers.image.title=Sokmo
+                      org.opencontainers.image.description=Try Sokmo on your own computer
+                      org.opencontainers.image.source=https://github.com/${{ github.repository }}
+                      org.opencontainers.image.version=${{ steps.names.outputs.version }}
+                      org.opencontainers.image.revision=${{ github.sha }}
+                      org.opencontainers.image.licenses=MIT
+
+            - uses: actions/attest-build-provenance@v4
+              with:
+                  subject-name: ${{ env.IMAGE }}
+                  subject-digest: ${{ steps.push.outputs.digest }}
+                  push-to-registry: true
