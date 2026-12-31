@@ -36,6 +36,17 @@ pub struct Sokmo {
     #[env("SOKMO_DEMO", default = false)]
     pub demo: bool,
 
+    /// The panel runs from the Docker image, which sets this (`SOKMO_DOCKER`). The pages then show the steps for a
+    /// container.
+    #[env("SOKMO_DOCKER", default = false)]
+    pub docker: bool,
+
+    /// More proxies in front of the panel than one on its own machine (`SOKMO_TRUSTED_PROXIES`): addresses or
+    /// networks, separated by commas. Sokmo believes what they say about the visitor's address and HTTPS, so name
+    /// only proxies that nobody can go around.
+    #[env("SOKMO_TRUSTED_PROXIES", default = "")]
+    pub trusted_proxies: String,
+
     /// Alert when `/` or `/home` is at least this full, in percent (`SOKMO_DISK_ALERT_PERCENT`).
     /// Less than 2 GB free alerts too.
     #[env("SOKMO_DISK_ALERT_PERCENT", default = 85)]
@@ -68,6 +79,11 @@ pub struct Sokmo {
 }
 
 impl Sokmo {
+    /// The proxy on the panel's own machine and those of `SOKMO_TRUSTED_PROXIES`.
+    pub fn trusted_proxies(&self) -> impl Iterator<Item = &str> {
+        ["127.0.0.1", "::1"].into_iter().chain(listed(&self.trusted_proxies))
+    }
+
     /// `SOKMO_PANEL_IP`, or `None` when it is unset or blank.
     pub fn panel_ip(&self) -> Option<&str> {
         self.panel_ip.as_deref().map(str::trim).filter(|ip| !ip.is_empty())
@@ -79,5 +95,20 @@ impl Sokmo {
             health_interval: std::time::Duration::from_millis(self.health_interval_ms),
             ..DeployOptions::default()
         }
+    }
+}
+
+fn listed(text: &str) -> impl Iterator<Item = &str> {
+    text.split(',').map(str::trim).filter(|part| !part.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_list_may_be_empty_or_have_spaces_and_a_last_comma() {
+        assert_eq!(listed("").count(), 0);
+        assert!(listed(" 172.17.0.1, 10.0.0.0/8 ,").eq(["172.17.0.1", "10.0.0.0/8"]));
     }
 }

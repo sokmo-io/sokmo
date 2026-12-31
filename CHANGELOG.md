@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**A panel of your own runs in Docker.** Without `SOKMO_DEMO` the image opens an empty panel, keeps its data in a volume
+and prints the link for your account. To add servers it needs an `https://` address in front of it: see
+[docs/docker.md](docs/docker.md) ([#851](https://github.com/sokmo-io/sokmo/issues/851)).
+
 **When the PostgreSQL database of a site is gone, Sokmo restores the backup without it.** The failed restore offers
 **Restore into a new database**, and after you switch, the site uses that database under its old name. It needs
 sokmo-agent 0.22.0 ([#1302](https://github.com/sokmo-io/sokmo/issues/1302)).

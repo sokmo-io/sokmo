@@ -2,6 +2,7 @@ use super::droplets::{self, Reporter};
 use super::found_programs::{self, FoundProgram};
 use super::sokmo_before::OldAgent;
 use super::{server_addresses, server_names, server_pairs};
+use crate::config::sokmo::Sokmo;
 use crate::models::{
     AccessToken, ActorType, AuditLog, ClaimedKey, ConnectToken, Droplet, DropletState, POSTGRES_DEFAULT, Project,
     Provider, Server, ServerPair, ServerRole, ServerStatus, SshKey, Team, TeamRole, User, WebServer, parse_public_key,
@@ -43,6 +44,8 @@ pub struct MissingAddress {
     /// The settings file, on the machine that runs the panel.
     pub file: &'static str,
     pub local: bool,
+    /// The panel runs from the Docker image, so the address is a setting of its container.
+    pub docker: bool,
 }
 
 pub fn missing_address() -> Option<MissingAddress> {
@@ -57,6 +60,7 @@ pub fn missing_address() -> Option<MissingAddress> {
             "/home/sokmo-panel/panel/shared/.env"
         },
         local,
+        docker: laravel::config().section::<Sokmo>().docker,
     })
 }
 

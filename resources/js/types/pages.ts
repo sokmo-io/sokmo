@@ -375,6 +375,8 @@ export interface PanelAddress {
     file: string;
     /** Sokmo runs on somebody's own computer. */
     local: boolean;
+    /** Sokmo runs from the Docker image. */
+    docker: boolean;
 }
 
 export interface CreateDropletPageProps {
