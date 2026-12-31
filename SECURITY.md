@@ -20,6 +20,9 @@ ask us not to.
 [Who trusts whom](docs/trust.md) shows the parts, what each may do and what belongs to a review. The
 [commands of the agent](docs/agent-commands.md) are everything that the panel can ask of root.
 
+Nobody outside the project has reviewed Sokmo yet. We check every change ourselves, but that is not
+the same as an independent review.
+
 ## Supported versions
 
 Sokmo is in early development. Fixes go into the latest panel release and the latest `sokmo-agent`
