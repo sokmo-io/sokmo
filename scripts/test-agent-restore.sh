@@ -367,13 +367,12 @@ weekly_test() { # needs the storage that works. It sets $before and $id
     refused "a test on a full disk" disk_space 60
     rm -f /var/lib/postgresql/sokmo-restore-fill
 
-    # The panel calls this "could not run", because the server never took the job.
+    # The server keeps a record that says why, so the panel can tell it from a damaged backup.
     systemctl stop postgresql
-    check "without PostgreSQL no test starts" fails restore good null
+    restore good null || true
     systemctl start postgresql
     until sql 'select 1' postgres >/dev/null 2>&1; do sleep 1; done
-    check "without PostgreSQL: the server does not know the job" is "$(status "$id" | field answer)" unknown
-    nothing_left "without PostgreSQL"
+    refused "a test without PostgreSQL" database_unavailable 60
 
     serve slow
     restore good null
