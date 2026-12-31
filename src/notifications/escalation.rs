@@ -20,7 +20,7 @@ pub struct OutageEscalation {
 
 /// Runs every minute.
 pub async fn escalate_outages() -> laravel::Result<()> {
-    let channels = Channel::query()
+    let channels = Channel::known()
         .filter(Channel::escalate_after.is_not_null())
         .order_by(Channel::id)
         .get()

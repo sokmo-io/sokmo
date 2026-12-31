@@ -74,6 +74,9 @@ pub async fn send(
                 .json(telegram_body(chat_id, message));
             post(request, settings).await
         }
+        ChannelSecrets::Unknown => Err(Failure::permanent(
+            "This version of Sokmo does not know this kind of channel. Update Sokmo to use it.",
+        )),
         ChannelSecrets::Email { address } => {
             let team = Team::query()
                 .filter(Team::id.eq(channel.team_id))

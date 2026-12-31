@@ -12,6 +12,7 @@ use crate::models::{AccessToken, AccessTokenPolicy, AuditLog, Site, TokenScope, 
 pub struct NewAccessToken {
     #[validate(required, max_length(100))]
     pub name: String,
+    #[validate(one_of([TokenScope::Read, TokenScope::Deploy, TokenScope::Admin]))]
     pub scope: TokenScope,
     #[validate(one_of(["never", "30", "90"]))]
     pub expires_in: Option<String>,

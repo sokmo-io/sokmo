@@ -9,14 +9,14 @@ import { Button } from '@/components/Button';
 import { FormAlert } from '@/components/FormAlert';
 import { Check } from '@/components/icons';
 import { SCOPES } from '@/components/ScopePicker';
-import type { TokenScope } from '@/types/models';
+import type { SavedScope } from '@/types/models';
 
 interface AllowedApp {
     nonce: string;
     client_name: string;
     redirect_host: string;
     workspace: string;
-    scope: TokenScope;
+    scope: SavedScope;
 }
 
 /** Long enough to read the title and the app's name. */
@@ -26,7 +26,17 @@ const LEAVE_AFTER_MS = 1500;
 export default function Allowed({ app }: { app: AllowedApp | null }) {
     // The prop is cleared on the way out (see `leave`), while this page is still on screen.
     const [shown] = useState(app);
-    return <AuthFrame features={false}>{shown ? <Leaving app={shown} /> : <Over />}</AuthFrame>;
+    return <AuthFrame features={false}>{shown ? <Shown app={shown} /> : <Over />}</AuthFrame>;
+}
+
+function Shown({ app }: { app: AllowedApp }) {
+    if (app.scope !== 'unknown') return <Leaving app={app} />;
+    return (
+        <Still title="This access is unknown">
+            This version of Sokmo does not know the access that you allowed, so <bdi>{app.client_name}</bdi> cannot
+            connect until you update Sokmo and start again from the app.
+        </Still>
+    );
 }
 
 function Leaving({ app }: { app: AllowedApp }) {
@@ -105,15 +115,21 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
 
 function Over() {
     return (
+        <Still title="Nothing left to do here">
+            This sign-in is over, so you can close this page. If your app is not connected, start again from the app.
+        </Still>
+    );
+}
+
+/** Nothing goes on from here by itself. */
+function Still({ title, children }: { title: string; children: React.ReactNode }) {
+    return (
         <div className="flex flex-col gap-5">
             <div className="flex flex-col gap-2">
                 <h1 className="w-fit text-[21px] font-semibold leading-tight tracking-tight outline-offset-4">
-                    Nothing left to do here
+                    {title}
                 </h1>
-                <p className="text-[13px] leading-relaxed text-pretty text-fg-muted">
-                    This sign-in is over, so you can close this page. If your app is not connected, start again from the
-                    app.
-                </p>
+                <p className="text-[13px] leading-relaxed text-pretty text-fg-muted">{children}</p>
             </div>
             <ActionBar>
                 <Button href="/agents" variant="default">

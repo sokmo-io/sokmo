@@ -150,6 +150,7 @@ pub struct Decision {
     nonce: String,
     decision: String,
     team_id: Option<Uuid>,
+    #[validate(one_of([TokenScope::Read, TokenScope::Deploy, TokenScope::Admin]))]
     scope: Option<TokenScope>,
 }
 

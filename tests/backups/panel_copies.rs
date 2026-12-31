@@ -31,12 +31,12 @@ const SPILLED: &str = "spilled-by-pg-dump";
 const WHOLE: &str = "printf 'PGDMP a-row-of-the-panel'; head -c 20000000 /dev/zero";
 
 /// A `pg_dump` that does this.
-struct Program {
+pub(super) struct Program {
     folder: TempDir,
 }
 
 impl Program {
-    fn new(script: &str) -> Self {
+    pub(super) fn new(script: &str) -> Self {
         let folder = tempfile::tempdir().unwrap();
         let program = folder.path().join("pg_dump");
         let here = folder.path().display();
@@ -48,7 +48,7 @@ impl Program {
         Self { folder }
     }
 
-    fn dumper(&self) -> PanelDumper {
+    pub(super) fn dumper(&self) -> PanelDumper {
         PanelDumper::with_program(self.folder.path().join("pg_dump"))
     }
 
@@ -121,7 +121,7 @@ async fn download(world: &World) -> String {
     body["content"].as_str().unwrap().to_owned()
 }
 
-async fn page(world: &World, user: &User) -> serde_json::Value {
+pub(super) async fn page(world: &World, user: &User) -> serde_json::Value {
     let page = world.app.get("/backups").acting_as(user).await;
     json!(page.assert_inertia().page().props)["panel_copy"].clone()
 }
@@ -643,7 +643,7 @@ async fn a_queue_that_stands_still_is_told_too(app: Application) -> laravel::Res
 }
 
 /// A good copy with a file, from so many days ago.
-async fn good(world: &World, connection: &StorageConnection, days: i64) -> laravel::Result<PanelCopy> {
+pub(super) async fn good(world: &World, connection: &StorageConnection, days: i64) -> laravel::Result<PanelCopy> {
     let at: Timestamp = laravel::now().minus(days.days()).minus(1.minute()).timestamp();
     let key = format!("shop/sokmo/panel/{days}.dump.age");
     let path = format!("/acme-files/{key}");
@@ -663,7 +663,7 @@ async fn good(world: &World, connection: &StorageConnection, days: i64) -> larav
 }
 
 /// How many days old the copies are that are still there. Rows and files agree.
-async fn left(world: &World) -> laravel::Result<Vec<i64>> {
+pub(super) async fn left(world: &World) -> laravel::Result<Vec<i64>> {
     let rows = PanelCopy::good().get().await?;
     let contents = world.s3.contents();
     let mut days = Vec::new();
@@ -678,7 +678,7 @@ async fn left(world: &World) -> laravel::Result<Vec<i64>> {
 }
 
 /// Turned on, and without the first copy.
-async fn world_with(app: Application, days: &[i64]) -> laravel::Result<World> {
+pub(super) async fn world_with(app: Application, days: &[i64]) -> laravel::Result<World> {
     let world = turned_on(app).await?;
     PanelCopy::active().delete().await?;
     for days in days {

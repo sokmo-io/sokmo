@@ -349,7 +349,7 @@ pub async fn notify(notice: impl Into<SavedNotice>) -> laravel::Result<usize> {
 /// the outage because nobody reacted, so they must hear that it is over.
 pub(crate) async fn notify_with(notice: impl Into<SavedNotice>, told: &[u64]) -> laravel::Result<usize> {
     let notice = notice.into();
-    let channels = Channel::query()
+    let channels = Channel::known()
         .filter(Channel::team_id.eq(notice.team_id))
         .order_by(Channel::id)
         .get()
@@ -370,7 +370,7 @@ pub(crate) async fn notify_with(notice: impl Into<SavedNotice>, told: &[u64]) ->
 /// [`notify`] without the channels that subscribe to `heard`: they know already.
 pub(crate) async fn notify_others(notice: Notice, heard: EventType) -> laravel::Result<()> {
     let notice = SavedNotice::from(notice);
-    let channels = Channel::query()
+    let channels = Channel::known()
         .filter(Channel::team_id.eq(notice.team_id))
         .order_by(Channel::id)
         .get()

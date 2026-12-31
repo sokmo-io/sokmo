@@ -47,7 +47,8 @@ export const panelIsSafe = (copy: PanelCopyState) =>
     copy.last_good !== null &&
     copy.downloaded_at !== null &&
     copy.file_outdated === null &&
-    copy.problem === null;
+    copy.problem === null &&
+    !copy.unknown;
 
 const tooOld = {
     keys: 'The keys of Sokmo changed after your download. Only a new file opens everything in the copies.',
@@ -57,11 +58,46 @@ const tooOld = {
 /** The recovery file has the key of the team too, so it takes the place of the backup key. */
 export const fileInstead = (copy: PanelCopyState | null) => Boolean(copy?.storage);
 
+/** Its state is one that only a newer version of Sokmo knows. */
+const NEWEST_UNKNOWN = 'Newest copy: Unknown';
+
+/** The first night says nothing yet. */
+const nightsShown = (copy: PanelCopyState) =>
+    copy.last_good && (panelIsSafe(copy) || copy.unknown || copy.problem !== null) ? copy.nights : [];
+
+/** The half of the copy while nothing is wrong. */
+function copyHalf({ last_good: good, active, unknown }: PanelCopyState, bucket: string | undefined): Half {
+    if (!good) {
+        return {
+            icon: 'storage',
+            state: unknown ? 'wait' : 'running',
+            title: unknown ? 'Unknown' : 'Making the first copy',
+            note: `Goes to ${bucket}`,
+        };
+    }
+    return {
+        icon: 'storage',
+        state: unknown ? 'wait' : active ? 'running' : 'ok',
+        title: <Time at={good.at} mode="near" prefix="Copied " />,
+        note: unknown ? NEWEST_UNKNOWN : `${bucket}${good.bytes ? `, ${formatBytes(good.bytes)}` : ''}`,
+    };
+}
+
+/** The half of the copy after a failure. */
+function failedHalf({ last_good: good, active, unknown }: PanelCopyState, bucket: string | undefined): Half {
+    const kept = good ? `It is kept${good.bytes ? `, ${formatBytes(good.bytes)}` : ''}` : `Goes to ${bucket}`;
+    return {
+        icon: 'storage',
+        state: unknown ? 'wait' : active ? 'running' : 'failed',
+        title: good ? <Time at={good.at} mode="day" prefix="Last copy: " /> : 'No copy yet',
+        note: unknown ? NEWEST_UNKNOWN : active ? 'Sokmo tries again' : kept,
+    };
+}
+
 /** What stands in the card. `now` tells how old the copy is. */
 function wordsFor(copy: PanelCopyState, storage: StorageOption[], now: number): Words {
-    const { last_good: good, downloaded_at: stored, file_outdated: outdated, problem, active, without } = copy;
+    const { last_good: good, downloaded_at: stored, file_outdated: outdated, problem, unknown, without } = copy;
     const bucket = copy.storage?.bucket ?? storage[0]?.bucket;
-    const size = good?.bytes ? `, ${formatBytes(good.bytes)}` : '';
     const file: Half = {
         icon: 'ssh-key',
         state: stored && !outdated ? 'ok' : copy.storage ? 'wait' : 'todo',
@@ -110,15 +146,12 @@ function wordsFor(copy: PanelCopyState, storage: StorageOption[], now: number): 
                 ? 'Sokmo has no copy of itself yet'
                 : without > 1
                   ? `No new copy of Sokmo for ${plural(without, 'night')}`
-                  : 'The newest copy of Sokmo failed',
+                  : unknown
+                    ? 'Sokmo has no new good copy'
+                    : 'The newest copy of Sokmo failed',
             text: problem,
             halves: [
-                {
-                    icon: 'storage',
-                    state: active ? 'running' : 'failed',
-                    title: good ? <Time at={good.at} mode="day" prefix="Last copy: " /> : 'No copy yet',
-                    note: active ? 'Sokmo tries again' : good ? `It is kept${size}` : `Goes to ${bucket}`,
-                },
+                failedHalf(copy, bucket),
                 file,
                 !good || !stored
                     ? noWay
@@ -139,14 +172,7 @@ function wordsFor(copy: PanelCopyState, storage: StorageOption[], now: number): 
             ],
         };
     }
-    const copied: Half = good
-        ? {
-              icon: 'storage',
-              state: active ? 'running' : 'ok',
-              title: <Time at={good.at} mode="near" prefix="Copied " />,
-              note: `${bucket}${size}`,
-          }
-        : { icon: 'storage', state: 'running', title: 'Making the first copy', note: `Goes to ${bucket}` };
+    const copied = copyHalf(copy, bucket);
     if (outdated) {
         return {
             title: 'Your recovery file is too old',
@@ -171,7 +197,11 @@ function wordsFor(copy: PanelCopyState, storage: StorageOption[], now: number): 
         };
     }
     return {
-        title: stored ? 'Almost safe: the first copy is on its way' : 'Almost safe: keep your recovery file',
+        title: !stored
+            ? 'Almost safe: keep your recovery file'
+            : unknown
+              ? 'The state of the first copy is unknown'
+              : 'Almost safe: the first copy is on its way',
         text: `Only this file opens the copies when Sokmo is gone.${stored ? ' Look that you have it.' : ''}`,
         halves: [copied, file, noWay],
     };
@@ -422,8 +452,7 @@ export function PanelCopy({ copy, storage }: { copy: PanelCopyState; storage: St
             </>
         );
     }
-    // The first night says nothing yet.
-    const nights = copy.last_good && (quiet || copy.problem !== null) ? copy.nights : [];
+    const nights = nightsShown(copy);
     return (
         <Card
             as="section"

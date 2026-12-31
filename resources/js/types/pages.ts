@@ -103,17 +103,17 @@ import type {
     SiteStorage,
     StorageOption,
     Timestamp,
-    TokenScope,
+    SavedScope,
 } from './models';
 import type { MakingPair, PairDatabase } from './making';
-import type { Project, TeamRole } from './shared';
+import type { Project, SavedRole, TeamRole } from './shared';
 
 export interface TeamMember {
     id: PublicId;
     name: string;
     /** Only for owners and admins. */
     email?: string;
-    role: TeamRole;
+    role: SavedRole;
     last_active_at: Timestamp | null;
     is_you: boolean;
     can_manage: boolean;
@@ -124,7 +124,7 @@ export interface TeamMember {
 export interface TeamInvitation {
     id: PublicId;
     email: string;
-    role: TeamRole;
+    role: SavedRole;
     invited_by: string;
     expires_at: Timestamp;
     /** False once the person who invited may no longer give this role: the link is dead. */
@@ -1336,7 +1336,7 @@ export interface DeploymentShowPageProps {
 export interface ConnectedApp {
     id: string;
     name: string;
-    scope: TokenScope;
+    scope: SavedScope;
     workspace: string;
     signed_in_by: string;
     /** The person looking is the one who allowed it. Only they see `waiting` and `expired`. */
@@ -1548,7 +1548,7 @@ export interface NotificationsIndexPageProps {
     mail_ready?: boolean;
 }
 
-export type PanelUpdateStatus = 'waiting' | 'running' | 'succeeded' | 'failed' | 'cancelled';
+export type PanelUpdateStatus = 'waiting' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'unknown';
 
 /** An update of the panel itself. While it runs, the updater on the server reports the step and log. */
 export interface PanelUpdateProgress {

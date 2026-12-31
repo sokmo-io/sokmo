@@ -24,7 +24,7 @@ import { formatList, plural } from '@/lib/format';
 import { repoDocs } from '@/lib/guides';
 import { aRole, isLower, roles } from '@/lib/roles';
 import type { TeamInvitation, TeamMember, TeamPageProps } from '@/types/pages';
-import type { NewInvitation, TeamRole } from '@/types/shared';
+import type { NewInvitation, SavedRole, TeamRole } from '@/types/shared';
 
 const INVITATIONS = '/settings/team/invitations';
 
@@ -427,7 +427,7 @@ function RoleDialog({
     open: boolean;
     onClose: () => void;
 }) {
-    const form = useForm<{ role: TeamRole; member?: string }>({ role: member.role });
+    const form = useForm<{ role: SavedRole; member?: string }>({ role: member.role });
     const { role } = form.data;
 
     // The role may have changed since this row was drawn.
@@ -496,7 +496,10 @@ function InvitationRow({ invitation }: { invitation: TeamInvitation }) {
     const ends = <Time prefix={expired ? 'Ended ' : 'Ends '} at={invitation.expires_at} mode="datetime" />;
     const broken = !expired && !invitation.backed && (
         <>
-            This link does not work: {invitation.invited_by} may no longer give this role.
+            This link does not work:{' '}
+            {invitation.role === 'unknown'
+                ? 'this version of Sokmo does not know its role. Update Sokmo.'
+                : `${invitation.invited_by} may no longer give this role.`}
             {invitation.can_manage && ' Make a new link.'}
         </>
     );

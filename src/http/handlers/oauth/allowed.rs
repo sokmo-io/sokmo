@@ -51,10 +51,10 @@ pub async fn show(Authenticated(user): Authenticated<User>, session: Session) ->
         Some(allowed) => app(allowed, &user).await?,
         None => None,
     };
-    head::merge(Head::new().title(if app.is_some() {
-        "Access allowed"
-    } else {
-        "Nothing left to do here"
+    head::merge(Head::new().title(match &app {
+        Some(app) if app.scope == TokenScope::Unknown => "This access is unknown",
+        Some(_) => "Access allowed",
+        None => "Nothing left to do here",
     }));
     Ok(inertia::render("OAuth/Allowed", props! { app }))
 }
@@ -93,6 +93,7 @@ pub async fn store(
     match oauth::issue_code(allowed.grant_id, &user, &allowed.redirect_uri, &allowed.code_challenge).await? {
         Continued::Code(code) => send_back(url, state, "code", &code),
         Continued::Denied => send_back(url, state, "error", "access_denied"),
+        Continued::UnknownScope => send_back(url, state, "error", "invalid_scope"),
         Continued::Over => Ok(redirect!(show).into_response()),
     }
 }

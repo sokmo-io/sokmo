@@ -1,5 +1,5 @@
 use laravel::config::Section;
-use laravel::db::Json;
+use laravel::db::{self, Json};
 use laravel::model::{BelongsTo, model, update};
 use laravel::prelude::*;
 use laravel::queue::{Attempt, Queueable, job};
@@ -92,7 +92,8 @@ impl DeliverNotification {
         if !matches!(delivery.status, DeliveryStatus::Pending | DeliveryStatus::Retrying) {
             return Ok(());
         }
-        let Some(channel) = Channel::find(delivery.channel_id).await? else {
+        // A message to a channel that only a newer panel knows stays as it is.
+        let Some(channel) = Channel::known().find(delivery.channel_id).await? else {
             return Ok(());
         };
         let unreachable = transport::unreachable(&channel);
@@ -187,9 +188,12 @@ impl DeliverNotification {
 /// Queues the messages that never reached the queue: the push failed, or the answer to the commit was
 /// lost and with it the push that waits for it. One that is lost for good ends here too.
 pub(crate) async fn retry_unqueued() -> laravel::Result<()> {
+    // Those to a channel that only a newer panel knows wait for that panel.
+    let known = db::exists(Channel::known().filter(Channel::id.eq(Delivery::channel_id)));
     // Failed, so that the page says it and it goes like every finished message.
     update!(Delivery::query()
         .filter(Delivery::status.is_in([DeliveryStatus::Pending, DeliveryStatus::Retrying]))
+        .filter(known.clone())
         .filter(Delivery::updated_at.lt(laravel::now().minus(LOST_AFTER_DAYS.days()).timestamp())) {
         status: DeliveryStatus::Failed,
         error: Some("This message was lost on its way, and it is too old to send now."),
@@ -200,6 +204,7 @@ pub(crate) async fn retry_unqueued() -> laravel::Result<()> {
         & Delivery::updated_at.lt(laravel::now().minus(UNQUEUED_AFTER_MINUTES.minutes()).timestamp())
         & Delivery::created_at.gt(laravel::now().minus(1.days()).timestamp());
     let unqueued = Delivery::query()
+        .filter(known)
         .filter(Delivery::attempts.eq(0))
         .filter(Delivery::status.eq(DeliveryStatus::Retrying) | forgotten);
     for mut delivery in unqueued.clone().order_by(Delivery::id).limit(100).get().await? {

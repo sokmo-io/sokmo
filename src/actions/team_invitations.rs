@@ -53,6 +53,9 @@ pub async fn invite(actor: &User, team_id: u64, email: &str, role: TeamRole) -> 
             .lock_for_update()
             .first()
             .await?;
+        if pending.as_ref().is_some_and(|pending| pending.role == TeamRole::Unknown) {
+            invalid!(email => "This version of Sokmo does not know the role in this person's invitation. Update Sokmo first.");
+        }
         if pending
             .as_ref()
             .is_some_and(|pending| !mine.can_manage_role(pending.role))

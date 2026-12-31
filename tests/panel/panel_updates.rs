@@ -8,6 +8,7 @@ use app::actions::panel_updates;
 use app::jobs::StartPanelUpdate;
 use app::models::{AuditLog, Membership, PanelRelease, PanelUpdate, PanelUpdateStatus, Team, TeamRole, User};
 use app::services::panel_updater::PanelUpdater;
+use laravel::db;
 use laravel::http::client;
 use laravel::model::{create, joined, update};
 use laravel::process::{self, ProcessFake};
@@ -760,5 +761,76 @@ async fn a_panel_built_from_source_has_no_list_of_licences(app: Application) -> 
         .assert_ok()
         .assert_inertia()
         .equals("licences", false);
+    Ok(())
+}
+
+/// An update as a newer panel left it.
+async fn unfamiliar(ended: bool) -> laravel::Result<i64> {
+    let id = i64::try_from(run(Running).await?.id)?;
+    db::query!("UPDATE panel_updates SET status = 'new_status' WHERE id = {id}")
+        .update()
+        .await?;
+    if ended {
+        db::query!("UPDATE panel_updates SET finished_at = updated_at WHERE id = {id}")
+            .update()
+            .await?;
+    }
+    Ok(id)
+}
+
+#[laravel::test]
+async fn an_update_with_an_unfamiliar_status_stays_and_no_other_starts(app: Application) -> laravel::Result<()> {
+    let processes = process::fake();
+    let server = Server::new(&app, "accepted\n")?;
+    let (owner, _) = support::owner().await?;
+    found(NEWER).await?;
+    let id = unfamiliar(false).await?;
+    for state in ["running", "succeeded", "failed"] {
+        server.report(json!({ "state": state }))?;
+        app.travel(6.hours());
+        panel_updates::follow_up(&server.updater()).await?;
+    }
+    app.job(StartPanelUpdate).await.assert_succeeded();
+    assert!(!panel_updates::cancel(&owner).await?);
+    assert_eq!(queue_commands(&processes), Vec::<String>::new());
+    assert!(server.requests().is_empty());
+
+    app.get("/")
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .equals("panel_updating", true);
+    app.get("/settings/about")
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .equals("updates.last.status", "unknown");
+    start(&app, &owner, NEWER).await.assert_invalid(&["version"]);
+    app.assert_database_count("panel_updates", 1).await;
+    app.assert_database_has(
+        "panel_updates",
+        json!({"id": id, "status": "new_status", "queues_paused": true, "finished_at": null}),
+    )
+    .await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_unfamiliar_status_with_an_end_lets_deploys_go_on(app: Application) -> laravel::Result<()> {
+    let processes = process::fake();
+    let _queue = queue::fake();
+    let server = Server::new(&app, "")?;
+    let (owner, _) = support::owner().await?;
+    found(NEWER).await?;
+    let id = unfamiliar(true).await?;
+    panel_updates::follow_up(&server.updater()).await?;
+    assert_eq!(queue_commands(&processes), ["continue high", "continue maintenance"]);
+    app.assert_database_has(
+        "panel_updates",
+        json!({"id": id, "status": "new_status", "queues_paused": false}),
+    )
+    .await;
+    start(&app, &owner, NEWER).await.assert_redirect();
+    app.assert_database_count("panel_updates", 2).await;
     Ok(())
 }

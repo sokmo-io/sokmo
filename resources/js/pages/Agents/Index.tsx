@@ -31,7 +31,7 @@ import { useRoomy } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
 import { formatNumber, plural } from '@/lib/format';
 import { sortRows, timeValue, UNSORTED } from '@/lib/sort';
-import type { AccessToken, McpTool, TokenScope } from '@/types/models';
+import type { AccessToken, McpTool, SavedScope, TokenScope } from '@/types/models';
 import type { AgentsIndexPageProps, ConnectedApp, SiteChoice } from '@/types/pages';
 import { Picker } from '@/components/Picker';
 
@@ -39,7 +39,7 @@ const about =
     'Connect an AI app over MCP and choose its access to this workspace. Each tool call appears in the Diary.';
 
 /** A scope as E's tiny mono chip; admin is set in amber because it can change the most. */
-function Scope({ scope, plain = false }: { scope: TokenScope; plain?: boolean }) {
+function Scope({ scope, plain = false }: { scope: SavedScope; plain?: boolean }) {
     const chip = (
         <span
             className={cn(
@@ -53,7 +53,9 @@ function Scope({ scope, plain = false }: { scope: TokenScope; plain?: boolean })
     return plain ? chip : <Tip text={scopeWords(scope)}>{chip}</Tip>;
 }
 
-const scopeWords = (scope: TokenScope) => SCOPES.find((option) => option.value === scope)!.description;
+const scopeWords = (scope: SavedScope) =>
+    SCOPES.find((option) => option.value === scope)?.description ??
+    'This version of Sokmo does not know this scope, so it allows nothing';
 
 /** What each scope may do. */
 function ScopeList({ className }: { className: string }) {

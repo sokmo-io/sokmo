@@ -12,7 +12,8 @@ pub(super) async fn offer(user: &User, team_id: u64, request: &Request) -> larav
     if user.current_team_id == team_id || request.method() != http::Method::GET || request.wants_json() {
         return Ok(None);
     }
-    let team = user.teams().joined().find(team_id).await?.or_abort(404)?.model;
+    let member = user.teams().joined().find(team_id).await?;
+    let team = member.filter(|member| member.join.role.can_view()).or_abort(404)?.model;
     head::merge(Head::new().title("Another team"));
     Ok(Some(inertia::render(
         "Error",

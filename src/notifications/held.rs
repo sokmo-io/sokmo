@@ -29,7 +29,7 @@ async fn release(channel_id: u64) -> laravel::Result<()> {
     let now = laravel::now().timestamp();
     db::transaction(async |_| {
         // Whoever holds the channel's row sends; a second worker finds nothing left.
-        let Some(channel) = Channel::query()
+        let Some(channel) = Channel::known()
             .filter(Channel::id.eq(channel_id))
             .lock_for_update()
             .skip_locked()

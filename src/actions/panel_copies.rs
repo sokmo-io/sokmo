@@ -22,8 +22,8 @@ use super::backup_plans::{MISSING_AFTER_DAYS, TOLD_EVERY_MINUTES};
 use super::{backup_keys, backups, panel_updates, storage};
 use crate::jobs::{CopyPanel, TidyPanelCopies};
 use crate::models::{
-    ActorType, AuditLog, BackupStatus, BackupTrigger, PANEL_COPY_KEEP_DAYS, PanelCopy, PanelCopyPlan,
-    StorageConnection, Team, User,
+    ActorType, AuditLog, BackupStatus, BackupTrigger, PANEL_COPY_KEEP_DAYS, PANEL_COPY_LOST_MINUTES, PanelCopy,
+    PanelCopyPlan, StorageConnection, Team, User,
 };
 use crate::notifications::{notify, panel_copy_failed, panel_copy_missing, panel_copy_works};
 use crate::services::object_storage::{Bucket, Part, StorageError};
@@ -41,7 +41,6 @@ const MAGIC: &[u8] = b"PGDMP";
 const RETRY_MINUTES: i64 = 10;
 /// A worker says this often that it is there.
 const ALIVE_EVERY: Duration = Duration::from_secs(30);
-const LOST_MINUTES: i64 = 10;
 /// What storage did not remove is tried again after so long.
 const RETRY_HOURS: i64 = 6;
 const SWEEP_TIME: Duration = Duration::from_secs(60);
@@ -59,10 +58,11 @@ async fn locked_plan() -> laravel::Result<Option<PanelCopyPlan>> {
     PanelCopyPlan::query().lock_for_update().first().await
 }
 
-/// Turns the nightly copy on, or sends it to another storage. The first copy starts at once.
-pub async fn turn_on(user: &User, storage: Option<Uuid>, zone: &str) -> laravel::Result<()> {
+/// Turns the nightly copy on, or sends it to another storage. The first copy starts at once. Returns whether it
+/// waits for one of a newer panel instead.
+pub async fn turn_on(user: &User, storage: Option<Uuid>, zone: &str) -> laravel::Result<bool> {
     let team = first_team().await?;
-    let started = Box::pin(db::transaction(async |_| {
+    let first = Box::pin(db::transaction(async |_| {
         Team::query()
             .filter(Team::id.eq(team.id))
             .lock_for_update()
@@ -72,7 +72,7 @@ pub async fn turn_on(user: &User, storage: Option<Uuid>, zone: &str) -> laravel:
         backup_keys::of(&team).await?;
         let connection = chosen(&team, storage).await?;
         storage::check_for_backups(&connection).await?;
-        let plan = match locked_plan().await? {
+        let mut plan = match locked_plan().await? {
             Some(plan) if plan.storage_connection_id == Some(connection.id) => plan,
             Some(mut plan) => {
                 update!(plan {
@@ -94,29 +94,47 @@ pub async fn turn_on(user: &User, storage: Option<Uuid>, zone: &str) -> laravel:
             Some(json!({ "storage": connection.name })),
         )
         .await?;
-        Box::pin(first_in(&plan)).await
+        Box::pin(first_in(&mut plan)).await
     }))
     .await?;
-    if let Some(copy) = started {
-        send(copy.id).await;
+    if let First::Queued(id) = first {
+        send(id).await;
     }
-    Ok(())
+    Ok(matches!(first, First::Waits))
+}
+
+/// What a change of the place brings.
+enum First {
+    /// The ID of the copy to send.
+    Queued(u64),
+    /// A copy of a newer panel is in the way. The check of each minute puts one in line when that is over.
+    Waits,
+    /// There is a new one already, or the one on its way sees to it.
+    Nothing,
 }
 
 /// Puts a copy in line when there is no new one where they go now. One that waits for the old place goes there
 /// instead, at once. One that is on its way to the old place ends first, see [`finish`]. Call it with the plan
 /// locked.
-async fn first_in(plan: &PanelCopyPlan) -> laravel::Result<Option<PanelCopy>> {
+async fn first_in(plan: &mut PanelCopyPlan) -> laravel::Result<First> {
     let recent = laravel::now().minus(MISSING_AFTER_DAYS.days()).timestamp();
     let last = last_good(plan).await?;
     let is_new = last.is_some_and(|copy| copy.started_at > Some(recent));
     match PanelCopy::active().lock_for_update().first().await? {
-        None if is_new => Ok(None),
+        None if is_new => Ok(First::Nothing),
         None => enqueue(plan, BackupTrigger::Schedule, "The schedule", 1, None)
             .await
-            .map(Some),
-        Some(waits) if waits.status != BackupStatus::Queued => Ok(None),
-        Some(waits) if waits.storage_connection_id == plan.storage_connection_id => Ok(None),
+            .map(|copy| First::Queued(copy.id)),
+        // Its end calls nothing here, so the check of each minute looks for it.
+        Some(other) if other.status == BackupStatus::Unknown && !is_new => {
+            update!(plan {
+                next_run_at: laravel::now()
+            })
+            .await?;
+            Ok(First::Waits)
+        }
+        Some(waits) if waits.status != BackupStatus::Queued => Ok(First::Nothing),
+        Some(waits) if waits.storage_connection_id == plan.storage_connection_id => Ok(First::Nothing),
         Some(mut waits) => {
             update!(waits {
                 storage_connection_id: plan.storage_connection_id,
@@ -124,20 +142,20 @@ async fn first_in(plan: &PanelCopyPlan) -> laravel::Result<Option<PanelCopy>> {
                 start_after: None::<Timestamp>,
             })
             .await?;
-            Ok(Some(waits))
+            Ok(First::Queued(waits.id))
         }
     }
 }
 
 /// After a change of a storage connection. The copies in its old folder say nothing about the new one.
 pub async fn place_changed(connection: &StorageConnection) -> laravel::Result<()> {
-    let started = Box::pin(db::transaction(async |_| match locked_plan().await? {
-        Some(plan) if plan.storage_connection_id == Some(connection.id) => Box::pin(first_in(&plan)).await,
-        _ => Ok(None),
+    let first = Box::pin(db::transaction(async |_| match locked_plan().await? {
+        Some(mut plan) if plan.storage_connection_id == Some(connection.id) => Box::pin(first_in(&mut plan)).await,
+        _ => Ok(First::Nothing),
     }))
     .await?;
-    if let Some(copy) = started {
-        send(copy.id).await;
+    if let First::Queued(id) = first {
+        send(id).await;
     }
     Ok(())
 }
@@ -265,7 +283,7 @@ pub async fn move_along() -> laravel::Result<()> {
     let now = laravel::now();
     let silent = PanelCopy::query()
         .filter(PanelCopy::status.eq(BackupStatus::Running))
-        .filter(PanelCopy::seen_at.le(now.minus(LOST_MINUTES.minutes()).timestamp()))
+        .filter(PanelCopy::seen_at.le(now.minus(PANEL_COPY_LOST_MINUTES.minutes()).timestamp()))
         .pluck(PanelCopy::id)
         .await?;
     for id in silent {
@@ -339,6 +357,10 @@ struct Whole {
 
 /// Makes one copy that waits. A worker that comes second finds that it runs already.
 pub async fn run(dumper: &PanelDumper, resolver: &Resolver, id: u64) -> laravel::Result<()> {
+    // The check of the next minute sends it again.
+    if PanelCopy::query().filter(PanelCopy::unknown_work()).exists().await? {
+        return Ok(());
+    }
     let now = laravel::now().timestamp();
     let waiting = PanelCopy::query()
         .filter(PanelCopy::id.eq(id) & PanelCopy::status.eq(BackupStatus::Queued))
@@ -546,7 +568,7 @@ async fn finish(id: u64, made: Result<Whole, String>) -> laravel::Result<()> {
             .first()
             .await?;
         let (Some(mut plan), Some(mut copy)) = (plan, copy) else {
-            return Ok(None);
+            return Ok(First::Nothing);
         };
         let now = laravel::now();
         if copy.status != BackupStatus::Running {
@@ -558,7 +580,7 @@ async fn finish(id: u64, made: Result<Whole, String>) -> laravel::Result<()> {
                 })
                 .await?;
             }
-            return Ok(None);
+            return Ok(First::Nothing);
         }
         // One that went to another place than the one of now says nothing about it.
         let here = is_here(&copy, &plan, folder(&plan).await?.as_deref());
@@ -611,13 +633,13 @@ async fn finish(id: u64, made: Result<Whole, String>) -> laravel::Result<()> {
         })
         .await?;
         if here || plan.storage_connection_id.is_none() {
-            return Ok(None);
+            return Ok(First::Nothing);
         }
-        Box::pin(first_in(&plan)).await
+        Box::pin(first_in(&mut plan)).await
     })
     .await?;
-    if let Some(copy) = next {
-        send(copy.id).await;
+    if let First::Queued(id) = next {
+        send(id).await;
     }
     Ok(())
 }

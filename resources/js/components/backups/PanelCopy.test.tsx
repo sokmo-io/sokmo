@@ -47,6 +47,7 @@ const well: PanelCopyState = {
     storage: { id: 'one', name: 'Offsite', endpoint: 'https://s3.example.com', bucket: 'acme-files' },
     last_good: { at: ago(0), bytes: 84_000_000, release: 'v0.2.0' },
     active: false,
+    unknown: false,
     problem: null,
     without: 0,
     downloaded_at: ago(20),
@@ -216,4 +217,25 @@ it('is one row on a phone when all is well, and shows one sheet at a time', asyn
     expect(document.body.textContent).not.toContain('stored');
     await press('Change storage', open()[0]);
     expect(open().map((sheet) => sheet.querySelector('h2')?.textContent)).toEqual(['Storage for the copies of Sokmo']);
+});
+
+it('says that the state of the newest copy is unknown', () => {
+    const show = (copy: Partial<PanelCopyState>) => {
+        act(() =>
+            root.render(<BackupsIndex {...props} panel_copy={{ ...well, unknown: true, active: true, ...copy }} />),
+        );
+        return document.querySelector('[aria-labelledby=panel-copy-title]')!.textContent;
+    };
+    const first = show({ last_good: null });
+    expect(first).toContain('Unknown');
+    expect(first).not.toContain('Making the first copy');
+    expect(first).not.toContain('on its way');
+    const nights = [...Array(13).fill('saved'), 'unknown'] as PanelCopyState['nights'];
+    const later = show({ nights });
+    expect(later).toContain('Newest copy: Unknown');
+    expect(later).toContain('not known');
+    const failing = show({ problem: 'The disk is full.' });
+    expect(failing).toContain('Newest copy: Unknown');
+    expect(failing).not.toContain('The newest copy of Sokmo failed');
+    expect(failing).not.toContain('Sokmo tries again');
 });

@@ -45,7 +45,8 @@ pub async fn store(
         Team::lock(site.team_id).await?;
         // Only keys of people in the site's team.
         let owner = User::find_or_fail(key.user_id).await?;
-        if owner.teams().joined().find(site.team_id).await?.is_none() {
+        let member = owner.teams().joined().find(site.team_id).await?;
+        if member.is_none_or(|member| !member.join.role.can_view()) {
             invalid!(ssh_key => "Choose one of the team's keys.");
         }
         if SiteSshKey::query()

@@ -146,13 +146,20 @@ async fn root_key_servers(team_id: u64, people: Vec<u64>) -> laravel::Result<Has
 pub mod missing {
     use super::*;
 
-    /// The one page for someone who is in no team: start one, or sign out.
+    /// The one page for someone who is in no team: start one, or sign out. Also for someone whose roles are all
+    /// from a newer panel.
     pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<Response> {
-        if user.teams().exists().await? {
+        let teams = user.teams().joined().get().await?;
+        if teams.iter().any(|team| team.join.role.can_view()) {
             return Ok(redirect!(overview::show).into_response());
         }
-        head::merge(Head::new().title("You are not in a team"));
-        Ok(inertia::render("Auth/NoTeam", ()).into_response())
+        let unknown_role = !teams.is_empty();
+        head::merge(Head::new().title(if unknown_role {
+            "Your role is unknown"
+        } else {
+            "You are not in a team"
+        }));
+        Ok(inertia::render("Auth/NoTeam", props! { unknown_role }).into_response())
     }
 }
 

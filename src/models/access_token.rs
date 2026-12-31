@@ -42,9 +42,12 @@ pub struct AccessToken {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Enum)]
 #[serde(rename_all = "snake_case")]
 pub enum TokenScope {
-    Read,
-    Deploy,
-    Admin,
+    Read = 1,
+    Deploy = 2,
+    Admin = 3,
+    /// A name from a newer panel. It is below every other scope and allows nothing.
+    #[serde(other)]
+    Unknown = 0,
 }
 
 /// What a new token looks like before it is stored: the plain text is shown once and then dropped...
@@ -121,6 +124,7 @@ impl AccessToken {
             TokenScope::Read => role.can_view(),
             TokenScope::Deploy => role.can_deploy(),
             TokenScope::Admin => role.can_manage(),
+            TokenScope::Unknown => false,
         })
     }
 

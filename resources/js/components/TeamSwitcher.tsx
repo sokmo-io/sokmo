@@ -10,7 +10,7 @@ import { useRovingFocus } from '@/hooks/useRovingFocus';
 import { cn } from '@/lib/cn';
 import { initials } from '@/lib/format';
 import type { PublicId } from '@/types/models';
-import type { TeamOption, TeamRole } from '@/types/shared';
+import type { SavedRole, TeamOption } from '@/types/shared';
 
 import { Button } from './Button';
 import { Dialog } from './Dialog';
@@ -19,11 +19,12 @@ import { Field, TextInput } from './Field';
 import { FormAlert } from './FormAlert';
 import { SwitcherMenu } from './SwitcherMenu';
 
-const roleLabel: Record<TeamRole, string> = {
+const roleLabel: Record<SavedRole, string> = {
     owner: 'Owner',
     admin: 'Admin',
     deployer: 'Deployer',
     viewer: 'Viewer',
+    unknown: 'Unknown',
 };
 
 interface TeamSwitcherProps {

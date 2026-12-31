@@ -22,6 +22,7 @@ const NOT_KEPT: &str = "Copies this old are not kept.";
 const NOT_ON: &str = "The schedule was not on that night.";
 const BEFORE: &str = "A copy failed that day, before the schedule was turned on.";
 const DELETED: &str = "Someone deleted this copy.";
+const UNKNOWN: &str = "This version of Sokmo does not know the state of this copy.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -136,6 +137,13 @@ fn since() -> Timestamp {
     laravel::now().minus((NIGHTS as i64 + 1).days()).timestamp()
 }
 
+fn reason(run: &Run) -> Option<String> {
+    match run.status {
+        BackupStatus::Unknown => Some(UNKNOWN.to_owned()),
+        _ => run.error.clone(),
+    }
+}
+
 /// The runs of one site, newest first, as nights.
 fn nights(
     zone: &TimeZone,
@@ -172,6 +180,7 @@ fn nights(
                     let active = runs.iter().copied().find(|run| run.status.active());
                     active.map(|run| (NightState::Running, run))
                 })
+                .or_else(|| of(BackupStatus::Unknown).next().map(|run| (NightState::Unknown, run)))
                 .or_else(|| of(BackupStatus::Failed).next().map(|run| (NightState::Failed, run)))
                 .or_else(|| of(BackupStatus::Stopped).next().map(|run| (NightState::Missed, run)));
             let before = |run: &Run| {
@@ -194,7 +203,7 @@ fn nights(
                     .started_at
                     .zip(run.finished_at)
                     .map(|(from, to)| from.diff_in_seconds(&to));
-                night.reason.clone_from(&run.error);
+                night.reason = reason(run);
                 night.backup_id = Some(run.id);
                 return Ok(night);
             }

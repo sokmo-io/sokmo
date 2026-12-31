@@ -658,6 +658,7 @@ impl PanelApi for Panel {
                                 TeamRole::Admin => sokmo_mcp::MemberRole::Admin,
                                 TeamRole::Deployer => sokmo_mcp::MemberRole::Deployer,
                                 TeamRole::Viewer => sokmo_mcp::MemberRole::Viewer,
+                                TeamRole::Unknown => sokmo_mcp::MemberRole::Unknown,
                             },
                             last_active_at: member.join.last_active_at.map(time),
                         })
@@ -1671,15 +1672,17 @@ impl TokenVerifier for Tokens {
                     } else {
                         return Ok(None);
                     };
+                let allowed = match scope {
+                    TokenScope::Read => Scope::Read,
+                    TokenScope::Deploy => Scope::Deploy,
+                    TokenScope::Admin => Scope::Admin,
+                    TokenScope::Unknown => return Ok(None),
+                };
                 call.set_token(credential, scope);
                 Ok(Some(Caller {
                     team_id: signed(team_id),
                     token_name,
-                    scope: match scope {
-                        TokenScope::Read => Scope::Read,
-                        TokenScope::Deploy => Scope::Deploy,
-                        TokenScope::Admin => Scope::Admin,
-                    },
+                    scope: allowed,
                     sites: sites.map(|sites| sites.into_iter().map(signed).collect()),
                 }))
             })

@@ -114,6 +114,8 @@ pub enum Continued {
     Code(String),
     /// Disconnected in between, or the person may no longer connect apps.
     Denied,
+    /// The access is one that only a newer panel knows.
+    UnknownScope,
     /// It already had its code, or waited too long.
     Over,
 }
@@ -127,6 +129,9 @@ pub async fn issue_code(id: u64, user: &User, redirect_uri: &str, challenge: &st
         };
         if awaiting_code(id, user).await?.is_none() {
             return Ok(Continued::Over);
+        }
+        if grant.scope == TokenScope::Unknown {
+            return Ok(Continued::UnknownScope);
         }
         if !may_connect(user.clone(), grant.team_id).await? {
             return Ok(Continued::Denied);
@@ -281,6 +286,9 @@ impl Exchange {
         if code.expires_at <= laravel::now().timestamp() {
             return Ok(Err("invalid_grant"));
         }
+        if grant.scope == TokenScope::Unknown {
+            return Ok(Err("invalid_scope"));
+        }
         update!(code {
             used_at: laravel::now()
         })
@@ -309,6 +317,10 @@ impl Exchange {
         }
         if token.revoked_at.is_some() || token.expires_at <= laravel::now().timestamp() {
             return Ok(Err("invalid_grant"));
+        }
+        // The refresh token stays good for the version that knows the scope.
+        if grant.scope == TokenScope::Unknown {
+            return Ok(Err("invalid_scope"));
         }
         if let Some(raw) = &self.scope {
             let Some(reduced) = scope(raw).filter(|s| *s <= grant.scope) else {
@@ -468,6 +480,9 @@ pub async fn verify(hash: &str) -> laravel::Result<Option<OAuthGrant>> {
     else {
         return Ok(None);
     };
+    if grant.scope == TokenScope::Unknown {
+        return Ok(None);
+    }
     // The person who allowed it must still be allowed to: a grant stops working the moment they
     // leave the workspace or lose the role that may create agent access there.
     let Some(user) = User::find(grant.user_id).await? else {

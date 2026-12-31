@@ -58,6 +58,7 @@ import type {
     ChannelField,
     ChannelLastDelivery,
     ChannelType,
+    SavedChannelType,
     ChannelTypeOption,
     DeliveryStatus,
     EventTypeOption,
@@ -91,7 +92,7 @@ const extraEvents: Record<string, string> = {
 };
 
 /** A channel type's mark (it says where the alert goes) on E's 28px tile; red when its last message failed. */
-function TypeMark({ type, size = 'md', bad = false }: { type: ChannelType; size?: 'sm' | 'md'; bad?: boolean }) {
+function TypeMark({ type, size = 'md', bad = false }: { type: SavedChannelType; size?: 'sm' | 'md'; bad?: boolean }) {
     return (
         <span
             aria-hidden="true"
@@ -114,7 +115,7 @@ interface FieldMeta {
 }
 
 /** Label, hint and placeholder of each destination field, by channel type where it differs. */
-function fieldMeta(field: ChannelField, type: ChannelType): FieldMeta {
+function fieldMeta(field: ChannelField, type: SavedChannelType): FieldMeta {
     switch (field) {
         case 'url':
             return type === 'slack'
@@ -424,6 +425,26 @@ interface ChannelCardProps {
     onTested: () => void;
 }
 
+function labelOf(type: SavedChannelType, types: ChannelTypeOption[]) {
+    return type === 'unknown' ? 'Unknown' : (types.find((option) => option.value === type)?.label ?? type);
+}
+
+function SendTest({ busy, small, onClick }: { busy: string | null; small?: boolean; onClick: () => void }) {
+    return (
+        <Button
+            icon={Send}
+            loading={busy === 'test'}
+            loadingText="Sending"
+            disabled={busy !== null && busy !== 'test'}
+            onClick={onClick}
+            variant={small ? 'default' : undefined}
+            size={small ? 'sm' : undefined}
+        >
+            Send test
+        </Button>
+    );
+}
+
 function ChannelCard({
     channel,
     eventTypes,
@@ -443,7 +464,8 @@ function ChannelCard({
     const [error, setError] = useState<string | null>(null);
     /** The delivery of the test that this person asked for. */
     const [testId, setTestId] = useState<number | null>(null);
-    const typeLabel = types.find((type) => type.value === channel.type)?.label ?? channel.type;
+    const known = channel.type !== 'unknown';
+    const typeLabel = labelOf(channel.type, types);
     const last = channel.last_delivery;
     // Another alert can go out right after the test, so the newest delivery is not always the answer.
     const test = testId === null ? undefined : [...deliveries, last].find((one) => one?.id === testId);
@@ -485,12 +507,16 @@ function ChannelCard({
     const [asking, setAsking] = useState<'delete' | 'rotate' | null>(null);
     const locked = busy !== null;
     const menuItems: MenuItem[] = [
-        {
-            label: editing ? 'Close the editor' : 'Edit',
-            icon: Pencil,
-            onSelect: () => setEditing((open) => !open),
-            disabled: locked,
-        },
+        ...(known
+            ? [
+                  {
+                      label: editing ? 'Close the editor' : 'Edit',
+                      icon: Pencil,
+                      onSelect: () => setEditing((open) => !open),
+                      disabled: locked,
+                  },
+              ]
+            : []),
         ...(channel.type === 'webhook'
             ? [
                   {
@@ -582,7 +608,9 @@ function ChannelCard({
             description={
                 asking === 'rotate'
                     ? 'The old secret stops working at once: your endpoint rejects Sokmo’s requests until you paste the new one there. The new secret is shown once.'
-                    : `Alerts stop going to ${channel.target} at once. You can add it again any time.`
+                    : known
+                      ? `Alerts stop going to ${channel.target} at once. You can add it again any time.`
+                      : 'Its settings go too, and only a newer version of Sokmo can add this kind again.'
             }
         >
             <ActionBar cancel={() => setAsking(null)} busy={busy !== null} focusCancel>
@@ -642,18 +670,18 @@ function ChannelCard({
                                             New secret
                                         </Button>
                                     )}
-                                    <Button variant="default" disabled={locked} onClick={() => setEditing(true)}>
-                                        Edit
-                                    </Button>
-                                    <Button
-                                        icon={Send}
-                                        onClick={() => request('test')}
-                                        loading={busy === 'test'}
-                                        loadingText="Sending"
-                                        disabled={locked && busy !== 'test'}
-                                    >
-                                        Send test
-                                    </Button>
+                                    {known && (
+                                        <>
+                                            <Button
+                                                variant="default"
+                                                disabled={locked}
+                                                onClick={() => setEditing(true)}
+                                            >
+                                                Edit
+                                            </Button>
+                                            <SendTest busy={busy} onClick={() => request('test')} />
+                                        </>
+                                    )}
                                 </div>
                             )}
                         </>
@@ -691,17 +719,7 @@ function ChannelCard({
                 {canManage && (
                     <div className="ml-auto flex items-center justify-end gap-2">
                         <Menu label={`More actions for ${channel.name}`} items={menuItems} />
-                        <Button
-                            variant="default"
-                            size="sm"
-                            icon={Send}
-                            onClick={() => request('test')}
-                            loading={busy === 'test'}
-                            loadingText="Sending"
-                            disabled={busy !== null && busy !== 'test'}
-                        >
-                            Send test
-                        </Button>
+                        {known && <SendTest busy={busy} onClick={() => request('test')} small />}
                     </div>
                 )}
             </div>
@@ -1027,7 +1045,7 @@ function DestinationField({
     keepHint,
 }: {
     field: ChannelField;
-    type: ChannelType;
+    type: SavedChannelType;
     value: string;
     error?: string;
     onChange: (value: string) => void;

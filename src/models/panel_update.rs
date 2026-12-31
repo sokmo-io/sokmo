@@ -132,17 +132,22 @@ pub enum PanelUpdateStatus {
     Succeeded,
     Failed,
     Cancelled,
+    /// A name from a newer panel. Sokmo went back to this version, and leaves the row as it is.
+    #[serde(other)]
+    Unknown,
 }
 
 impl PanelUpdateStatus {
     pub const ACTIVE: [Self; 2] = [Self::Waiting, Self::Running];
+    pub const ENDED: [Self; 3] = [Self::Succeeded, Self::Failed, Self::Cancelled];
 }
 
 impl PanelUpdate {
-    /// The update that is waiting or running, if any. The database allows only one.
+    /// The update that is waiting or running, if any. The database allows only one. One with a status that only
+    /// a newer panel knows counts too, until it has an end.
     pub async fn active() -> laravel::Result<Option<Self>> {
         Self::query()
-            .filter(Self::status.is_in(PanelUpdateStatus::ACTIVE))
+            .filter(Self::finished_at.is_null() & Self::status.is_not_in(PanelUpdateStatus::ENDED))
             .first()
             .await
     }

@@ -101,8 +101,8 @@ async fn other_team(user: &User, now: &Team, request: &Request) -> laravel::Resu
     ))
 }
 
-/// Someone who left their current team, or was taken out of it, goes to another of their teams, or
-/// to the page that says they have none. So a page never opens for a team the person is not in.
+/// Someone who is no longer in their current team, or whose role there only a newer panel knows, goes to another of
+/// their teams, or to the page that says they have none.
 #[middleware]
 pub async fn require_team(auth: Auth<User>, request: Request, next: Next) -> laravel::Result<Response> {
     // Boxed, because every page runs on top of this and shares its stack.
@@ -116,7 +116,8 @@ async fn turn_away(auth: &Auth<User>, request: &Request) -> laravel::Result<Opti
     let Some(user) = auth.user().await? else {
         return Ok(None);
     };
-    let Some(membership) = user.teams().joined().find(user.current_team_id).await? else {
+    let membership = user.teams().joined().find(user.current_team_id).await?;
+    let Some(membership) = membership.filter(|membership| membership.join.role.can_view()) else {
         if is_open(request) {
             return Ok(None);
         }
