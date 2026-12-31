@@ -172,7 +172,7 @@ fn after_mark(owner: &str) -> String {
 }
 
 /// Whether `d` has the whole mark of a finished copy of the site with this owner.
-fn marked(owner: &str) -> String {
+pub(crate) fn marked(owner: &str) -> String {
     format!(
         "(starts_with({COMMENT}, 'sokmo:{owner}:') AND {} ~ '{JOB}')",
         after_mark(owner)

@@ -556,12 +556,12 @@ impl<H: Host> Jobs<'_, H> {
                 id: &id,
                 database,
             };
+            let allow = sweep::allow_missing(work);
             match work {
                 JobWork::RestoreDatabase { download, keep_as, .. } => {
-                    let allow = sweep::allow_missing(work);
                     restore.run(status, download, keep_as.as_deref(), allow, &mut |s| self.write(s))
                 }
-                JobWork::SwitchDatabase { copy, keep_as, .. } => restore.switch(copy, keep_as),
+                JobWork::SwitchDatabase { copy, keep_as, .. } => restore.change(copy, keep_as, allow),
                 JobWork::RemoveCopy { copy, job, .. } => restore.remove(copy, job.as_deref()),
                 _ => Ok(None),
             }

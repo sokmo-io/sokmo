@@ -151,6 +151,9 @@ pub enum JobWork {
         copy: String,
         /// The name the database it uses now gets.
         keep_as: String,
+        /// Promote a restored copy only if the site name is still free.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        allow_missing: bool,
     },
     /// Remove a copy of a site's database. Does nothing when it is already gone.
     RemoveCopy {
@@ -436,8 +439,12 @@ impl JobRequest {
                 database,
                 copy,
                 keep_as,
+                allow_missing,
             } => {
                 postgresql(database)
+                    && (!allow_missing
+                        || (copy.starts_with(&format!("{}_restored_", database.name))
+                            && keep_as.starts_with(&format!("{}_before_", database.name))))
                     && identity(database)
                     && copy != keep_as
                     && [copy, keep_as].iter().all(|name| is_copy_name(name, &database.name))
@@ -1120,6 +1127,7 @@ mod tests {
 
         let switch = |copy: &str, keep_as: &str| {
             start(JobWork::SwitchDatabase {
+                allow_missing: false,
                 database: database(),
                 copy: copy.into(),
                 keep_as: keep_as.into(),
@@ -1185,6 +1193,7 @@ mod tests {
         };
         let (copy, before) = ("shop_restored_20261223_040506", "shop_before_20261223_040507");
         let switch = |database| JobWork::SwitchDatabase {
+            allow_missing: false,
             database,
             copy: copy.into(),
             keep_as: before.into(),

@@ -223,3 +223,26 @@ fn only_postgres_can_request_a_restore_without_a_database() {
         assert_eq!(fixture.started(), 0);
     }
 }
+
+#[test]
+fn a_switch_into_a_missing_name_needs_permission_and_the_marked_login() {
+    for (missing, owned, problem) in [
+        (true, true, None),
+        (true, false, Some(JobProblem::DatabaseNotOwned)),
+        (false, false, Some(JobProblem::DatabaseNotOwned)),
+        (false, true, None),
+    ] {
+        let fixture = Fixture::new();
+        fixture.server.missing.set(missing);
+        fixture.server.owned.set(owned);
+        let mut request: serde_json::Value = serde_json::from_slice(&switch(&id(NEW, 1))).unwrap();
+        assert!(request["work"].get("allow_missing").is_none());
+        if missing {
+            assert!(fixture.jobs().start(&serde_json::to_vec(&request).unwrap()).is_err());
+        }
+        request["work"]["allow_missing"] = true.into();
+        let answer = fixture.jobs().start(&serde_json::to_vec(&request).unwrap()).unwrap();
+        assert_eq!(job(answer).problem, problem);
+        assert_eq!(fixture.started(), usize::from(problem.is_none()));
+    }
+}

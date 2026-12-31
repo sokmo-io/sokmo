@@ -110,6 +110,7 @@ pub fn switch_database(site: &Site, copy: &str, keep_as: &str) -> JobRequest {
     JobRequest {
         id: laravel::str::uuid7().to_string(),
         work: JobWork::SwitchDatabase {
+            allow_missing: false,
             database: site.database_identity(),
             copy: copy.to_owned(),
             keep_as: keep_as.to_owned(),
