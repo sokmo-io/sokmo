@@ -3,6 +3,7 @@ use super::*;
 fn restore_request(kind: DatabaseKind, last: u8) -> JobRequest {
     JobRequest {
         work: JobWork::RestoreDatabase {
+            allow_missing: false,
             database: DatabaseIdentity { kind, ..database() },
             download: Download {
                 url: "https://s3.example.com/a?b".into(),
@@ -187,4 +188,38 @@ fn a_late_start_checks_the_saved_restore_step() {
     fixture.server.postgres_down.set(false);
     fail(&mut starting).unwrap();
     assert_eq!(jobs.read(&starting.id).unwrap().unwrap().step, JobStep::RestoringData);
+}
+
+#[test]
+fn only_a_marked_postgres_login_can_restore_without_a_database() {
+    for (missing, owned, expected) in [
+        (true, true, None),
+        (true, false, Some(JobProblem::DatabaseNotOwned)),
+        (false, false, Some(JobProblem::DatabaseNotOwned)),
+        (false, true, None),
+    ] {
+        let fixture = Fixture::new();
+        fixture.server.missing.set(missing);
+        fixture.server.owned.set(owned);
+        let mut request = serde_json::to_value(restore_request(DatabaseKind::Postgresql, 1)).unwrap();
+        assert!(request["work"].get("allow_missing").is_none());
+        request["work"]["allow_missing"] = true.into();
+        let answer = fixture.jobs().start(&serde_json::to_vec(&request).unwrap()).unwrap();
+        assert_eq!(job(answer).problem, expected);
+        assert_eq!(fixture.started(), usize::from(expected.is_none()));
+    }
+}
+
+#[test]
+fn only_postgres_can_request_a_restore_without_a_database() {
+    for kind in [DatabaseKind::Mysql, DatabaseKind::Mariadb] {
+        let fixture = Fixture::new();
+        let mut request = restore_request(kind, 1);
+        let JobWork::RestoreDatabase { allow_missing, .. } = &mut request.work else {
+            unreachable!()
+        };
+        *allow_missing = true;
+        assert!(fixture.send(&request).is_err());
+        assert_eq!(fixture.started(), 0);
+    }
 }

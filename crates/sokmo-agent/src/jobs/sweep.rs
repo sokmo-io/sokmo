@@ -88,6 +88,40 @@ fn live(host: &impl Host, database: &DatabaseIdentity, seconds: &str) -> Result<
     })
 }
 
+pub(super) fn allow_missing(work: &JobWork) -> bool {
+    matches!(
+        work,
+        JobWork::RestoreDatabase {
+            allow_missing: true,
+            ..
+        }
+    )
+}
+
+/// The login to recheck when there is no database to prove ownership.
+pub(super) fn source(
+    host: &impl Host,
+    database: &DatabaseIdentity,
+    allow_missing: bool,
+) -> Result<Option<u32>, JobProblem> {
+    let found = live(host, database, BUSY).map_err(|_| JobProblem::DatabaseUnavailable)?;
+    if !allow_missing || !matches!(found, Live::Missing) {
+        return found.require().map(|()| None);
+    }
+    let DatabaseIdentity { name, owner, .. } = database;
+    let sql = format!(
+        "SELECT coalesce((SELECT oid FROM pg_roles WHERE rolname = '{name}' AND rolcanlogin \
+         AND shobj_description(oid, 'pg_authid') = 'sokmo:{owner}'), 0) \
+         WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = '{name}');"
+    );
+    let answer = query_for(host, BUSY, "postgres", &sql).map_err(|_| JobProblem::DatabaseUnavailable)?;
+    match answer.trim().parse() {
+        Ok(0) => Err(JobProblem::DatabaseNotOwned),
+        Ok(oid) => Ok(Some(oid)),
+        Err(_) => Err(JobProblem::DatabaseUnreadable),
+    }
+}
+
 pub(super) fn checked_read(host: &impl Host, database: &DatabaseIdentity, read: Result<String>) -> Result<String> {
     // A restore that can go on waits for a busy server. After a failure this only looks for the reason.
     let seconds = if read.is_ok() { BUSY } else { PATIENCE };
@@ -104,11 +138,8 @@ impl<H: Host> Jobs<'_, H> {
         if let JobWork::RestoreDatabase { database, .. } = work
             && database.kind == DatabaseKind::Postgresql
         {
-            let checked = live(self.host, database, BUSY)
-                .map_err(|_| JobProblem::DatabaseUnavailable)
-                .and_then(Live::require);
-            return Ok(match checked {
-                Ok(()) => Admission::Ready,
+            return Ok(match source(self.host, database, allow_missing(work)) {
+                Ok(_) => Admission::Ready,
                 Err(problem) => Admission::Refused(problem),
             });
         }

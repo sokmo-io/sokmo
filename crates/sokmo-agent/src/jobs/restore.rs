@@ -28,6 +28,11 @@ use crate::host::Host;
 use crate::logins;
 use crate::remote_db::{query, query_for, random, safely, signed_in};
 
+mod create;
+mod locale;
+
+use create::Source;
+
 /// Far more than the list of a very large database.
 const LIST_LIMIT: usize = 64 * 1024 * 1024;
 /// Room that the database program and the rest of the server keep.
@@ -38,16 +43,6 @@ const SIZE_SECONDS: &str = "600";
 /// A full scan can take hours. The job has its own limit.
 pub(super) const COUNTING: &str = "21600";
 const SWITCH_TRIES: usize = 3;
-/// The end of a `CREATE DATABASE` for `\gexec`: like the database in the row `d` of `pg_database`, whatever the cluster
-/// has. The names of two columns depend on the version (`daticulocale` until 16, `daticurules` from 16), so they are
-/// read as JSON. `ops/restore.sh` has the same.
-const LIKE_THIS_ONE: &str = "format(' TEMPLATE template0 ENCODING %L LC_COLLATE %L LC_CTYPE %L', \
-    pg_encoding_to_char(encoding), datcollate, datctype) || CASE datlocprovider \
-    WHEN 'i' THEN ' LOCALE_PROVIDER icu ICU_LOCALE ' \
-    || quote_literal(coalesce(to_jsonb(d)->>'datlocale', to_jsonb(d)->>'daticulocale')) \
-    || coalesce(' ICU_RULES ' || quote_literal(to_jsonb(d)->>'daticurules'), '') \
-    WHEN 'b' THEN ' LOCALE_PROVIDER builtin BUILTIN_LOCALE ' || quote_literal(to_jsonb(d)->>'datlocale') \
-    ELSE ' LOCALE_PROVIDER libc' END";
 
 /// The PostgreSQL programs and how to reach them.
 pub struct Programs {
@@ -125,21 +120,16 @@ impl<H: Host> Restore<'_, H> {
         status: &mut JobStatus,
         download: &Download,
         keep_as: Option<&str>,
+        allow_missing: bool,
         tell: Tell<'_>,
     ) -> Result<Option<JobProblem>> {
-        let got = Got::default();
-        self.pour(status, Object::new(download, &got), &got, download, keep_as, tell)
-    }
-
-    fn pour(
-        &self,
-        status: &mut JobStatus,
-        object: Object<'_>,
-        got: &Got,
-        download: &Download,
-        keep_as: Option<&str>,
-        tell: Tell<'_>,
-    ) -> Result<Option<JobProblem>> {
+        let login = if allow_missing {
+            super::sweep::source(self.host, self.database, true)?
+        } else {
+            None
+        };
+        let got = &Got::default();
+        let object = Object::new(download, got);
         let mut plain = check!(open(object, download.key().context("no key")?));
         let (head, list) = match self.read_list(&mut plain)? {
             Ok(read) => read,
@@ -150,21 +140,28 @@ impl<H: Host> Restore<'_, H> {
         if contents.postgres.is_some_and(|version| version > self.version) {
             return Ok(Some(JobProblem::OlderPostgres));
         }
-        let (problem, special) = self.extensions(&contents.extensions, status)?;
+        let source = match login {
+            Some(login) => Source::Backup {
+                login,
+                locale: locale::read(&self.programs, &head)?,
+            },
+            None => Source::Live,
+        };
+        let (problem, special) = self.extensions(&contents.extensions, status, &source)?;
         if problem.is_some() {
             return Ok(problem);
         }
         let unavailable = JobProblem::DatabaseUnavailable;
         let folder = query_for(self.host, BUSY, "postgres", "SHOW data_directory;").context(unavailable)?;
         let folder = folder.trim();
-        if let Some(space) = self.short_of(folder, download.bytes)? {
+        if let Some(space) = self.short_of(folder, download.bytes, &source)? {
             status.space = Some(space);
             return Ok(Some(JobProblem::DiskSpace));
         }
 
         status.step = JobStep::RestoringData;
         tell(status)?;
-        let password = self.create(&special)?;
+        let password = self.create(&special, &source)?;
         let child = self.pg_restore(&password, &list, &special)?;
         let problem = feed(self.host, child, status, got, folder, tell, |stdin| {
             send(stdin, &head, &mut plain, got)
@@ -180,7 +177,7 @@ impl<H: Host> Restore<'_, H> {
         status.step = JobStep::CountingRows;
         tell(status)?;
         let restored = check!(self.count(&contents, &password).context(unavailable)?);
-        self.complete(keep_as)?;
+        self.complete(keep_as, &source)?;
         status.restored = Some(restored);
         Ok(None)
     }
@@ -225,16 +222,24 @@ impl<H: Host> Restore<'_, H> {
 
     /// Whether the server has what the dump needs. Returns the extensions that only a superuser may
     /// add. The site's own database must have them already: a dump alone is no reason to add one.
-    fn extensions(&self, wanted: &[String], status: &mut JobStatus) -> Result<(Option<JobProblem>, Vec<String>)> {
+    fn extensions(
+        &self,
+        wanted: &[String],
+        status: &mut JobStatus,
+        source: &Source,
+    ) -> Result<(Option<JobProblem>, Vec<String>)> {
         if !wanted.iter().all(|name| is_extension(name)) {
             return Ok((Some(JobProblem::BackupDamaged), Vec::new()));
         }
         let trusted = "SELECT name || ' ' || bool_or(trusted) FROM pg_available_extension_versions GROUP BY name;";
         let trusted = query_for(self.host, BUSY, "postgres", trusted).context(JobProblem::DatabaseUnavailable)?;
         let sql = "SELECT extname FROM pg_catalog.pg_extension;";
-        let live = match query_for(self.host, BUSY, &self.database.name, sql) {
-            Ok(names) if !names.trim().is_empty() => names,
-            other => checked_read(self.host, self.database, other)?,
+        let live = match source {
+            Source::Backup { .. } => String::new(),
+            Source::Live => match query_for(self.host, BUSY, &self.database.name, sql) {
+                Ok(names) if !names.trim().is_empty() => names,
+                other => checked_read(self.host, self.database, other)?,
+            },
         };
         let find = |name: &str| {
             trusted
@@ -266,15 +271,21 @@ impl<H: Host> Restore<'_, H> {
     }
 
     /// The numbers when there is no room for a second copy.
-    fn short_of(&self, folder: &str, compressed: u64) -> Result<Option<Space>> {
+    fn short_of(&self, folder: &str, compressed: u64, source: &Source) -> Result<Option<Space>> {
+        let size = match source {
+            Source::Live => format!("pg_database_size('{}')", self.database.name),
+            Source::Backup { .. } => "0".into(),
+        };
         let sizes = format!(
-            "SELECT pg_database_size('{}'); \
+            "SELECT {size}; \
              SELECT greatest(0, pg_size_bytes(current_setting('max_wal_size')) \
-                 - (SELECT coalesce(sum(size), 0) FROM pg_ls_waldir()))::bigint;",
-            self.database.name
+                 - (SELECT coalesce(sum(size), 0) FROM pg_ls_waldir()))::bigint;"
         );
         let sizes = query_for(self.host, SIZE_SECONDS, "postgres", &sizes);
-        let sizes = checked_read(self.host, self.database, sizes)?;
+        let sizes = match source {
+            Source::Live => checked_read(self.host, self.database, sizes)?,
+            Source::Backup { .. } => sizes.context(JobProblem::DatabaseUnavailable)?,
+        };
         let mut sizes = sizes.lines().map(|line| line.trim().parse::<u64>().ok());
         let live = sizes.next().flatten().context(JobProblem::DatabaseUnreadable)?;
         let log = sizes.next().flatten().context(JobProblem::DatabaseUnreadable)?;
@@ -282,49 +293,6 @@ impl<H: Host> Restore<'_, H> {
         let needed = data.saturating_add(log.min(data)).saturating_add(RESERVE);
         let free = free(self.host, folder)?;
         Ok((free < needed).then_some(Space { needed, free }))
-    }
-
-    /// Makes the empty database, and a login that has the rights of the site's role and no more.
-    /// With a superuser's login, SQL inside a dump could become superuser too. The rows of the site's own tables that
-    /// it hides from itself still count.
-    ///
-    /// It takes the place of the site's database, so it has the encoding and the locale of that one and not of the
-    /// server. A database that never checked its text can hold some that is not UTF-8, and its backup still has to come
-    /// back.
-    fn create(&self, special: &[String]) -> Result<String> {
-        const SETUP_SECONDS: &str = "60";
-        let setup = JobProblem::DatabaseSetupFailed;
-        clean(self.host, self.id, Cleanup::Work).context(setup)?;
-        let password = random().context(setup)?;
-        let (name, site) = (temporary(self.id), &self.database.name);
-        let sql = format!(
-            r#"{}BEGIN;
-CREATE ROLE "{name}" LOGIN PASSWORD '{password}' CONNECTION LIMIT 5 BYPASSRLS IN ROLE "{site}";
-ALTER ROLE "{name}" SET lc_messages = 'C';
-COMMENT ON ROLE "{name}" IS '{mark}';
-COMMIT;
-SELECT 'CREATE DATABASE "{name}"' || {LIKE_THIS_ONE} FROM pg_database d WHERE datname = '{site}' \gexec
-COMMENT ON DATABASE "{name}" IS '{mark}';
-REVOKE ALL ON DATABASE "{name}" FROM PUBLIC;
-"#,
-            named(self.id),
-            mark = unfinished_mark(&self.database.owner, self.id),
-        );
-        query_for(self.host, SETUP_SECONDS, "postgres", &sql).context(setup)?;
-        // The superuser adds these, so the site gets the database only after them. They go where `CREATE EXTENSION`
-        // puts one that has no place of its own.
-        let special: String = special
-            .iter()
-            .map(|extension| format!("CREATE EXTENSION \"{extension}\";\n"))
-            .collect();
-        let sql = format!(
-            "SET search_path = public;\n{special}RESET search_path;\n\
-             ALTER DATABASE \"{name}\" OWNER TO \"{site}\";\nGRANT ALL ON DATABASE \"{name}\" TO \"{site}\";\n"
-        );
-        query_for(self.host, SETUP_SECONDS, &name, &sql).context(setup)?;
-        let login = signed_in(self.programs.port, &name, &name, &password);
-        query_for(self.host, BUSY, "postgres", &format!("{login}SELECT 1;")).context(setup)?;
-        Ok(password)
     }
 
     fn pg_restore(&self, password: &str, list: &str, special: &[String]) -> Result<Child> {
@@ -396,18 +364,19 @@ REVOKE ALL ON DATABASE "{name}" FROM PUBLIC;
     }
 
     /// Gives the database its name and its mark, and removes the login, all or nothing.
-    fn complete(&self, keep_as: Option<&str>) -> Result<()> {
+    fn complete(&self, keep_as: Option<&str>, source: &Source) -> Result<()> {
         let name = temporary(self.id);
         let Some(keep_as) = keep_as else {
             return clean(self.host, self.id, Cleanup::Work);
         };
         let sql = format!(
-            "BEGIN;\nALTER DATABASE \"{name}\" RENAME TO \"{keep_as}\";\n\
+            "BEGIN;\n{}ALTER DATABASE \"{name}\" RENAME TO \"{keep_as}\";\n\
              COMMENT ON DATABASE \"{keep_as}\" IS '{}';\nDROP ROLE \"{name}\";\nCOMMIT;\n",
+            source.guard(self.database),
             self.mark()
         );
-        query(self.host, "postgres", &sql)?;
-        Ok(())
+        let answer = query(self.host, "postgres", &sql)?;
+        source.check(&answer)
     }
 
     fn mark(&self) -> String {
