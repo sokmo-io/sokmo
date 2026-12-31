@@ -125,6 +125,21 @@ open_panel() {
         units start sokmo-{web,worker,maintenance,background}
 }
 
+# Somebody who replaced the file as root leaves one that only root can read. The commands are those of write_env.
+settings_are_readable() {
+    local env_file=$app_dir/shared/.env link=$app_dir/releases/$1/.env
+    [[ -f $env_file ]] || fail 3 "There is no $env_file. Nothing was changed. Put the panel's settings back there, then run this again."
+    as_sokmo test -r "$env_file" ||
+        fail 3 "The panel cannot read its settings in $env_file. Nothing was changed. Run this command, then try again: sudo chown -h $user:$user $env_file && sudo -u $user chmod 600 $env_file"
+    # The installer's direct link still works after current moves to this release.
+    if [[ ! -L $link || $(readlink "$link") != "$env_file" ]] || ! as_sokmo test -r "$link"; then
+        fail 3 "The panel cannot read $env_file through $link. Nothing was changed. Run the installer again for this version, then try again."
+    fi
+    # Listing routes loads .env without opening the database. A parse error can include a value.
+    (cd "$app_dir/releases/$1" && as_sokmo timeout -k 2 10 "./$binary" route:list) >/dev/null 2>&1 ||
+        fail 3 "The panel cannot start with its settings and nothing was changed."
+}
+
 # exchange <the panel's database becomes> <this one becomes the panel's>. Both or none.
 exchange() {
     psql_admin -v panel="$db" -v away="$1" -v here="$2" <<'SQL' >/dev/null
@@ -237,6 +252,16 @@ go_back() {
     exit "$status"
 }
 
+finish_previous() {
+    rm -f "$restore_note.new" "$settings.restore"
+    if [[ -f $restore_note ]]; then
+        trap '' HUP INT TERM PIPE
+        settle || exit 3
+    elif [[ $1 == finish ]]; then
+        info "No restore was cut off."
+    fi
+}
+
 restore() {
     local file=${1##*/} wanted new_version status stamp commands unfinished=''
     [[ $1 == "$file" || $1 == "$backup_dir/$file" ]] || fail 2 "Give the name of a backup in $backup_dir."
@@ -247,6 +272,14 @@ restore() {
     wanted=$(release_of "$new_version")
     [[ -n $wanted && -x $app_dir/releases/$wanted/$binary ]] ||
         fail 3 "Sokmo $new_version is not on this server any more. Keep a copy of $file in another folder, because an install can remove old backups. Then install with --version $new_version, put the copy back and run this again."
+    settings_are_readable "$wanted"
+
+    finish_previous "$1"
+    trap 'stopped 129' HUP
+    trap 'stopped 130' INT
+    trap 'stopped 141' PIPE
+    trap 'stopped 143' TERM
+    trap go_back EXIT
     from=$(current_release)
     [[ -n $from ]] || fail 3 "$app_dir/current does not lead to a release. Run the installer first."
     database_exists || fail 3 "There is no $db database. Run the installer first."
@@ -324,19 +357,10 @@ main() {
     exec 9>"$state_dir/lock"
     flock -n 9 || fail 3 "An install, an update or a restore runs now. Wait for it to finish, then try again."
     [[ ! -d ${rollback_dir:?} ]] || fail 3 "An upgrade was cut off here. Run the installer once, then try again."
-    rm -f "$restore_note.new" "$settings.restore"
-    if [[ -f $restore_note ]]; then
-        trap '' HUP INT TERM PIPE
-        settle || exit 3
-    elif [[ $1 == finish ]]; then
-        info "No restore was cut off."
+    if [[ $1 == finish ]]; then
+        finish_previous "$1"
+        return
     fi
-    [[ $1 != finish ]] || return 0
-    trap 'stopped 129' HUP
-    trap 'stopped 130' INT
-    trap 'stopped 141' PIPE
-    trap 'stopped 143' TERM
-    trap go_back EXIT
     restore "$1"
 }
 

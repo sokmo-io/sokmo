@@ -1794,8 +1794,10 @@ export interface PanelCopyState {
     /** Nights in a row without a copy, up to now. */
     without: number;
     downloaded_at: string | null;
-    /** Why the downloaded file does not bring this panel back: its keys changed, or the place of the copies. */
-    file_outdated: 'keys' | 'place' | null;
+    /** Why the downloaded file does not bring this panel back: its keys changed, the place of the copies or
+     *  the settings that somebody added to the panel. */
+    file_outdated: 'keys' | 'place' | 'settings' | null;
+    settings_unreadable: boolean;
     /** Oldest first. */
     nights: NightState[];
 }

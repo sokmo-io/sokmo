@@ -10,9 +10,11 @@ Accepted, 2026-12-26 ([#35](https://github.com/sokmo-io/sokmo/issues/35)). How t
 
 **The file has the app key too.** The secrets in the database are encrypted with it. Without it the copy opens, and the way to every server stays closed.
 
+**The file names your own settings, without their values.** What somebody added to the panel's `.env` is nowhere else when the server is gone. The names are enough to know what is missing. The values, such as the key of a mail service, would be more secrets in one place.
+
 **The first copy does not wait for the file.** The panel has the key, so it can make the file at any time while it lives. The page says "Almost safe" until the owner has it.
 
-**The panel knows when the file is too old.** With each download it keeps two fingerprints of what the file depends on: the keys (app key, previous keys, cipher, the key of the copies) and the place (endpoint, region, bucket, folder). When one of them is another one now, the card says that a new file is needed, and why. Copies in another place than the one of now do not count as a way back, so a new storage or folder gets a first copy at once.
+**The panel knows when the file is too old.** With each download it keeps two fingerprints of what the file depends on: the keys (app key, previous keys, cipher, the key of the copies, and the names of your own settings) and the place (endpoint, region, bucket, folder). When one of them is another one now, the card says that a new file is needed, and why. Copies in another place than the one of now do not count as a way back, so a new storage or folder gets a first copy at once.
 
 **A file counts once the browser has it.** The answer with the file sets nothing. After the browser has all of it, it sends back a receipt over the keys and the place, and only then the panel says "downloaded". It never says "stored": a browser does not tell whether the file was saved, or where. So the card asks the owner to look that the file is there. The backup key of a team works the same way.
 

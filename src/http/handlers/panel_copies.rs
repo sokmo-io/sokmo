@@ -33,6 +33,7 @@ pub struct PanelCopyState {
     downloaded_at: Option<Timestamp>,
     /// Why the file that was downloaded does not bring this panel back.
     file_outdated: Option<Outdated>,
+    settings_unreadable: bool,
     /// Oldest first.
     nights: Vec<NightState>,
 }
@@ -76,6 +77,7 @@ impl PanelCopyState {
                 without: 0,
                 downloaded_at: None,
                 file_outdated: None,
+                settings_unreadable: false,
                 nights: Vec::new(),
             }));
         };
@@ -102,6 +104,11 @@ impl PanelCopyState {
         } else {
             None
         };
+        let own = recovery_file::own_settings().await?;
+        let file_outdated = plan
+            .storage_connection
+            .as_ref()
+            .and_then(|connection| recovery_file::outdated(&plan, connection, own.as_deref()));
         let nights = backup_nights::of_panel(&plan).await?;
         let nights: Vec<_> = nights.into_iter().map(|night| night.state).collect();
         let without = nights
@@ -122,10 +129,8 @@ impl PanelCopyState {
             problem,
             without,
             downloaded_at: plan.downloaded_at,
-            file_outdated: plan
-                .storage_connection
-                .as_ref()
-                .and_then(|connection| recovery_file::outdated(&plan, connection)),
+            file_outdated,
+            settings_unreadable: own.is_none(),
             nights,
         }))
     }

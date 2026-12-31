@@ -447,6 +447,51 @@ async fn the_second_factor_goes_only_when_asked(app: Application) -> laravel::Re
     Ok(())
 }
 
+fn on_a_new_server() -> Application {
+    app::testing::configure()
+        .with_envs([
+            ("APP_URL", "https://new.example.com"),
+            ("SOKMO_REQUIRE_TWO_FACTOR", "true"),
+        ])
+        .create()
+}
+
+/// What step 7 of the recovery file promises: the passkey belongs to the old address, and there is no app.
+#[laravel::test(app = on_a_new_server)]
+async fn an_owner_with_only_a_passkey_as_second_step_gets_in_at_a_new_address(app: Application) -> laravel::Result<()> {
+    let (mut user, _) = support::owner().await?;
+    update!(user {
+        passkey_handle: Some(laravel::str::uuid())
+    })
+    .await?;
+    create!(Passkey {
+        user_id: user.id,
+        name: "Laptop",
+        credential_id: "of-the-old-address",
+        credential: json!({}),
+    })
+    .await?;
+    signs_in(&app, &user.email, "password")
+        .await
+        .assert_redirect_to("/two-factor-challenge")
+        .assert_guest();
+
+    let printed = rescue(&app, &[&user.email, "--second-factor"]).await;
+    printed.assert_output_contains("https://new.example.com/rescue#");
+    save(&app, &open(&app, &secret(&printed)).await)
+        .await
+        .assert_redirect_to("/login");
+    let signed_in = signs_in(&app, &user.email, PASSWORD).await;
+    signed_in.assert_authenticated_as(&user);
+    assert!(Passkey::for_user(user.id).await?.is_empty());
+    // The panel asks for a new second factor first.
+    app.get("/")
+        .with_cookies_from(&signed_in)
+        .await
+        .assert_redirect_to("/settings/security");
+    Ok(())
+}
+
 #[laravel::test]
 async fn an_account_without_a_second_factor_goes_on(app: Application) -> laravel::Result<()> {
     let (user, _) = support::owner().await?;

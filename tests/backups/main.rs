@@ -17,6 +17,7 @@ mod first_copies;
 mod panel_copies;
 mod panel_copy_names;
 mod panel_way_back;
+mod recovery_file;
 mod restore_names;
 mod restore_tests;
 mod restores;

@@ -373,16 +373,22 @@ When the panel's server is lost, your sites go on, but nobody can manage them fr
 
 **The copy** is the whole database of the panel, without waiting jobs, sessions and the cache. It is encrypted before it leaves the server, and nothing of it is written to the disk there. After the upload Sokmo reads the file back from storage and compares it. Only a file that is the same counts. The name has the time in UTC and the version, such as `sokmo/panel/sokmo-20260102T031000Z-v0.2.0.dump.1a2b3c4d.age`. The eight characters before `.age` are different for each copy.
 
-**The recovery file** has the key of these copies, the app key of the panel with its earlier keys and its cipher, the backup key of the first team, the name of the storage and the bucket, and the steps on one page. It does not have the access key of the storage, so sign in at your storage service to get to the bucket. The key of a team does not open these copies.
+**The recovery file** has the key of these copies, the app key of the panel with its earlier keys and its cipher, the backup key of the first team, the name of the storage and the bucket, and the steps on one page. It also names the settings that you added to `/home/sokmo-panel/panel/shared/.env` or changed there, such as those of a [mail server](mail.md). Their values are not in it: keep them in a password manager. It does not have the access key of the storage, so sign in at your storage service to get to the bucket. The key of a team does not open these copies.
 
+- If Sokmo could not read its settings, the card warns you that the file may be incomplete. You can still download it. Check the panel’s `.env` and download the file again when Sokmo can read it.
+- Leave out the old database settings listed apart in the file. The copy goes into the database of the new server. For `SOKMO_PANEL_IP`, use the new server’s address or leave it out.
 - Copies stay for 14 days, and always the last 3 good ones. While they fail, or while the newest is older than 2 days, none is deleted.
 - When a night fails, Sokmo tries once more after 10 minutes. After that you get the alerts **Backup failed** and **No recent backup**, like for a site. The card says why, and has **Copy now**.
 - With more than one storage connection you choose one, and **Change storage** sends new copies to another. The first copy there starts at once. Copies in the old one stay until they are too old.
-- When the keys of the panel or the place of the copies change, the card says **Your recovery file is too old** and why. Press **Download the new file**.
+- When the keys of the panel, the place of the copies or the names of your own settings change, the card says **Your recovery file is too old** and why. Press **Download the new file**.
 - While a storage connection holds copies of Sokmo, you cannot remove it or change its bucket. No site can use it for its files. After a copy that broke off, this is so until Sokmo removed its parts, for three days at most.
 - Backups of sites that were made after the copy are not known to a panel that comes back from it. They stay in your bucket.
 
 Coming back is by hand for now, with the steps in the file. You need a new server with the version of Sokmo that is in the name of the copy. Work that ran or waited when the copy was made does not go on: Sokmo marks it as ended without a known result, and you look at the server before you start it again. The protection of a site stays as its server has it, until you press **Send these settings** on its **Protection** tab or change something there.
+
+Keep the new server's database connections. Leave settings for a queue, sessions or cache outside that database out at first. An old queue can hold jobs that would run again. Before the restore begins, Sokmo checks that the chosen version links directly to `shared/.env` and can start with those settings.
+
+**If the panel has a new address, no old passkey works.** Sign in with your password. If you cannot get in without the passkey, run `sudo sokmo-rescue <email> --second-factor` on the new server. The link that it prints [opens your account again](lost-sign-in.md).
 
 **Check where pushes go.** In each team that uses GitHub, open **Connections > GitHub**. If the panel has a new address, GitHub may still send pushes to the old one. The page then shows both addresses, and says nothing when they are the same. Only when the restored panel replaces the old one should an owner or admin press **Send pushes here** and confirm. This stops pushes to the old address for every repository on that app. Leave the address alone when testing a backup.
 

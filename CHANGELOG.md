@@ -7,6 +7,11 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**The recovery file is enough to come back.** It names the settings that you added to the panel, without their values,
+and says which to leave out at first and what to do when a passkey does not work at a new address. The card asks for a
+new file when those names change, and a restore stops before it changes anything when the panel cannot use its settings
+([#1304](https://github.com/sokmo-io/sokmo/issues/1304)).
+
 **A server that lost Sokmo's key can be repaired.** Its Access tab shows owners and admins one command that puts the
 public key back, and the alert leads there ([#1301](https://github.com/sokmo-io/sokmo/issues/1301)).
 

@@ -6,6 +6,7 @@ use laravel::Application;
 use laravel::foundation::ApplicationBuilder;
 
 use crate::services::dns::Resolver;
+use crate::services::own_settings::SettingsFile;
 
 /// The DNS of a test that brings none of its own. It gives no answer, so no name leaves the machine.
 struct NoDns;
@@ -71,6 +72,8 @@ pub fn configure_without_transaction() -> ApplicationBuilder {
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_services(|app| {
             app.instance_as(Arc::new(NoDns) as Arc<dyn Resolver>);
+            // The `.env` of whoever runs the tests has settings of their own.
+            app.instance(SettingsFile::at("/nonexistent/.env"));
         });
     app.with_envs([
         ("APP_ENV", "testing"),
