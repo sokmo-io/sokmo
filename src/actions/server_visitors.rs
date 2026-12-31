@@ -73,7 +73,7 @@ pub fn refusal(server: &Server) -> Option<String> {
 
 /// Why this server cannot do what the agent `needed` can, for the person who tries.
 pub(super) fn agent_refusal(server: &Server, needed: (u64, u64, u64)) -> Option<String> {
-    if server.status != ServerStatus::Ready
+    if server.known_status() != ServerStatus::Ready
         || server.ssh_user != agent::USER
         || server.switching_agent
         || server.agent_phase.is_some()

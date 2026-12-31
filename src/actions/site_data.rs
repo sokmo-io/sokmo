@@ -6,7 +6,7 @@ use sokmo_engine::{OutputStream, RunningCommand, SiteTarget};
 use sokmo_mcp::{AppCommand, CommandResult, FailedStore, QueueState, QueueStatus};
 
 use crate::actions::log_sources::has_agent;
-use crate::models::{DaemonStatus, Runtime, ServerStatus, SetupStatus, Site, SiteStatus};
+use crate::models::{DaemonStatus, Runtime, ServerStatus, Site, SiteStatus};
 use crate::services::remote::Remote;
 use crate::services::site_data::{JobId, QueueAction, Report};
 use crate::support::redact::Redactor;
@@ -303,11 +303,11 @@ pub async fn run_command(site: &Site, command: AppCommand) -> laravel::Result<Co
             if site.server.team_id != site.team_id
                 || site.current_release_id.is_none()
                 || site.status == SiteStatus::Deploying
-                || site.server.status != ServerStatus::Ready
+                || site.server.known_status() != ServerStatus::Ready
                 || site.server.switching_agent
                 || site.removing()
                 || site.environment_pending_at.is_some()
-                || site.setup_status == SetupStatus::Running
+                || site.setup_status.is_busy()
                 || super::php_versions::site_busy(&site).await?
             {
                 return Err(super::deployments::SiteBusy::Work.into());

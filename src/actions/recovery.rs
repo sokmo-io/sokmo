@@ -101,7 +101,7 @@ pub(super) async fn missing_messages(mut missing: HashSet<Message>) -> laravel::
         Some(name) => db::connection(name)?.table(database.table.as_str()),
         None => db::table(database.table.as_str()),
     };
-    // Laravel 0.4 keeps delayed and reserved jobs here too. Model fields hold their primary key.
+    // Laravel keeps delayed and reserved jobs here too. Model fields hold their primary key.
     let mut messages = jobs.use_write_connection().select(["payload"]).cursor::<(String,)>();
     while let Some((payload,)) = messages.try_next().await? {
         let Ok(message) = serde_json::from_str::<serde_json::Value>(&payload) else {
@@ -132,6 +132,7 @@ pub(super) async fn missing_messages(mut missing: HashSet<Message>) -> laravel::
 /// The page calls these failed already, so they may not happen later.
 async fn late_domain_changes() -> laravel::Result<()> {
     let late = SiteDomainChange::query()
+        .filter(SiteDomainChange::site_id.is_in(Server::site_ids()))
         .filter(SiteDomainChange::state.eq(DomainChangeState::Queued))
         .filter(SiteDomainChange::updated_at.le(SiteDomainChange::lost_before()))
         .pluck(SiteDomainChange::id)
@@ -155,7 +156,9 @@ async fn send_ready() -> laravel::Result<()> {
         .filter(SiteBuild::finished_at.lt(laravel::now().minus(1.minutes())))
         .select_column(SiteBuild::deployment_id);
     let ready = Deployment::query()
+        .filter(Deployment::site_id.is_in(Server::deploy_site_ids()))
         .filter(Deployment::status.eq(DeploymentStatus::Queued) & Deployment::id.is_in(built))
+        .filter(Deployment::site_id.is_not_in(Site::unfamiliar_setup().select_column(Site::id)))
         .get()
         .await?;
     let messages = ready.iter().map(|run| (RunDeployment::NAME, run.id, None)).collect();
@@ -172,11 +175,14 @@ async fn lost_deployments() -> laravel::Result<usize> {
     let cutoff = laravel::now().minus(DEPLOY_LOST_AFTER_MINUTES.minutes());
     let cutoff_at = cutoff.timestamp();
     let lost = Deployment::query()
+        .filter(Deployment::site_id.is_in(Server::deploy_site_ids()))
         .filter(
             (Deployment::status.eq(DeploymentStatus::Running)
                 & (Deployment::claimed_at.lt(&cutoff)
                     | (Deployment::claimed_at.is_null() & Deployment::started_at.lt(&cutoff))))
-                | (Deployment::status.eq(DeploymentStatus::Queued) & Deployment::created_at.lt(&cutoff)),
+                | (Deployment::status.eq(DeploymentStatus::Queued)
+                    & Deployment::created_at.lt(&cutoff)
+                    & Deployment::site_id.is_not_in(Site::unfamiliar_setup().select_column(Site::id))),
         )
         // A build on the server has its own clock, and the deploy after it begins with a new one.
         .filter(db::raw!(
@@ -260,7 +266,7 @@ async fn end_lost(deployment: &Deployment) -> laravel::Result<bool> {
         // Step events are buffered. Even a pending switch may have changed current.
         if check_release {
             update!(site {
-                status: SiteStatus::Down,
+                status: site.status.replaced_by(SiteStatus::Down),
                 current_release_id: None::<u64>,
             })
             .await?;
@@ -294,9 +300,9 @@ async fn end_lost(deployment: &Deployment) -> laravel::Result<bool> {
 
 /// A change that was saved while the setup before it still held its lock has no setup of its own.
 async fn send_waiting_changes() -> laravel::Result<()> {
-    let sites = Site::query()
+    let sites = Server::setup_sites()
         .filter(Site::setup_waiting_at.lt(laravel::now().minus(1.minutes())))
-        .filter(Site::setup_status.ne(SetupStatus::Running))
+        .filter(Site::setup_status.is_in(SetupStatus::RESTING))
         .get()
         .await?;
     let missing = missing_messages(sites.iter().map(|site| (SetUpSite::NAME, site.id, None)).collect()).await?;
@@ -312,8 +318,8 @@ async fn lost_setups() -> laravel::Result<usize> {
     let cutoff = laravel::now().minus(SETUP_LOST_AFTER_MINUTES.minutes());
     let waiting_cutoff = laravel::now().minus(SETUP_WAIT_LOST_AFTER_MINUTES.minutes());
     db::transaction(async |_| {
-        let gone = Site::query()
-            .filter(Site::setup_waiting_at.lt(waiting_cutoff))
+        let gone = Server::setup_sites()
+            .filter(Site::setup_waiting_at.lt(waiting_cutoff) & Site::setup_status.is_in(SetupStatus::KNOWN))
             .lock_for_update()
             .skip_locked()
             .get()
@@ -322,7 +328,7 @@ async fn lost_setups() -> laravel::Result<usize> {
         for mut site in gone {
             crate::jobs::set_up_site::give_up_waiting(&mut site, LOST).await?;
         }
-        let lost = Site::query()
+        let lost = Server::setup_sites()
             .filter(Site::setup_status.eq(SetupStatus::Running))
             .filter(
                 Site::setup_started_at.lt(&cutoff) | (Site::setup_started_at.is_null() & Site::updated_at.lt(&cutoff)),
@@ -376,7 +382,7 @@ async fn lost_environments() -> laravel::Result<usize> {
         held.extend(tuned.into_iter().flatten());
         let redis = SiteRedisChange::open().filter(SiteRedisChange::step.ne(RedisStep::Setup));
         held.extend(redis.pluck(SiteRedisChange::site_id).await?);
-        let mut lost = Site::query()
+        let mut lost = Server::work_sites()
             .filter(Site::environment_pending_at.lt(cutoff) & Site::id.is_not_in(held))
             .lock_for_update()
             .skip_locked()
@@ -402,7 +408,7 @@ async fn lost_environments() -> laravel::Result<usize> {
 async fn lost_removals() -> laravel::Result<usize> {
     let cutoff = laravel::now().minus(REMOVAL_LOST_AFTER_MINUTES.minutes());
     db::transaction(async |_| {
-        let mut lost = Site::query()
+        let mut lost = Server::setup_sites()
             .filter(Site::removing_at.lt(cutoff))
             .lock_for_update()
             .skip_locked()
@@ -422,7 +428,7 @@ async fn lost_removals() -> laravel::Result<usize> {
 async fn interrupted_revocations() -> laravel::Result<()> {
     let cutoff = laravel::now().minus(Site::REVOKE_TIMEOUT_MINUTES.minutes());
     db::transaction(async |_| {
-        let interrupted = Site::query()
+        let interrupted = Server::work_sites()
             .filter(Site::database_revoking_at.lt(cutoff))
             .lock_for_update()
             .skip_locked()
@@ -442,6 +448,7 @@ async fn lost_server_operations() -> laravel::Result<(usize, usize)> {
     let cutoff = laravel::now().minus(PROVISION_LOST_AFTER_MINUTES.minutes());
     db::transaction(async |_| {
         let expired = Server::query()
+            .filter(Server::known_names())
             .filter(
                 (Server::switching_agent.eq(true) & Server::agent_switch_started_at.lt(&cutoff))
                     | (Server::status.eq(ServerStatus::Provisioning) & Server::provision_started_at.lt(&cutoff)),

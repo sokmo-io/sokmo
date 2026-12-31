@@ -26,6 +26,8 @@ export function EditServer({ server, manual = false, size }: { server: ServerDet
         ip_address: manual && server.ip_address === '0.0.0.0' ? '' : server.ip_address,
         ssh_port: String(server.ssh_port),
     });
+    const listed = providerChoices.some((choice) => choice === form.data.provider);
+    const needsProvider = !waiting && !listed;
     const formRef = useRef<HTMLFormElement>(null);
     const focusError = useFocusFirstError(formRef, form.errors);
     const close = () => {
@@ -45,7 +47,8 @@ export function EditServer({ server, manual = false, size }: { server: ServerDet
                     className="grid gap-4"
                     onSubmit={(event) => {
                         event.preventDefault();
-                        form.transform((data) => (roleOnly ? { ...data, provider: undefined } : data));
+                        if (needsProvider) return;
+                        form.transform((data) => (roleOnly || !listed ? { ...data, provider: undefined } : data));
                         form.put(`/servers/${server.id}`, {
                             onError: focusError,
                             onSuccess: () => {
@@ -62,7 +65,7 @@ export function EditServer({ server, manual = false, size }: { server: ServerDet
                             error={form.errors.role}
                         />
                     )}
-                    {waiting && form.data.role !== 'database' && (
+                    {waiting && form.data.role !== 'database' && form.data.web_server !== 'unknown' && (
                         <WebServerChoices
                             value={form.data.web_server}
                             onChange={(webServer) => form.setData('web_server', webServer)}
@@ -124,7 +127,7 @@ export function EditServer({ server, manual = false, size }: { server: ServerDet
                         <Button variant="default" onClick={close} disabled={form.processing}>
                             Cancel
                         </Button>
-                        <Button type="submit" loading={form.processing}>
+                        <Button type="submit" disabled={needsProvider} loading={form.processing}>
                             Save changes
                         </Button>
                     </ActionBar>

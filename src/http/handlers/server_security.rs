@@ -11,7 +11,7 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
     let can_manage = team_access(&user, team.id, TeamRole::can_manage).await?.allowed();
     let servers = Server::query()
         .filter(Server::team_id.eq(team.id) & Server::host_key.is_not_null())
-        .filter(Server::status.eq(crate::models::ServerStatus::Ready))
+        .filter(Server::with_status(crate::models::ServerStatus::Ready))
         .order_by(Server::name.asc())
         .order_by(Server::id.asc())
         .get()

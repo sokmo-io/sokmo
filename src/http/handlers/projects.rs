@@ -29,7 +29,14 @@ struct ProjectRow {
     databases: i64,
     /// The status page about this project: one that shows most of its sites.
     status_page: Option<Uuid>,
-    servers: db::Json<serde_json::Value>,
+    servers: db::Json<Vec<ProjectServer>>,
+}
+
+#[derive(serde::Deserialize, Serialize)]
+struct ProjectServer {
+    id: Uuid,
+    name: String,
+    role: crate::models::ServerRole,
 }
 
 pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
@@ -163,6 +170,7 @@ async fn site_problems(project: &Project) -> laravel::Result<Vec<SiteProblem>> {
             AND NOT EXISTS (SELECT 1 FROM servers silent
                 WHERE silent.id IN (s.server_id, CASE WHEN s.database = 'server' AND s.status = 'down' THEN s.database_server_id END)
                     AND silent.status = 'ready' AND silent.metrics_failures >= 2
+                    AND silent.role IN ('app', 'app_database', 'database') AND silent.web_server IN ('caddy', 'nginx')
                     AND silent.metrics_failed_at IS NOT NULL)
          ORDER BY s.status = 'down' DESC, s.name LIMIT {PROBLEMS_SHOWN}"
     )

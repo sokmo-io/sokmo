@@ -39,6 +39,9 @@ pub async fn advance(remote: &dyn Remote, options: &DeployOptions, id: u64) -> l
     };
     let site = Site::find_or_fail(change.site_id).await?;
     let server = Server::find_or_fail(site.server_id).await?;
+    if !server.known() {
+        return Ok(Next::Later);
+    }
     match change.step {
         RedisStep::Setup => match Box::pin(new_site::begin(remote, &change)).await? {
             Turn::Go => Ok(Next::Ask),

@@ -3,7 +3,9 @@ use crate::support::backups::{World, confirmed, job, remote, server, site};
 use crate::support::{FakeRemote, owner, s3};
 use app::actions::{after_restore, backup_plans, backups, restore_tests, restores, retention};
 use app::jobs::{FollowBackup, StartBackup};
-use app::models::{Backup, BackupEvery, BackupKind, BackupPlan, BackupRestore, BackupStatus, RestoreStatus, Site};
+use app::models::{
+    Backup, BackupEvery, BackupKind, BackupPlan, BackupRestore, BackupStatus, BackupTrigger, RestoreStatus, Site,
+};
 use app::services::public_http::Resolver;
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
@@ -24,6 +26,16 @@ fn a_new_status_has_a_neutral_name_for_history() {
 
 pub(super) async fn queued(site: &Site) -> laravel::Result<u64> {
     insert(site, BackupStatus::Queued).await
+}
+
+/// One of the schedule, whose time has come.
+pub(super) async fn scheduled(site: &Site) -> laravel::Result<u64> {
+    let id = queued(site).await?;
+    update!(Backup::query().filter(Backup::id.eq(id)) {
+        trigger: BackupTrigger::Schedule
+    })
+    .await?;
+    Ok(id)
 }
 
 async fn insert(site: &Site, status: BackupStatus) -> laravel::Result<u64> {
@@ -85,6 +97,31 @@ async fn the_loop_leaves_unfamiliar_jobs_alone_and_starts_both_teams(app: Applic
         json!({"id": status, "status": "new_status", "upload_open": true}),
     )
     .await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_scheduled_backup_waits_for_the_version_that_knows_the_setup(_app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (_, team) = owner().await?;
+    let odd = site(&team).await?;
+    let backup_id = scheduled(&odd).await?;
+    let other = scheduled(&site(&team).await?).await?;
+    let id = i64::try_from(odd.id)?;
+    db::query!("UPDATE sites SET setup_status = 'new_status' WHERE id = {id}")
+        .update()
+        .await?;
+    let resolver = Resolver::default();
+    backups::move_along(&resolver).await?;
+    queue.assert_pushed_times::<StartBackup>(1);
+    queue.assert_pushed_where::<StartBackup>(move |job| job.backup_id == other);
+    assert_eq!(Backup::find_or_fail(backup_id).await?.status, BackupStatus::Queued);
+
+    db::query!("UPDATE sites SET setup_status = 'ok' WHERE id = {id}")
+        .update()
+        .await?;
+    backups::move_along(&resolver).await?;
+    queue.assert_pushed_where::<StartBackup>(move |job| job.backup_id == backup_id);
     Ok(())
 }
 

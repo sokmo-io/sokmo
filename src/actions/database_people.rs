@@ -345,7 +345,7 @@ async fn connect(turn: &cache::Lock, remote: &dyn Remote, site: &Site) -> Result
     }
     .map_err(|_| Failure::not_sent())?;
     let name = server.name.clone();
-    if server.status != ServerStatus::Ready || server.switching_agent {
+    if server.known_status() != ServerStatus::Ready || server.switching_agent {
         return Err(Failure::Before(format!(
             "{name} is not ready. Check its page and try again."
         )));

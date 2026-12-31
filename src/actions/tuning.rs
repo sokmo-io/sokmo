@@ -108,6 +108,8 @@ pub enum Stay {
     Sqlite,
     NotDeployed,
     Down,
+    /// Only a newer panel knows the status of the site.
+    Unknown,
     /// `current` moved on, but the app did not. Our restart would start a release that has not worked yet.
     OldRelease,
     /// Our restart would put these into use as well.
@@ -128,6 +130,7 @@ impl Stay {
             Self::Sqlite => "SQLite",
             Self::NotDeployed => "not deployed yet",
             Self::Down => "does not answer now",
+            Self::Unknown => "its status is unknown",
             Self::OldRelease => "still runs an older release",
             Self::Unsaved => "has settings that are not in use yet",
             Self::Busy => "a deploy or another change is running",
@@ -138,6 +141,7 @@ impl Stay {
     fn meanwhile(self) -> &'static str {
         match self {
             Self::NotDeployed | Self::Down => "The site did not answer any more.",
+            Self::Unknown => "Its status is unknown.",
             Self::OldRelease => "It still runs an older release, and a restart would start another one.",
             Self::Unsaved => "It has settings that are not in use yet.",
             Self::Busy => "A deploy or another change was running.",
@@ -254,7 +258,7 @@ fn stays(site: &Site) -> Option<Stay> {
     }
     if site.removing()
         || site.environment_pending_at.is_some()
-        || site.setup_status == SetupStatus::Running
+        || site.setup_status.is_busy()
         || site.status == SiteStatus::Deploying
     {
         return Some(Stay::Busy);
@@ -268,7 +272,11 @@ fn stays(site: &Site) -> Option<Stay> {
     if site.environment_error.is_some() || !site.environment_changes.0.is_empty() {
         return Some(Stay::Unsaved);
     }
-    (site.status != SiteStatus::Up).then_some(Stay::Down)
+    match site.status {
+        SiteStatus::Up => None,
+        SiteStatus::Unknown => Some(Stay::Unknown),
+        _ => Some(Stay::Down),
+    }
 }
 
 /// The sites of a server, by what can happen to each.
@@ -453,7 +461,11 @@ pub async fn move_along() -> laravel::Result<()> {
     for id in untold {
         Box::pin(tell(id)).await;
     }
-    for run in ServerTuning::open().get().await? {
+    for run in ServerTuning::open()
+        .filter(ServerTuning::server_id.is_in(Server::known_ids()))
+        .get()
+        .await?
+    {
         if due(&run) {
             dispatch(run.id).await;
         }
@@ -657,7 +669,11 @@ fn mine(id: u64, claim_id: Uuid) -> Builder<ServerTuning> {
 async fn claim(id: u64) -> laravel::Result<Option<Run>> {
     let claim_id = laravel::str::uuid();
     db::transaction(async |_| {
-        let run = ServerTuning::query().lock_for_update().find(id).await?;
+        let run = ServerTuning::query()
+            .filter(ServerTuning::server_id.is_in(Server::known_ids()))
+            .lock_for_update()
+            .find(id)
+            .await?;
         let Some(mut run) = run.filter(|run| run.finished_at.is_none() && due(run)) else {
             return Ok(None);
         };

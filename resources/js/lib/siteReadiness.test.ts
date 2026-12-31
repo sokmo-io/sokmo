@@ -30,6 +30,11 @@ it('waits for a deploy with an unknown status until it has ended', () => {
     expect(deploying('2026-12-25T10:00:00Z')).toBe(false);
 });
 
+it('keeps a site busy while only a newer panel knows how far its setup is', () => {
+    const { setupBusy, setupDone, setupNews } = ready({ setup_status: 'unknown', release_id: 1 }, false);
+    expect({ setupBusy, setupDone, setupNews }).toEqual({ setupBusy: true, setupDone: false, setupNews: null });
+});
+
 it('lets a live site deploy while its database login needs a new setup', () => {
     expect(ready({ set_up: true, release_id: 1 }, true)).toMatchObject({ needsSetup: true, setUp: true });
 });

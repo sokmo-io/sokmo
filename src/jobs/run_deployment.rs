@@ -58,6 +58,15 @@ impl RunDeployment {
         // A build and the wait in the queue can both predate this attempt.
         let deadline = Instant::now() + Self::PLAN;
         if !self.claim().await? {
+            // Only an unknown server or site setup can leave it queued after the claim. Its name may already be known again.
+            if Deployment::query()
+                .use_write_connection()
+                .filter(Deployment::id.eq(self.deployment.id) & Deployment::status.eq(DeploymentStatus::Queued))
+                .exists()
+                .await?
+            {
+                self.dispatch().delay(5.minutes()).await?;
+            }
             return Ok(());
         }
         let services = Services {
@@ -93,11 +102,15 @@ impl RunDeployment {
 }
 
 impl RunDeployment {
-    /// Claims the deployment, so that a duplicate dispatch does nothing.
+    /// Claims the deployment, so that a duplicate dispatch does nothing. While only a newer panel knows how far the
+    /// setup of the site is, the deployment stays queued for that version.
     async fn claim(&self) -> laravel::Result<bool> {
         let claim = laravel::str::uuid7();
         let now = laravel::now().timestamp();
+        // One write without a transaction, so that it counts also when its answer gets lost.
         let claimed = update!(Deployment::query()
+            .filter(Deployment::site_id.is_in(Server::deploy_site_ids()))
+            .filter(Deployment::site_id.is_not_in(Site::unfamiliar_setup().select_column(Site::id)))
             .filter(Deployment::id.eq(self.deployment.id) & Deployment::status.eq(DeploymentStatus::Queued)) {
             status: DeploymentStatus::Running,
             claim_id: Some(claim),
@@ -154,7 +167,7 @@ impl Run {
         let unknown = site.release_unknown();
 
         update!(site {
-            status: SiteStatus::Deploying
+            status: resting_status.replaced_by(SiteStatus::Deploying)
         })
         .await?;
 

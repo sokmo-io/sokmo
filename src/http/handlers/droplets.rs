@@ -129,8 +129,10 @@ pub struct Order {
     pub image: String,
     #[validate(required, max_length(30))]
     pub price_monthly: String,
+    #[validate(not_one_of([ServerRole::Unknown]))]
     #[serde(default)]
     pub role: ServerRole,
+    #[validate(not_one_of([WebServer::Unknown]))]
     #[serde(default = "WebServer::suggested")]
     pub web_server: WebServer,
     #[validate(PostgresVersion)]

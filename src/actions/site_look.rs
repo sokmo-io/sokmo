@@ -147,6 +147,10 @@ impl WhereItStops {
             .flatten();
         let Some(since) = since else { return Ok(None) };
         let server = Server::find_or_fail(site.server_id).await?;
+        if !server.known() {
+            return Ok(None);
+        }
+        let web = server.web_server.engine()?;
         let now = laravel::now().timestamp();
         let oldest = now.minus(LOG_HOURS.hours());
         let from = since.minus(BEFORE_FIRST_CHECK.seconds()).max(oldest);
@@ -178,7 +182,7 @@ impl WhereItStops {
         };
         let known = Known {
             way,
-            web_server: server.web_server.engine(),
+            web_server: web,
             health_path: &site.health_path,
             check,
             look,
@@ -206,7 +210,7 @@ impl WhereItStops {
                 (None, _) => Some(Silence::OldAgent),
                 (Some(_), None) => Some(Silence::NoAnswer),
             },
-            web_server: server.web_server.engine().name(),
+            web_server: web.name(),
             reason,
             parts,
             room: room.map(|metric| Room {

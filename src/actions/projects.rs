@@ -108,6 +108,7 @@ pub async fn move_servers(user: &User, mut ids: Vec<Uuid>, to: Destination) -> l
         if servers.len() != ids.len() {
             return Err(laravel::abort(404));
         }
+        if servers.iter().any(|server| !server.known()) { invalid!(servers => Server::UNKNOWN); }
         Site::query()
             .filter(Site::server_id.is_in(servers.iter().map(|server| server.id).collect::<Vec<_>>()))
             .order_by(Site::id)

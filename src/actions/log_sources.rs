@@ -147,7 +147,7 @@ pub fn has_server_logs(server: &Server) -> bool {
 }
 
 pub(crate) fn has_agent(server: &Server, needed: (u64, u64, u64)) -> bool {
-    agent_version(server).is_some_and(|version| version >= needed)
+    server.known() && agent_version(server).is_some_and(|version| version >= needed)
 }
 
 /// The version of the server's agent when Sokmo last looked.

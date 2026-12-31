@@ -221,6 +221,8 @@ fn stopped_text(deployment: &Deployment, site: &Site, sha: &str, stopped: &str, 
         format!("{stopped} Release {sha} is live anyway, and the health check at {health} passes. {by}.")
     } else if site_up {
         format!("{stopped} The release that was live before is still live. {by}.")
+    } else if site.status == SiteStatus::Unknown {
+        format!("{stopped} The status of the site is unknown. Open the site to see if it works. {by}.")
     } else {
         format!("{stopped} The site does not pass its health check at {health}. {by}.")
     }

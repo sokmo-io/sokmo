@@ -98,6 +98,9 @@ pub async fn request(user: &User, backup: &Backup) -> laravel::Result<(Site, Bac
             invalid!(restore => "The storage connection of this backup is gone. Restore it by hand.");
         }
         let server = Box::pin(Server::find_or_fail(backups::database_server(&site))).await?;
+        if !server.known() {
+            invalid!(restore => Server::UNKNOWN);
+        }
         if !server.on_agent() {
             invalid!(restore => backup_plans::needs_agent(&[server.name]));
         }
@@ -676,6 +679,7 @@ async fn audit(user: &User, restore: &BackupRestore, action: &str) -> laravel::R
 /// Every minute: sends what waits and asks about what runs.
 pub async fn move_along() -> laravel::Result<()> {
     let open = BackupRestore::known()
+        .filter(BackupRestore::server_id.is_null() | BackupRestore::server_id.is_in(Server::known_ids()))
         .filter(BackupRestore::finished_at.is_null())
         .order_by(BackupRestore::id)
         .get()
@@ -750,7 +754,10 @@ async fn forget(restore: BackupRestore) -> laravel::Result<()> {
 
 /// Sends the job of a restore, or asks how it is going. Returns whether to ask again soon.
 pub async fn advance(remote: &dyn Remote, resolver: &Resolver, id: u64) -> laravel::Result<bool> {
-    let restore = BackupRestore::known().find(id).await?;
+    let restore = BackupRestore::known()
+        .filter(BackupRestore::server_id.is_null() | BackupRestore::server_id.is_in(Server::known_ids()))
+        .find(id)
+        .await?;
     let Some(restore) = restore.filter(|restore| RestoreStatus::MOVING.contains(&restore.status)) else {
         return Ok(false);
     };
@@ -862,10 +869,10 @@ async fn claim(id: u64) -> laravel::Result<Claim> {
             return Ok(Claim::Over);
         }
         let switches = RestoreStatus::SWITCHES.contains(&restore.status);
-        let in_the_way = server.status != ServerStatus::Ready
+        let in_the_way = server.known_status() != ServerStatus::Ready
             || server.switching_agent
             || site.removing()
-            || site.setup_status == SetupStatus::Running
+            || site.setup_status.is_busy()
             || site_changes::running(site.id).await?
             || database_programs::installing(server.id).await?
             || (switches && (site.environment_pending_at.is_some() || deployments::active(&site).await?))

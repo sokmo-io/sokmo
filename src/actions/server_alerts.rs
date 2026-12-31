@@ -101,6 +101,7 @@ async fn name_sites(server: &mut Server) -> laravel::Result<()> {
 /// minutes while it is away, and the site can be back before then.
 pub async fn site_stays_quiet(site: &Site) -> laravel::Result<()> {
     let unheard = Server::query()
+        .filter(Server::known_names())
         .filter(Server::id.is_in(servers_of(site)) & Server::down_with_sites.eq(false))
         .filter(Server::down_alerted_at.is_not_null() & Server::metrics_failures.gt(0));
     for id in unheard.order_by(Server::id).pluck(Server::id).await? {
@@ -145,7 +146,7 @@ async fn quiet_for(server: &Server) -> laravel::Result<Vec<String>> {
 pub async fn check_soon(site: &Site) -> laravel::Result<()> {
     let now = laravel::now().timestamp();
     update!(Server::query()
-        .filter(Server::id.is_in(servers_of(site)) & Server::status.eq(ServerStatus::Ready))
+        .filter(Server::id.is_in(servers_of(site)) & Server::with_status(ServerStatus::Ready))
         .filter(Server::metrics_failures.eq(0))
         .filter(Server::next_metrics_at.is_null() | Server::next_metrics_at.gt(now)) {
         next_metrics_at: now,
@@ -159,7 +160,7 @@ pub async fn check_soon(site: &Site) -> laravel::Result<()> {
 pub async fn explains(site: &Site, failing_since: Timestamp) -> laravel::Result<bool> {
     let overdue = laravel::now().minus(POLL_OVERDUE_MINUTES.minutes()).timestamp();
     let servers = Server::query()
-        .filter(Server::id.is_in(servers_of(site)) & Server::status.eq(ServerStatus::Ready))
+        .filter(Server::id.is_in(servers_of(site)) & Server::with_status(ServerStatus::Ready))
         .get()
         .await?;
     Ok(servers.iter().any(|server| {

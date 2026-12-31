@@ -16,6 +16,7 @@ export const stayWords: Record<TuningStay, string> = {
     sqlite: 'SQLite',
     not_deployed: 'Not deployed yet',
     down: 'Does not answer now',
+    unknown: 'Its status is unknown',
     old_release: 'Still runs an older release',
     unsaved: 'Has settings that are not in use yet',
     busy: 'A deploy or another change is running',

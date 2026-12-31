@@ -31,7 +31,7 @@ pub struct FleetCounts {
     pub sites_down: u64,
     pub sites_deploying: u64,
     pub sites_waiting: u64,
-    /// Up at the last check, which is too long ago.
+    /// Up at the last check, which is too long ago. Or only a newer panel knows its status.
     pub sites_unchecked: u64,
     pub servers_total: u64,
     pub servers_waiting: u64,
@@ -100,9 +100,14 @@ impl FleetCounts {
                 COUNT(*) FILTER (
                     WHERE status = 'ready' AND metrics_failed_at IS NOT NULL AND metrics_failures >= 2
                 ) AS unreachable
-            FROM servers
-            WHERE team_id = {team_id} AND ({project}::bigint IS NULL OR project_id = {project}
-                OR id IN (SELECT server_id FROM sites WHERE project_id = {project}))"
+            FROM (
+                SELECT metrics_failed_at, metrics_failures,
+                    CASE WHEN role IN ('app', 'app_database', 'database') AND web_server IN ('caddy', 'nginx')
+                        THEN status END AS status
+                FROM servers
+                WHERE team_id = {team_id} AND ({project}::bigint IS NULL OR project_id = {project}
+                    OR id IN (SELECT server_id FROM sites WHERE project_id = {project}))
+            ) AS fleet"
         )
         .select_one_as()
         .await?;
@@ -115,8 +120,8 @@ impl FleetCounts {
                 "down" => counts.sites_down = total,
                 "deploying" => counts.sites_deploying = total,
                 "waiting" => counts.sites_waiting = total,
-                "unchecked" => counts.sites_unchecked = total,
-                _ => {}
+                // Nobody checks a site with an unknown status.
+                _ => counts.sites_unchecked += total,
             }
         }
         if let Some(servers) = servers {

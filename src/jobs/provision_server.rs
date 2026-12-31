@@ -42,7 +42,7 @@ impl ProvisionServer {
     async fn handle(self, remote: Inject<dyn Remote>, config: Section<Sokmo>) -> laravel::Result<()> {
         let Some(server) = laravel::db::transaction(async |_| {
             let mut server = Server::query().lock_for_update().find_or_fail(self.server.id).await?;
-            if server.status != ServerStatus::Provisioning
+            if server.known_status() != ServerStatus::Provisioning
                 || server.maintenance_claimed
                 || server.maintenance_id != self.maintenance_id
             {
@@ -62,12 +62,9 @@ impl ProvisionServer {
         };
 
         let mut sink = ProvisionSteps::prepare(&server).await?;
-        let completed = server
-            .role
-            .provisioning()
-            .progress(server.provision_step.clamp(0, 7) as u8);
-
-        let steps = server.role.provisioning().steps(server.web_server.engine());
+        let role = server.role.provisioning()?;
+        let completed = role.progress(server.provision_step.clamp(0, 7) as u8);
+        let steps = role.steps(server.web_server.engine()?);
         let failed = |reason: String| ProvisionOutcome::Failed {
             position: completed + 1,
             step: steps[usize::from(completed)].0,
@@ -111,6 +108,9 @@ impl ProvisionServer {
         };
 
         let mut server = Server::find_or_fail(server.id).await?;
+        if !server.known() {
+            return Ok(());
+        }
         let outcome = if outcome == ProvisionOutcome::Succeeded {
             let label = steps[7].1;
             sink.started(8, label, "bash ops/provision/08-agent.sh").await?;
@@ -188,7 +188,7 @@ impl ProvisionServer {
         .await?;
 
         // A question on its page is not a failure to tell the team about.
-        if server.status != ServerStatus::Waiting {
+        if server.known_status() != ServerStatus::Waiting {
             notifications::provision_finished(&server, &outcome).await;
         }
         if outcome == ProvisionOutcome::Succeeded {
@@ -240,7 +240,13 @@ fn plan(server: &Server, target: &ServerTarget, config: &Sokmo, kept_open: &[Str
         env.push(("SOKMO_PANEL_IP".to_owned(), panel_ip.to_owned()));
     }
 
-    ProvisionPlan::for_role(target, scripts, &env, server.role.provisioning()).map_err(|error| error.to_string())
+    ProvisionPlan::for_role(
+        target,
+        scripts,
+        &env,
+        server.role.provisioning().map_err(|error| error.to_string())?,
+    )
+    .map_err(|error| error.to_string())
 }
 
 /// Whether `list` is IPv4 or IPv6 addresses or networks, separated by commas or spaces: what step
@@ -270,8 +276,8 @@ pub struct ProvisionSteps {
 impl ProvisionSteps {
     /// Makes sure the 8 rows exist, and resets the steps that have not finished yet.
     async fn prepare(server: &Server) -> laravel::Result<Self> {
-        let role = server.role.provisioning();
-        for (position, (key, label)) in (1i16..).zip(role.steps(server.web_server.engine())) {
+        let role = server.role.provisioning()?;
+        for (position, (key, label)) in (1i16..).zip(role.steps(server.web_server.engine()?)) {
             let status = if !role.needs(key) {
                 StepStatus::Skipped
             } else if position <= server.provision_step {

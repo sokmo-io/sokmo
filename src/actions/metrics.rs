@@ -32,7 +32,7 @@ pub async fn collect_all() -> laravel::Result<()> {
         .await?;
 
     let servers = Server::query()
-        .filter(Server::status.eq(ServerStatus::Ready))
+        .filter(Server::with_status(ServerStatus::Ready))
         .filter(Server::next_metrics_at.is_null() | Server::next_metrics_at.le(laravel::now().timestamp()))
         .order_by(Server::id)
         .get()
@@ -206,6 +206,9 @@ fn poll_minutes(failures: i32, told_down: bool) -> i64 {
 }
 
 async fn record_connection(server: &Server, remote: &dyn Remote, error: Option<String>) -> laravel::Result<()> {
+    if !server.known() {
+        return Ok(());
+    }
     // One failure is noise, unless the server just came back. From the second on, make sure the panel itself is online
     // before blaming the server.
     let told_down = server.down_alerted_at.is_some();
@@ -216,7 +219,7 @@ async fn record_connection(server: &Server, remote: &dyn Remote, error: Option<S
 
     db::transaction(async |_| {
         let Some(mut server) = Server::query()
-            .filter(Server::status.eq(ServerStatus::Ready))
+            .filter(Server::with_status(ServerStatus::Ready))
             .lock_for_update()
             .find(server.id)
             .await?

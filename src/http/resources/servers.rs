@@ -114,7 +114,10 @@ impl ServerCard {
         };
         let mut expiries = HashMap::new();
         let mut droplets = HashMap::new();
-        if servers.iter().any(|server| server.status == ServerStatus::Waiting) {
+        if servers
+            .iter()
+            .any(|server| server.known_status() == ServerStatus::Waiting)
+        {
             for token in ConnectToken::unused_drafts()
                 .filter(ConnectToken::team_id.eq(team_id))
                 .get()
@@ -124,7 +127,7 @@ impl ServerCard {
             }
             let waiting: Vec<_> = servers
                 .iter()
-                .filter(|server| server.status == ServerStatus::Waiting && server.host_key.is_none())
+                .filter(|server| server.known_status() == ServerStatus::Waiting && server.host_key.is_none())
                 .map(|server| server.id)
                 .collect();
             for droplet in Droplet::query().filter(Droplet::server_id.is_in(waiting)).get().await? {
@@ -172,6 +175,7 @@ impl ServerCard {
             project_id: server.project.public_id,
             open_alerts: server.metric_alerts.open(),
             unreachable_since: server.unreachable_since(),
+            status: server.known_status(),
             metrics_error: server.unreachable_since().and(server.metrics_error),
             id: server.public_id,
             name: server.name,
@@ -186,7 +190,6 @@ impl ServerCard {
             role: server.role,
             database_count: hosted.as_ref().map(Vec::len),
             hosted,
-            status: server.status,
             provision_step: server.provision_step,
             command_expires_at,
             marks: None,

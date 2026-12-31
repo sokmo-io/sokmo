@@ -150,9 +150,11 @@ export const siteStatus: Record<SiteStatus, StatusLook> = {
     down: { label: 'Down', tone: 'bad', icon: 'badge-failed' },
     waiting: { label: 'Waiting', tone: 'neutral', icon: 'pending' },
     unchecked: { label: 'Not checked', tone: 'neutral', icon: 'clock' },
+    unknown: { label: 'Unknown', tone: 'neutral', icon: 'pending' },
 };
 
 export const serverStatus: Record<ServerStatus, StatusLook> = {
+    unknown: { label: 'Unknown', tone: 'neutral', icon: 'pending' },
     waiting: { label: 'Waiting for setup', tone: 'neutral', icon: 'ssh-key' },
     ready: { label: 'Ready', tone: 'ok', icon: 'badge-up' },
     provisioning: { label: 'Setting up', tone: 'info', icon: 'badge-deploying' },

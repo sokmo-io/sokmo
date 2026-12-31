@@ -17,9 +17,11 @@ pub struct Draft {
     project_id: Option<laravel::str::Uuid>,
     #[validate(max_length(64), regex(r"\A[a-z0-9][a-z0-9-]*\z").message("Use lowercase letters, digits and dashes."))]
     name: Option<String>,
-    provider: Option<Provider>,
+    provider: Option<String>,
+    #[validate(not_one_of([ServerRole::Unknown]))]
     #[serde(default)]
     role: ServerRole,
+    #[validate(not_one_of([WebServer::Unknown]))]
     #[serde(default = "WebServer::suggested")]
     web_server: WebServer,
     #[validate(PostgresVersion)]
@@ -34,7 +36,7 @@ pub async fn store(Authenticated(user): Authenticated<User>, Valid(input): Valid
         &user,
         input.name.as_deref(),
         input.postgres_version,
-        input.provider,
+        input.provider.map(Provider::choice).transpose()?,
         input.role,
         input.web_server,
         input.project_id,
@@ -76,7 +78,7 @@ async fn lookup(secret: &str, lock: bool) -> laravel::Result<Option<(ConnectToke
         || token.expires_at <= laravel::now().timestamp()
         || token.team_id != server.team_id
         || token.server_id != server.id
-        || server.status != ServerStatus::Waiting
+        || server.known_status() != ServerStatus::Waiting
     {
         return Ok(None);
     }
@@ -141,6 +143,7 @@ fn render(
         ServerRole::AppDatabase => "an app and database server",
         ServerRole::App => "an app server",
         ServerRole::Database => "a database server",
+        ServerRole::Unknown => return Err(laravel::abort(404)),
     };
     if !valid_secret(secret) || !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
         return Err(laravel::abort(404));
@@ -160,7 +163,7 @@ fn render(
         .replace("@SERVER@", id)
         .replace("@NAME@", name)
         .replace("@ROLE@", role)
-        .replace("@WEB_SERVER@", web_server.engine().as_str())
+        .replace("@WEB_SERVER@", web_server.engine()?.as_str())
         .replace("@KEY@", &format!("{key} sokmo@bootstrap")))
 }
 
@@ -182,7 +185,7 @@ pub mod confirmations {
     ) -> laravel::Result<Redirect> {
         // SSH takes a while, so it is not in the transaction. The same nonce there means the same report.
         let token = ConnectToken::for_server(server.id).await?.or_abort(404)?;
-        if server.status == ServerStatus::Waiting
+        if server.known_status() == ServerStatus::Waiting
             && token.team_id == server.team_id
             && token
                 .confirmation()
@@ -202,7 +205,7 @@ pub mod confirmations {
             let Some(confirmation) = token.confirmation() else {
                 invalid!(address => "This report no longer needs confirmation.");
             };
-            if current.status != ServerStatus::Waiting
+            if current.known_status() != ServerStatus::Waiting
                 || token.team_id != current.team_id
                 || confirmation["nonce"] != input.nonce
             {

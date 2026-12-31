@@ -95,7 +95,7 @@ async fn ask_all(health: &dyn HealthChecker, round: Round) -> laravel::Result<Ve
     let moving = SiteDomainChange::query()
         .filter(SiteDomainChange::state.eq(DomainChangeState::Running))
         .select_column(SiteDomainChange::site_id);
-    let sites = Site::query()
+    let sites = Server::work_sites()
         .filter(Site::status.is_in([SiteStatus::Up, SiteStatus::Down]))
         .filter(Site::current_release_id.is_not_null())
         .filter(Site::id.is_not_in(moving))
@@ -170,10 +170,10 @@ impl Unchecked {
     pub async fn of_team(team_id: u64) -> laravel::Result<Unchecked> {
         let team_id = i64::try_from(team_id)?;
         let silent = incidents::silent_since(laravel::now().timestamp());
-        let sites: Vec<(i64, Option<Timestamp>, Option<Timestamp>)> = db::query!(
-            "SELECT s.id, c.checked_at, GREATEST(c.checked_at, d.finished_at, (
+        let unchecked = db::raw!(
+            "(SELECT s.id, s.server_id, c.checked_at, GREATEST(c.checked_at, d.finished_at, (
                 SELECT max(updated_at) FROM site_domain_changes WHERE site_id = s.id
-             )) FROM sites s
+             )) AS since FROM sites s
              LEFT JOIN LATERAL (
                 SELECT checked_at FROM health_checks WHERE site_id = s.id ORDER BY checked_at DESC, id DESC LIMIT 1
              ) c ON true
@@ -193,10 +193,13 @@ impl Unchecked {
                 AND NOT EXISTS (
                     SELECT 1 FROM site_domain_changes
                     WHERE site_id = s.id AND (state = 'running' OR updated_at >= {silent})
-                )"
-        )
-        .select_as()
-        .await?;
+                )) AS unchecked"
+        );
+        let sites: Vec<(i64, Option<Timestamp>, Option<Timestamp>)> = db::table(unchecked)
+            .select(["id", "checked_at", "since"])
+            .filter(db::col("server_id").is_in(Server::known_ids()))
+            .get()
+            .await?;
         Ok(Self(
             sites
                 .into_iter()
@@ -240,7 +243,7 @@ impl Unchecked {
             return Ok(None);
         }
         let silent = incidents::silent_since(laravel::now().timestamp());
-        let goes_on = Site::query()
+        let goes_on = Server::work_sites()
             .filter(Site::team_id.eq(team_id))
             .filter(Site::health_checks.exists_where(HealthCheck::checked_at.ge(silent)))
             .exists()

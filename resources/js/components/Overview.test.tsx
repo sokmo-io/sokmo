@@ -268,3 +268,9 @@ it('names a server in trouble above the first steps, and a failed setup only onc
     expect(section('look-title')).toBeNull();
     expect(section('first-run-title')).not.toBeNull();
 });
+
+it('names an unknown server on the map even when it has healthy sites', () => {
+    const host: MapServer = { ...mapServer('future', { up: 1 }), status: 'unknown' };
+    show({ ...large, map: { servers: [host, ...large.map.servers], rest: null } });
+    expect(text()).toContain('Unknown');
+});

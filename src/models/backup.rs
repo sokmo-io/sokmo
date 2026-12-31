@@ -244,12 +244,14 @@ impl Backup {
         Self::query().filter(Self::site_id.eq(site_id) & Self::unknown_work())
     }
 
-    /// One that waits for unknown work on its own site cannot start, so it has no turn before others.
+    /// One that waits for unknown work or an unknown setup on its own site cannot start, so it has no turn before
+    /// others.
     pub(crate) fn not_held() -> Condition {
         let held = Self::query()
             .filter(Self::unknown_work() & Self::site_id.is_not_null())
             .select_column(Self::site_id);
-        Self::site_id.is_null() | Self::site_id.is_not_in(held)
+        let setups = Site::unfamiliar_setup().select_column(Site::id);
+        Self::site_id.is_null() | (Self::site_id.is_not_in(held) & Self::site_id.is_not_in(setups))
     }
 
     pub(crate) fn busy_on(site: &Site) -> Builder<Self> {

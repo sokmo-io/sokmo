@@ -135,6 +135,7 @@ function ServerLevels({ server }: { server: ServerSummary }) {
             </p>
         );
     }
+    if (server.status === 'unknown') return null;
     if (server.status === 'waiting') return <p className="text-[12px] text-fg-muted">It is not connected yet.</p>;
     if (server.status !== 'ready') {
         const failed = server.status === 'failed';

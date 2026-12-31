@@ -161,7 +161,8 @@ impl ServerDetail {
         programs: Vec<ServerProgram>,
     ) -> laravel::Result<Self> {
         let connecting = Connecting::of(user, &server).await?;
-        let required = if open.shows(ServerTab::Access) {
+        let status = server.known_status();
+        let required = if server.known() && open.shows(ServerTab::Access) {
             Some(server.required_agent().await?)
         } else {
             None
@@ -174,13 +175,14 @@ impl ServerDetail {
         };
         let setup_waits = server.setup_waits();
         let agent_too_new = server.newer_agent().is_some();
-        let programs_there = if server.status == ServerStatus::Ready {
+        let programs_there = if matches!(status, ServerStatus::Ready | ServerStatus::Unknown) {
             Vec::new()
         } else {
             server.found_rows()
         };
         Ok(Self {
-            agent_repair: (open.shows(ServerTab::Access) && server.agent_silent()).then(|| AgentRepair::on(&server)),
+            agent_repair: (server.known() && open.shows(ServerTab::Access) && server.agent_silent())
+                .then(|| AgentRepair::on(&server)),
             found: (!programs_there.is_empty()).then(|| FoundDetail {
                 asks: server.needs_an_answer(),
                 programs: programs_there,
@@ -193,7 +195,7 @@ impl ServerDetail {
             root_key_choices: connecting.root_key_choices,
             connection: connecting.connection,
             public_key: server.ssh_public_key,
-            provision_started: server.status != ServerStatus::Waiting,
+            provision_started: status != ServerStatus::Waiting,
             setup_waits,
             console_access: server.console_access,
             waits_for_sign_in: connecting.waits_for_sign_in,
@@ -223,7 +225,7 @@ impl ServerDetail {
             role: server.role,
             web_server: server.role.can_create_site().then_some(server.web_server),
             size_label: server.size_label,
-            status: server.status,
+            status,
             provision_step: server.provision_step,
             programs,
             created_at: server.created_at,

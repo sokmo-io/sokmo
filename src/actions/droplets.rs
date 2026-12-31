@@ -268,7 +268,9 @@ async fn failed(user: &User, server: Uuid) -> laravel::Result<Option<(Server, Dr
         return Ok(None);
     };
     let droplet = Droplet::for_server(server.id).await?.filter(|droplet| {
-        server.status == ServerStatus::Waiting && droplet.state == DropletState::Failed && !droplet.may_still_run()
+        server.known_status() == ServerStatus::Waiting
+            && droplet.state == DropletState::Failed
+            && !droplet.may_still_run()
     });
     Ok(droplet.map(|droplet| (server, droplet)))
 }
@@ -295,7 +297,7 @@ pub async fn retry(user: &User, server: &Server, said: Option<Said>) -> laravel:
             .await?;
         let mut droplet = Droplet::for_server(current.id).await?.or_abort(404)?;
         // A second press finds it in progress already.
-        if droplet.state != DropletState::Failed || current.status != ServerStatus::Waiting {
+        if droplet.state != DropletState::Failed || current.known_status() != ServerStatus::Waiting {
             return Ok(());
         }
         let another = match (said, droplet.similar()) {
@@ -344,6 +346,7 @@ pub async fn retry(user: &User, server: &Server, said: Option<Said>) -> laravel:
 /// Picks up droplets whose job is gone, because a queue worker or the panel stopped.
 pub async fn follow_up() -> laravel::Result<()> {
     let mut droplets = Droplet::query()
+        .filter(Droplet::server_id.is_in(Server::known_ids()))
         .filter(Droplet::state.is_in(DropletState::LIVE))
         .filter(Droplet::created_at.lt(laravel::now().minus(30.seconds()).timestamp()))
         .lazy_by_id(100);
@@ -388,6 +391,7 @@ async fn claim(id: u64) -> laravel::Result<Option<Droplet>> {
     db::transaction(async |_| {
         let Some(mut droplet) = Droplet::query()
             .filter(Droplet::id.eq(id) & Droplet::state.is_in(DropletState::LIVE))
+            .filter(Droplet::server_id.is_in(Server::known_ids()))
             .lock_for_update()
             .first()
             .await?
@@ -425,7 +429,7 @@ async fn ask(account: &DigitaloceanAccount, id: u64) -> laravel::Result<Option<S
             .lock_for_update()
             .first_or_fail()
             .await?;
-        if server.status != ServerStatus::Waiting || !user.can(ServerPolicy::provision, &server).await? {
+        if server.known_status() != ServerStatus::Waiting || !user.can(ServerPolicy::provision, &server).await? {
             return Ok(None);
         }
         if let Some(token) = ConnectToken::for_server(server.id).await? {

@@ -339,8 +339,8 @@ fn links(
                 let mut link = link(app, keeper, &[], &[]);
                 link.can_connect = !taken
                     && app.project_id == keeper.project_id
-                    && app.status == ServerStatus::Ready
-                    && keeper.status == ServerStatus::Ready
+                    && app.known_status() == ServerStatus::Ready
+                    && keeper.known_status() == ServerStatus::Ready
                     && !pairs.iter().any(|pair| pair.app_server_id == app.id);
                 (app.name.as_str(), keeper.name.as_str(), link)
             })
@@ -364,7 +364,10 @@ fn link(app: &Server, keeper: &Server, off: &[DatabaseKind], groups: &[&Group]) 
     let network = networks.into_iter().max_by_key(|(_, sites)| *sites);
     let state = if keeper.unreachable_since().is_some() || groups.iter().any(|group| off.contains(&group.program())) {
         LinkState::Broken
-    } else if network.is_none() || app.status != ServerStatus::Ready || keeper.status != ServerStatus::Ready {
+    } else if network.is_none()
+        || app.known_status() != ServerStatus::Ready
+        || keeper.known_status() != ServerStatus::Ready
+    {
         LinkState::Waiting
     } else if up > 0 && app.unreachable_since().is_none() {
         LinkState::Works
@@ -524,8 +527,8 @@ fn cards(
             MapServer {
                 id: server.public_id,
                 role: server.role,
-                status: server.status,
-                provider: server.provider,
+                status: server.known_status(),
+                provider: server.provider.clone(),
                 unreachable_since,
                 reached_at: server.reached_at,
                 open_alerts: server.metric_alerts.open(),

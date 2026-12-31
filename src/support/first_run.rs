@@ -171,7 +171,7 @@ impl Progress {
                 FROM servers
                 LEFT JOIN droplets ON droplets.server_id = servers.id
                 LEFT JOIN connect_tokens ON connect_tokens.server_id = servers.id
-                WHERE servers.team_id = {team_id} AND servers.role <> 'database'
+                WHERE servers.team_id = {team_id} AND servers.role IN ('app', 'app_database') AND servers.web_server IN ('nginx', 'caddy')
                 ORDER BY COALESCE(servers.id = site.server_id, false) DESC, servers.status = 'ready' DESC,
                     servers.status = 'provisioning' DESC, servers.id DESC
                 LIMIT 1
@@ -281,6 +281,7 @@ impl Progress {
             return (StepState::Todo, false);
         };
         match status {
+            ServerStatus::Unknown => (StepState::Blocked, false),
             ServerStatus::Ready if self.server_unreachable == Some(true) => (StepState::Failed, false),
             ServerStatus::Ready => (StepState::Done, false),
             ServerStatus::Provisioning => (StepState::Running, false),
@@ -309,6 +310,7 @@ impl Progress {
         match status {
             SetupStatus::Ok => StepState::Todo,
             SetupStatus::Failed => StepState::Failed,
+            SetupStatus::Unknown => StepState::Running,
             SetupStatus::Pending | SetupStatus::Running if server_coming => StepState::Running,
             _ => StepState::Blocked,
         }

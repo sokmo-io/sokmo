@@ -56,6 +56,15 @@ export function RemovalFailed({
     );
 }
 
+/** An update of the panel went back, and the newer one had saved how far the setup is. */
+export function SetupUnknown() {
+    return (
+        <Banner title="The status of the site setup is unknown">
+            A newer version of Sokmo saved it. Update Sokmo to change this site.
+        </Banner>
+    );
+}
+
 export function RepositoryLost({ site, canManage }: { site: SiteDetail; canManage: boolean }) {
     return (
         <Banner

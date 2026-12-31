@@ -122,7 +122,8 @@ impl Run {
 
     async fn save_site(&mut self, ending: &Ending, previous_release_id: Option<u64>) -> laravel::Result<()> {
         let (site, release) = (&mut self.site, &self.release);
-        let up_if = |answers| if answers { SiteStatus::Up } else { SiteStatus::Down };
+        let was = site.status;
+        let up_if = |answers| was.replaced_by(if answers { SiteStatus::Up } else { SiteStatus::Down });
         let restored = ending.restored_healthy == Some(true);
         match ending.live {
             Live::New => {
@@ -150,7 +151,7 @@ impl Run {
             Live::Unknown => {
                 update!(site {
                     current_release_id: None::<u64>,
-                    status: SiteStatus::Down,
+                    status: up_if(false),
                     running_release: None::<String>,
                 })
                 .await?;

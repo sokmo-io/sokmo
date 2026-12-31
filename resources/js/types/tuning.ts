@@ -11,6 +11,7 @@ export type TuningStay =
     | 'sqlite'
     | 'not_deployed'
     | 'down'
+    | 'unknown'
     | 'old_release'
     | 'unsaved'
     | 'busy';

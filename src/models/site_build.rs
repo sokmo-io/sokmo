@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use sokmo_engine::build::Packages;
 use sokmo_engine::job::JobProblem;
 
-use crate::models::{Deployment, FoundFrontend, FrontendChoice, Site};
+use crate::models::{Deployment, FoundFrontend, FrontendChoice, Server, Site};
 
 /// Where the releases of a site are made.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Enum)]
@@ -164,6 +164,14 @@ pub struct SiteBuild {
 impl SiteBuild {
     pub fn open() -> Builder<Self> {
         Self::query().filter(Self::state.is_in(BuildState::OPEN))
+    }
+
+    pub(crate) fn waiting_pushes() -> Builder<Site> {
+        Server::work_sites().filter(Site::next_push.is_not_null())
+    }
+
+    pub(crate) fn on_known_servers() -> Builder<Self> {
+        Self::open().filter(Self::server_id.is_in(Server::known_ids()))
     }
 
     pub async fn of(deployment_id: u64) -> laravel::Result<Option<Self>> {

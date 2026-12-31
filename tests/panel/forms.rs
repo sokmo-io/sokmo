@@ -40,7 +40,7 @@ async fn servers_from_before_the_choice_have_caddy(_app: Application) -> laravel
         web_servers::migrate(tx).await?;
         let existing = Server::find_or_fail(server.id).await?;
         assert_eq!(existing.web_server, WebServer::Caddy);
-        assert_eq!(existing.web_server.engine(), sokmo_engine::WebServer::Caddy);
+        assert_eq!(existing.web_server.engine()?, sokmo_engine::WebServer::Caddy);
         Ok(())
     })
     .await

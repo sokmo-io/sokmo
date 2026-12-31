@@ -64,6 +64,7 @@ function notThereYet(site: SiteDetail, now: HorizonNow | null | undefined): Hori
             title: `${chosen} not on the server yet.`,
             text: `The last setup failed, so ${server} still has ${has}. Retry the setup.`,
         };
+    if (site.setup_status === 'unknown') return null;
     if (site.setup_waiting || (site.setup_status ?? 'ok') !== 'ok')
         return {
             tone: 'busy',

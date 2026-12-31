@@ -31,13 +31,16 @@ pub async fn store(
             .lock_for_update()
             .first_or_fail()
             .await?;
+        if !current.known() {
+            invalid!(server => Server::UNKNOWN);
+        }
         if current.adding_root_key() {
             return Err(laravel::abort(423));
         }
-        if current.status == ServerStatus::Ready {
+        if current.known_status() == ServerStatus::Ready {
             invalid!(server => "This server is already provisioned.");
         }
-        if current.status == ServerStatus::Provisioning && current.provision_started_at.is_some() {
+        if current.known_status() == ServerStatus::Provisioning && current.provision_started_at.is_some() {
             invalid!(server => "Server setup is already in progress.");
         }
         if current.needs_an_answer() {
@@ -58,7 +61,7 @@ pub async fn store(
             {
                 invalid!(server => "Fix the failed checks and run the connect command again.");
             }
-            if current.status == ServerStatus::Waiting && !input.console_access {
+            if current.known_status() == ServerStatus::Waiting && !input.console_access {
                 match connect::way_in(&current, Some(&token)).await? {
                     WayIn::None => invalid!(server => "Add an owner’s SSH key to root or confirm console access."),
                     WayIn::Untried => {

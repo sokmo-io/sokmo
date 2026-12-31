@@ -3,7 +3,7 @@ import type { SiteUnit } from '@/types/models';
 import { SLOW_MS, type Tone } from './status';
 
 /** `failed` is a site that works, on an older release: its last deploy failed. */
-export type SiteCellState = 'ok' | 'warn' | 'failed' | 'bad' | 'info' | 'unchecked' | 'off';
+export type SiteCellState = 'ok' | 'warn' | 'failed' | 'bad' | 'info' | 'unchecked' | 'unknown' | 'off';
 
 /** The one state a site is shown and counted in, the worst that is true. */
 export function siteCellState(site: Pick<SiteUnit, 'status' | 'response_ms' | 'deploy_failed'>): SiteCellState {
@@ -11,11 +11,11 @@ export function siteCellState(site: Pick<SiteUnit, 'status' | 'response_ms' | 'd
     if (site.status === 'deploying') return 'info';
     if (site.status === 'up' && typeof site.response_ms === 'number' && site.response_ms >= SLOW_MS) return 'warn';
     if (site.deploy_failed) return 'failed';
-    if (site.status === 'unchecked') return 'unchecked';
+    if (site.status === 'unchecked' || site.status === 'unknown') return site.status;
     return site.status === 'waiting' ? 'off' : 'ok';
 }
 
-const order: SiteCellState[] = ['bad', 'warn', 'failed', 'info', 'unchecked', 'off', 'ok'];
+const order: SiteCellState[] = ['bad', 'warn', 'failed', 'info', 'unchecked', 'unknown', 'off', 'ok'];
 
 /** Problems first: down, slow, a failed deploy, then what is under way, and what works last. */
 export const siteRank = (site: SiteUnit) => order.indexOf(siteCellState(site));
@@ -27,6 +27,7 @@ export const cellLabel: Record<SiteCellState, string> = {
     info: 'Deploying',
     bad: 'Down',
     unchecked: 'Not checked',
+    unknown: 'Unknown',
     off: 'No data',
 };
 
@@ -38,12 +39,13 @@ export const cellTone = {
     info: 'info',
     bad: 'bad',
     unchecked: 'neutral',
+    unknown: 'neutral',
     off: 'neutral',
 } satisfies Record<SiteCellState, Tone>;
 
 /** Every site is in one part of the bar, so a bar that is green all the way means that all of them work. */
 export const siteSegments = (states: SiteCellState[]) =>
-    (['bad', 'warn', 'failed', 'info', 'ok', 'unchecked', 'off'] as const).map((state) => ({
+    (['bad', 'warn', 'failed', 'info', 'ok', 'unchecked', 'unknown', 'off'] as const).map((state) => ({
         key: state,
         label: cellLabel[state],
         value: states.filter((one) => one === state).length,

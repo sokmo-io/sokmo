@@ -335,6 +335,7 @@ export function serverWord(
         text: `${formatNumber(states[state])} ${state}`,
         href: sites(state),
     });
+    if (server.status === 'unknown') return { text: 'Unknown' };
     if (server.unreachable_since) return { text: 'does not answer' };
     if (server.status === 'failed') return { text: 'setup failed' };
     if (server.stopped?.length) return { text: 'database stopped' };

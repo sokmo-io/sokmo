@@ -211,7 +211,7 @@ async fn remote_database_tunnel_uses_the_site_grant_and_app_server(app: Applicat
             ssh_port: port,
         })
         .await?;
-        assert_eq!(web.required_agent().await?, role.required_agent());
+        assert_eq!(web.required_agent().await?, role.required_agent()?);
         let name = site.database_name();
         let url = format!("DATABASE_URL=postgres://{name}:secret@{address}:5432/{name}");
         update!(site {

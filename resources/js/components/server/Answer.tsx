@@ -167,7 +167,7 @@ export function Answer({
     const latest = metrics?.latest;
     const down = sites.filter((site) => site.status === 'down').length;
     const waiting = sites.filter((site) => site.status === 'waiting').length;
-    const unchecked = sites.some((site) => site.status === 'unchecked');
+    const unchecked = sites.some((site) => site.status === 'unchecked' || site.status === 'unknown');
     const restart = restartsNeeded(page);
     const starting = useStartDatabase(server.id, usePage().flash?.not_started);
     const provider = server.provider !== 'custom' && providerName(server.provider);

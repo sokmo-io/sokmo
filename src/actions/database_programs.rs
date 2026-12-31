@@ -543,6 +543,7 @@ pub(super) async fn dispatch(server_database_id: u64) {
 /// Every minute: goes on with the installations that a worker left.
 pub async fn move_along() -> laravel::Result<()> {
     let open = ServerDatabase::query()
+        .filter(ServerDatabase::server_id.is_in(Server::known_ids()))
         .filter(ServerDatabase::state.eq(ProgramState::Installing))
         .pluck(ServerDatabase::id)
         .await?;
@@ -555,7 +556,7 @@ pub async fn move_along() -> laravel::Result<()> {
 /// Sets up the new sites whose program is there and whose setup is not in the queue. [`save`] and the form do
 /// it too, and this is for a panel that stopped just then.
 async fn wake_sites() -> laravel::Result<()> {
-    let waiting = Site::query()
+    let waiting = Server::setup_sites()
         .filter(Site::setup_status.eq(SetupStatus::Pending) & Site::removing_at.is_null())
         .with(Site::server)
         .get()
@@ -563,7 +564,7 @@ async fn wake_sites() -> laravel::Result<()> {
     let mut ready = Vec::new();
     for site in waiting {
         // The end of an agent switch sends the setups itself.
-        if site.server.status == ServerStatus::Ready
+        if site.server.known_status() == ServerStatus::Ready
             && !site.server.switching_agent
             && matches!(standing(&site).await?, Standing::Ready)
         {
@@ -609,6 +610,9 @@ pub async fn advance(remote: &dyn Remote, id: u64) -> laravel::Result<Next> {
         return Ok(Next::Over);
     }
     let server = Server::find_or_fail(added.server_id).await?;
+    if !server.known() {
+        return Ok(Next::Later);
+    }
     if added.job_id.is_some() {
         // Somebody waits for a new try, so a slow server gets more time then.
         let connection = if added.sent_at.is_none() {

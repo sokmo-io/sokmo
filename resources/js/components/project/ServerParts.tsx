@@ -28,6 +28,7 @@ export function Dot({ tone, className }: { tone: Tone; className?: string }) {
 }
 
 export function serverTone(server: ProjectServer): Tone {
+    if (server.status === 'unknown') return 'neutral';
     if (server.unreachable_since || server.stopped.length > 0) return 'bad';
     return server.open_alerts.length > 0 ? 'warn' : lookFor(serverStatus, server.status).tone;
 }
@@ -48,6 +49,7 @@ export function CutName({ name }: { name: string }) {
 }
 
 const kindOf = {
+    unknown: 'Unknown',
     app_database: 'App + database',
     app: 'App server',
     database: 'Database server',

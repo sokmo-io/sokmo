@@ -42,6 +42,14 @@ export default function ServersShow(page: ServerShowPageProps) {
     }
 
     const answer = overviewAnswer(page);
+    if (server.status === 'unknown') {
+        return (
+            <>
+                <ServerHeader page={page} answer={answer} onRestart={() => setFix('restart')} />
+                {sites.length > 0 && <ServerSites server={server} sites={sites} />}
+            </>
+        );
+    }
     return (
         <>
             <ServerHeader page={page} answer={answer} onRestart={() => setFix('restart')} />

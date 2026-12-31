@@ -24,7 +24,7 @@ impl CollectServerMetrics {
         let Some(server) = Server::find(self.server.id).await? else {
             return Ok(());
         };
-        if server.status != ServerStatus::Ready
+        if server.known_status() != ServerStatus::Ready
             || server.next_metrics_at.is_some_and(|at| at > laravel::now().timestamp())
         {
             return Ok(());

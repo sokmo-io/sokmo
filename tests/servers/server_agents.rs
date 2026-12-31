@@ -819,7 +819,7 @@ async fn servers_with_nginx_need_agent_0_15(app: Application) -> laravel::Result
     })
     .await?;
     let mut server = Server::find_or_fail(server.id).await?;
-    assert_eq!(server.web_server.engine(), sokmo_engine::WebServer::Nginx);
+    assert_eq!(server.web_server.engine()?, sokmo_engine::WebServer::Nginx);
     assert_eq!(server.required_agent().await?, (0, 15, 0));
 
     for (version, error) in [

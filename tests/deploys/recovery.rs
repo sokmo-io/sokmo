@@ -1548,6 +1548,39 @@ async fn no_deploy_starts_while_an_old_release_is_restarted(app: Application) ->
     Ok(())
 }
 
+/// Only a newer panel knows what the site does now, so the app is left alone.
+#[laravel::test]
+async fn an_unknown_status_or_setup_only_finds_the_release_and_restarts_nothing(
+    app: Application,
+) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    for column in ["status", "setup_status"] {
+        let (mut site, releases) = support::site_with_releases(&team, 2).await?;
+        let (old, new) = (&releases[0].sha, &releases[1].sha);
+        let run = actions::deployments::deploy(&site, &releases[1], Trigger::Push, Actor::GitHub).await?;
+        let check = Box::pin(interrupt(&mut site, run, "switch")).await?;
+        let id = i64::try_from(site.id)?;
+        let odd = |name: &str| if name == column { Some("dreaming") } else { None };
+        let (status, setup) = (odd("status"), odd("setup_status"));
+        laravel::db::query!(
+            "UPDATE sites SET status = COALESCE({status}::text, status), setup_status = COALESCE({setup}::text, setup_status)
+             WHERE id = {id}"
+        )
+        .update()
+        .await?;
+        let runner = support::FakeRemote::new().install(&app);
+        runs(&runner, &site, new, &[("web", old)], &[("web", new)]);
+        app.job(check).await.assert_succeeded();
+        assert!(!runner.keys().iter().any(|key| *key == "site.restart"), "{column}");
+        assert_eq!(
+            Site::find_or_fail(site.id).await?.current_release_id,
+            Some(releases[1].id)
+        );
+    }
+    Ok(())
+}
+
 /// The server said where `current` leads, but not what the worker runs.
 #[laravel::test]
 async fn a_look_that_failed_does_not_take_the_warning_away(app: Application) -> laravel::Result<()> {

@@ -60,6 +60,7 @@ export const troubleTone = (trouble: ServerTrouble) =>
 
 /** A server in a list is in one state: what its own page says, in fewer words. */
 export type ListedState =
+    | 'unknown'
     | 'unreachable'
     | 'failed'
     | 'database'
@@ -99,6 +100,7 @@ export const listedLooks: Array<{ value: ListedState; label: string; tone: Tone 
     { value: 'stale', label: 'No new readings', tone: 'warn' },
     { value: 'provisioning', label: 'Setting up', tone: 'info' },
     { value: 'waiting', label: 'Waiting', tone: 'neutral' },
+    { value: 'unknown', label: 'Unknown', tone: 'neutral' },
     { value: 'ready', label: 'Works', tone: 'ok' },
 ];
 

@@ -14,11 +14,12 @@ use sokmo_engine::job::{JobAnswer, JobProblem, JobState};
 
 use super::restores::{End, Fault, Why, seconds};
 use super::status_report::array;
-use super::{backup_plans, backups, restore_leftovers, restores};
+use super::{backup_plans, backups, recovery, restore_leftovers, restores};
 use crate::jobs::MoveRestore;
 use crate::models::{
-    ActorType, AuditLog, Backup, BackupEvery, BackupPlan, BackupRestore, BackupStatus, RestorePurpose, RestoreStatus,
-    Server, ServerDatabase, SetupStatus, Site, StopCause, User, newest_of,
+    ActorType, AuditLog, Backup, BackupEvery, BackupPlan, BackupRestore, BackupStatus, Deployment, DeploymentStatus,
+    ProgramState, RestorePurpose, RestoreStatus, Server, ServerDatabase, SetupStatus, Site, SiteBuild, StopCause, User,
+    newest_of,
 };
 use crate::notifications::{FailedBackups, notify, restore_tests_failed, restore_tests_passed};
 use crate::services::jobs;
@@ -41,6 +42,7 @@ const TOLD_EVERY_MINUTES: i64 = 60;
 pub async fn start_due() -> laravel::Result<()> {
     let now = laravel::now().timestamp();
     let due = BackupPlan::query()
+        .filter(BackupPlan::site_id.is_in(Server::database_site_ids()))
         .filter(BackupPlan::every.ne(BackupEvery::Off))
         // A plan from before there were tests has no time yet.
         .filter(BackupPlan::next_test_at.is_null() | BackupPlan::next_test_at.le(now))
@@ -250,6 +252,9 @@ pub async fn start_now(user: &User, site: &Site) -> laravel::Result<()> {
             invalid!(test => "Finish the site setup first.");
         }
         let server = Box::pin(Server::find_or_fail(backups::database_server(&site))).await?;
+        if !server.known() {
+            invalid!(test => Server::UNKNOWN);
+        }
         if !server.on_agent() {
             invalid!(test => backup_plans::needs_agent(&[server.name]));
         }
@@ -323,6 +328,9 @@ async fn testable(site: &Site) -> laravel::Result<Option<Backup>> {
 
 /// Why this server cannot test a backup: MySQL and MariaDB do not read a dump of a newer version.
 pub async fn refused(server: &Server, backup: &Backup) -> laravel::Result<Option<String>> {
+    if !server.known() {
+        return Ok(Some(Server::UNKNOWN.to_owned()));
+    }
     let kind = backup.program();
     if kind == DatabaseKind::Postgresql {
         return Ok(None);
@@ -407,7 +415,8 @@ pub(super) async fn in_the_way(server_id: u64, test: &BackupRestore) -> laravel:
     if waiting.exists().await? {
         return Ok(true);
     }
-    let server = i64::try_from(server_id)?;
+    // Without a site when it was removed.
+    let site = test.site_id.map(i64::try_from).transpose()?;
     let needed = !for_first_copies(None, Some(test.id)).await?.is_empty();
     let now = laravel::now().timestamp();
     let copies = Backup::known()
@@ -418,31 +427,47 @@ pub(super) async fn in_the_way(server_id: u64, test: &BackupRestore) -> laravel:
     if copies.exists().await? {
         return Ok(true);
     }
-    let (found,): (bool,) = db::query!(
-        "SELECT EXISTS (
-                SELECT FROM server_databases WHERE server_id = {server} AND state = 'installing'
-            ) OR EXISTS (
-                SELECT FROM sites WHERE (server_id = {server} OR database_server_id = {server})
-                    AND (setup_status = 'running' OR EXISTS (
-                        SELECT FROM deployments WHERE site_id = sites.id AND status NOT IN ('succeeded', 'failed', 'rolled_back')
-                            AND (finished_at IS NULL OR status IN ('queued', 'running'))
-                            AND NOT (status IN ('queued', 'running') AND EXISTS (
-                                SELECT FROM site_builds WHERE deployment_id = deployments.id
-                                    AND state IN ('waiting', 'running') AND server_id <> {server}
-                            ))
-                    ) OR EXISTS (
-                        SELECT FROM site_php_changes WHERE site_id = sites.id
-                            AND (state IN ('queued', 'running') OR leftover IN ('queued', 'removing'))
-                    ) OR EXISTS (
-                        SELECT FROM site_redis_changes
-                            WHERE site_id = sites.id AND finished_at IS NULL AND step <> 'setup'
-                    ))
-            )"
-    )
-    .select_one_as()
-    .await?
-    .or_abort(500)?;
-    Ok(found)
+    let installing = ServerDatabase::server_id.eq(server_id) & ServerDatabase::state.eq(ProgramState::Installing);
+    if ServerDatabase::query().filter(installing).exists().await? {
+        return Ok(true);
+    }
+    let build = SiteBuild::open().filter(SiteBuild::deployment_id.eq(Deployment::id));
+    let startable = Server::setup_sites()
+        .filter(Site::setup_status.is_in(SetupStatus::KNOWN))
+        .select_column(Site::id);
+    let deploy = Deployment::query()
+        .filter(Deployment::site_id.eq(Site::id) & Deployment::active())
+        .filter(
+            !(Deployment::status.is_in([DeploymentStatus::Queued, DeploymentStatus::Running])
+                & db::exists(build.clone().filter(SiteBuild::server_id.ne(server_id)))),
+        )
+        // A deploy waiting for a newer panel holds only its own site. A build here still uses the disk.
+        .filter(
+            Deployment::status.ne(DeploymentStatus::Queued)
+                | Deployment::claimed_at.is_not_null()
+                | Deployment::claim_id.is_not_null()
+                | db::raw!("deployments.site_id = {site}::bigint")
+                | Deployment::site_id.is_in(startable)
+                | db::exists(build),
+        );
+    // A setup with an unknown status may never end here, and the other sites do not wait for it that long.
+    let setups_since = restores::ago(recovery::SETUP_LOST_AFTER_MINUTES.minutes());
+    let other_work = db::raw!(
+        "(setup_status = 'running' OR (
+            setup_status NOT IN ('pending', 'ok', 'failed') AND setup_started_at >= {setups_since}
+        ) OR EXISTS (
+            SELECT FROM site_php_changes WHERE site_id = sites.id
+                AND (state IN ('queued', 'running') OR leftover IN ('queued', 'removing'))
+        ) OR EXISTS (
+            SELECT FROM site_redis_changes
+                WHERE site_id = sites.id AND finished_at IS NULL AND step <> 'setup'
+        ))"
+    );
+    Site::query()
+        .filter(Site::server_id.eq(server_id) | Site::database_server_id.eq(server_id))
+        .filter(db::exists(deploy) | other_work)
+        .exists()
+        .await
 }
 
 /// Stops the tests on these servers for something that goes first. They wait, and run again. One that cannot be

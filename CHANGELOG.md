@@ -7,6 +7,11 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**After an update rolls back, one server or site no longer breaks the pages.** A server with a status, a role or a web
+server that only the newer version understands is shown as "Unknown", and nothing runs on it. A site whose status or
+setup is unfamiliar is shown the same way: its health checks and alerts leave it alone, and its queued deploys wait for
+the newer version. All other servers and sites go on ([#1280](https://github.com/sokmo-io/sokmo/issues/1280)).
+
 **A deploy that fails because the disk is full says so.** The page and the message name the full disk and link to the
 guide. The alert about a stopped database tells you when the disk is almost full
 ([#1306](https://github.com/sokmo-io/sokmo/issues/1306)).

@@ -122,7 +122,7 @@ function hasRoom({ logins, most }: DatabaseLogins) {
 
 /** What has to happen before anybody knows more about these logins. */
 function waiting(needed: boolean | undefined, status: SetupStatus | undefined, canManage: boolean) {
-    if (!needed) return undefined;
+    if (!needed || status === 'unknown') return undefined;
     if (status === 'pending' || status === 'running') return 'Sokmo checks these logins at the end of the site setup.';
     return canManage
         ? 'Run site setup again. Sokmo then checks these logins.'

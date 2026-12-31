@@ -54,6 +54,7 @@ pub async fn remove(
             .find(|locked| locked.id == server.id)
             .or_abort(404)?
             .clone();
+        if !server.known() { invalid!(server => Server::UNKNOWN); }
         let sites = Site::query()
             .filter(Site::server_id.eq(server.id) | Site::database_server_id.eq(server.id))
             .order_by(Site::id)
@@ -91,7 +92,7 @@ pub async fn remove(
             invalid!(server => reason);
         }
         // Nothing is connected to a draft yet.
-        if server.status != ServerStatus::Waiting {
+        if server.known_status() != ServerStatus::Waiting {
             check_name(&server, confirmation)?;
         }
 

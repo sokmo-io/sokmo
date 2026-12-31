@@ -15,7 +15,9 @@ import type { SecurityReport } from '@/types/security';
 
 import { Icon } from '../Icon';
 import { Logo } from '../Logo';
+import { pick } from '../pickerTesting';
 import { ServerFoot } from '../ServerRack';
+import { EditServer } from './EditServer';
 import { FixDialog } from './FixDialog';
 import { tuned } from './tuningTesting';
 import { ServerPlace } from './ServerPlace';
@@ -985,4 +987,25 @@ it('shows the agent warning with the command to copy on Access', () => {
         expect(code?.parentElement?.querySelector('button')?.textContent).toContain('Copy');
     }
     expect(page('access', 1).textContent).not.toContain(command);
+});
+
+it('shows an unknown server neutrally and offers no setup or removal', () => {
+    const unknown: ServerDetail = { ...server, status: 'unknown', role: 'unknown' };
+    expect(listedLook(unknown)).toMatchObject({ label: 'Unknown', tone: 'neutral' });
+    const shown = page('overview', 1, { server: unknown, tab: null });
+    expect(shown.textContent).toContain('Unknown');
+    expect(shown.textContent).not.toMatch(/Remove server|Verify host|Start setup/);
+});
+
+it.each(['ready', 'waiting'] as const)('requires a listed provider only after setup starts (%s)', (status) => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const box = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(box);
+    act(() => root.render(<EditServer server={{ ...server, status, provider: 'scaleway' }} />));
+    act(() => box.querySelector('button')!.click());
+    const save = document.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    expect(save.disabled).toBe(status !== 'waiting');
+    pick('Provider', 'Hetzner');
+    expect(save.disabled).toBe(false);
+    act(() => root.unmount());
 });

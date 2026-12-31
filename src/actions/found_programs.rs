@@ -120,7 +120,7 @@ impl FoundProgram {
             _ if needed.contains(&POSTGRESQL_PORT) => Some(Effect::InTheWay),
             // Listed only for a port that this server does not need.
             ProgramKind::Other if self.ports.is_empty() => None,
-            ProgramKind::Web if role.can_create_site() && self.name == web_server.engine().as_str() => {
+            ProgramKind::Web if role.can_create_site() && self.name == web_server.engine().ok()?.as_str() => {
                 Some(Effect::Replaced)
             }
             ProgramKind::Web | ProgramKind::Other if !needed.is_empty() => Some(Effect::InTheWay),
@@ -183,6 +183,7 @@ pub fn in_the_way(programs: &[FoundProgram], role: ServerRole, web_server: WebSe
             let wanted = match web_server {
                 WebServer::Caddy => "Caddy",
                 WebServer::Nginx => "Nginx",
+                WebServer::Unknown => "Unknown",
             };
             let (database, web): (Vec<_>, Vec<_>) =
                 program.needed_ports(role).into_iter().partition(|port| *port == POSTGRESQL_PORT);

@@ -16,7 +16,7 @@ use crate::services::remote::Remote;
 pub(super) async fn of(caller: &Caller, servers: &[Server]) -> Result<HashMap<u64, sokmo_mcp::Visitors>> {
     let mut found: HashMap<u64, sokmo_mcp::Visitors> = servers
         .iter()
-        .filter(|server| server.role.can_create_site() && server.status == ServerStatus::Ready)
+        .filter(|server| server.role.can_create_site() && server.known_status() == ServerStatus::Ready)
         .map(|server| {
             let nobody_chose = sokmo_mcp::Visitors {
                 address: None,

@@ -105,7 +105,7 @@ pub(super) async fn settle(remote: &dyn Remote, site: &Site, server: &Server) ->
 /// setup has brought the usual workers back.
 async fn unknown_horizon(site: &Site) -> laravel::Result<()> {
     let missed = Site::id.eq(site.id) & Site::horizon.eq(false) & Site::horizon_there.eq(false);
-    let missed = Site::query().filter(missed & Site::setup_status.ne(SetupStatus::Running));
+    let missed = Site::query().filter(missed & Site::setup_status.is_in(SetupStatus::RESTING));
     update!(missed {
         horizon_there: true,
         setup_waiting_at: laravel::now(),
@@ -128,6 +128,7 @@ async fn remove_again(remote: &dyn Remote, site: &Site, server: &Server) -> lara
 pub(super) async fn settle_all(remote: &dyn Remote) -> laravel::Result<()> {
     let changing = SiteRedisChange::open().pluck(SiteRedisChange::site_id).await?;
     let next = open()
+        .filter(SiteRedis::site_id.is_in(Server::site_ids()))
         .filter(SiteRedis::site_id.is_not_in(changing))
         .order_by(SiteRedis::updated_at)
         .limit(20)

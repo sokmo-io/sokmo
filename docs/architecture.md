@@ -632,11 +632,11 @@ made safe, so a new name there needs step 2 first.
 | Backup of a restore whose status, purpose or stop cause is unknown | Stays until `finished_at` is set | Done |
 | Status, purpose or stop cause in the restore loop and weekly tests | Leaves the row alone. The site waits until `finished_at` is set. The server waits up to 13 hours for a sent job or 90 seconds after the last claim. Backups shows only the restores it can read | Done |
 | Step, kind or state of a change of Redis, a password, PHP, a domain, a server's settings or a pair | Busy until it has ended | Open |
-| Status of a site | Shows it as unknown. The health check does not change it and sends no message | Open |
-| Setup status of a site | Busy. The site is not set up again | Open |
+| Status of a site | Shows it as unknown. The health check does not change it and sends no message. A deploy goes on and leaves it too | Done |
+| Setup status of a site | Busy. The site is not set up again. A deploy or a scheduled backup that waits stays queued. The weekly tests of other sites on its server wait no longer than a setup can take | Done |
 | Language of a site | Shows it. Nothing runs on the server for this site | Open |
-| Status, web server or role of a server | Not ready, so nothing runs on it | Open |
-| Provider of a server | Shows the saved name. Everything else works | Open |
+| Status, web server or role of a server | Shows **Unknown**. The server is not ready. Nothing runs on it and the saved names stay as they are | Done |
+| Provider of a server | Shows the saved name. Everything else works | Done |
 | Kind of a channel | Shows **Unknown** and leaves it out. The other channels get the message. A person can delete it, not change or test it | Done |
 | Status of a panel update | Busy until `finished_at` is set. The queues stay as they are, and no other update starts from the panel. An update over SSH still works | Done |
 | Role in a team or an invitation, scope of an access token or a connected app | Shows it as unknown. Allows nothing. Nobody can give, change or remove such a role, and a person can still revoke the token or the app | Done |

@@ -51,6 +51,7 @@ pub struct PairOrder {
     pub region: String,
     #[validate(required, max_length(100))]
     pub image: String,
+    #[validate(not_one_of([WebServer::Unknown]))]
     #[serde(default = "WebServer::suggested")]
     pub web_server: WebServer,
     #[validate(required, max_length(16))]
@@ -106,6 +107,7 @@ pub mod own {
         /// Only a form for new servers needs it: two that are in Sokmo already can be connected once.
         pub attempt: Option<Uuid>,
         pub project_id: Option<Uuid>,
+        #[validate(not_one_of([WebServer::Unknown]))]
         #[serde(default = "WebServer::suggested")]
         pub web_server: WebServer,
         #[validate(max_length(16))]
@@ -150,7 +152,7 @@ pub mod own {
                     id: server.public_id,
                     project_id: server.project.public_id,
                     keeps: server.role == ServerRole::Database,
-                    provider: server.provider,
+                    provider: server.provider.clone(),
                     ip_address: server.ip_address,
                     web_server: server.web_server,
                     sites: server.sites.count(),
@@ -387,9 +389,11 @@ impl PairProblem {
 pub async fn making(project: &Project, may_manage: bool) -> laravel::Result<Vec<MakingPair>> {
     let servers = Server::query()
         .filter(Server::project_id.eq(project.id) & Server::team_id.eq(project.team_id))
+        .filter(Server::known_names())
         .select_column(Server::id);
     let pairs = ServerPair::query()
         .filter(ServerPair::team_id.eq(project.team_id) & ServerPair::app_server_id.is_in(servers))
+        .filter(ServerPair::database_server_id.is_in(Server::known_ids()))
         .order_by(ServerPair::id)
         .get()
         .await?;
@@ -472,12 +476,12 @@ impl MakingServer {
             .await?;
         let token = ConnectToken::for_server(id).await?;
         let reported = token.as_ref().is_some_and(|token| token.report.is_some());
-        let question = if server.status == ServerStatus::Waiting && server.needs_an_answer() {
+        let question = if server.known_status() == ServerStatus::Waiting && server.needs_an_answer() {
             Some(Question::of(&server).await?)
         } else {
             None
         };
-        let waiting = server.status == ServerStatus::Waiting;
+        let waiting = server.known_status() == ServerStatus::Waiting;
         let stalled = droplet.as_ref().is_some_and(|droplet| {
             let since = laravel::now().minus(STALLED_MINUTES.minutes()).timestamp();
             matches!(droplet.state, DropletState::Created | DropletState::Active)
@@ -489,7 +493,7 @@ impl MakingServer {
             .map(|droplet| droplet_steps(droplet, !waiting, began))
             .unwrap_or_default();
         steps.extend(setup_steps(&server, rows));
-        let reading = match server.status {
+        let reading = match server.known_status() {
             ServerStatus::Ready => MetricsSnapshot::latest(id).await?.as_ref().map(ServerReading::from),
             _ => None,
         };
@@ -504,7 +508,8 @@ impl MakingServer {
             droplet: droplet.is_some(),
             question,
             sites: Site::query().filter(Site::server_id.eq(id)).count().await?,
-            provider: server.provider,
+            status: server.known_status(),
+            provider: server.provider.clone(),
             ip_address: server.ip_address,
             ssh_port: server.ssh_port,
             size_label: server.size_label.clone(),
@@ -513,7 +518,6 @@ impl MakingServer {
             waits_for_you: waiting && (reported || stalled),
             id: server.public_id,
             name: server.name,
-            status: server.status,
             web_server: server.web_server,
             steps,
             reading,
@@ -559,14 +563,16 @@ fn droplet_steps(droplet: &Droplet, connected: bool, began: Option<Timestamp>) -
 
 /// The steps of its own setup that count for its role.
 fn setup_steps(server: &Server, rows: Vec<ProvisionStep>) -> Vec<MakingStep> {
-    let role = server.role.provisioning();
+    let (Ok(role), Ok(web)) = (server.role.provisioning(), server.web_server.engine()) else {
+        return Vec::new();
+    };
     if rows.is_empty() {
-        let status = match server.status {
+        let status = match server.known_status() {
             ServerStatus::Ready => StepStatus::Ok,
             _ => StepStatus::Pending,
         };
         return role
-            .steps(server.web_server.engine())
+            .steps(web)
             .into_iter()
             .filter(|(key, _)| role.needs(key))
             .map(|(key, label)| MakingStep {
@@ -600,7 +606,7 @@ impl Failure {
             }
         };
         let url = droplet.as_ref().map(Droplet::url);
-        if server.status == ServerStatus::Failed {
+        if server.known_status() == ServerStatus::Failed {
             return Some(Self {
                 part: FailedPart::Setup,
                 message: "The setup of this server stopped.".to_owned(),

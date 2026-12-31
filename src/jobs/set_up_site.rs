@@ -55,8 +55,10 @@ impl SetUpSite {
     /// Only a setup that still waits ends here. One that started reports its own end.
     pub async fn failed(self, _error: &laravel::Error) -> laravel::Result<()> {
         db::transaction(async |_| {
-            let mut site = Site::query().lock_for_update().find_or_fail(self.site.id).await?;
-            if site.setup_waiting_at.is_none() {
+            let Some(mut site) = Server::setup_sites().lock_for_update().find(self.site.id).await? else {
+                return Ok(());
+            };
+            if site.setup_waiting_at.is_none() || site.setup_status == SetupStatus::Unknown {
                 return Ok(());
             }
             give_up_waiting(&mut site, STAYED_BUSY).await
@@ -118,7 +120,7 @@ async fn claim(server_id: u64, site_id: u64) -> laravel::Result<Claim> {
             .await?;
         // The end of an agent switch sends a first or failed setup again, but not a change of a site.
         let switching = server.switching_agent;
-        if site.setup_status == SetupStatus::Running && !site.removing() {
+        if site.setup_status.is_busy() && !site.removing() {
             return Ok(Claim::Over);
         }
         if site.removing() || site.finish_removal().is_some() || (switching && site.setup_status != SetupStatus::Ok) {
@@ -179,7 +181,8 @@ impl SetUpSite {
 
 async fn can_start(site: &Site) -> laravel::Result<bool> {
     // A site on a server that is still provisioning waits: provisioning sets it up when it ends.
-    if Server::find_or_fail(site.server_id).await?.status != ServerStatus::Ready {
+    let server = Server::find_or_fail(site.server_id).await?;
+    if server.known_status() != ServerStatus::Ready || server.unknown_for(site).await?.is_some() {
         return Ok(false);
     }
     // So does one whose database program is being installed: the end of that sends the setup again.
@@ -322,7 +325,7 @@ async fn progress(site: &Site, stage: &str) {
 async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
     progress(site, "connect").await;
     let mut server = Server::find_or_fail(site.server_id).await?;
-    if server.status != ServerStatus::Ready {
+    if server.known_status() != ServerStatus::Ready {
         return Err(laravel::Error::msg(format!(
             "{} is not provisioned yet. Sokmo sets the site up once it is.",
             server.name
@@ -397,7 +400,7 @@ async fn configure(
         let account = sokmo_engine::site::root_account(
             &target,
             &site.public_id.to_string(),
-            server.role.provisioning().needs("postgresql"),
+            server.role.provisioning()?.needs("postgresql"),
         )?;
         commands::require(&connection, &account).await?;
     }

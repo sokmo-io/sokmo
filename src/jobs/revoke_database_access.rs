@@ -42,7 +42,7 @@ impl RevokeDatabaseAccess {
             self.close(&*remote, &server).await?;
             return self.record("succeeded").await;
         };
-        if OpenDatabaseLogin::find(id).await?.is_none() {
+        if !server.known() || OpenDatabaseLogin::find(id).await?.is_none() {
             return Ok(());
         }
         if let Err(error) = self.close(&*remote, &server).await {

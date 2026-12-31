@@ -104,6 +104,7 @@ pub async fn change(user: &User, server: &Server, wanted: Wanted<'_>) -> laravel
 /// Every minute: goes on with the changes that a worker left, and looks twice a day for a newer version.
 pub async fn move_along() -> laravel::Result<()> {
     let changing = ServerComposer::query()
+        .filter(ServerComposer::server_id.is_in(Server::known_ids()))
         .filter(ServerComposer::changing.is_not_null())
         .pluck(ServerComposer::server_id)
         .await?;
@@ -139,6 +140,9 @@ pub async fn advance(remote: &dyn Remote, server_id: u64) -> laravel::Result<Nex
         return Ok(Next::Over);
     };
     let server = Server::find_or_fail(server_id).await?;
+    if !server.known() {
+        return Ok(Next::Later);
+    }
     if row.job_id.is_some() {
         return Box::pin(follow(remote, &row, &server)).await;
     }

@@ -532,6 +532,68 @@ async fn an_unfamiliar_restore_does_not_hold_up_another_sites_weekly_test(app: A
     Ok(())
 }
 
+/// Nobody here learns when that setup ends, so the other sites wait only as long as one can take.
+#[laravel::test(app = local_storage)]
+async fn an_unfamiliar_setup_holds_up_another_sites_weekly_test_only_for_a_while(
+    app: Application,
+) -> laravel::Result<()> {
+    let it = Box::pin(Tests::new(app)).await?;
+    let mut other = site(&it.world.team).await?;
+    update!(other {
+        server_id: it.world.site.server_id
+    })
+    .await?;
+    Box::pin(it.due()).await?;
+    update!(other {
+        setup_started_at: laravel::now()
+    })
+    .await?;
+    let id = i64::try_from(other.id)?;
+    db::query!("UPDATE sites SET setup_status = 'new_status' WHERE id = {id}")
+        .update()
+        .await?;
+    // Its own scheduled backup waits for that setup too.
+    super::backup_names::scheduled(&other).await?;
+
+    let test = Box::pin(it.advance(&server(AGENT))).await?;
+    assert_eq!(test.status, RestoreStatus::Queued);
+    assert!(test.claimed_at.is_none());
+    it.world.app.travel(1.hours());
+    Box::pin(it.sent()).await?;
+    Ok(())
+}
+
+/// The deploy stays queued for the version that knows the setup.
+#[laravel::test(app = local_storage)]
+async fn a_deploy_that_waits_for_an_unfamiliar_setup_does_not_hold_up_another_sites_weekly_test(
+    app: Application,
+) -> laravel::Result<()> {
+    let it = Box::pin(Tests::new(app)).await?;
+    let mut other = site(&it.world.team).await?;
+    update!(other {
+        server_id: it.world.site.server_id
+    })
+    .await?;
+    let release = Release::factory().for_(Release::site, &other).create().await?;
+    create!(Deployment {
+        team: &it.world.team,
+        site: &other,
+        release: &release,
+        trigger: Trigger::Manual,
+        actor: "Mei Tan",
+        status: DeploymentStatus::Queued,
+    })
+    .await?;
+    let id = i64::try_from(other.id)?;
+    db::query!("UPDATE sites SET setup_status = 'new_status' WHERE id = {id}")
+        .update()
+        .await?;
+
+    Box::pin(it.due()).await?;
+    Box::pin(it.sent()).await?;
+    Ok(())
+}
+
 /// The next copy of the other site waits for its unknown one, perhaps for ever.
 #[laravel::test(app = local_storage)]
 async fn a_copy_that_waits_for_an_unfamiliar_one_does_not_hold_up_another_sites_weekly_test(
@@ -600,6 +662,61 @@ async fn a_switch_without_an_end_does_not_hold_a_test_back(app: Application) -> 
     Box::pin(restores::advance(&remote(&runner), &Resolver::default(), test.id)).await?;
     let runs = BackupRestore::find_or_fail(test.id).await?;
     assert_eq!(runs.status, RestoreStatus::Restoring, "{:?}", runs.error);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_deploy_waiting_for_a_known_web_server_only_blocks_its_own_test(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Tests::new(app)).await?;
+    Box::pin(it.due()).await?;
+    let database = it.world.site.server_id;
+    let mut other = Site::factory().recycle(&it.world.team).create().await?;
+    update!(other {
+        database_server_id: Some(database)
+    })
+    .await?;
+    let release = Release::factory().for_(Release::site, &other).create().await?;
+    let mut deploy = support::deployed(&other, &release, DeploymentStatus::Queued).await?;
+    let waits = async || -> laravel::Result<()> {
+        let runner = server(AGENT);
+        assert_eq!(Box::pin(it.advance(&runner)).await?.status, RestoreStatus::Queued);
+        assert!(runner.history().is_empty());
+        Ok(())
+    };
+    waits().await?;
+    let web = other.server_id.cast_signed();
+    db::query!("UPDATE servers SET role = 'relay' WHERE id = {web}")
+        .update()
+        .await?;
+    update!(deploy {
+        status: DeploymentStatus::Running
+    })
+    .await?;
+    waits().await?;
+    update!(deploy {
+        status: DeploymentStatus::Queued
+    })
+    .await?;
+
+    let mut own = it.world.site.clone();
+    update!(own {
+        server_id: other.server_id,
+        database_server_id: Some(database)
+    })
+    .await?;
+    let release = Release::factory().for_(Release::site, &own).create().await?;
+    let mut own_deploy = support::deployed(&own, &release, DeploymentStatus::Queued).await?;
+    waits().await?;
+    update!(own_deploy {
+        status: DeploymentStatus::Succeeded
+    })
+    .await?;
+    update!(own {
+        server_id: database,
+        database_server_id: None::<u64>
+    })
+    .await?;
+    Box::pin(it.sent()).await?;
     Ok(())
 }
 

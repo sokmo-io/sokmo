@@ -51,7 +51,7 @@ const NAMED: u64 = 3;
 
 /// Whether this server says it. An older agent is not asked, and nothing changes for it.
 pub fn supported(server: &Server) -> bool {
-    server.status == ServerStatus::Ready && !server.switching_agent && has_agent(server, DATABASE_ANSWERS_AGENT)
+    server.known_status() == ServerStatus::Ready && !server.switching_agent && has_agent(server, DATABASE_ANSWERS_AGENT)
 }
 
 /// The programs that sites use, by the ID of the server that has them. No site needs any other.
@@ -80,6 +80,9 @@ pub async fn ask_all(remote: &dyn Remote) -> laravel::Result<()> {
             .is_some_and(|kinds| kinds.contains(&monitor.program()))
     };
     for monitor in DatabaseMonitor::query().with(DatabaseMonitor::server).get().await? {
+        if !monitor.server.known() {
+            continue;
+        }
         // Nobody uses it any more, or nobody can ask about it any more.
         if !uses(&monitor) || !has_agent(&monitor.server, DATABASE_ANSWERS_AGENT) {
             forget(&monitor).await?;
@@ -91,7 +94,7 @@ pub async fn ask_all(remote: &dyn Remote) -> laravel::Result<()> {
     let servers = Server::query()
         .filter(Server::id.is_in(used.keys().copied().collect::<Vec<_>>()))
         // One that does not answer over SSH has its own alert.
-        .filter(Server::status.eq(ServerStatus::Ready) & Server::metrics_failures.eq(0))
+        .filter(Server::with_status(ServerStatus::Ready) & Server::metrics_failures.eq(0))
         .order_by(Server::id)
         .get()
         .await?;

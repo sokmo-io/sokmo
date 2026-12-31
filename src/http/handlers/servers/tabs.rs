@@ -168,7 +168,7 @@ pub(super) async fn updates(server: &Server, open: Open, latest: Option<&Metrics
             ComposerOfServer::load(id).await
         }),
     };
-    if server.status == ServerStatus::Ready {
+    if server.known_status() == ServerStatus::Ready {
         if let Some(disk) = DiskOutlook::for_server(id).await? {
             found.insert("disk", disk);
         }

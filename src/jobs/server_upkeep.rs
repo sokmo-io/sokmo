@@ -27,7 +27,7 @@ impl ServerUpkeep {
         let Some(mut server) = Server::find(self.server_id).await? else {
             return Ok(());
         };
-        if server.status != ServerStatus::Ready || server.switching_agent {
+        if server.known_status() != ServerStatus::Ready || server.switching_agent {
             return Ok(());
         }
 

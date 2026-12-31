@@ -487,7 +487,7 @@ pub async fn near(site: &Site, failing_since: Timestamp) -> laravel::Result<Near
     }
     let servers = Server::query()
         .filter(Server::id.is_in(ids))
-        .filter(Server::status.eq(ServerStatus::Ready) & Server::metrics_failures.eq(0))
+        .filter(Server::with_status(ServerStatus::Ready) & Server::metrics_failures.eq(0))
         .get()
         .await?;
     for server in servers.iter().filter(|server| supported(server)) {

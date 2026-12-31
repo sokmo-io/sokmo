@@ -155,6 +155,9 @@ fn protection_notice(site: &Site, title: String, text: String, severity: Severit
 
 /// Tells the team a server finished provisioning, or where it stopped.
 pub async fn provision_finished(server: &Server, outcome: &ProvisionOutcome) {
+    let (Ok(role), Ok(web)) = (server.role.provisioning(), server.web_server.engine()) else {
+        return;
+    };
     let name = &server.name;
     let (event, title, text, severity) = match outcome {
         ProvisionOutcome::Succeeded => (
@@ -176,10 +179,7 @@ pub async fn provision_finished(server: &Server, outcome: &ProvisionOutcome) {
             format!("The setup of {name} failed"),
             format!(
                 "Step {position} ({}) stopped: {}. Fix it, then press Retry on its page. The setup goes on at that step.",
-                server
-                    .role
-                    .provisioning()
-                    .steps(server.web_server.engine())
+                role.steps(web)
                     .into_iter()
                     .find(|(key, _)| key == step)
                     .map_or(*step, |(_, label)| label),

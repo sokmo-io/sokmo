@@ -6,7 +6,7 @@ use laravel::queue::{Queueable, job};
 use laravel::time::ToSpan;
 
 use crate::actions::{deployments, releases, site_protection, sites};
-use crate::models::{Deployment, DeploymentStatus, Site, SiteStatus, newest_of};
+use crate::models::{Deployment, DeploymentStatus, Server, Site, SiteStatus, newest_of};
 use crate::services::remote::Remote;
 
 /// Asks a server which release is live after a deploy that did not say. The deploy may have stopped
@@ -24,7 +24,7 @@ impl CheckLiveRelease {
     /// Asks again about releases that are still unknown: the server may have been restarting. And about
     /// apps that ran an old release the last time: a restart from elsewhere can have helped.
     pub(crate) async fn retry_unknown() -> laravel::Result<()> {
-        let behind = Site::query()
+        let behind = Server::work_sites()
             .filter(Site::running_release.is_not_null() & Site::removing_at.is_null())
             .get()
             .await?;
@@ -33,8 +33,10 @@ impl CheckLiveRelease {
                 Self::queue_for(id).await;
             }
         }
-        let sites = Site::query()
-            .filter(Site::status.eq(SiteStatus::Down) & Site::current_release_id.is_null())
+        let sites = Server::work_sites()
+            .filter(Site::current_release_id.is_null())
+            // Down or unknown, as `release_unknown` says.
+            .filter(Site::status.is_not_in([SiteStatus::Up, SiteStatus::Deploying, SiteStatus::Waiting]))
             .filter(Site::removing_at.is_null())
             .get()
             .await?;
@@ -99,8 +101,8 @@ impl CheckLiveRelease {
     }
 
     /// Restarts what still runs another release, once, and looks again. Later checks only look, and so does each
-    /// one about a deploy from before a restore of the panel: the server can have gone on since. `None` while
-    /// another restart runs: a later check does it then.
+    /// one about a deploy from before a restore of the panel: the server can have gone on since. A site with a name
+    /// that only a newer panel knows is only looked at too. `None` while another restart runs: a later check does it then.
     async fn finish_switch(
         &self,
         remote: &dyn Remote,
@@ -109,7 +111,7 @@ impl CheckLiveRelease {
         seen: releases::Live,
     ) -> laravel::Result<Option<releases::Live>> {
         let old = |site: &Site| site.restored_at.is_some_and(|at| run.created_at <= at);
-        if seen.behind.is_empty() || old(site) {
+        if seen.behind.is_empty() || old(site) || site.is_unfamiliar() {
             return Ok(Some(seen));
         }
         let kinds: Vec<_> = seen.behind.iter().map(|(kind, _)| *kind).collect();
@@ -117,7 +119,7 @@ impl CheckLiveRelease {
         let lock = deployments::restart_lock(site)?;
         let restart = lock.block(10.seconds()).get(async || {
             let fresh = Site::find_or_fail(site.id).await?;
-            if old(&fresh) || !fresh.release_unknown() || !self.pending(&fresh).await? {
+            if old(&fresh) || fresh.is_unfamiliar() || !fresh.release_unknown() || !self.pending(&fresh).await? {
                 return Ok(Vec::new());
             }
             sites::restart_alone(remote, site, &kinds, true).await
@@ -160,7 +162,7 @@ impl CheckLiveRelease {
             return Ok(());
         }
         let run = Deployment::find_or_fail(self.deployment_id).await?;
-        let Some(site) = Site::find(run.site_id).await? else {
+        let Some(site) = Server::work_sites().find(run.site_id).await? else {
             return Ok(());
         };
         if !self.pending(&site).await? {
@@ -186,13 +188,14 @@ impl CheckLiveRelease {
                 && self.pending(&locked).await?
             {
                 if locked.release_unknown() {
+                    let status = if seen.release_id.is_some() {
+                        SiteStatus::Down
+                    } else {
+                        SiteStatus::Waiting
+                    };
                     update!(locked {
                         current_release_id: seen.release_id,
-                        status: if seen.release_id.is_some() {
-                            SiteStatus::Down
-                        } else {
-                            SiteStatus::Waiting
-                        },
+                        status: locked.status.replaced_by(status),
                     })
                     .await?;
                 }

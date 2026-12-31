@@ -758,7 +758,7 @@ pub(super) async fn fill_in(caller: &Caller, site: &sokmo_mcp::NewSite) -> Resul
 /// The only server that can take the site. With several, a person has to say which.
 async fn pick_server(caller: &Caller, runtime: Option<Runtime>, questions: &mut Vec<String>) -> Result<Option<Server>> {
     let servers = Server::query()
-        .filter(Server::team_id.eq(team(caller)) & Server::status.eq(ServerStatus::Ready))
+        .filter(Server::team_id.eq(team(caller)) & Server::with_status(ServerStatus::Ready))
         .order_by(Server::name)
         .get()
         .await
@@ -828,7 +828,7 @@ async fn pick_database(
         return Ok(site.database_server_id);
     }
     let hosts = Server::in_project(team(caller), Some(server.project_id))
-        .filter(Server::status.eq(ServerStatus::Ready) & Server::role.eq(ServerRole::Database))
+        .filter(Server::with_status(ServerStatus::Ready) & Server::role.eq(ServerRole::Database))
         .order_by(Server::name)
         .get()
         .await

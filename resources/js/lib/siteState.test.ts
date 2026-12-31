@@ -10,6 +10,12 @@ it('does not call a site healthy when its checks stopped', () => {
     expect(cellLabel[siteCellState({ status: 'up', response_ms: 42 })]).toBe('Healthy');
 });
 
+it('does not call a site healthy when only a newer panel knows its status', () => {
+    const state = siteCellState({ status: 'unknown', response_ms: 42 });
+    expect(cellLabel[state]).toBe('Unknown');
+    expect(siteSegments([state]).find((part) => part.label === 'Unknown')).toMatchObject({ value: 1, tone: 'off' });
+});
+
 it('counts every site in the bar, also one that nobody checks', () => {
     const parts = siteSegments(['ok', 'ok', 'unchecked', 'off', 'bad']);
     expect(parts.reduce((sum, part) => sum + part.value, 0)).toBe(5);

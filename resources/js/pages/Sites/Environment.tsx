@@ -271,7 +271,8 @@ const DATABASE_KEYS = ['DB_URL', 'DB_CONNECTION', 'DB_HOST', 'DB_PORT', 'DB_DATA
 const takesNoValue = (site: SiteEnvironmentPageProps['site']) =>
     Boolean(site.environment_claimed || site.removing || site.finish_removal) ||
     site.status === 'deploying' ||
-    site.setup_status === 'running';
+    site.setup_status === 'running' ||
+    site.setup_status === 'unknown';
 
 /** The Environment tab of a site: the keys, the editor sheet and a restart. */
 export function EnvironmentPanel({

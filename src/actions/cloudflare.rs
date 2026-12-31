@@ -36,7 +36,7 @@ pub async fn keep_current(remote: &dyn Remote) -> laravel::Result<()> {
         refresh(&mut list).await?;
     }
     let servers = Server::query()
-        .filter(Server::id.is_in(servers) & Server::status.eq(ServerStatus::Ready))
+        .filter(Server::id.is_in(servers) & Server::with_status(ServerStatus::Ready))
         .get()
         .await?;
     for server in servers {
