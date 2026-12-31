@@ -378,6 +378,10 @@ export interface ServerDetail extends Omit<ServerSummary, 'sites'> {
     /** Why the last automatic agent update failed. */
     agent_update_error?: string | null;
     agent_repair?: { title: string; reason: string; command: string };
+    /** It answers, and it does not let Sokmo in. */
+    key_refused?: boolean;
+    /** The command that puts Sokmo's key back. Only on the Access tab, and only for who may manage the server. */
+    key_repair?: string;
     /** Its agent speaks a newer protocol than this panel, and `agent_update_error` says so. */
     agent_too_new?: boolean;
     /** The oldest sokmo-agent this panel works with. */

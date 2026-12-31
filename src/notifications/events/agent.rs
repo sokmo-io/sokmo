@@ -21,6 +21,17 @@ impl AgentRepair {
     }
 }
 
+/// What the alert about a server without SSH asks for, and the page where that is. `check` fits every other cause.
+pub(super) fn next_step(server: &Server, check: &'static str) -> (&'static str, String) {
+    let page = format!("/servers/{}", server.public_id);
+    if server.refuses_key() {
+        let repair = "Its Access tab shows an owner or admin the command that puts the key back. \
+                      Sokmo then connects by itself.";
+        return (repair, format!("{page}/access"));
+    }
+    (check, page)
+}
+
 pub(crate) fn agent_silent(server: &Server) -> Notice {
     let repair = AgentRepair::on(server);
     Notice {

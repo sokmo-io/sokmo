@@ -10,7 +10,7 @@ use app::services::remote::Remote;
 use laravel::model::{create, update};
 use laravel::queue;
 use laravel::testing::prelude::*;
-use laravel::time::civil::Time;
+use laravel::time::{Timestamp, civil::Time};
 use sokmo_engine::{FakeHealthChecker, FakeResponse};
 
 use EventType::{ServerDown, ServerRecovered, SiteDown, SiteRecovered};
@@ -456,6 +456,47 @@ async fn enrolled(team: &Team) -> laravel::Result<Server> {
     })
     .await?;
     Ok(server)
+}
+
+#[laravel::test]
+async fn a_refused_key_leads_to_the_repair_on_the_access_tab(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    let pager = channel(&team, vec![ServerDown]).await?;
+    let server = enrolled(&team).await?;
+    for (error, step, page) in [
+        (
+            "sokmo@203.0.113.9: Permission denied (publickey).",
+            "Its Access tab shows an owner or admin the command that puts the key back.",
+            "/access",
+        ),
+        (
+            "ssh: connect to host 203.0.113.9 port 22: Connection timed out",
+            "check that its firewall allows the panel on port 22.",
+            "",
+        ),
+    ] {
+        let mut server = Server::find_or_fail(server.id).await?;
+        update!(server {
+            metrics_failures: 0,
+            down_alerted_at: None::<Timestamp>,
+            next_metrics_at: None::<Timestamp>
+        })
+        .await?;
+        for wait in [1, 2, 5] {
+            support::FakeRemote::new().refusing(error).install(&app);
+            app.job(CollectServerMetrics { server: server.clone() })
+                .await
+                .assert_succeeded();
+            app.travel(wait.minutes());
+        }
+        let sent = sent(&pager).await?;
+        let message = &sent.last().unwrap().message;
+        assert!(message.text.contains(step), "{}", message.text);
+        let url = message.url.as_deref().unwrap();
+        assert!(url.ends_with(&format!("/servers/{}{page}", server.public_id)), "{url}");
+    }
+    Ok(())
 }
 
 async fn upkeep(app: &Application, server: &Server, answer: FakeResponse) {

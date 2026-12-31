@@ -20,6 +20,7 @@ mod server_databases;
 mod server_host_keys;
 mod server_installs;
 mod server_jobs;
+mod server_key_repair;
 mod server_lists;
 mod server_logs;
 mod server_metrics;

@@ -29,7 +29,8 @@ impl ConnectionProblem {
             "host identification has changed",
         ]) {
             Self::HostKey
-        } else if has(&["permission denied", "too many authentication failures"]) && !has(&["connect to host"]) {
+        } else if (has(&["permission denied"]) && has(&["publickey"])) || has(&["too many authentication failures"]) {
+            // A file that the panel may not read says "Permission denied" too, without the ways to sign in.
             Self::KeyRefused
         } else if has(&["connection refused"]) {
             Self::Refused
@@ -37,6 +38,32 @@ impl ConnectionProblem {
             Self::Silent
         } else {
             Self::Unknown
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ConnectionProblem;
+
+    #[test]
+    fn only_a_refused_key_counts_as_refused() {
+        for error in [
+            "Permission denied (publickey).",
+            "sokmo@203.0.113.10: Permission denied (publickey).",
+            "Received disconnect from 203.0.113.10 port 22:2: Too many authentication failures",
+        ] {
+            assert_eq!(ConnectionProblem::of(error), ConnectionProblem::KeyRefused, "{error}");
+        }
+        for error in [
+            "ssh: connect to host 203.0.113.10 port 22: Connection refused",
+            "ssh: connect to host 203.0.113.10 port 22: Connection timed out",
+            "SECURITY: the SSH host key of 203.0.113.10 is not the one Sokmo trusts",
+            "Host key verification failed.",
+            "Permission denied (os error 13)",
+            "",
+        ] {
+            assert_ne!(ConnectionProblem::of(error), ConnectionProblem::KeyRefused, "{error}");
         }
     }
 }

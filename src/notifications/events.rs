@@ -393,6 +393,7 @@ pub(crate) fn server_down(server: &Server, since: Timestamp, down: &[String]) ->
     let name = &server.name;
     let problem = ConnectionProblem::of(server.metrics_error.as_deref().unwrap_or_default());
     let (reason, check) = connection_words(problem);
+    let (check, page) = agent::next_step(server, check);
     let mut facts = vec![
         Fact::new("Server", name),
         Fact::new("IP", server.ip_address.to_string()),
@@ -415,7 +416,7 @@ pub(crate) fn server_down(server: &Server, since: Timestamp, down: &[String]) ->
             title: format!("{name} is unreachable"),
             text,
             severity: Severity::Danger,
-            url: Some(panel_url(&format!("/servers/{}", server.public_id))),
+            url: Some(panel_url(&page)),
             facts,
             picture: None,
         },

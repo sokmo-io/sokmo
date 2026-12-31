@@ -118,3 +118,26 @@ Ports that you opened yourself with `ufw` stay open. A port that Docker publishe
 open too.
 
 **One machine is one server in Sokmo.** A second command on the same machine is refused with the name that it has.
+
+## When a server refuses Sokmo's key
+
+Sokmo signs in to each server as the user `sokmo`, with a key of its own. The server keeps the public half in one file,
+`/etc/ssh/sokmo/authorized_keys/sokmo`. When that file is gone, for example after an old snapshot was put back or somebody
+deleted the folder, Sokmo can change nothing on the server.
+
+After two failed checks, the **Access** tab of the server shows **Put Sokmo's key back** to owners and admins:
+
+1. Open the console of the server on the website of your provider, and log in as `root`. Your own SSH may not work now either.
+2. Run the command from the page. It holds only the public key, and you can run it twice.
+3. When you see **Done**, the key is back. Sokmo tries again within 5 minutes. To see it at once, press **Check now** on the **Overview** tab.
+
+The command writes the file when it is missing, empty or has only Sokmo's own line. It stops, says why and changes nothing when:
+
+- it cannot get the lock within 5 seconds. Try again in a few seconds
+- another key is in the file. Another Sokmo may manage this server
+- the user `sokmo`, the program `/usr/sbin/sokmo-agent` or the folder `/etc/ssh/sokmo` is missing. Look first whether you are
+  on the right server. If you are, more than the key is gone, and this command cannot repair it
+- the file or its folder is a link
+
+Does Sokmo still not connect after **Done**? Then the server refuses the key for another reason, such as an SSH setting that
+somebody changed. The page shows the command only for a refused key, not when the server does not answer or shows another host key.
