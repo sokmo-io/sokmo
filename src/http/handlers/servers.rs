@@ -385,7 +385,7 @@ pub async fn show(
     found.extend(Box::pin(tabs::sites(&server, open, &request)).await?);
     found.extend(Box::pin(tabs::updates(&server, open, latest.as_ref())).await?);
     found.extend(Box::pin(tabs::overview(&server, open, latest, &request)).await?);
-    let detail = Box::pin(ServerDetail::of(&user, server, open, programs)).await?;
+    let detail = Box::pin(ServerDetail::of(&user, server, open, programs, can_manage)).await?;
     found.insert("server", detail);
 
     Ok(inertia::render("Servers/Show", found).into_response())

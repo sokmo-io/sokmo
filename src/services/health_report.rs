@@ -14,6 +14,7 @@ use std::time::Duration;
 use sokmo_engine::{OutputStream, RemoteCommand, Runner};
 
 use crate::services::public_http::is_own_public;
+use crate::support::connection_problem::ConnectionProblem;
 
 /// The only schema this reader understands.
 pub const SCHEMA: &str = "1";
@@ -358,7 +359,7 @@ pub fn command(key: &str, file: &str, script: String, timeout: Duration) -> Remo
 }
 
 /// Runs a health script and returns its standard output, or why it failed: the exit status and
-/// the last `[err]` line from standard error.
+/// the last error, keeping a sign-in failure when SSH just adds a disconnect.
 pub async fn run(runner: &dyn Runner, command: &RemoteCommand) -> Result<String, ReportError> {
     let failed = |error: sokmo_engine::RunnerError| match error {
         sokmo_engine::RunnerError::HostKeyMismatch { .. } => ReportError::Connection(error.to_string()),
@@ -369,6 +370,7 @@ pub async fn run(runner: &dyn Runner, command: &RemoteCommand) -> Result<String,
     let mut stdout = String::new();
     let mut lines = 0usize;
     let mut last_error = String::new();
+    let mut sign_in_error = None;
     while let Some(line) = running.next_line().await {
         match line.stream {
             OutputStream::Stdout => {
@@ -379,13 +381,26 @@ pub async fn run(runner: &dyn Runner, command: &RemoteCommand) -> Result<String,
                     stdout.push('\n');
                 }
             }
-            OutputStream::Stderr if !line.text.trim().is_empty() => last_error = line.text,
+            OutputStream::Stderr if !line.text.trim().is_empty() => {
+                let text = line.text.trim_start();
+                if !text.starts_with("Disconnected from ") && !text.starts_with("Connection closed ") {
+                    sign_in_error = None;
+                } else if ConnectionProblem::of(&last_error) == ConnectionProblem::KeyRefused {
+                    sign_in_error = Some(last_error);
+                }
+                last_error = line.text;
+            }
             OutputStream::Stderr => {}
         }
     }
     let exit = running.wait().await.map_err(failed)?;
 
     if !exit.success() {
+        if exit.code == Some(255)
+            && let Some(error) = sign_in_error
+        {
+            last_error = error;
+        }
         let reason = if last_error.is_empty() {
             "no error was printed".to_owned()
         } else {
@@ -413,6 +428,30 @@ pub async fn run(runner: &dyn Runner, command: &RemoteCommand) -> Result<String,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn ssh_keeps_the_sign_in_error_before_a_plain_disconnect() {
+        use sokmo_engine::{FakeResponse, FakeRunner};
+
+        let cmd = command("health.disk", "disk.sh", String::new(), Duration::from_secs(30));
+        let denied = "sokmo@203.0.113.10: Permission denied (publickey).";
+        let failures = "Received disconnect from 203.0.113.10 port 22:2: Too many authentication failures";
+        let disconnected = "Disconnected from 203.0.113.10 port 22";
+        let closed = "Connection closed by 203.0.113.10 port 22";
+        for (first, last, reason) in [
+            (denied, closed, denied),
+            (failures, disconnected, failures),
+            ("Warning: host added", closed, closed),
+            (denied, "Host key verification failed.", "Host key verification failed."),
+        ] {
+            let runner = FakeRunner::new();
+            runner.on_key("health.disk", FakeResponse::exit(255).stderr(first).stderr(last));
+            assert_eq!(run(&runner, &cmd).await, Err(ReportError::Connection(reason.into())));
+        }
+        let runner = FakeRunner::new();
+        runner.on_key("health.disk", FakeResponse::exit(1).stderr(denied).stderr(closed));
+        assert!(matches!(run(&runner, &cmd).await, Err(ReportError::Failed { reason, .. }) if reason == closed));
+    }
 
     #[tokio::test]
     async fn ssh_disconnects_are_distinct_from_script_failures() {

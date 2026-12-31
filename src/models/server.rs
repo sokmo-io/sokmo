@@ -9,6 +9,7 @@ use crate::models::{
 };
 use crate::services::dns::Addresses;
 use crate::services::jobs::newer_note;
+use crate::support::connection_problem::ConnectionProblem;
 use laravel::auth::{Access, policy};
 use laravel::crypt::Encrypted;
 use laravel::db::{self, Builder, Json};
@@ -573,6 +574,16 @@ impl Server {
     /// One failed SSH check does not end it. When SSH stays away, the alert of the server says more.
     pub(crate) fn agent_silent(&self) -> bool {
         self.on_agent() && self.down_alerted_at.is_none() && self.metric_alerts.agent_silent()
+    }
+
+    /// Whether it answers and does not let Sokmo's own user in. Then a person puts the key back. A refusal of the
+    /// setup key for root says nothing about the agent's key.
+    pub(crate) fn refuses_key(&self) -> bool {
+        self.on_agent()
+            && self.unreachable_since().is_some()
+            && self.metrics_error.as_deref().is_some_and(|error| {
+                !error.contains("root@") && ConnectionProblem::of(error) == ConnectionProblem::KeyRefused
+            })
     }
 
     /// What a person reads while the agent speaks a newer protocol than this panel: its answers can mean something

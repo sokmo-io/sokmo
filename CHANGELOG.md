@@ -7,6 +7,9 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**A server that lost Sokmo's key can be repaired.** Its Access tab shows owners and admins one command that puts the
+public key back, and the alert leads there ([#1301](https://github.com/sokmo-io/sokmo/issues/1301)).
+
 **The page of a server that does not answer says why, and what to do.** A changed host key or a refused key leads to the
 Access tab, which warns about a changed key. **Check now** shows the result without a reload
 ([#1303](https://github.com/sokmo-io/sokmo/issues/1303)).

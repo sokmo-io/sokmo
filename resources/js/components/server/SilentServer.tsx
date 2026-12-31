@@ -34,13 +34,23 @@ function AccessTab({ server }: { server: ServerDetail }) {
     );
 }
 
+/** For a server with an agent, Sokmo knows the command. */
+function PutKeyBack({ server, manage }: { server: ServerDetail; manage: boolean }) {
+    if (!manage) return 'An owner or admin can put the key back.';
+    return (
+        <>
+            Put the key back with the command on <AccessTab server={server} />.
+        </>
+    );
+}
+
 function lookAtProvider(server: ServerDetail) {
     const provider = server.provider !== 'custom' && providerName(server.provider);
     return `Check first that it runs${provider ? ` at ${provider}` : ''}, and that its firewall lets Sokmo in on port ${port(server)}.`;
 }
 
 /** The panel decides which of them it is, for the alert too. */
-const advice: Record<ConnectionProblem, (server: ServerDetail) => Advice> = {
+const advice: Record<ConnectionProblem, (server: ServerDetail, manage: boolean) => Advice> = {
     host_key: (server) => ({
         what: 'The server shows another host key than the one Sokmo trusts, so Sokmo did not sign in. That happens when a server was rebuilt.',
         step: (
@@ -49,9 +59,11 @@ const advice: Record<ConnectionProblem, (server: ServerDetail) => Advice> = {
             </>
         ),
     }),
-    key_refused: (server) => ({
+    key_refused: (server, manage) => ({
         what: 'The server answers, but it refuses the SSH key of Sokmo.',
-        step: (
+        step: server.key_refused ? (
+            <PutKeyBack server={server} manage={manage} />
+        ) : (
             <>
                 Log in yourself with the command on <AccessTab server={server} />, and check that the user{' '}
                 {server.ssh_user} and its key are still there.
@@ -66,7 +78,7 @@ const advice: Record<ConnectionProblem, (server: ServerDetail) => Advice> = {
     unknown: (server) => ({ what: 'The connection failed.', step: lookAtProvider(server) }),
 };
 
-function adviceFor(server: ServerDetail): Advice {
+function adviceFor(server: ServerDetail, manage: boolean): Advice {
     if (!server.host_key_fingerprint) {
         return {
             what: 'Sokmo trusts no host key of this server, so it does not sign in.',
@@ -79,7 +91,7 @@ function adviceFor(server: ServerDetail): Advice {
             step: 'The next check shows whether Sokmo can sign in again.',
         };
     }
-    return advice[server.connection_problem ?? 'unknown'](server);
+    return advice[server.connection_problem ?? 'unknown'](server, manage);
 }
 
 /** "Check now": whether a check runs, and what came of the one that somebody asked for here. */
@@ -131,7 +143,7 @@ export function SilentDetail({ page, check }: { page: ServerShowPageProps; check
     const { server, sites, outage } = page;
     const down = sites.filter((site) => site.status === 'down').length;
     const unchecked = sites.some((site) => site.status === 'unchecked' || site.status === 'unknown');
-    const { what, step } = adviceFor(server);
+    const { what, step } = adviceFor(server, page.can_manage);
     return (
         <>
             <Time at={server.unreachable_since} mode="datetime" prefix="Since " focusable />. {what}{' '}

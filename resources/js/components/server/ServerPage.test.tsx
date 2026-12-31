@@ -1009,3 +1009,31 @@ it.each(['ready', 'waiting'] as const)('requires a listed provider only after se
     expect(save.disabled).toBe(false);
     act(() => root.unmount());
 });
+
+it('leads a manager to the command that puts a refused key back', () => {
+    const command = "sudo sh -c 'set -eu' sokmo 'restrict ssh-ed25519 AAAAexample sokmo@web-1'";
+    const refused = {
+        ...server,
+        key_refused: true,
+        unreachable_since: at,
+        metrics_error: 'Permission denied',
+        connection_problem: 'key_refused' as const,
+    };
+    const answer = () => page('overview', 1, { server: refused }).querySelector('[aria-labelledby="answer-title"]')!;
+    expect(answer().querySelector('a[href="/servers/one/access"]')?.textContent).toBe('Access tab');
+    expect(answer().textContent).not.toContain('firewall');
+    member.role = 'viewer';
+    const viewer = page('overview', 1, { server: refused, can_manage: false });
+    member.role = 'owner';
+    expect(viewer.textContent).toContain('An owner or admin can put the key back.');
+    expect(viewer.textContent).not.toContain('firewall');
+
+    const access = page('access', 1, { server: { ...refused, key_repair: command } });
+    const repair = access.querySelector('[aria-labelledby="key-repair-title"]')!;
+    expect(repair.querySelector('code')?.textContent).toBe(command);
+    expect(repair.textContent).toContain('console of this server on the website of your provider');
+    expect(repair.textContent).toContain('the key is back. Sokmo tries again within 5 minutes.');
+    expect(repair.querySelectorAll('button')).toHaveLength(1);
+    expect(repair.querySelector('button')?.textContent).toContain('Copy command');
+    expect(page('access', 1, { server: refused }).querySelector('[aria-labelledby="key-repair-title"]')).toBeNull();
+});

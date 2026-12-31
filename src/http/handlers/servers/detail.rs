@@ -17,6 +17,7 @@ use crate::models::{
 };
 use crate::notifications::AgentRepair;
 use crate::services::digitalocean::SCOPES;
+use crate::services::{remote::private_key, ssh_keys};
 use crate::support::connection_problem::ConnectionProblem;
 
 /// The droplet Sokmo creates or created for this server.
@@ -142,6 +143,12 @@ pub(super) struct ServerDetail {
     agent_update_error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     agent_repair: Option<AgentRepair>,
+    /// It answers, and it does not let Sokmo in.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    key_refused: bool,
+    /// The command that puts Sokmo's key back, for who may manage the server.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    key_repair: Option<String>,
     /// Its agent speaks a newer protocol than this panel.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     agent_too_new: bool,
@@ -159,6 +166,17 @@ pub(super) struct ServerDetail {
     created_at: Timestamp,
 }
 
+/// With the public key only.
+fn key_repair(server: &Server) -> Option<String> {
+    match private_key(server).and_then(ssh_keys::public_key) {
+        Ok(key) => Some(ssh_keys::repair_command(&key)),
+        Err(error) => {
+            tracing::error!(server_id = server.id, %error, "could not make the command that puts the SSH key back");
+            None
+        }
+    }
+}
+
 impl ServerDetail {
     /// `server` has its project loaded.
     pub(super) async fn of(
@@ -166,6 +184,7 @@ impl ServerDetail {
         server: Server,
         open: Open,
         programs: Vec<ServerProgram>,
+        can_manage: bool,
     ) -> laravel::Result<Self> {
         let connecting = Connecting::of(user, &server).await?;
         let status = server.known_status();
@@ -188,9 +207,16 @@ impl ServerDetail {
         } else {
             server.found_rows()
         };
+        let key_refused = server.refuses_key();
+        let on_access = open.shows(ServerTab::Access);
         Ok(Self {
-            agent_repair: (server.known() && open.shows(ServerTab::Access) && server.agent_silent())
+            // A new agent does not help while the key is refused.
+            agent_repair: (server.known() && on_access && !key_refused && server.agent_silent())
                 .then(|| AgentRepair::on(&server)),
+            key_repair: (server.known() && on_access && key_refused && can_manage)
+                .then(|| key_repair(&server))
+                .flatten(),
+            key_refused,
             found: (!programs_there.is_empty()).then(|| FoundDetail {
                 asks: server.needs_an_answer(),
                 programs: programs_there,

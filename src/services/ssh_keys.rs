@@ -43,6 +43,36 @@ pub fn public_key(private: &str) -> laravel::Result<String> {
         .map_err(key_error)
 }
 
+/// Writes the file as `ops/provision/08-agent.sh` does. `$1` is its only line. Everything that can stop it stands
+/// before the first change. It has no single quote, because it goes to `sh -c` in single quotes.
+const PUT_KEY_BACK: &str = r#"set -eu;
+stop() { echo "Stopped: $1 Nothing was changed." >&2; exit 1; };
+dir=/etc/ssh/sokmo; keys=$dir/authorized_keys; file=$keys/sokmo;
+[ "$(id -u)" = 0 ] || stop "Run this command as root.";
+id sokmo >/dev/null 2>&1 || stop "There is no user sokmo here. Is this the right server?";
+[ -x /usr/sbin/sokmo-agent ] || stop "The Sokmo agent is not installed here. Is this the right server?";
+[ -d $dir ] || stop "There is no folder $dir here. Is this the right server?";
+busy() { stop "Could not get the lock. Try again in a few seconds."; };
+trap busy EXIT; exec 9>/run/sokmo-agent.lock; flock -w 5 9; trap - EXIT;
+for path in $dir $keys $file; do [ ! -L $path ] || stop "$path is a link. Remove the link first."; done;
+[ ! -e $file ] || [ -f $file ] || stop "$file is not a file.";
+now=; [ ! -e $file ] || now=$(cat $file);
+[ -z "$now" ] || [ "$now" = "$1" ] || stop "Another key is in $file. Another Sokmo may manage this server.";
+install -d -o root -g root -m 0755 $dir $keys;
+new=$(mktemp $keys/.sokmo.XXXXXX); trap "rm -f $new" EXIT;
+printf "%s\n" "$1" > $new; chown root:root $new; chmod 0644 $new; sync $new;
+mv -fT $new $file; sync $keys;
+echo "Done. The key is back. Sokmo tries again within 5 minutes.""#;
+
+/// The command that a person runs on a server that lost Sokmo's key. `public_key` is the line of [`public_key`].
+pub fn repair_command(public_key: &str) -> String {
+    format!(
+        "sudo sh -c '{}' sokmo {}",
+        PUT_KEY_BACK.replace('\n', " "),
+        sokmo_engine::shell::quote(&format!("restrict {public_key}"))
+    )
+}
+
 /// The key of a `known_hosts` line, as `<type> <base64>`: the host names, any comment and any
 /// `@marker` line are left out. `None` when the line holds no well-formed key.
 pub fn known_host_key(line: &str) -> Option<String> {
@@ -92,6 +122,125 @@ mod tests {
         let parsed = PrivateKey::from_openssh(&pair.private_key).unwrap();
         assert_eq!(parsed.public_key().to_openssh().unwrap(), pair.public_key);
         assert_ne!(generate("x").unwrap().private_key, pair.private_key);
+    }
+
+    fn repair_path(work: &std::path::Path) -> String {
+        // macOS has the flock system call but no flock command.
+        if cfg!(target_os = "macos") {
+            sokmo_engine::runner::write_program(
+                work.join("flock"),
+                r#"#!/usr/bin/perl
+use Fcntl ":flock";
+open my $fd, ">&=$ARGV[2]" or die $!;
+exit !flock($fd, LOCK_EX | LOCK_NB);
+"#,
+            )
+            .unwrap();
+        }
+        format!("{}:{}", work.display(), std::env::var("PATH").unwrap())
+    }
+
+    /// The real command in a folder of its own, where nobody is root and there is no agent.
+    #[test]
+    fn the_repair_writes_a_lost_key_and_leaves_another_one() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let work = tempfile::tempdir().unwrap();
+        let dir = work.path().join("sokmo");
+        let lock = work.path().join("sokmo-agent.lock");
+        let (keys, file) = (dir.join("authorized_keys"), dir.join("authorized_keys/sokmo"));
+        let pair = generate("sokmo@web-1").unwrap();
+        let command = repair_command(&pair.public_key);
+        assert!(!command.contains('\n') && !command.contains("PRIVATE"));
+        assert!(!PUT_KEY_BACK.contains('\''));
+        let path = repair_path(work.path());
+        let run = |changes: &[(&str, &str)]| {
+            let mut script = command.clone();
+            for (from, to) in [
+                ("sudo sh", "dash"),
+                ("/run/sokmo-agent.lock", lock.to_str().unwrap()),
+                ("/etc/ssh/sokmo", dir.to_str().unwrap()),
+                ("$(id -u)", "0"),
+                ("id sokmo", "true"),
+                ("/usr/sbin/sokmo-agent", "/bin/sh"),
+                ("install -d -o root -g root -m 0755", "mkdir -p"),
+                ("chown root:root", ":"),
+                ("mv -fT", "mv -f"),
+            ]
+            .iter()
+            .chain(changes)
+            {
+                assert!(script.contains(from), "{from}");
+                script = script.replace(from, to);
+            }
+            let output = std::process::Command::new("sh")
+                .env("PATH", &path)
+                .args(["-c", &script])
+                .output()
+                .unwrap();
+            let said = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
+            (output.status.success(), said)
+        };
+        let expected = format!("restrict {}\n", pair.public_key);
+
+        let (done, said) = run(&[]);
+        assert!(!done && said.contains("There is no folder"), "{said}");
+        std::fs::create_dir(&dir).unwrap();
+        for (changes, reason) in [
+            (("\"0\" = 0", "\"501\" = 0"), "as root"),
+            (("true >/dev/null", "false >/dev/null"), "no user sokmo"),
+            (("-x /bin/sh", "-x /nothing"), "agent is not installed"),
+        ] {
+            let (done, said) = run(&[changes]);
+            assert!(
+                !done && said.contains(reason) && said.contains("Nothing was changed."),
+                "{said}"
+            );
+            assert!(!keys.exists());
+        }
+
+        let busy = std::fs::File::create(&lock).unwrap();
+        busy.lock().unwrap();
+        let (done, said) = run(&[("flock -w 5 9", "flock -w 0 9")]);
+        assert!(
+            !done && said.contains("lock") && said.contains("Nothing was changed."),
+            "{said}"
+        );
+        assert!(!keys.exists());
+        drop(busy);
+
+        // Missing, there already with rights that sshd cannot use, and empty.
+        for _ in 0..2 {
+            let (done, said) = run(&[]);
+            assert!(done && said.starts_with("Done."), "{said}");
+            assert_eq!(
+                said.trim(),
+                "Done. The key is back. Sokmo tries again within 5 minutes."
+            );
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), expected);
+            assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o644);
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        std::fs::write(&file, "\n").unwrap();
+        assert!(run(&[]).0);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), expected);
+
+        let other = format!("restrict {}\n", generate("sokmo@other").unwrap().public_key);
+        for there in [
+            other.clone(),
+            format!("{expected}{other}"),
+            format!("{}\n", pair.public_key),
+        ] {
+            std::fs::write(&file, &there).unwrap();
+            let (done, said) = run(&[]);
+            assert!(!done && said.contains("Another key is in"), "{said}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), there);
+        }
+        std::fs::remove_file(&file).unwrap();
+        symlink(work.path().join("elsewhere"), &file).unwrap();
+        let (done, said) = run(&[]);
+        assert!(!done && said.contains("is a link"), "{said}");
+        assert_eq!(std::fs::read_dir(&keys).unwrap().count(), 1);
     }
 
     #[test]

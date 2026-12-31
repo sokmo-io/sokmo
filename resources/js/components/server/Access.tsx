@@ -12,6 +12,7 @@ import type { ServerShowPageProps } from '@/types/pages';
 
 import { InlineCode, PublicKey, Summary } from './bits';
 import { HostKeyCard } from './HostKey';
+import { KeyRepair } from './KeyRepair';
 
 /** How Sokmo gets into the server, and how it knows that it is the right one. */
 export function Access({ page }: { page: ServerShowPageProps }) {
@@ -21,6 +22,7 @@ export function Access({ page }: { page: ServerShowPageProps }) {
     return (
         <>
             {changed && hostKey}
+            {server.key_repair && <KeyRepair server={server} command={server.key_repair} />}
             <OwnLogin server={server} />
             <PanelAccess server={server} canManage={page.can_manage} />
             {!changed && hostKey}
