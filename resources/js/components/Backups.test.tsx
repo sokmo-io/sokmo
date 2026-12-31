@@ -980,6 +980,7 @@ it('tests now, and stops a test that runs', () => {
 });
 
 it('shows every server by its nights, the ones with trouble first, and leads to the sites', () => {
+    vi.useFakeTimers({ now: new Date('2026-12-24T12:00:00Z'), toFake: ['Date'] });
     const nights = { zone: 'UTC', dates, reasons: ['The disk is full.'] };
     const good = 'ssssssssssssss';
     const sites = [
@@ -1041,6 +1042,7 @@ const night = (day: number, state: BackupNight['state'], more: Partial<BackupNig
 });
 
 it('says in one sentence whether a site is safe, and reads its nights with the keyboard', () => {
+    vi.useFakeTimers({ now: new Date('2026-12-24T12:00:00Z'), toFake: ['Date'] });
     const show = (more: Partial<SiteBackups>) =>
         act(() =>
             root.render(

@@ -184,6 +184,7 @@ it('remembers only the MCP client tab when a new token is shown', () => {
 });
 
 it('limits a new token to the chosen sites and shows what each token reaches', () => {
+    vi.useFakeTimers({ now: new Date('2026-12-21T12:00:00Z'), toFake: ['Date'] });
     const post = vi.spyOn(router, 'post').mockImplementation(() => {});
     page.url = '/agents';
     const token = {
