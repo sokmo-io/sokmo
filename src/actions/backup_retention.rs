@@ -108,7 +108,7 @@ async fn past(only: Option<i64>) -> laravel::Result<Vec<(i64,)>> {
                         AND backups.database_kind = live.database_kind
                 ) OVER (PARTITION BY backups.site_id) AS newest
             FROM backups JOIN live ON live.site_id = backups.site_id
-            WHERE backups.status = 'succeeded'
+            WHERE backups.status = 'succeeded' AND backups.kind = 'database'
          )
          SELECT backups.id FROM backups JOIN good ON good.id = backups.id
          WHERE backups.trigger = 'schedule'
@@ -116,7 +116,7 @@ async fn past(only: Option<i64>) -> laravel::Result<Vec<(i64,)>> {
             AND good.place > {kept}
             AND NOT (backups.restore_tested_at IS NOT NULL AND good.tested_place = 1)
             AND good.newest > {recent}
-            AND backups.status = 'succeeded'
+            AND backups.status = 'succeeded' AND backups.kind = 'database'
             AND ({only}::bigint IS NULL OR backups.id = {only})
          ORDER BY backups.id
          FOR UPDATE OF backups"
@@ -130,7 +130,7 @@ fn has_reader() -> db::Condition {
 }
 
 fn expired() -> db::Builder<Backup> {
-    Backup::query()
+    Backup::known()
         .filter(Backup::status.eq(BackupStatus::Expired))
         .filter(Backup::clean_up_at.le(laravel::now().timestamp()))
         .filter(!has_reader())
@@ -191,7 +191,7 @@ pub async fn delete_from(resolver: &Resolver, connection_id: u64) -> laravel::Re
 }
 
 fn this(backup: &Backup) -> db::Builder<Backup> {
-    Backup::query().filter(Backup::id.eq(backup.id) & Backup::status.eq(BackupStatus::Expired))
+    Backup::known().filter(Backup::id.eq(backup.id) & Backup::status.eq(BackupStatus::Expired))
 }
 
 /// Takes one file for this worker. The time in the condition is what a second worker loses on.

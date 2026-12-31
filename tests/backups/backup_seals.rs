@@ -6,6 +6,7 @@ use app::actions::{backup_seals, restores};
 use app::jobs::SealBackups;
 use app::models::{AuditLog, Backup, BackupRestore, BackupSeal, BackupStatus, RestoreStatus};
 use app::services::public_http::Resolver;
+use laravel::db;
 use laravel::model::update;
 use laravel::testing::prelude::*;
 use sokmo_engine::FakeResponse;
@@ -164,6 +165,23 @@ async fn a_restore_of_a_copy_leaves_the_file_to_the_older_backup(app: Applicatio
     let said = Box::pin(restored(&world, &second)).await?.unwrap();
     assert!(said.contains("is the file of another backup"), "{said}");
     assert_eq!(Box::pin(restored(&world, &first)).await?, None);
+    Ok(())
+}
+
+/// The panel cannot open the older one, but the file is still its own.
+#[laravel::test(app = local_storage)]
+async fn an_older_backup_of_an_unfamiliar_kind_keeps_its_file(app: Application) -> laravel::Result<()> {
+    let world = Box::pin(World::ready(app)).await?;
+    let (first, file) = Box::pin(world.finished()).await?;
+    let (second, _) = Box::pin(world.finished()).await?;
+    BackupSeal::query().delete().await?;
+    put(&world, &second, &file).await?;
+    let id = i64::try_from(first.id)?;
+    db::query!("UPDATE backups SET kind = 'new_kind' WHERE id = {id}")
+        .update()
+        .await?;
+    let said = Box::pin(restored(&world, &second)).await?.unwrap();
+    assert!(said.contains("is the file of another backup"), "{said}");
     Ok(())
 }
 

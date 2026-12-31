@@ -150,7 +150,7 @@ impl ServerContents {
                 (SELECT COUNT(*) FROM site_databases d JOIN backup_plans p ON p.site_id = d.site_id
                     WHERE p.next_run_at IS NOT NULL AND d.site_id IN (SELECT id FROM mine)) AS backed_up,
                 (SELECT MAX(good.started_at) FROM mine CROSS JOIN LATERAL (
-                    SELECT started_at FROM backups WHERE site_id = mine.id AND status = 'succeeded'
+                    SELECT started_at FROM backups WHERE site_id = mine.id AND kind = 'database' AND status = 'succeeded'
                     ORDER BY started_at DESC, id DESC LIMIT 1
                 ) AS good) AS last_backup_at,
                 (SELECT price_monthly FROM droplets WHERE server_id = {id} AND droplet_id IS NOT NULL

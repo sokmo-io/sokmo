@@ -107,6 +107,7 @@ pub async fn seal_old() -> laravel::Result<()> {
 }
 
 fn unsealed() -> db::Builder<Backup> {
+    // Also of a kind that only a newer panel knows: its file can be older than a copy of it.
     Backup::query()
         .filter(Backup::status.eq(BackupStatus::Succeeded) & Backup::storage_connection_id.is_not_null())
         .filter(!Backup::id.is_in(BackupSeal::query().select_column(BackupSeal::backup_id)))

@@ -18,7 +18,7 @@ use laravel::time::Timestamp;
 
 /// The panel deletes nothing by itself for a site without a plan, so every test starts with one
 /// that keeps backups for 14 days.
-async fn world(app: Application) -> laravel::Result<World> {
+pub(super) async fn world(app: Application) -> laravel::Result<World> {
     app.travel_to("2026-12-22T12:00:00Z".parse::<Timestamp>().expect("a timestamp"));
     let world = World::new(app).await?;
     plan(&world, &world.site).await?;
@@ -39,12 +39,12 @@ async fn plan(world: &World, site: &Site) -> laravel::Result<BackupPlan> {
     .await
 }
 
-fn path(backup: &Backup) -> String {
+pub(super) fn path(backup: &Backup) -> String {
     format!("/acme-files/{}", backup.object_key.as_deref().unwrap())
 }
 
 /// A good scheduled backup that ended `days` ago, with its file in the bucket.
-async fn good(world: &World, site: &Site, days: i64) -> laravel::Result<Backup> {
+pub(super) async fn good(world: &World, site: &Site, days: i64) -> laravel::Result<Backup> {
     let ended = laravel::now().minus(days.days()).timestamp();
     let name = laravel::str::uuid7();
     let backup = create!(Backup {
@@ -71,7 +71,7 @@ async fn good(world: &World, site: &Site, days: i64) -> laravel::Result<Backup> 
 }
 
 /// Marks what is old, and does the work of every job that this starts.
-async fn clean(world: &World) -> laravel::Result<()> {
+pub(super) async fn clean(world: &World) -> laravel::Result<()> {
     backup_retention::delete_old().await?;
     backup_retention::delete_from(&Resolver::default(), world.connection.id).await
 }

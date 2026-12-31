@@ -281,7 +281,7 @@ impl SiteCoverage {
                 active.status AS active, old.public_id AS old_server_id, old.name AS old_server,
                 COALESCE(old.switching_agent, false) AS old_server_switching,
                 CASE WHEN plans.failing_since IS NOT NULL THEN (
-                    SELECT error FROM backups WHERE site_id = sites.id AND status = 'failed'
+                    SELECT error FROM backups WHERE site_id = sites.id AND kind = 'database' AND status = 'failed'
                         AND storage_connection_id = plans.storage_connection_id
                         AND database_kind = sites.database_kind AND finished_at >= plans.failing_since
                     ORDER BY id DESC LIMIT 1
@@ -306,14 +306,14 @@ impl SiteCoverage {
              LEFT JOIN servers old ON old.id = keeper.id AND old.ssh_user <> {agent}
              LEFT JOIN backup_plans plans ON plans.site_id = sites.id
              LEFT JOIN storage_connections storage ON storage.id = plans.storage_connection_id
-             LEFT JOIN backups active ON active.site_id = sites.id AND active.status IN ('queued', 'running')
+             LEFT JOIN backups active ON active.site_id = sites.id AND active.kind = 'database' AND active.status IN ('queued', 'running')
              LEFT JOIN LATERAL (
-                SELECT started_at, bytes FROM backups WHERE site_id = sites.id AND status = 'succeeded'
+                SELECT started_at, bytes FROM backups WHERE site_id = sites.id AND kind = 'database' AND status = 'succeeded'
                 ORDER BY started_at DESC, id DESC LIMIT 1
              ) good ON true
              LEFT JOIN LATERAL (
                 SELECT id, status, restore_tested_at IS NOT NULL AS tested FROM backups
-                WHERE site_id = sites.id AND first ORDER BY id DESC LIMIT 1
+                WHERE site_id = sites.id AND first AND kind = 'database' ORDER BY id DESC LIMIT 1
              ) made ON plans.every <> 'off' AND plans.turned_on_at > {first_day}
              LEFT JOIN LATERAL (
                 -- A site has one test at a time, so its own can wait for that of an older copy.
@@ -370,6 +370,9 @@ impl From<CoverageRow> for SiteCoverage {
         let every = row.every.unwrap_or(BackupEvery::Off);
         let other_database = row.uses_another();
         let first = row.first_status.and_then(|copy| {
+            if copy == BackupStatus::Unknown {
+                return None;
+            }
             let test = row
                 .first_test
                 .map(|names| serde_json::from_value::<(RestoreStatus, RestorePurpose, Option<StopCause>)>(names.0))

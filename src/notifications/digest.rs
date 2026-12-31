@@ -424,7 +424,7 @@ async fn day(channel: &Channel, seen: Seen<'_>, since: Timestamp, now: Timestamp
     let team_id = i64::try_from(channel.team_id)?;
     let backups = db::query!(
         "SELECT COUNT(*) FROM backups
-         WHERE team_id = {team_id} AND finished_at > {since} AND finished_at <= {now} AND status = 'succeeded'"
+         WHERE team_id = {team_id} AND finished_at > {since} AND finished_at <= {now} AND kind = 'database' AND status = 'succeeded'"
     )
     .scalar::<i64>()
     .await?

@@ -1,5 +1,6 @@
 //! The weekly restore tests of a site, for its Backups tab.
 
+use laravel::db;
 use laravel::inertia;
 use laravel::prelude::*;
 use laravel::str::Uuid;
@@ -124,7 +125,11 @@ impl RestoreTests {
             .minus(((WEEKS - 1) * 7).days())
             .to_zoned_datetime(zone.clone())?
             .timestamp();
-        let of_site = || newest_of(BackupRestore::known(), BackupRestore::site_id, site.id);
+        let of_site = || {
+            let known = Backup::known().filter(BackupRestore::backup_id.eq(Backup::id));
+            newest_of(BackupRestore::known(), BackupRestore::site_id, site.id)
+                .filter(BackupRestore::backup_id.is_null() | db::exists(known))
+        };
         // One that did not restore stands until the copies open again, however old it is.
         let failures =
             BackupRestore::status.eq(RestoreStatus::Failed) & BackupRestore::purpose.ne(RestorePurpose::Keep);

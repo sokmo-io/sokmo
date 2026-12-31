@@ -1706,7 +1706,7 @@ export interface StorageConnection {
 }
 
 /** "expired": past its time; its file is being deleted. */
-export type BackupStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'stopped' | 'expired';
+export type BackupStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'stopped' | 'expired' | 'unknown';
 
 export interface Backup {
     id: string;

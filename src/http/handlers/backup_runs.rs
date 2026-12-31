@@ -14,7 +14,7 @@ pub async fn destroy(
     resolver: Inject<Resolver>,
 ) -> laravel::Result<Redirect> {
     user.authorize(BackupPolicy::stop, &backup).await?;
-    if backup.status.active() {
+    if backup.known_status().active() {
         let reason = format!("{} stopped it.", user.name);
         if let Err(error) = Box::pin(backups::call_off(&*remote, &resolver, &backup, &reason)).await {
             tracing::warn!(backup_id = backup.id, %error, "could not stop a backup");
@@ -23,7 +23,8 @@ pub async fn destroy(
     }
     // It can end by itself in the same moment, or since the page was read.
     let domain = &backup.domain;
-    match Backup::find_or_fail(backup.id).await?.status {
+    match Backup::find_or_fail(backup.id).await?.known_status() {
+        BackupStatus::Unknown => invalid!(backup => "Sokmo cannot read this backup. Update Sokmo before stopping it."),
         BackupStatus::Succeeded => {
             let message = format!("The backup of {domain} was done before Sokmo could stop it.");
             inertia::flash("error", message)?;

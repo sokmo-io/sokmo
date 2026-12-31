@@ -311,7 +311,8 @@ async fn runs(team_id: u64, whose: Whose) -> laravel::Result<Vec<Run>> {
             CASE WHEN backups.status IN ('failed', 'stopped') THEN backups.error END AS error,
             backups.created_at, backups.started_at, backups.finished_at
          FROM backups JOIN sites ON sites.id = backups.site_id
-         WHERE backups.team_id = {team} AND backups.created_at > {since} AND ({only}::uuid[] IS NULL OR sites.public_id = ANY({only}::uuid[]))
+         WHERE backups.kind = 'database' AND backups.team_id = {team} AND backups.created_at > {since}
+            AND ({only}::uuid[] IS NULL OR sites.public_id = ANY({only}::uuid[]))
             AND ({server}::bigint IS NULL OR sites.server_id = {server} OR sites.database_server_id = {server})
          ORDER BY backups.created_at DESC, backups.id DESC"
     )

@@ -19,6 +19,7 @@ use app::models::{
 };
 use app::notifications::{Channel, ChannelKind, ChannelSecrets, Delivery, EventType};
 use app::services::public_http::Resolver;
+use laravel::db;
 use laravel::model::{create, update};
 use laravel::str::Uuid;
 use laravel::testing::prelude::*;
@@ -525,6 +526,28 @@ async fn an_unfamiliar_restore_does_not_hold_up_another_sites_weekly_test(app: A
     })
     .await?;
     super::restore_names::unfamiliar_restore(&other).await?;
+
+    Box::pin(it.due()).await?;
+    Box::pin(it.sent()).await?;
+    Ok(())
+}
+
+/// The next copy of the other site waits for its unknown one, perhaps for ever.
+#[laravel::test(app = local_storage)]
+async fn a_copy_that_waits_for_an_unfamiliar_one_does_not_hold_up_another_sites_weekly_test(
+    app: Application,
+) -> laravel::Result<()> {
+    let it = Box::pin(Tests::new(app)).await?;
+    let mut other = site(&it.world.team).await?;
+    update!(other {
+        server_id: it.world.site.server_id
+    })
+    .await?;
+    let unknown = i64::try_from(super::backup_names::queued(&other).await?)?;
+    db::query!("UPDATE backups SET status = 'new_status' WHERE id = {unknown}")
+        .update()
+        .await?;
+    super::backup_names::queued(&other).await?;
 
     Box::pin(it.due()).await?;
     Box::pin(it.sent()).await?;

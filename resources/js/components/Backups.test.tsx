@@ -331,6 +331,24 @@ const showTab = (more: Partial<SiteBackups>) =>
         ),
     );
 
+it('shows an unfamiliar copy without offering actions or promising a first backup', () => {
+    const copy: Backup = { ...saved, id: 'new', status: 'unknown', finished_at: null };
+    const row = () => document.querySelector('[aria-label="Backup of shop.example.com"]')!;
+    act(() => root.render(<BackupsIndex {...props} backups={[copy]} />));
+    expect(row().textContent).toContain('Unknown');
+    expect(row().querySelector('button:enabled')).toBeNull();
+    showTab({ rows: [copy], total: 1 });
+    expect(row().textContent).toContain('Unknown');
+    expect(text()).toContain('Update Sokmo');
+    expect(button('Turn on daily backups')).toBeUndefined();
+    showTab({ rows: [copy, saved], total: 2, last_good: saved });
+    expect(button('Back up now')!.disabled).toBe(true);
+    showTab({ rows: [{ ...copy, finished_at: saved.finished_at }], total: 1 });
+    expect(text()).toContain('No confirmed copy yet');
+    expect(text()).not.toContain('its data is lost with it');
+    expect(button('Turn on daily backups')).toBeDefined();
+});
+
 it('has one card with one next step while there is no copy, in the place of a notice for each thing', () => {
     const put = vi.spyOn(router, 'put').mockImplementation(() => {});
     const needs_agent = { id: 'server-1', name: 'web-1', switching: false };

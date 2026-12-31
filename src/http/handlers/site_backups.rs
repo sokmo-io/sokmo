@@ -130,12 +130,15 @@ impl SiteBackups {
         if !site.uses_program() {
             return Ok(None);
         }
-        let of_site = || newest_of(Backup::query(), Backup::site_id, site.id);
-        let recent = of_site().limit(SHOWN).get().await?;
-        let good = match recent.iter().find(|backup| backup.status == BackupStatus::Succeeded) {
+        let of_site = |rows| newest_of(rows, Backup::site_id, site.id);
+        let recent = of_site(Backup::query()).limit(SHOWN).get().await?;
+        let good = match recent
+            .iter()
+            .find(|backup| backup.known_status() == BackupStatus::Succeeded)
+        {
             Some(backup) => Some(backup.clone()),
             None => {
-                of_site()
+                of_site(Backup::known())
                     .filter(Backup::status.eq(BackupStatus::Succeeded))
                     .first()
                     .await?
