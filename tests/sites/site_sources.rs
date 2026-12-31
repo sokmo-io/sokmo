@@ -545,6 +545,58 @@ async fn dns_compares_all_answers_with_a_team_server(app: Application) -> larave
 }
 
 #[laravel::test]
+async fn dns_at_creation_agrees_with_domains_about_cloudflare(app: Application) -> laravel::Result<()> {
+    use crate::site_changes::{ELSEWHERE, NEW, shop_with_agent};
+    use app::models::CloudflareList;
+    use laravel::db::Json;
+    use sokmo_engine::{CloudflareNetworks, FakeHealth};
+
+    let mut shop = shop_with_agent(&app, vec![FakeHealth::Status(200)], "0.16.0").await?;
+    shop.with_names(&[NEW], &[]).await?;
+    let server = &mut shop.server;
+    update!(server {
+        ip_address: IpAddr::from([203, 0, 113, 7])
+    })
+    .await?;
+    let mut known = CloudflareList::current().await?;
+    let mut networks = CloudflareNetworks::default();
+    networks.ipv4.push("192.0.2.0/24".parse().unwrap());
+    update!(known {
+        networks: Some(Json(networks))
+    })
+    .await?;
+
+    let proxy = IpAddr::from([192, 0, 2, 9]);
+    let url = format!("/sites/create/dns?server_id={}&domain={NEW}", server.public_id);
+    for (addresses, status) in [
+        (vec![proxy], "proxied"),
+        (vec![ELSEWHERE], "elsewhere"),
+        (vec![proxy, ELSEWHERE], "elsewhere"),
+    ] {
+        shop.dns.says(NEW, Some(addresses));
+        let create = app.get(&url).acting_as(&shop.owner).await;
+        let domains = app
+            .get(shop.path(&format!("/domains?name={NEW}")))
+            .acting_as(&shop.owner)
+            .await;
+        let answer = create.assert_ok().json();
+        let check = &domains.assert_ok().json()[0];
+        assert_eq!(answer["status"], status);
+        assert_eq!(answer["status"], check["state"]);
+        assert_eq!(answer["records"], check["records"]);
+        if status == "proxied" {
+            assert_eq!(check["behind"], "cloudflare");
+            assert_eq!(answer["wrong"], json!([]));
+            assert!(answer["advice"].as_str().unwrap().contains("Cloudflare"));
+        } else {
+            assert_eq!(answer["wrong"], json!([{ "record_type": "A", "address": ELSEWHERE }]));
+            assert_eq!(answer["advice"], check["advice"]);
+        }
+    }
+    Ok(())
+}
+
+#[laravel::test]
 async fn connecting_github_returns_to_the_original_server_and_domain(app: Application) -> laravel::Result<()> {
     let (user, team) = support::owner().await?;
     support::github_app(&team).await?;

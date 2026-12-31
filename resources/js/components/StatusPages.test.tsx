@@ -521,6 +521,16 @@ it('opens the own domain into its record only when there is a whole domain', () 
     expect(transform).toMatchObject({ domain: { name: 'status.example.co.uk' } });
 });
 
+it('copies each field of the status page DNS record separately', async () => {
+    edit();
+    type(field('Own domain'), 'status.example.com');
+    const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
+    for (const button of document.querySelectorAll<HTMLButtonElement>('dl button')) {
+        await act(async () => button.click());
+    }
+    expect(write.mock.calls).toEqual([['status'], ['panel.example.com']]);
+});
+
 it('keeps a domain that works to one line, and warns before it goes', () => {
     edit({ domain: { ...status, state: 'ready', live: true } });
     expect(text()).toContain('Visitors see the page at https://status.example.com.');

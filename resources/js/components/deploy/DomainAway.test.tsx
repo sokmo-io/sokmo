@@ -55,6 +55,7 @@ afterEach(() => {
     act(() => root.unmount());
     document.body.replaceChildren();
     vi.clearAllMocks();
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
 });
 
@@ -81,6 +82,15 @@ it.each([
 
     act(() => button('Deploy now')!.click());
     expect(post).toHaveBeenCalledOnce();
+});
+
+it('copies just the chosen DNS field, including the full name', async () => {
+    await open(missing);
+    const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
+    for (const copy of document.querySelectorAll<HTMLButtonElement>('dialog button[aria-label^="Copy"]')) {
+        await act(async () => copy.click());
+    }
+    expect(write.mock.calls).toEqual([[NAME], [record.value]]);
 });
 
 it('says which record to remove when only some of them lead away', async () => {

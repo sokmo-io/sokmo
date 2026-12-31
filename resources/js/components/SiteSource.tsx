@@ -1,13 +1,14 @@
 import { panelJson, responseStatus } from '@/lib/panelHttp';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { CopyButton } from '@/components/Actions';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
+import { DnsRecordFields } from '@/components/DnsRecordFields';
 import { TextInput } from '@/components/Field';
 import { Skeleton } from '@/components/Skeleton';
 import { Time } from '@/components/Time';
 import { cn } from '@/lib/cn';
 import { formatList } from '@/lib/format';
+import { subdomainOf } from '@/lib/statusDomain';
 import { checkDomain } from '@/lib/validate';
 import type { DnsFacts } from '@/types/models';
 
@@ -24,7 +25,7 @@ interface Catalog {
 }
 
 export interface Answer extends DnsFacts {
-    status: 'matches' | 'elsewhere' | 'missing';
+    status: 'matches' | 'elsewhere' | 'missing' | 'proxied';
 }
 
 /** Asks the panel for facts from outside. A path without a `/` in front belongs to the create page. */
@@ -287,49 +288,37 @@ export function DnsAnswer({ answer }: { answer: Answer }) {
     return (
         <>
             <p>{answer.status === 'missing' ? 'No record yet' : answer.advice}</p>
-            <RecordsToAdd {...answer} />
+            {/* Behind a proxy nobody connects directly, so a second kind of address adds nothing. */}
+            <RecordsToAdd
+                {...answer}
+                records={answer.status === 'proxied' ? answer.records.filter((one) => !one.optional) : answer.records}
+            />
         </>
     );
 }
 
 /** The DNS records as they have to be typed. */
 export function RecordsToAdd({ name, records }: Pick<Answer, 'name' | 'records'>) {
+    if (!records.length) return null;
+    const short = subdomainOf(name);
     return (
-        <ul className="@container mt-2 divide-y divide-line rounded-lg border border-line bg-sunken">
+        <div className="mt-2 flex flex-col gap-2">
             {records.map(({ record_type, value, optional, found }) => (
-                <li key={value} className="relative flex items-start gap-3 p-3">
-                    <div className="flex min-w-0 flex-1 flex-wrap gap-x-3 gap-y-2">
-                        {[
-                            ['Type', record_type],
-                            ['Name', name],
-                            ['Value', value],
-                        ].map(([label, text]) => (
-                            <div
-                                key={label}
-                                className={label === 'Type' ? 'w-8 shrink-0 @max-[26rem]:w-full' : 'min-w-0'}
-                            >
-                                <div>{label}</div>
-                                <code className="text-fg [overflow-wrap:anywhere]">{text}</code>
-                            </div>
-                        ))}
-                        {records.length > 1 && (found || optional) && (
-                            <p className="w-full">
-                                {found
-                                    ? 'This record is there already.'
-                                    : `Optional. It lets visitors with ${record_type === 'AAAA' ? 'IPv6' : 'IPv4'} connect directly.`}
-                            </p>
-                        )}
-                    </div>
-                    {/* In a narrow card only the icon, beside the type, so an address has the whole line. */}
-                    <div className="shrink-0 @max-[26rem]:absolute @max-[26rem]:top-3 @max-[26rem]:right-3">
-                        <CopyButton
-                            className="@max-[26rem]:[&_.trim-text]:hidden"
-                            value={[record_type, name, value].join(' ')}
-                            aria-label={`Copy the ${record_type} record`}
-                        />
-                    </div>
-                </li>
+                <div key={value}>
+                    <DnsRecordFields record={{ type: record_type, name, value }} />
+                    {records.length > 1 && (found || optional) && (
+                        <p className="mt-1">
+                            {found
+                                ? 'This record is there already.'
+                                : `Optional. It lets visitors with ${record_type === 'AAAA' ? 'IPv6' : 'IPv4'} connect directly.`}
+                        </p>
+                    )}
+                </div>
             ))}
-        </ul>
+            <p className="[overflow-wrap:anywhere]">
+                If your DNS provider adds <code className="text-fg">{short ? name.slice(short.length) : name}</code> by
+                itself, enter <code className="text-fg">{short || '@'}</code> for Name.
+            </p>
+        </div>
     );
 }
