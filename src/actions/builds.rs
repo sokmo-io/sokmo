@@ -1,6 +1,7 @@
 //! Schedules the deploys of a GitHub build. The build is stored with its webhook delivery until the
 //! jobs of all its sites are queued, because GitHub does not repeat a failed delivery by itself.
 
+use laravel::db;
 use laravel::model::update;
 use laravel::time::{Dates, ToSpan};
 
@@ -16,13 +17,22 @@ pub async fn schedule(delivery: &mut GitHubDelivery) -> laravel::Result<usize> {
     let Some(build) = delivery.pending_build.clone() else {
         return Ok(0);
     };
-    let sites = Site::for_work().filter(Site::team_id.eq(build.team_id)).get().await?;
+    let id = i64::try_from(delivery.id)?;
+    let repository = &build.repository;
+    let matching = Site::query()
+        .filter(Site::team_id.eq(build.team_id) & Site::branch.eq(&build.branch))
+        .filter(db::raw!("lower(repository COLLATE \"C\") = {repository}"))
+        .filter(db::raw!(
+            "EXISTS (SELECT FROM github_deliveries WHERE id = {id} AND pending_build IS NOT NULL
+                AND (pending_build->'waiting_sites' IS NULL OR pending_build->'waiting_sites' @> jsonb_build_array(sites.id)))"
+        ));
+    let waiting = matching.clone().filter(!Site::known_runtime()).pluck(Site::id).await?;
+    let sites = matching.filter(Site::known_runtime()).get().await?;
 
     let mut queued = 0;
     for site in sites {
-        let elsewhere = site.repository.to_lowercase() != build.repository || site.branch != build.branch;
         // The server of this site builds the same push itself.
-        if elsewhere || super::server_builds::builds_here(&site) {
+        if super::server_builds::builds_here(&site) {
             continue;
         }
         DeployWorkflowRun {
@@ -42,10 +52,22 @@ pub async fn schedule(delivery: &mut GitHubDelivery) -> laravel::Result<usize> {
         queued += 1;
     }
 
-    update!(delivery {
-        pending_build: None::<PendingBuild>
-    })
-    .await?;
+    if waiting.is_empty() {
+        update!(delivery {
+            pending_build: None::<PendingBuild>
+        })
+        .await?;
+    } else {
+        // Only these may still take it: another site can start to use GitHub later, and this build is not for that.
+        // Fields of a newer panel stay.
+        let ids = super::status_report::array(waiting);
+        db::query!(
+            "UPDATE github_deliveries SET pending_build = jsonb_set(pending_build, ARRAY['waiting_sites'], to_jsonb({ids}::bigint[]))
+             WHERE id = {id} AND pending_build IS NOT NULL"
+        )
+        .update()
+        .await?;
+    }
     Ok(queued)
 }
 

@@ -18,17 +18,28 @@ pub(super) async fn look(remote: &dyn Remote, build: &SiteBuild, server: &Server
         return Ok(Next::Later);
     };
     let sent = build.sent_at.unwrap_or(build.updated_at);
-    let (_, news) = Box::pin(php_versions::ask_build(remote, server, job, sent, None)).await;
+    let (_, news) = Box::pin(php_versions::ask_build(remote, server, job, sent, build.silent_since)).await;
     let state = match news {
         News::Job(status) => match status.state {
             JobState::Succeeded => BuildState::Built,
             JobState::Stopped => BuildState::Stopped,
             JobState::Failed => BuildState::Failed,
             JobState::Unknown if status.finished_at.is_some() => BuildState::Failed,
-            JobState::Running | JobState::Unknown => return Ok(Next::Later),
+            JobState::Running | JobState::Unknown => {
+                note_silence(build, None).await?;
+                return Ok(Next::Later);
+            }
         },
-        News::NeverStarted(_) => BuildState::Failed,
-        News::NotYet | News::Silent(_) | News::Newer(_) | News::Lost => return Ok(Next::Later),
+        // After this long no build works any more, so the next one gets its turn.
+        News::NeverStarted(_) | News::Lost => BuildState::Failed,
+        News::Silent(_) => {
+            note_silence(build, build.silent_since.or(Some(laravel::now().timestamp()))).await?;
+            return Ok(Next::Later);
+        }
+        News::NotYet | News::Newer(_) => {
+            note_silence(build, None).await?;
+            return Ok(Next::Later);
+        }
     };
     let runs = SiteBuild::query()
         .filter(SiteBuild::id.eq(build.id) & SiteBuild::job_id.eq(job))
@@ -41,6 +52,13 @@ pub(super) async fn look(remote: &dyn Remote, build: &SiteBuild, server: &Server
     .await?;
     next_on(server.id).await;
     Ok(Next::Over)
+}
+
+async fn note_silence(build: &SiteBuild, since: Option<Timestamp>) -> laravel::Result<()> {
+    if build.silent_since != since {
+        update!(SiteBuild::query().filter(SiteBuild::id.eq(build.id)) { silent_since: since }).await?;
+    }
+    Ok(())
 }
 
 /// Whether a push with such a deploy waits for the server. The site is locked.

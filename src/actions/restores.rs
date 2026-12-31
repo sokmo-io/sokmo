@@ -64,6 +64,8 @@ pub(crate) fn can_recover(server: &Server) -> bool {
     super::log_sources::has_agent(server, RECOVERY_AGENT)
 }
 
+const REMOVED: &str = "The site of this backup was removed. Restore it by hand.";
+
 /// The server reads the backup with this link, also after breaks.
 const LINK_VALID: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long to wait for a start or for a test whose server cannot be reached.
@@ -82,19 +84,29 @@ pub async fn request(user: &User, backup: &Backup) -> laravel::Result<(Site, Bac
     request_for(user, backup, None).await
 }
 
+/// Apart from [`request_for`], which is close to the end of a worker's stack in debug builds.
+async fn lock_its_site(backup: &Backup) -> laravel::Result<Site> {
+    let Some(id) = backup.site_id else {
+        invalid!(restore => REMOVED);
+    };
+    let site = backups::lock_for_backup(&[id]).await?.pop();
+    let unknown = Site::query().filter(Site::id.eq(id) & !Site::known_runtime());
+    if site.is_none() && unknown.exists().await? {
+        invalid!(restore => "Sokmo cannot read this site's language. Update Sokmo before restoring it.");
+    }
+    let Some(site) = site.filter(|site| !site.removing()) else {
+        invalid!(restore => REMOVED);
+    };
+    Ok(site)
+}
+
 pub(crate) async fn request_for(
     user: &User,
     backup: &Backup,
     recover: Option<Uuid>,
 ) -> laravel::Result<(Site, BackupRestore)> {
     let (site, restore) = db::transaction(async |_| {
-        let site = match backup.site_id {
-            Some(site_id) => backups::lock_sites(&[site_id]).await?.pop(),
-            None => None,
-        };
-        let Some(site) = site.filter(|site| !site.removing()) else {
-            invalid!(restore => "The site of this backup was removed. Restore it by hand.");
-        };
+        let site = Box::pin(lock_its_site(backup)).await?;
         // Locked, so its file is not deleted while a restore gets in line.
         let backup = Backup::query()
             .filter(Backup::id.eq(backup.id))
@@ -467,6 +479,9 @@ pub async fn remove_copy(user: &User, restore: &BackupRestore, database: &str) -
 
 /// Stops a restore that has no database yet. The server removes what it had.
 pub async fn stop(user: &User, remote: &dyn Remote, restore: &BackupRestore) -> laravel::Result<()> {
+    if !for_work().filter(BackupRestore::id.eq(restore.id)).exists().await? {
+        invalid!(restore => "Sokmo cannot read this restore or its site. Update Sokmo before stopping it.");
+    }
     let reason = format!("{} stopped it. Nothing was changed.", user.name);
     if Box::pin(halt(remote, restore, &reason)).await? {
         audit(user, restore, "restore.stop").await?;
@@ -514,7 +529,7 @@ pub fn removal_waits(restore: &BackupRestore) -> &'static str {
 /// Stops the site's restore and test before its database is removed. Its copies go with the database.
 /// What could not be stopped is found by [`before_removal`].
 pub async fn stop_for_removal(remote: &dyn Remote, site: &Site) -> laravel::Result<()> {
-    let open = BackupRestore::known()
+    let open = for_work()
         .filter(BackupRestore::site_id.eq(site.id) & BackupRestore::finished_at.is_null())
         .get()
         .await?;
@@ -529,7 +544,7 @@ pub async fn stop_for_removal(remote: &dyn Remote, site: &Site) -> laravel::Resu
 /// Remembers the jobs of a site that leaves and that did not end in the panel: their server may not have answered.
 /// It hears of them later. Call it in the transaction that deletes the site.
 pub(crate) async fn note_open(site: &Site) -> laravel::Result<()> {
-    let open = BackupRestore::known()
+    let open = for_work()
         .filter(BackupRestore::site_id.eq(site.id) & BackupRestore::finished_at.is_null())
         .filter(BackupRestore::status.is_in([RestoreStatus::Restoring, RestoreStatus::Recovering]))
         .filter(BackupRestore::job_id.is_not_null())
@@ -686,7 +701,7 @@ async fn locked(id: u64) -> laravel::Result<Option<(Server, Site, BackupRestore)
         .lock_for_update()
         .first()
         .await?;
-    let site = Site::query()
+    let site = Site::for_work()
         .filter(Site::id.eq(site_id))
         .lock_for_update()
         .first()
@@ -761,7 +776,7 @@ async fn audit(user: &User, restore: &BackupRestore, action: &str) -> laravel::R
 
 /// Every minute: sends what waits and asks about what runs.
 pub async fn move_along() -> laravel::Result<()> {
-    let open = BackupRestore::known()
+    let open = for_work()
         .filter(BackupRestore::server_id.is_null() | BackupRestore::server_id.is_in(Server::known_ids()))
         .filter(BackupRestore::finished_at.is_null())
         .order_by(BackupRestore::id)
@@ -775,6 +790,10 @@ pub async fn move_along() -> laravel::Result<()> {
         }
     }
     Ok(())
+}
+
+pub(super) fn for_work() -> db::Builder<BackupRestore> {
+    BackupRestore::known().filter(BackupRestore::site_id.is_null() | BackupRestore::site_id.is_in(Site::work_ids()))
 }
 
 async fn move_one(restore: BackupRestore) -> laravel::Result<()> {
@@ -809,7 +828,7 @@ async fn call_off_late_switch(restore: &BackupRestore) -> laravel::Result<bool> 
         return Ok(false);
     }
     db::transaction(async |_| {
-        let current = BackupRestore::known()
+        let current = for_work()
             .filter(BackupRestore::id.eq(restore.id))
             .lock_for_update()
             .first()
@@ -837,7 +856,7 @@ async fn forget(restore: BackupRestore) -> laravel::Result<()> {
 
 /// Sends the job of a restore, or asks how it is going. Returns whether to ask again soon.
 pub async fn advance(remote: &dyn Remote, resolver: &Resolver, id: u64) -> laravel::Result<bool> {
-    let restore = BackupRestore::known()
+    let restore = for_work()
         .filter(BackupRestore::server_id.is_null() | BackupRestore::server_id.is_in(Server::known_ids()))
         .find(id)
         .await?;
@@ -1485,9 +1504,9 @@ async fn settle(seen: &BackupRestore, end: End) -> laravel::Result<bool> {
     let settled = db::transaction(async |_| {
         // A test can put the next one in line, and that holds the server and the site.
         if let Some(site_id) = seen.site_id {
-            backups::lock_sites(&[site_id]).await?;
+            backups::lock_for_backup(&[site_id]).await?;
         }
-        let current = BackupRestore::known()
+        let current = for_work()
             .filter(BackupRestore::id.eq(seen.id))
             .lock_for_update()
             .first()

@@ -23,6 +23,8 @@ use sokmo_engine::look::LoginLook;
 use sokmo_engine::{DeployOptions, RunnerError, SiteTarget};
 use sokmo_mcp::AppCommand;
 
+mod missing_site;
+
 use super::environments::NoAppKey;
 use super::php_versions::{agent_refusal, away, server_at_work, site_at_work};
 use super::{agent_updates, databases, environments, health, sites};
@@ -46,7 +48,6 @@ const WAIT_SECONDS: i64 = 60 * 60;
 /// The length of the passwords that Sokmo makes.
 const PASSWORD_LENGTH: usize = 32;
 
-const REMOVED: &str = "The site was removed.";
 const STOPPED: &str = "Sokmo stopped while it checked this site.";
 const NO_ANSWER: &str = "The server did not answer while Sokmo changed the address.";
 const NOT_OURS: &str = "Its .env on the server is not the one that Sokmo saved, so nothing was changed.";
@@ -391,6 +392,9 @@ pub async fn start(
         if let Some(reason) = Box::pin(server_at_work(&server)).await? {
             invalid!(tuning => reason);
         }
+        if server.sites().filter(!Site::known_runtime()).exists().await? {
+            invalid!(tuning => "Sokmo cannot read the language of a site on this server. Update Sokmo before changing database addresses.");
+        }
         let plan = Box::pin(Plan::of(&server)).await?;
         let (mut sites, others) = match direction {
             TuningDirection::Use => (plan.certain, Vec::new()),
@@ -456,6 +460,7 @@ async fn dispatch(tuning_id: u64) {
 pub async fn move_along() -> laravel::Result<()> {
     let untold = ServerTuningSite::query()
         .filter(ServerTuningSite::to_tell.eq(true))
+        .filter(ServerTuningSite::site_id.is_null() | ServerTuningSite::site_id.is_in(Site::work_ids()))
         .pluck(ServerTuningSite::id)
         .await?;
     for id in untold {
@@ -753,7 +758,7 @@ impl Run {
                 return Ok(Turn::Over);
             };
             let site = match next.site_id {
-                Some(id) => Site::query().lock_for_update().find(id).await?,
+                Some(id) => Site::for_work().lock_for_update().find(id).await?,
                 None => None,
             };
             if mine(self.id, self.claim_id).lock_for_update().first().await?.is_none() {
@@ -764,15 +769,7 @@ impl Run {
                 .find_or_fail(next.id)
                 .await?;
             let Some(mut site) = site else {
-                if row.state == TunedState::Waiting {
-                    leave_out(&mut row, REMOVED).await?;
-                    return Ok(Turn::Next);
-                }
-                let reason = row.reason.clone().unwrap_or_else(|| STOPPED.into());
-                leave_out(&mut row, &format!("{reason} {REMOVED}")).await?;
-                let error = format!("{} was removed while Sokmo changed its address.", row.name);
-                self.finish(TuningState::Stopped, Some(error)).await?;
-                return Ok(Turn::Over);
+                return self.without_site(&mut row).await;
             };
             if row.state == TunedState::Checking && !row.write_tried {
                 // A worker stopped while it only looked.
@@ -1441,12 +1438,13 @@ impl Run {
                 After::Wait(reason) => (Some(reason), run.waits_since.or(Some(laravel::now().timestamp()))),
             };
             let waited = waits_since.map_or(0, |since| laravel::now().timestamp().as_second() - since.as_second());
-            let undoing = ServerTuningSite::query()
-                .filter(ServerTuningSite::tuning_id.eq(self.id) & ServerTuningSite::state.eq(TunedState::Undoing))
+            let unfinished = ServerTuningSite::query()
+                .filter(ServerTuningSite::tuning_id.eq(self.id))
+                .filter(ServerTuningSite::state.eq(TunedState::Undoing) | ServerTuningSite::holds_site.eq(true))
                 .exists()
                 .await?;
             // A site that may have either address is never given up.
-            if waited >= WAIT_SECONDS && !undoing {
+            if waited >= WAIT_SECONDS && !unfinished {
                 let reason = reason.unwrap_or_default().replace(" It tries again by itself.", "");
                 let error = format!("{reason} It tried for an hour, and the sites that are left keep their address.");
                 return self.finish(TuningState::Stopped, Some(error)).await;

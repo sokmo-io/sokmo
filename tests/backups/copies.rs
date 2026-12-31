@@ -362,6 +362,28 @@ async fn two_that_remember_the_same_job_do_not_disturb_each_other(app: Applicati
     Ok(())
 }
 
+#[laravel::test(app = local_storage)]
+async fn what_a_site_in_an_unknown_language_left_is_for_the_newer_version(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Restores::new(app)).await?;
+    Box::pin(lost(&it)).await?;
+    Box::pin(it.advance(&unreadable("failed"))).await?;
+    Box::pin(on_new_agent(&it)).await?;
+    let id = it.world.site.id.cast_signed();
+    let speaks = async |language: &str| {
+        laravel::db::query!("UPDATE sites SET runtime = {language} WHERE id = {id}")
+            .update()
+            .await
+    };
+    speaks("future").await?;
+    let runner = Box::pin(cleared(&it, state("gone"))).await?;
+    assert!(runner.keys().is_empty());
+    assert_eq!(left().await?.len(), 1);
+    speaks("php").await?;
+    Box::pin(cleared(&it, state("gone"))).await?;
+    assert!(left().await?.is_empty());
+    Ok(())
+}
+
 /// Its site went with the databases, so the server knows neither.
 #[laravel::test(app = local_storage)]
 async fn what_a_removed_site_left_is_forgotten_when_the_server_has_no_such_site(

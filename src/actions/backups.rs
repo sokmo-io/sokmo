@@ -351,7 +351,8 @@ pub(super) async fn busy(server_id: u64) -> laravel::Result<bool> {
     let claimed = Backup::claimed_at.ge(claims::lost());
     let taken = Backup::status.eq(BackupStatus::Queued) & claimed.clone();
     let running = Backup::status.eq(BackupStatus::Running) & Backup::job_ended_at.is_null();
-    let known = Backup::kind.eq(BackupKind::Database) & (running | taken);
+    let readable = Backup::site_id.is_null() | Backup::site_id.is_in(Site::work_ids());
+    let known = Backup::kind.eq(BackupKind::Database) & (running | taken) & readable;
     Backup::query()
         .filter(Backup::server_id.eq(server_id))
         .filter(known | unknown_at_work())
@@ -359,13 +360,17 @@ pub(super) async fn busy(server_id: u64) -> laravel::Result<bool> {
         .await
 }
 
-/// One that only a newer panel knows, and that a server can still work on. As for restores, allow an hour beyond the
-/// server's limit for a job we cannot follow.
+/// One that only a newer panel knows, itself or its site, and that a server can still work on. As for restores,
+/// allow an hour beyond the server's limit for a job we cannot follow.
 fn unknown_at_work() -> db::Condition {
     let limit = i64::from(JobLimits::STREAMED_DUMP.seconds) + 3600;
     let since = laravel::now().minus(limit.seconds()).timestamp();
     let sent = Backup::job_id.is_not_null() & Backup::started_at.gt(since);
-    Backup::unknown_work() & Backup::job_ended_at.is_null() & (sent | Backup::claimed_at.ge(claims::lost()))
+    let site = Site::query().filter(!Site::known_runtime()).select_column(Site::id);
+    let of_a_newer_site = Backup::finished_at.is_null() & Backup::site_id.is_in(site);
+    (Backup::unknown_work() | of_a_newer_site)
+        & Backup::job_ended_at.is_null()
+        & (sent | Backup::claimed_at.ge(claims::lost()))
 }
 
 enum Claim {

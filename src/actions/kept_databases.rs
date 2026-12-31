@@ -13,7 +13,7 @@ use tokio::time::{Instant, timeout_at};
 
 use super::agent_updates::keep_current_now;
 use super::{claims, database_people, databases, restores, sites};
-use crate::models::{KeptDatabase, Server, Site};
+use crate::models::{KeptDatabase, Server, Site, SiteDatabaseLogin};
 use crate::services::commands;
 use crate::services::remote::Remote;
 
@@ -365,12 +365,28 @@ pub async fn taken_on(server_id: u64, sites: &[Site]) -> laravel::Result<Vec<Str
 
 /// Those in use on a server that keeps databases for others.
 pub async fn taken_on_host(server_id: u64) -> laravel::Result<Vec<String>> {
-    let guests = Site::query()
-        .filter(Site::database_server_id.eq(server_id))
+    let guests = Site::query().filter(Site::database_server_id.eq(server_id));
+    reserved_names(server_id, guests, false).await
+}
+
+async fn reserved_names(server_id: u64, sites: db::Builder<Site>, local: bool) -> laravel::Result<Vec<String>> {
+    let rows: Vec<(i64, Option<String>, Option<String>)> = sites
+        .select_column(Site::id)
+        .add_select(["database_role", "user_name"])
         .get()
         .await?;
-    let mut taken: Vec<_> = guests.iter().filter_map(|site| site.database_role.clone()).collect();
-    taken.extend(database_people::names_of(&guests).await?);
+    let ids = rows.iter().map(|(id, _, _)| id.cast_unsigned());
+    let mut taken = SiteDatabaseLogin::query()
+        .filter(SiteDatabaseLogin::site_id.is_in(ids))
+        .pluck(SiteDatabaseLogin::username)
+        .await?;
+    for (id, role, user) in rows {
+        let legacy = || sokmo_engine::database::database_name(id.cast_unsigned());
+        taken.push(role.unwrap_or_else(legacy));
+        if local {
+            taken.push(user.unwrap_or_else(legacy));
+        }
+    }
     taken.extend(names_on(server_id).await?);
     Ok(taken)
 }
@@ -429,8 +445,8 @@ pub async fn take_next_name(
         let Some(mut latest) = lock_for_rename(site).await? else {
             return Ok(None);
         };
-        let here = Site::query().filter(Site::server_id.eq(latest.server_id)).get().await?;
-        let mut taken = taken_on(latest.server_id, &here).await?;
+        let here = Site::query().filter(Site::server_id.eq(latest.server_id));
+        let mut taken = reserved_names(latest.server_id, here, true).await?;
         taken.extend(tried.databases.iter().chain(&tried.users).cloned());
         if change_user {
             let user_name = next_name(&latest.slug, tried.users.first().unwrap_or(&latest.slug), &taken, "");
