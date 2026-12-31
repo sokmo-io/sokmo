@@ -1,9 +1,13 @@
+import { readFileSync } from 'node:fs';
+
 import { expect, it } from 'vite-plus/test';
 
 import type { Backup, BackupSite, NightState } from '@/types/models';
 import {
-    byHand,
     carriesTime,
+    isDatabaseName,
+    mysqlByHand,
+    postgresByHand,
     causesOf,
     countGroups,
     enoughNights,
@@ -147,11 +151,70 @@ it('names a near night, and says how long a part of the data is', () => {
 });
 
 it('reads a copy only into a database that the same command made', () => {
-    for (const program of ['postgresql', 'mysql', 'mariadb'] as const) {
-        const [make, read, more] = byHand(program, 'shop.age', 'shop_restored').restore.split(' && ');
-        expect(make).toMatch(/^createdb |CREATE DATABASE `shop_restored`/);
-        expect(read).toMatch(program === 'postgresql' ? /^pg_restore .*-d shop_restored / : / shop_restored$/);
+    for (const program of ['mysql', 'mariadb'] as const) {
+        const [make, read, more] = mysqlByHand(program, 'shop.age', 'shop').restore.split(' && ');
+        expect(make).toContain('CREATE DATABASE `shop_restored`');
+        expect(read).toContain(`| ${program} --binary-mode shop_restored`);
         expect(more).toBeUndefined();
     }
-    expect(byHand('mariadb', 'shop.age', 'shop_restored').restore).toContain('| mariadb --binary-mode');
+    const steps = postgresByHand('shop.age', 'shop');
+    for (const command of [steps.restore, steps.elsewhere]) {
+        const [make, read, ...end] = command.split(' && ');
+        expect(make).toMatch(/createdb .* shop_restored$/);
+        expect(read).toMatch(/pg_restore .*-d shop_restored /);
+        expect(end).toEqual(['echo RESTORED']);
+    }
+});
+
+it('gives the restored database to the login of the site, and closes nothing for longer than the switch', () => {
+    const { restore, switchOver, goBack } = postgresByHand('shop.age', 'shop-2');
+    expect(restore).toContain('-O shop-2 shop-2_restored');
+    expect(restore).toContain('pg_restore --role=shop-2 ');
+    for (const command of [switchOver, goBack]) {
+        expect(command).toContain('psql -X ');
+        // The login comes back as the last thing, and psql goes on to it after an error.
+        expect(command).toMatch(/-c 'ALTER ROLE "shop-2" LOGIN'$/);
+        expect(command).not.toMatch(/ON_ERROR_STOP|DROP/);
+        // Both names in one -c: psql sends that as one transaction.
+        expect(command).toMatch(/-c 'SET LOCAL lock_timeout = 10000; ALTER DATABASE [^']+; ALTER DATABASE [^']+'/);
+    }
+    expect(switchOver).toContain(
+        '"shop-2" RENAME TO "shop-2_before"; ALTER DATABASE "shop-2_restored" RENAME TO "shop-2"',
+    );
+    expect(goBack).toContain('"shop-2" RENAME TO "shop-2_restored"; ALTER DATABASE "shop-2_before" RENAME TO "shop-2"');
+});
+
+it('can let the app in after a break without changing any names', () => {
+    expect(postgresByHand('shop.age', 'shop-2').login).toBe(`sudo -u postgres psql -X -c 'ALTER ROLE "shop-2" LOGIN'`);
+});
+
+it('brings the site up before the deploy', () => {
+    const docs = readFileSync('docs/backups.md', 'utf8');
+    expect(docs).toContain('`php artisan up` before the deploy in step 6');
+});
+
+it('has the same commands as the documentation', () => {
+    const flat = (text: string) => text.replaceAll(/\s*\\?\n\s*/g, ' ');
+    const docs = flat(readFileSync('docs/backups.md', 'utf8')).replace(/<name_(before|restored)>/g, 'shop_$1');
+    const {
+        restored: _,
+        before: __,
+        ...commands
+    } = postgresByHand('shop.example.com-20261222-020000.dump.age', 'shop');
+    for (const command of Object.values(commands)) expect(docs).toContain(command);
+    const mysql = mysqlByHand('mysql', 'shop.example.com-20261222-020000.sql.gz.age', 'shop');
+    for (const command of Object.values(mysql)) expect(docs).toContain(command);
+});
+
+it('refuses names reserved for database programs, roles and templates', () => {
+    const programs = ['postgres', 'mysql', 'mariadb', 'redis', 'valkey'];
+    const roles = ['root', 'sokmo', 'sokmo-panel', 'public', 'none', 'all', 'user', 'pg_monitor'];
+    const special = ['current_user', 'session_user', 'current_role', 'template0', 'template1'];
+    for (const name of [...programs, ...roles, ...special]) expect(isDatabaseName(name), name).toBe(false);
+});
+
+it('takes only names that Sokmo gives', () => {
+    for (const name of ['shop', 'site_12', 'shop-2', 'shop_example_com']) expect(isDatabaseName(name)).toBe(true);
+    for (const name of ['', '2shop', 'Shop', "shop'", 'shop"; DROP', 'shop $(id)', 'a'.repeat(55)])
+        expect(isDatabaseName(name)).toBe(false);
 });

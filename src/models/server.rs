@@ -382,6 +382,11 @@ impl Server {
         }
     }
 
+    /// Its name while it does not answer.
+    pub fn silent_name(&self) -> Option<String> {
+        self.unreachable_since().map(|_| self.name.clone())
+    }
+
     /// The servers for which [`Self::unreachable_since`] has a time.
     pub fn unreachable_ids() -> laravel::db::Builder {
         Self::query()

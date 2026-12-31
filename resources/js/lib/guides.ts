@@ -53,7 +53,10 @@ const REPOSITORY = 'https://github.com/sokmo-io/sokmo/blob/main/docs';
 
 /** For whoever runs the panel. These pages are in the repository, and have no guide on the website. */
 export const repoDocs = {
+    'app-key': `${REPOSITORY}/backups.md#give-the-app-its-key`,
     connections: `${REPOSITORY}/connections.md`,
+    encoding: `${REPOSITORY}/backups.md#another-encoding`,
+    extension: `${REPOSITORY}/backups.md#an-extension-that-only-a-superuser-may-add`,
     data: `${REPOSITORY}/data.md`,
     mail: `${REPOSITORY}/mail.md`,
     cloudflare: `${REPOSITORY}/domains.md#a-site-behind-cloudflare-or-another-proxy`,

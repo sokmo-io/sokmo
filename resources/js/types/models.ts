@@ -1774,6 +1774,8 @@ export interface Backup {
     stopped_at: 'server' | 'database' | 'bucket' | null;
     /** About how much disk a restore needs. Only on the site's own page. */
     room_needed: number | null;
+    /** The name of the server that a restore needs, while it does not answer. */
+    silent_server: string | null;
 }
 
 /** "due": later today. "unknown": nothing says whether there should be a copy. */

@@ -203,6 +203,7 @@ impl SiteBackups {
         let mut rows = BackupRow::for_site(&listed, site, &storage).await?;
         let mut last_good = good.as_ref().and_then(|_| rows.pop());
         for row in rows.iter_mut().chain(&mut last_good) {
+            row.silent_server = server.silent_name();
             row.room_needed = row
                 .bytes
                 .map(|bytes| restores::room_needed(site.database_program(), bytes, live_bytes));
