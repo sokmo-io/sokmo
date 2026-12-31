@@ -10,7 +10,7 @@ use laravel::time::{Dates, Timestamp, ToSpan};
 use sokmo_engine::protection::{self, Check, Hour, SEEN_DAYS, Sums};
 
 use super::site_protection::{self, Known};
-use super::{server_builds, site_alerts};
+use super::{deployments, site_alerts};
 use crate::models::{
     ProtectionAlert, ProtectionMode, ProtectionNeed, Runtime, Server, SetupStatus, Site, SiteProtectionDay,
 };
@@ -86,7 +86,7 @@ async fn bring(connection: &Connection, server: &Server, sites: &mut [Site]) -> 
         // A setup that has the turn brings it too.
         let sent = turn.get(async || {
             // First this: a deploy that begins now waits for the turn, and one that ended has saved its release.
-            if !server_builds::only_building(site).await? {
+            if !deployments::only_building(site).await? {
                 return Ok(());
             }
             // All of it again: a setup can have brought something since. One that still waits brings the newest.

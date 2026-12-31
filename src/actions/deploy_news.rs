@@ -67,7 +67,9 @@ pub async fn tell(id: u64, stopped: Option<Stopped>) -> laravel::Result<()> {
             .lock_for_update()
             .first()
             .await?;
-        let untold = |run: &Deployment| run.finished_at.is_some() && run.told_at.is_none();
+        // Only a newer panel knows how one with an unknown status ended.
+        let known = |run: &Deployment| run.status != DeploymentStatus::Unknown;
+        let untold = |run: &Deployment| run.finished_at.is_some() && run.told_at.is_none() && known(run);
         let Some(mut deployment) = deployment.filter(untold) else {
             return Ok(());
         };
@@ -153,6 +155,10 @@ pub(super) async fn tell_late() -> laravel::Result<()> {
         .select_column(Site::id);
     let untold = Deployment::query()
         .filter(Deployment::told_at.is_null() & Deployment::site_id.is_in(resting))
+        // Not one with an unknown status: see `tell`.
+        .filter(db::raw!(
+            "deployments.status IN ('queued', 'running', 'succeeded', 'failed', 'rolled_back')"
+        ))
         .filter(Deployment::finished_at.lt(now.minus(LATE_AFTER_MINUTES.minutes()).timestamp()))
         .order_by(Deployment::id)
         .pluck(Deployment::id)

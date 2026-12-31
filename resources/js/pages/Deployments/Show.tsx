@@ -32,7 +32,7 @@ import { changesLayout } from '@/lib/deployChanges';
 import { canMove } from '@/lib/motion';
 import { siteTabHref, siteTabLabel } from '@/lib/siteParts';
 import { deployStory, failedLog } from '@/lib/siteStory';
-import { deploymentLook, stepStatusLabel } from '@/lib/status';
+import { deploymentLook, stepStatusLabel, underWay } from '@/lib/status';
 import type { DeploymentDetail, DeploymentStep, LogLine, SiteDetail } from '@/types/models';
 
 import type { DeploymentShowPageProps } from '@/types/pages';
@@ -148,6 +148,11 @@ function sliceLog(steps: DeploymentStep[], log: LogLine[]): Map<number, { from: 
     return slices;
 }
 
+const onItsWay = ({ status }: DeploymentDetail, sha: TouchedRelease['sha']): TouchedRelease =>
+    status === 'queued'
+        ? { sha, state: 'queued', note: 'queued', tone: 'muted' }
+        : { sha, state: 'moving', note: 'on its way', tone: 'info' };
+
 /** The releases this deploy touched, in the order the story runs. */
 function releasesFor(deployment: DeploymentDetail, site: SiteDetail): TouchedRelease[] {
     const label = (commit: string, id?: number | null) => (
@@ -160,6 +165,7 @@ function releasesFor(deployment: DeploymentDetail, site: SiteDetail): TouchedRel
     const previous = deployment.previous_sha ? label(deployment.previous_sha, deployment.previous_release_id) : null;
     const serving = site.release_id === deployment.release_id;
     const restored = site.release_id === deployment.previous_release_id;
+    if (deployment.status === 'unknown') return [{ sha, state: 'queued', note: 'unknown', tone: 'muted' }];
     if (site.release_unknown) {
         return [
             {
@@ -231,12 +237,7 @@ function releasesFor(deployment: DeploymentDetail, site: SiteDetail): TouchedRel
                 ...(previous
                     ? [{ sha: previous, state: 'live' as const, note: 'serving', tone: 'muted' as const }]
                     : []),
-                {
-                    sha,
-                    state: deployment.status === 'queued' ? 'queued' : 'moving',
-                    note: deployment.status === 'queued' ? 'queued' : 'on its way',
-                    tone: deployment.status === 'queued' ? 'muted' : 'info',
-                },
+                onItsWay(deployment, sha),
             ];
     }
 }
@@ -306,9 +307,10 @@ export default function DeploymentsShow({
     const { manage } = usePermissions();
     // A build that somebody stopped has nothing to explain or to repair.
     const broken = !deployment.build_stopped && (deployment.status === 'failed' || deployment.status === 'rolled_back');
-    const live = deployment.status === 'queued' || deployment.status === 'running';
+    const live = underWay(deployment);
+    const unknown = deployment.status === 'unknown';
     const look =
-        live && build?.state === 'waiting'
+        live && !unknown && build?.state === 'waiting'
             ? { label: 'Waiting', tone: 'neutral' as const }
             : deploymentLook(deployment);
     const ordered = [...steps].sort((a, b) => a.position - b.position);
@@ -456,6 +458,7 @@ export default function DeploymentsShow({
 
     // Its own server builds it, and visitors got nothing of it yet.
     const onTrack = build !== null && !site.release_unknown && (live || neverLive(deployment, ordered)) ? build : null;
+    const track = unknown || ordered.some(({ status }) => status === 'unknown') ? null : onTrack;
     const noRelease = buildEnded(build);
     const [stopping, setStopping] = useState(false);
     function stop() {
@@ -643,7 +646,7 @@ export default function DeploymentsShow({
                 }
                 description={
                     <span className="flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[11.5px]">
-                        {onTrack && commit}
+                        {track && commit}
                         {meta.map((part, index) => (
                             // The dot rides at the end of its item, so a wrapped line never starts with one.
                             <span
@@ -716,9 +719,9 @@ export default function DeploymentsShow({
                 />
             )}
 
-            {onTrack ? (
+            {track ? (
                 <BuildTrack
-                    build={onTrack}
+                    build={track}
                     deployment={deployment}
                     site={site}
                     steps={ordered}
@@ -730,6 +733,7 @@ export default function DeploymentsShow({
             ) : (
                 <DeploySteps
                     steps={ordered}
+                    unknown={unknown}
                     releases={releasesFor(deployment, site).map((release) =>
                         release.state === 'live' && site.status === 'down'
                             ? { ...release, state: 'failed', note: 'live, but down', tone: 'bad' }

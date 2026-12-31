@@ -124,6 +124,24 @@ it('stops a build on its way, and does not call the page live', () => {
     expect(document.querySelector('.ui-live')).not.toBeNull();
 });
 
+it('shows the plain steps, and promises no start, when the status or a step is unknown', () => {
+    const promise = /on its way|visitors|starts|waiting|waits for/i;
+    const states = [{ state: 'running' }, { state: 'waiting', waits_for: { site_id: 'blog', name: 'blog' } }] as const;
+    for (const of of states)
+        for (const list of [steps(), []]) {
+            show(of, { status: 'unknown', steps: list });
+            expect(text()).toContain('Unknown');
+            expect(text().replace('Waiting for the first line…', '')).not.toMatch(promise);
+            expect(document.querySelector('.track')).toBeNull();
+            expect(button('Stop')).toBeDefined();
+            expect(mock.start).toHaveBeenCalled();
+        }
+    show({}, { status: 'running', steps: steps(undefined, 'unknown') });
+    expect(document.querySelector('.track')).toBeNull();
+    expect(text()).toContain('unknown');
+    expect(button('Stop')).toBeDefined();
+});
+
 it('names the site that a build waits for', () => {
     show({ state: 'waiting', waits_for: { site_id: 'blog', name: 'blog' } }, { status: 'queued', steps: steps() });
     expect(text()).toContain('Waiting');

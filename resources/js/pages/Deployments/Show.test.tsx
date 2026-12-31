@@ -236,3 +236,22 @@ it('says when the live commit is built again', async () => {
     // The panel refuses it when the site is built somewhere else by now.
     expect(post.mock.calls[0][1]).toMatchObject({ builds_on: 'server' });
 });
+
+it('says only that the status is unknown, and not that anything failed or is on its way', () => {
+    const steps = [{ position: 1, key: 'download', label: 'Download', status: 'unknown' as const }];
+    act(() =>
+        root.render(
+            <DeploymentShow
+                deployment={{ ...deployment, status: 'unknown', trigger: 'unknown' }}
+                site={site}
+                steps={steps}
+                log={[]}
+                can_deploy
+            />,
+        ),
+    );
+    const text = document.body.textContent ?? '';
+    expect(text).toContain('Unknown');
+    expect(text).toContain('Download: unknown');
+    expect(text).not.toMatch(/failed|on its way|serving/i);
+});

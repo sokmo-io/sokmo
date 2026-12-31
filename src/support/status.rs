@@ -79,7 +79,8 @@ impl FleetCounts {
                     WHEN status = 'down' THEN 'down'
                     WHEN status = 'deploying' OR EXISTS (
                         SELECT 1 FROM deployments
-                        WHERE deployments.site_id = sites.id AND deployments.status IN ('queued', 'running')
+                        WHERE deployments.site_id = sites.id AND deployments.status NOT IN ('succeeded', 'failed', 'rolled_back')
+                            AND (deployments.finished_at IS NULL OR deployments.status IN ('queued', 'running'))
                     ) THEN 'deploying'
                     WHEN status = 'up' AND id = ANY({unchecked}::bigint[]) THEN 'unchecked'
                     ELSE status

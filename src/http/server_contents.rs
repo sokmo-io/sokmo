@@ -7,7 +7,7 @@ use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use serde::Serialize;
 
-use crate::models::{Server, ServerRole};
+use crate::models::{DeploymentStatus, Server, ServerRole};
 
 /// Which lists a server has a page for: a list without a row has none.
 #[derive(Clone, Copy, Debug, Default, Serialize)]
@@ -106,7 +106,7 @@ struct OtherServer {
 struct LatestDeploy {
     id: Uuid,
     site: String,
-    status: String,
+    status: DeploymentStatus,
     at: Timestamp,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     build_stopped: bool,

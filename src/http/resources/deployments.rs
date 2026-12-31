@@ -50,6 +50,7 @@ pub(super) fn note(site: &Site) -> String {
         },
         DeploymentStatus::Failed => format!("Deploy of {sha} failed"),
         DeploymentStatus::Succeeded => format!("Deployed {sha}"),
+        DeploymentStatus::Unknown => format!("Deploy of {sha}: status unknown"),
     }
 }
 
@@ -79,6 +80,9 @@ pub(crate) struct DeploymentRow {
     /// When the release from before was back. Only on a deploy that was rolled back.
     #[serde(skip_serializing_if = "Option::is_none")]
     went_back_at: Option<Timestamp>,
+    /// Only with an unknown status, which does not say whether the deploy is over.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    finished_at: Option<Timestamp>,
     created_at: Timestamp,
 }
 
@@ -116,6 +120,9 @@ impl DeploymentRow {
             went_back_at: deployment
                 .finished_at
                 .filter(|_| deployment.status == DeploymentStatus::RolledBack),
+            finished_at: deployment
+                .finished_at
+                .filter(|_| deployment.status == DeploymentStatus::Unknown),
             created_at: deployment.created_at,
         }
     }

@@ -21,6 +21,15 @@ it('never asks for a setup and allows a first deploy at once, also with one old 
         }
 });
 
+it('waits for a deploy with an unknown status until it has ended', () => {
+    const site = siteDetail({ release_id: 1 });
+    const deploying = (finished_at?: string) =>
+        siteReadiness({ site, deployments: [{ status: 'unknown', finished_at }] } as unknown as SiteShowPageProps)
+            .deploying;
+    expect(deploying()).toBe(true);
+    expect(deploying('2026-12-25T10:00:00Z')).toBe(false);
+});
+
 it('lets a live site deploy while its database login needs a new setup', () => {
     expect(ready({ set_up: true, release_id: 1 }, true)).toMatchObject({ needsSetup: true, setUp: true });
 });

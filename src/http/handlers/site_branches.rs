@@ -59,6 +59,9 @@ pub async fn update(
         let old = site.branch.clone();
         let mut ended = None;
         if old != input.branch {
+            if server_builds::newer_deploys::hold_a_push(site.id).await? {
+                invalid!(branch => "A build of the old branch still waits. Stop it or update Sokmo first.");
+            }
             update!(site {
                 branch: input.branch.as_str(),
                 // A push to the old branch that still waits for the server.

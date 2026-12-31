@@ -165,6 +165,7 @@ export const deploymentStatus: Record<DeploymentStatus, StatusLook> = {
     succeeded: { label: 'Shipped', tone: 'ok', icon: 'badge-up' },
     failed: { label: 'Failed', tone: 'bad', icon: 'badge-failed' },
     rolled_back: { label: 'Rolled back', tone: 'warn', icon: 'badge-rolledback' },
+    unknown: { label: 'Unknown', tone: 'neutral', icon: 'pending' },
 };
 
 export const backupStatus: Record<BackupStatus, StatusLook> = {
@@ -201,6 +202,10 @@ export const backupCoverage: Record<BackupCoverage, StatusLook> = {
     good: { label: 'Backed up', tone: 'ok', icon: 'badge-up' },
 };
 
+/** One with an unknown status counts until it has ended. */
+export const underWay = ({ status, finished_at }: { status: DeploymentStatus; finished_at?: string | null }) =>
+    status === 'queued' || status === 'running' || (status === 'unknown' && !finished_at);
+
 /** Its release worked and went live, also when visitors did not reach it. */
 export const wentLive = ({ status, cause }: Pick<DeploymentRow, 'status' | 'cause'>) =>
     status === 'succeeded' || cause === 'domain';
@@ -225,6 +230,7 @@ const triggerLabel: Record<DeploymentTrigger, string> = {
     push: 'push',
     manual: 'by hand',
     mcp: 'over MCP',
+    unknown: '',
 };
 
 /** Who or what started a deploy, in words. */
@@ -250,6 +256,7 @@ export const stepStatusLabel: Record<StepStatus, string> = {
     ok: 'done',
     failed: 'failed',
     skipped: 'skipped',
+    unknown: 'unknown',
 };
 
 export const actorIcon: Record<ActorType, IconName> = {

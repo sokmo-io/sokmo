@@ -810,6 +810,8 @@ pub enum Trigger {
     Manual,
     /// An agent through this MCP server.
     Mcp,
+    /// This version of Sokmo does not know it.
+    Unknown,
 }
 
 /// A deployment's state.
@@ -826,6 +828,8 @@ pub enum DeploymentStatus {
     Failed,
     /// The health check failed and Sokmo switched back to the previous release.
     RolledBack,
+    /// This version of Sokmo does not know it. Until `finished_at` is set, no other deploy of the site can start.
+    Unknown,
 }
 
 /// A deployment step's state.
@@ -842,6 +846,8 @@ pub enum StepStatus {
     Failed,
     /// Not needed for this deploy.
     Skipped,
+    /// This version of Sokmo does not know it. Do not take the step for finished.
+    Unknown,
 }
 
 /// A site's systemd unit.

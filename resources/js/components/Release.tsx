@@ -14,6 +14,7 @@ export function releaseState(status: DeploymentStatus, live: boolean): ReleaseSt
         case 'running':
             return 'moving';
         case 'queued':
+        case 'unknown':
             return 'queued';
         case 'rolled_back':
             return 'rolled-back';

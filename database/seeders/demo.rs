@@ -593,7 +593,7 @@ fn actor_type(trigger: Trigger) -> ActorType {
     match trigger {
         Trigger::Push => ActorType::Github,
         Trigger::Mcp => ActorType::Agent,
-        Trigger::Manual => ActorType::User,
+        Trigger::Manual | Trigger::Unknown => ActorType::User,
     }
 }
 

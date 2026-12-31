@@ -23,6 +23,7 @@ const drawings: Record<StepStatus, MarkShape> = {
     failed: 'failed',
     skipped: 'dash',
     pending: 'waiting',
+    unknown: 'waiting',
 };
 
 /** The mark of a step, see marks.tsx. A step that was rolled back has an arrow back. */
@@ -43,7 +44,7 @@ export function StepIcon({ state, size = 14, className }: { state: StepState; si
                 state === 'ok' && 'text-success-fg',
                 state === 'running' && 'text-info-fg step-running',
                 state === 'failed' && 'text-danger-fg',
-                (state === 'skipped' || state === 'pending') && 'text-fg-muted',
+                (state === 'skipped' || state === 'pending' || state === 'unknown') && 'text-fg-muted',
                 className,
             )}
         >
@@ -124,6 +125,7 @@ const barTone: Record<StepState, string> = {
     failed: 'bg-cell-bad',
     skipped: 'bg-transparent',
     pending: 'bg-transparent',
+    unknown: 'bg-transparent',
 };
 
 /**

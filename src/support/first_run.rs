@@ -3,6 +3,7 @@
 
 use laravel::db;
 use laravel::str::Uuid;
+use laravel::time::Timestamp;
 use serde::Serialize;
 
 use crate::actions::deployments::check_set_up;
@@ -81,6 +82,7 @@ struct Progress {
     setup: Option<db::Json<SiteSetup>>,
     deployment_id: Option<Uuid>,
     deployment_status: Option<DeploymentStatus>,
+    deployment_finished_at: Option<Timestamp>,
     server_id: Option<Uuid>,
     server_name: Option<String>,
     server_status: Option<ServerStatus>,
@@ -145,7 +147,7 @@ impl Progress {
                 ) AS has_channel,
                 (SELECT bool_or(test_error IS NULL) FROM storage_connections WHERE team_id = {team_id}) AS storage_works,
                 site.public_id AS site_id, site.name AS site_name, to_jsonb(site) AS setup,
-                site.deployment_id, site.deployment_status,
+                site.deployment_id, site.deployment_status, site.deployment_finished_at,
                 server.public_id AS server_id, server.name AS server_name, server.status AS server_status,
                 server.metrics_failed_at IS NOT NULL AND server.metrics_failures >= 2 AS server_unreachable,
                 server.reported AS server_reported, server.droplet_state
@@ -155,10 +157,11 @@ impl Progress {
                 SELECT sites.id, sites.public_id, sites.name, sites.setup_status, sites.server_id,
                     sites.current_release_id, sites.database, sites.database_server_id, sites.database_network,
                     sites.database_login_open, sites.database_login_unsure,
-                    latest.public_id AS deployment_id, latest.status AS deployment_status
+                    latest.public_id AS deployment_id, latest.status AS deployment_status,
+                    latest.finished_at AS deployment_finished_at
                 FROM sites
                 LEFT JOIN LATERAL (
-                    SELECT public_id, status FROM deployments WHERE site_id = sites.id AND NOT build_stopped
+                    SELECT public_id, status, finished_at FROM deployments WHERE site_id = sites.id AND NOT build_stopped
                     ORDER BY created_at DESC, id DESC LIMIT 1
                 ) AS latest ON true
                 WHERE sites.team_id = {team_id} AND sites.removing_at IS NULL AND sites.removal_begun IS NOT TRUE
@@ -188,13 +191,7 @@ impl Progress {
                 let site = progress.site();
                 (progress, site)
             })
-            .max_by_key(|(progress, site)| {
-                let deploying = matches!(
-                    progress.deployment_status,
-                    Some(DeploymentStatus::Queued | DeploymentStatus::Running)
-                );
-                (deploying, *site == StepState::Done)
-            }))
+            .max_by_key(|(progress, site)| (progress.deploying(), *site == StepState::Done)))
     }
 
     fn steps(self, user: &User, role: TeamRole, site: StepState) -> Vec<Step> {
@@ -317,9 +314,14 @@ impl Progress {
         }
     }
 
+    fn deploying(&self) -> bool {
+        self.deployment_status
+            .is_some_and(|status| status.is_active(self.deployment_finished_at))
+    }
+
     fn deploy(&self, site: StepState, github: StepState) -> StepState {
         match self.deployment_status {
-            Some(DeploymentStatus::Queued | DeploymentStatus::Running) => StepState::Running,
+            _ if self.deploying() => StepState::Running,
             _ if site != StepState::Done => StepState::Blocked,
             Some(DeploymentStatus::Failed | DeploymentStatus::RolledBack) => StepState::Failed,
             _ if github == StepState::Done => StepState::Todo,

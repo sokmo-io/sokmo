@@ -507,7 +507,8 @@ async fn sites(team_id: u64, project_id: Option<u64>) -> laravel::Result<Vec<Fou
     let mut sites: Vec<FoundSite> = db::query!(
         "SELECT s.id, s.public_id, s.server_id, s.name, s.status, m.down_since,
             EXISTS (
-                SELECT 1 FROM deployments d WHERE d.site_id = s.id AND d.status IN ('queued', 'running')
+                SELECT 1 FROM deployments d WHERE d.site_id = s.id AND d.status NOT IN ('succeeded', 'failed', 'rolled_back')
+                    AND (d.finished_at IS NULL OR d.status IN ('queued', 'running'))
             ) AS deploying,
             s.setup_status = 'failed' AS setup_failed, s.removal_error IS NOT NULL AS removal_failed,
             live.created_at AS deployed_at, c.status_code, c.response_ms, c.checked_at

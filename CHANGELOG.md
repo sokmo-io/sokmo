@@ -11,6 +11,11 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 understands, the clean-up of old backups could delete the file before the restore was done
 ([#1280](https://github.com/sokmo-io/sokmo/issues/1280)).
 
+**After an update rolls back, one deploy no longer breaks the pages.** A deploy with a status that only the newer version
+understands could not be shown, and it held up the builds of other sites on its server. Now the pages show it as
+"Unknown", and no other deploy starts beside it on its own site
+([#1280](https://github.com/sokmo-io/sokmo/issues/1280)).
+
 **After an update rolls back, one backup no longer stops all others.** A backup that only the newer version understands
 stopped the scheduled backups of every team, and could count as a good copy. Now only its own site waits. The history shows
 it as "Unknown", its file stays, and it never counts as a good copy

@@ -26,7 +26,7 @@ use super::{
     backup_plans,
     backup_seals::{self, File},
     backup_storage::turn_at_storage,
-    claims, database_programs, php_versions, restore_tests, restores, server_builds, site_changes, storage,
+    claims, database_programs, deployments, php_versions, restore_tests, restores, site_changes, storage,
 };
 use crate::jobs::{FollowBackup, StartBackup};
 use crate::models::{
@@ -408,7 +408,7 @@ async fn claim(id: u64) -> laravel::Result<Claim> {
             || site.removing()
             || site.setup_status == SetupStatus::Running
             // A build does not touch the database, and the deploy after it makes a backup give way.
-            || !server_builds::only_building(&site).await?
+            || !deployments::only_building(&site).await?
             || site_changes::running(site.id).await?
             || php_versions::removing(server.id).await?
             || database_programs::installing(server.id).await?
