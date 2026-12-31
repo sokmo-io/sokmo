@@ -321,3 +321,187 @@ async fn database_passwords(app: Application) -> laravel::Result<()> {
     assert!(runner.keys().is_empty());
     Ok(())
 }
+
+#[laravel::test]
+async fn tuning_refused(app: Application) -> laravel::Result<()> {
+    use app::jobs::TuneServer;
+    use app::models::{ServerRole, ServerTuning};
+    use support::SignsIn as _;
+
+    let queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let server = super::site_setup_job::ready_server(&team, ServerRole::AppDatabase).await?;
+    let future = Site::factory()
+        .recycle(&team)
+        .for_(Site::server, &server)
+        .create()
+        .await?;
+    let known = Site::factory()
+        .recycle(&team)
+        .for_(Site::server, &server)
+        .create()
+        .await?;
+    update!(server.sites() { database: "local" }).await?;
+    newer(&future).await?;
+    app.post(format!("/servers/{}/tuning", server.public_id))
+        .signed_in_as(&owner)
+        .json(json!({"direction":"use","sites":[known.public_id]}))
+        .await
+        .assert_invalid_messages(&[(
+            "tuning",
+            "Sokmo cannot read the language of a site on this server. Update Sokmo before changing database addresses.",
+        )]);
+    assert!(ServerTuning::latest(server.id).await?.is_none());
+    queue.assert_not_pushed::<TuneServer>();
+    Ok(())
+}
+
+#[laravel::test]
+async fn tuning_interrupted(app: Application) -> laravel::Result<()> {
+    use app::jobs::TuneServer;
+    use app::models::{ServerTuning, ServerTuningSite, TunedState, TuningDirection};
+
+    let _queue = queue::fake();
+    let runner = support::FakeRemote::new().install(&app);
+    let (future, known) = neighbours().await?;
+    let run = create!(ServerTuning {
+        server_id: future.server_id,
+        direction: TuningDirection::Use,
+        actor: "Ada",
+        waits_since: laravel::now().minus(2.hours()),
+    })
+    .await?;
+    let held = create!(ServerTuningSite {
+        tuning_id: run.id,
+        site_id: Some(future.id),
+        name: &future.name,
+        state: TunedState::Checking,
+        write_tried: true,
+        holds_site: true,
+    })
+    .await?;
+    let next = create!(ServerTuningSite {
+        tuning_id: run.id,
+        site_id: Some(known.id),
+        name: &known.name,
+    })
+    .await?;
+    newer(&future).await?;
+    app.job(TuneServer { tuning_id: run.id }).await.assert_succeeded();
+    let run = ServerTuning::find_or_fail(run.id).await?;
+    assert!(run.finished_at.is_none() && run.claim_id.is_none());
+    let reason = run.error.unwrap();
+    assert!(
+        reason.contains(&future.name) && reason.contains("may have changed") && reason.contains("Update Sokmo"),
+        "{reason}"
+    );
+    let held = ServerTuningSite::find_or_fail(held.id).await?;
+    assert!(held.holds_site && held.finished_at.is_none());
+    assert_eq!(
+        ServerTuningSite::find_or_fail(next.id).await?.state,
+        TunedState::Waiting
+    );
+    assert!(runner.keys().is_empty());
+    Ok(())
+}
+
+#[laravel::test]
+async fn tuning_goes_on_without_a_site_that_it_did_not_touch(app: Application) -> laravel::Result<()> {
+    use app::jobs::TuneServer;
+    use app::models::{ServerTuning, ServerTuningSite, TunedState, TuningDirection};
+
+    let _queue = queue::fake();
+    let _runner = support::FakeRemote::new().install(&app);
+    let (future, known) = neighbours().await?;
+    let run = create!(ServerTuning {
+        server_id: future.server_id,
+        direction: TuningDirection::Use,
+        actor: "Ada",
+    })
+    .await?;
+    for site in [&future, &known] {
+        create!(ServerTuningSite {
+            tuning_id: run.id,
+            site_id: Some(site.id),
+            name: &site.name,
+        })
+        .await?;
+    }
+    newer(&future).await?;
+    app.job(TuneServer { tuning_id: run.id }).await.assert_succeeded();
+    app.job(TuneServer { tuning_id: run.id }).await.assert_succeeded();
+    let rows = ServerTuningSite::query()
+        .filter(ServerTuningSite::tuning_id.eq(run.id))
+        .order_by(ServerTuningSite::id)
+        .get()
+        .await?;
+    assert_eq!(rows[0].state, TunedState::Left);
+    assert!(rows[0].reason.as_ref().unwrap().contains("Update Sokmo"));
+    assert_ne!(rows[1].state, TunedState::Waiting, "the next site had its turn");
+    Ok(())
+}
+
+#[laravel::test]
+async fn setup_name(app: Application) -> laravel::Result<()> {
+    use super::site_setup_job::{TAKEN, ready_server, removal_agent, shop, stdin};
+    use app::models::{LoginAccess, ServerRole, SiteDatabaseLogin};
+
+    let _queue = queue::fake();
+    let runner = support::FakeRemote::new().install(&app);
+    removal_agent(&runner);
+    let (owner, team) = support::owner().await?;
+    let server = ready_server(&team, ServerRole::AppDatabase).await?;
+    let known = shop(&app, &owner, &server, None).await?;
+    let mut future = Site::factory()
+        .recycle(&team)
+        .for_(Site::server, &server)
+        .create()
+        .await?;
+    update!(future {
+        database_role: "shop_2",
+        user_name: "shop2"
+    })
+    .await?;
+    create!(SiteDatabaseLogin {
+        site_id: future.id,
+        label: "Reports",
+        username: "shop_3",
+        access: LoginAccess::Read,
+    })
+    .await?;
+    newer(&future).await?;
+    runner.on(
+        |command| command.key == "site.apply" && stdin(command).contains(r#""database":"shop""#),
+        sokmo_engine::FakeResponse::exit(1).stderr(TAKEN),
+    );
+    Box::pin(app.job(SetUpSite { site_id: known.id }).into_future())
+        .await
+        .assert_succeeded();
+    let known = Site::find_or_fail(known.id).await?;
+    assert_eq!(known.setup_status, SetupStatus::Ok, "{:?}", known.setup_error);
+    assert_eq!(known.database_name(), "shop_4");
+    assert_eq!(known.unix_user(), "shop3");
+    Ok(())
+}
+
+#[laravel::test]
+async fn hosted_names(_app: Application) -> laravel::Result<()> {
+    use app::actions::kept_databases;
+    use app::models::{LoginAccess, SiteDatabaseLogin};
+
+    let (future, known) = neighbours().await?;
+    let host = Server::factory().create().team_id(known.team_id).await?;
+    update!(Site::query().filter(Site::id.is_in([known.id, future.id])) { database_server_id: host.id }).await?;
+    update!(Site::query().filter(Site::id.eq(future.id)) { database_role: "shop_2" }).await?;
+    create!(SiteDatabaseLogin {
+        site_id: future.id,
+        label: "Reports",
+        username: "shop_3",
+        access: LoginAccess::Read,
+    })
+    .await?;
+    newer(&future).await?;
+    let names = kept_databases::taken_on_host(host.id).await?;
+    assert!(names.contains(&"shop_2".to_owned()) && names.contains(&"shop_3".to_owned()));
+    Ok(())
+}

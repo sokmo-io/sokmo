@@ -171,6 +171,41 @@ async fn an_unfamiliar_job_releases_the_server_after_the_limit_but_keeps_its_sit
     Ok(())
 }
 
+/// A worker stopped before it sent the job, and only a newer version can finish the backup.
+#[laravel::test(app = s3::local_storage)]
+async fn a_backup_of_an_unknown_language_does_not_hold_the_server_for_ever(app: Application) -> laravel::Result<()> {
+    let world = crate::support::backups::World::ready(app).await?;
+    let mut other = site(&world.team).await?;
+    update!(other {
+        server_id: world.site.server_id
+    })
+    .await?;
+    let backup = world.request().await?;
+    let now = laravel::now().timestamp();
+    update!(Backup::query().filter(Backup::id.eq(backup.id)) {
+        status: BackupStatus::Running,
+        started_at: Some(now),
+        job_id: Some(laravel::str::uuid()),
+    })
+    .await?;
+    let id = world.site.id.cast_signed();
+    db::query!("UPDATE sites SET runtime = 'future' WHERE id = {id}")
+        .update()
+        .await?;
+    let restore = queued(&other).await?;
+    // Its turn ends at once here, because the server is offline.
+    let had_its_turn = async || -> laravel::Result<bool> {
+        let remote = FakeRemote::new().refusing("offline");
+        restores::advance(&remote, &Resolver::default(), restore).await?;
+        Ok(BackupRestore::find_or_fail(restore).await?.status != RestoreStatus::Queued)
+    };
+    assert!(!had_its_turn().await?, "the job can still run");
+    world.app.travel(20.hours());
+    assert!(had_its_turn().await?);
+    assert_eq!(Backup::find_or_fail(backup.id).await?.status, BackupStatus::Running);
+    Ok(())
+}
+
 async fn scheduled_copy(shop: &Site) -> laravel::Result<(BackupPlan, i64)> {
     let now = laravel::now().timestamp();
     let plan = create!(BackupPlan {
@@ -287,5 +322,85 @@ async fn an_unfamiliar_weekly_test_stays_as_it_is_when_the_schedule_stops(app: A
         json!({"id": id, "status": "queued", "stopping": "new_cause", "finished_at": null}),
     )
     .await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn unknown_runtime_restores(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (_, team) = owner().await?;
+    let future = site(&team).await?;
+    let mut known = site(&team).await?;
+    update!(known {
+        server_id: future.server_id
+    })
+    .await?;
+    let first = queued(&future).await?;
+    let next = queued(&known).await?;
+    let id = future.id.cast_signed();
+    db::query!("UPDATE sites SET runtime = 'future' WHERE id = {id}")
+        .update()
+        .await?;
+    restores::move_along().await?;
+    queue.assert_pushed_times::<MoveRestore>(1);
+    queue.assert_pushed_where::<MoveRestore>(|job| job.restore_id == next);
+    let remote = FakeRemote::new().refusing("offline");
+    assert!(!restores::advance(&remote, &Resolver::default(), first).await?);
+    let held = BackupRestore::find_or_fail(first).await?;
+    assert_eq!(held.status, RestoreStatus::Queued);
+    assert!(held.claimed_at.is_none());
+    update!(BackupRestore::query().filter(BackupRestore::id.eq(first)) {
+        status: RestoreStatus::Switching,
+    })
+    .await?;
+    restores::move_along().await?;
+    app.assert_database_has(
+        "backup_restores",
+        json!({"id":first,"status":"switching","finished_at":null}),
+    )
+    .await;
+    let job = laravel::str::uuid();
+    update!(BackupRestore::query().filter(BackupRestore::id.eq(first)) {
+        status: RestoreStatus::Restoring,
+        purpose: app::models::RestorePurpose::WeeklyTest,
+        job_id: Some(job),
+        sent_at: laravel::now().minus(24.hours()),
+    })
+    .await?;
+    restore_tests::make_way(&remote, &[known.server_id]).await?;
+    restores::advance(&remote, &Resolver::default(), first).await?;
+    let held = BackupRestore::find_or_fail(first).await?;
+    assert_eq!(held.job_id, Some(job));
+    assert!(held.stopping.is_none() && held.finished_at.is_none());
+    assert_eq!(remote.connections.load(std::sync::atomic::Ordering::Relaxed), 0);
+    restores::advance(&remote, &Resolver::default(), next).await?;
+    assert_eq!(remote.connections.load(std::sync::atomic::Ordering::Relaxed), 1);
+    Ok(())
+}
+
+#[laravel::test]
+async fn unknown_runtime_weekly_test(_app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = owner().await?;
+    let future = site(&team).await?;
+    let mut known = site(&team).await?;
+    update!(known {
+        server_id: future.server_id
+    })
+    .await?;
+    let first = queued(&future).await?;
+    let (_, copy) = scheduled_copy(&known).await?;
+    let test = queued(&known).await?.cast_signed();
+    db::query!("UPDATE backup_restores SET purpose = 'weekly_test', backup_id = {copy} WHERE id = {test}")
+        .update()
+        .await?;
+    let id = future.id.cast_signed();
+    db::query!("UPDATE sites SET runtime = 'future' WHERE id = {id}")
+        .update()
+        .await?;
+    let remote = FakeRemote::new().refusing("offline");
+    restores::advance(&remote, &Resolver::default(), test.cast_unsigned()).await?;
+    assert_eq!(remote.connections.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert_eq!(BackupRestore::find_or_fail(first).await?.status, RestoreStatus::Queued);
     Ok(())
 }

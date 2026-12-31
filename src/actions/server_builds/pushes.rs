@@ -1,9 +1,11 @@
 use laravel::db::{self, Json};
 use laravel::model::update;
 
-use super::{drop_waiting, of_a_push, tell};
+use super::{End, Ended, Of, close, of_a_push, tell};
 use crate::actions::deployments;
-use crate::models::{BuildsOn, Deployment, NextPush, Release, Site, SiteBuild, newest_of};
+use crate::models::{
+    BuildState, BuildsOn, Deployment, DeploymentStatus, NextPush, Release, Site, SiteBuild, newest_of,
+};
 use crate::services::github::GitHub;
 
 /// How far the clocks of GitHub and of the panel may be apart.
@@ -27,7 +29,7 @@ pub struct Push {
 /// that an earlier push sent does not take the place of a later one.
 pub async fn take_push(push: &Push) -> laravel::Result<Vec<u64>> {
     db::transaction(async |_| {
-        let sites = Site::query()
+        let sites = Site::for_work()
             .filter(Site::team_id.eq(push.team_id) & Site::branch.eq(&push.branch))
             .filter(Site::builds_on.eq(BuildsOn::Server) & Site::removing_at.is_null())
             .order_by(Site::id)
@@ -146,7 +148,7 @@ pub(super) async fn ask_branch(site: &Site) -> laravel::Result<()> {
         }
     };
     let ended = db::transaction(async |_| {
-        let mut now = Site::query().lock_for_update().find_or_fail(site.id).await?;
+        let mut now = Site::for_work().lock_for_update().find_or_fail(site.id).await?;
         // Something else came while GitHub answered.
         if (&now.next_push, now.pushed_at, &now.branch) != (&site.next_push, site.pushed_at, &site.branch) {
             return Ok(None);
@@ -206,4 +208,30 @@ pub(super) async fn ask_branch(site: &Site) -> laravel::Result<()> {
         Box::pin(tell(ended)).await;
     }
     Ok(())
+}
+
+pub(super) fn waiting() -> db::Builder<Site> {
+    SiteBuild::waiting_pushes().filter(Site::known_runtime())
+}
+
+pub(super) async fn waiting_push(site_id: u64) -> laravel::Result<Option<(Deployment, SiteBuild)>> {
+    let waiting = SiteBuild::query()
+        .filter(SiteBuild::site_id.is_in(Site::work_ids()))
+        .filter(SiteBuild::site_id.eq(site_id) & SiteBuild::state.eq(BuildState::Waiting))
+        .lock_for_update()
+        .first()
+        .await?;
+    let Some(build) = waiting else { return Ok(None) };
+    let deployment = Deployment::find_or_fail(build.deployment_id).await?;
+    let known = deployment.status != DeploymentStatus::Unknown;
+    Ok((known && of_a_push(&deployment)).then_some((deployment, build)))
+}
+
+/// Ends the push that waits, in the transaction that gives the site another branch or place. The site is locked, and
+/// the caller calls [`tell`] afterwards.
+pub async fn drop_waiting(site_id: u64) -> laravel::Result<Option<Ended>> {
+    match waiting_push(site_id).await? {
+        Some((_, build)) => close(build.id, Of::Waiting, End::Stopped("Sokmo".to_owned())).await,
+        None => Ok(None),
+    }
 }

@@ -13,8 +13,8 @@
 pub mod newer_deploys;
 mod pushes;
 
-use pushes::ask_branch;
-pub use pushes::{Push, take_push};
+pub use pushes::{Push, drop_waiting, take_push};
+use pushes::{ask_branch, waiting_push};
 
 use laravel::db::{self, Json};
 use laravel::model::{create, update};
@@ -96,7 +96,7 @@ fn too_old_to(what: &str, server: &Server, needed @ (major, minor, patch): (u64,
 /// Builds the push that waits on the site, when nothing else happens there. A build of an earlier push that still
 /// waits for its turn takes the newer commit instead. One that a person asked for keeps its own.
 pub async fn begin(site_id: u64) -> laravel::Result<()> {
-    let Some(site) = SiteBuild::waiting_pushes().find(site_id).await? else {
+    let Some(site) = pushes::waiting().find(site_id).await? else {
         return Ok(());
     };
     if builds_here(&site) && site.next_push.as_ref().is_some_and(|push| push.unsure_since.is_some()) {
@@ -169,27 +169,6 @@ pub async fn begin(site_id: u64) -> laravel::Result<()> {
 /// Such a build takes the newest push there is. Every other one has the commit that somebody chose.
 fn of_a_push(deployment: &Deployment) -> bool {
     deployment.trigger == Trigger::Push
-}
-
-async fn waiting_push(site_id: u64) -> laravel::Result<Option<(Deployment, SiteBuild)>> {
-    let waiting = SiteBuild::query()
-        .filter(SiteBuild::site_id.eq(site_id) & SiteBuild::state.eq(BuildState::Waiting))
-        .lock_for_update()
-        .first()
-        .await?;
-    let Some(build) = waiting else { return Ok(None) };
-    let deployment = Deployment::find_or_fail(build.deployment_id).await?;
-    let known = deployment.status != DeploymentStatus::Unknown;
-    Ok((known && of_a_push(&deployment)).then_some((deployment, build)))
-}
-
-/// Ends the push that waits, in the transaction that gives the site another branch or place. The site is locked, and
-/// the caller calls [`tell`] afterwards.
-pub async fn drop_waiting(site_id: u64) -> laravel::Result<Option<Ended>> {
-    match waiting_push(site_id).await? {
-        Some((_, build)) => close(build.id, Of::Waiting, End::Stopped("Sokmo".to_owned())).await,
-        None => Ok(None),
-    }
 }
 
 /// Returns the release that the build makes now. All the rest is as for a new build.
@@ -340,7 +319,7 @@ async fn with_rows<T>(site: &Site, work: impl AsyncFnOnce(Server, Site) -> larav
         .lock_for_update()
         .first_or_fail()
         .await?;
-    let site = Site::query()
+    let site = Site::for_work()
         .filter(Site::id.eq(site.id))
         .lock_for_update()
         .first_or_fail()
@@ -436,13 +415,17 @@ async fn new_release(site: &Site, commit: &NextPush, branch: Option<&str>) -> la
 /// Every minute: goes on with the builds that a worker left, and begins with the pushes that wait.
 pub async fn move_along() -> laravel::Result<()> {
     // Not those that `advance` leaves alone.
-    let known = SiteBuild::on_known_servers().filter(db::raw!(
-        "(site_builds.job_id IS NOT NULL OR site_builds.deployment_id IN (SELECT id FROM deployments WHERE status IN ('queued', 'running', 'succeeded', 'failed', 'rolled_back')))"
-    ));
+    let known = SiteBuild::on_known_servers()
+        .filter(SiteBuild::job_id.is_not_null() | SiteBuild::site_id.is_in(Site::work_ids()))
+        .filter(db::raw!(
+            "(site_builds.job_id IS NOT NULL OR site_builds.deployment_id IN (
+                SELECT id FROM deployments WHERE status IN ('queued', 'running', 'succeeded', 'failed', 'rolled_back')
+            ))"
+        ));
     for build_id in known.order_by(SiteBuild::id).pluck(SiteBuild::id).await? {
         BuildSite { build_id }.dispatch().await?;
     }
-    let waiting = SiteBuild::waiting_pushes().order_by(Site::id).pluck(Site::id).await?;
+    let waiting = pushes::waiting().order_by(Site::id).pluck(Site::id).await?;
     for site_id in waiting {
         // One site's trouble must not keep the others waiting.
         if let Err(error) = Box::pin(begin(site_id)).await {
@@ -517,8 +500,10 @@ pub async fn advance(remote: &dyn Remote, github: &GitHub, id: u64) -> laravel::
     let Some(build) = SiteBuild::on_known_servers().find(id).await? else {
         return Ok(Next::Over);
     };
-    let site = Site::find_or_fail(build.site_id).await?;
     let server = Server::find_or_fail(build.server_id).await?;
+    let Some(site) = Site::for_job(build.site_id).await? else {
+        return newer_deploys::look(remote, &build, &server).await;
+    };
     let deployment = Deployment::find_or_fail(build.deployment_id).await?;
     if deployment.status == DeploymentStatus::Unknown {
         return newer_deploys::look(remote, &build, &server).await;
@@ -528,7 +513,10 @@ pub async fn advance(remote: &dyn Remote, github: &GitHub, id: u64) -> laravel::
     }
     if site.next_push.is_some() && of_a_push(&deployment) {
         Box::pin(begin(site.id)).await?;
-        if Site::find_or_fail(site.id).await?.next_push.is_some() {
+        if Site::for_job(site.id)
+            .await?
+            .is_none_or(|site| site.next_push.is_some())
+        {
             return Ok(Next::Later);
         }
         // The build has another commit now, or it is over.
@@ -554,6 +542,7 @@ pub async fn advance(remote: &dyn Remote, github: &GitHub, id: u64) -> laravel::
 fn in_line(server_id: u64) -> db::Builder<SiteBuild> {
     SiteBuild::query()
         .filter(SiteBuild::server_id.eq(server_id))
+        .filter(SiteBuild::site_id.is_in(Site::work_ids()))
         .filter(db::raw!(
             "site_builds.state = 'waiting' AND NOT EXISTS (
                 SELECT FROM sites JOIN deployments ON deployments.site_id = sites.id
@@ -745,7 +734,7 @@ async fn claim(
     let mine = || SiteBuild::query().filter(SiteBuild::id.eq(build.id) & SiteBuild::job_id.eq(job));
     let claimed = db::transaction(async |_| {
         Server::query().lock_for_update().find_or_fail(build.server_id).await?;
-        let mut site = Site::query().lock_for_update().find_or_fail(build.site_id).await?;
+        let mut site = Site::for_work().lock_for_update().find_or_fail(build.site_id).await?;
         let mut deployment = Deployment::find_or_fail(build.deployment_id).await?;
         let overtaken = site.next_push.is_some() && of_a_push(&deployment);
         if deployment.release_id != release.id || overtaken || site.removing() || !its_turn(build).await? {
@@ -798,7 +787,7 @@ async fn wait_again(build: &SiteBuild, job: Uuid) -> laravel::Result<Result<Next
         return Ok(Err((Of::Job(job), End::failed(TroubleCode::Server, text))));
     }
     let ended = db::transaction(async |_| {
-        let site = Site::query().lock_for_update().find_or_fail(build.site_id).await?;
+        let site = Site::for_work().lock_for_update().find_or_fail(build.site_id).await?;
         let deployment = Deployment::find_or_fail(build.deployment_id).await?;
         let sent_at = SiteBuild::find_or_fail(build.id).await?.sent_at;
         if of_a_push(&deployment) && sent_at.is_some_and(|sent_at| sent_at < site.builds_since) {
@@ -1037,7 +1026,7 @@ fn step_key(step: JobStep) -> Option<&'static str> {
 async fn note_progress(build: &SiteBuild, job: Uuid, status: &JobStatus) -> laravel::Result<Option<SiteBuild>> {
     let report = status.build.clone().unwrap_or_default();
     db::transaction(async |_| {
-        Site::query().lock_for_update().find_or_fail(build.site_id).await?;
+        Site::for_work().lock_for_update().find_or_fail(build.site_id).await?;
         let Some(mut build) = SiteBuild::query()
             .filter(SiteBuild::id.eq(build.id) & SiteBuild::state.eq(BuildState::Running))
             .filter(SiteBuild::job_id.eq(job))
@@ -1288,7 +1277,7 @@ async fn close(id: u64, of: Of, end: End) -> laravel::Result<Option<Ended>> {
     // Boxed: with the transaction around it, this overflows a worker's stack in debug builds.
     let work = Box::pin(async {
         let known = SiteBuild::find_or_fail(id).await?;
-        let site = Site::query().lock_for_update().find_or_fail(known.site_id).await?;
+        let site = Site::for_work().lock_for_update().find_or_fail(known.site_id).await?;
         let mut build = SiteBuild::query().lock_for_update().find_or_fail(id).await?;
         let mut deployment = Deployment::find_or_fail(build.deployment_id).await?;
         let the_same = match of {
@@ -1469,7 +1458,11 @@ pub async fn stop(remote: &dyn Remote, user: &User, deployment: &Deployment) -> 
         let Some(build) = SiteBuild::of(deployment.id).await?.filter(SiteBuild::is_open) else {
             break;
         };
-        let site = Site::find_or_fail(build.site_id).await?;
+        let Some(site) = Site::for_job(build.site_id).await? else {
+            return Ok(Err(
+                "Sokmo cannot read this site's language. Update Sokmo before stopping the build.".into(),
+            ));
+        };
         let mut packed = None;
         if let Some(job) = build.job_id {
             let server = Server::find_or_fail(build.server_id).await?;
@@ -1567,6 +1560,11 @@ pub async fn packed(deployment_id: u64) -> laravel::Result<Option<String>> {
 
 /// Before the removal of a site: ends its build, and removes a packed release that no deploy took.
 pub(crate) async fn clear_for_removal(connection: &Connection, site: &Site) -> laravel::Result<()> {
+    if !Site::for_work().filter(Site::id.eq(site.id)).exists().await? {
+        return Err(laravel::Error::msg(
+            "Sokmo cannot read this site's language. Update Sokmo before removing it.",
+        ));
+    }
     for look in 0.. {
         let open = SiteBuild::open().filter(SiteBuild::site_id.eq(site.id));
         let Some(build) = open.first().await? else {

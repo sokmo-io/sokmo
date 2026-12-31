@@ -43,6 +43,7 @@ pub async fn start_due() -> laravel::Result<()> {
     let now = laravel::now().timestamp();
     let due = BackupPlan::query()
         .filter(BackupPlan::site_id.is_in(Server::database_site_ids()))
+        .filter(BackupPlan::site_id.is_in(Site::work_ids()))
         .filter(BackupPlan::every.ne(BackupEvery::Off))
         // A plan from before there were tests has no time yet.
         .filter(BackupPlan::next_test_at.is_null() | BackupPlan::next_test_at.le(now))
@@ -185,7 +186,7 @@ async fn next_test(server_id: u64) -> laravel::Result<Option<(i64, bool)>> {
     let held = BackupRestore::unknown()
         .filter(BackupRestore::site_id.is_not_null())
         .select_column(BackupRestore::site_id);
-    BackupRestore::known()
+    restores::for_work()
         .filter(BackupRestore::site_id.is_not_in(held))
         .filter(db::raw!("backup_restores.id = ANY({ids}::bigint[])"))
         .filter(BackupRestore::finished_at.is_null())
@@ -231,7 +232,7 @@ pub(super) async fn watched(test: &BackupRestore) -> laravel::Result<bool> {
 
 /// Lets the server go on with the next first copy when a test is over.
 pub async fn after_job(id: u64) -> laravel::Result<()> {
-    let test = BackupRestore::known()
+    let test = restores::for_work()
         .find(id)
         .await?
         .filter(|test| test.purpose.is_test() && test.finished_at.is_some());
@@ -283,7 +284,7 @@ pub async fn start_now(user: &User, site: &Site) -> laravel::Result<()> {
 }
 
 async fn locked(site_id: u64) -> laravel::Result<Option<Site>> {
-    let site = backups::lock_sites(&[site_id]).await?.pop();
+    let site = backups::lock_for_backup(&[site_id]).await?.pop();
     Ok(site.filter(|site| !site.removing()))
 }
 
@@ -404,7 +405,7 @@ pub(super) fn never_started(restore: &BackupRestore) -> Why {
 /// The removal of a copy that waits for a newer agent does not go first either: that can take days.
 pub(super) async fn in_the_way(server_id: u64, test: &BackupRestore) -> laravel::Result<bool> {
     let works_since = restores::ago(restores::WORKS_AT_MOST_HOURS.hours());
-    let waiting = BackupRestore::known()
+    let waiting = restores::for_work()
         .filter(BackupRestore::server_id.eq(server_id) & BackupRestore::finished_at.is_null())
         .filter(BackupRestore::purpose.eq(RestorePurpose::Keep))
         .filter(db::raw!(
@@ -419,7 +420,7 @@ pub(super) async fn in_the_way(server_id: u64, test: &BackupRestore) -> laravel:
     let site = test.site_id.map(i64::try_from).transpose()?;
     let needed = !for_first_copies(None, Some(test.id)).await?.is_empty();
     let now = laravel::now().timestamp();
-    let copies = Backup::known()
+    let copies = Backup::for_work()
         .filter(Backup::server_id.eq(server_id) & Backup::status.eq(BackupStatus::Queued))
         .filter(Backup::start_after.is_null() | Backup::start_after.le(now))
         .filter(db::raw!("NOT (first AND {needed})"))
@@ -463,7 +464,7 @@ pub(super) async fn in_the_way(server_id: u64, test: &BackupRestore) -> laravel:
                 WHERE site_id = sites.id AND finished_at IS NULL AND step <> 'setup'
         ))"
     );
-    Site::query()
+    Site::for_work()
         .filter(Site::server_id.eq(server_id) | Site::database_server_id.eq(server_id))
         .filter(db::exists(deploy) | other_work)
         .exists()
@@ -473,7 +474,7 @@ pub(super) async fn in_the_way(server_id: u64, test: &BackupRestore) -> laravel:
 /// Stops the tests on these servers for something that goes first. They wait, and run again. One that cannot be
 /// stopped does not keep the others, and the first trouble is returned.
 pub async fn make_way(remote: &dyn Remote, server_ids: &[u64]) -> laravel::Result<()> {
-    let running = BackupRestore::known()
+    let running = restores::for_work()
         .filter(BackupRestore::server_id.is_in(server_ids) & BackupRestore::finished_at.is_null())
         .filter(BackupRestore::purpose.ne(RestorePurpose::Keep) & BackupRestore::job_id.is_not_null())
         .get()
@@ -531,7 +532,7 @@ pub(super) async fn stops(id: u64, job: Uuid, cause: StopCause) -> laravel::Resu
 
 /// This test, unless it is over or its job is another one by now.
 fn with_job(id: u64, job: Uuid) -> db::Builder<BackupRestore> {
-    BackupRestore::known()
+    restores::for_work()
         .filter(BackupRestore::id.eq(id) & BackupRestore::job_id.eq(Some(job)) & BackupRestore::finished_at.is_null())
 }
 
@@ -553,7 +554,7 @@ pub(super) async fn wait_again(id: u64, job: Uuid, attempt: i16) -> laravel::Res
     db::transaction(async |_| {
         // The end of a test can put the next one in line, and that holds the server and the site.
         if let Some(site_id) = seen.site_id {
-            backups::lock_sites(&[site_id]).await?;
+            backups::lock_for_backup(&[site_id]).await?;
         }
         let Some(test) = with_job(id, job).lock_for_update().first().await? else {
             return Ok(());
@@ -782,7 +783,7 @@ async fn record(test: &BackupRestore) -> laravel::Result<()> {
 /// Weekly tests that did not start yet go with their schedule, also one that a worker prepares: it looks
 /// again before it sends the job. One that runs may finish.
 pub(super) async fn stop_waiting(site_ids: &[u64]) -> laravel::Result<()> {
-    let waiting = BackupRestore::known()
+    let waiting = restores::for_work()
         .filter(BackupRestore::site_id.is_in(site_ids) & BackupRestore::finished_at.is_null())
         .filter(BackupRestore::purpose.eq(RestorePurpose::WeeklyTest))
         .filter(BackupRestore::job_id.is_null());
