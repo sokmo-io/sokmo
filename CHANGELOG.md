@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**A server that was set up with other choices says which ones.** When the last step of a setup finds another role or web
+server than you picked, it names what is there and says to add the server again with it
+([#1298](https://github.com/sokmo-io/sokmo/issues/1298)).
+
 **A panel of your own runs in Docker.** Without `SOKMO_DEMO` the image opens an empty panel, keeps its data in a volume
 and prints the link for your account. To add servers it needs an `https://` address in front of it: see
 [docs/docker.md](docs/docker.md) ([#851](https://github.com/sokmo-io/sokmo/issues/851)).

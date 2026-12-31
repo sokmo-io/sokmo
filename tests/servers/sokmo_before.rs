@@ -539,16 +539,28 @@ echo on"#
         bash(dir.path(), &program)
     };
     let on = (Some(0), "on".to_owned());
-    let other = (Some(3), "This server was provisioned for a different role.".to_owned());
+    let refused = |kind: &str| {
+        let again = "Add it to Sokmo again with the same choices.";
+        (Some(3), format!("This server was in Sokmo before, as {kind}. {again}"))
+    };
     assert_eq!(run("database"), on);
     write(dir.path(), KEY_FILE, "restrict old\n");
-    assert_eq!(run("database"), other);
+    assert_eq!(run("database"), refused("an app and database server"));
     assert_eq!(run("app_database"), on);
     write(dir.path(), "var/lib/sokmo/role.json", "\"database\"\n");
     assert_eq!(run("database"), on);
-    assert_eq!(run("app_database"), other);
-    write(dir.path(), "var/lib/sokmo/role.json", "");
-    assert_eq!(run("app_database"), other);
+    assert_eq!(run("app_database"), refused("a database server"));
+    write(dir.path(), "var/lib/sokmo/role.json", "\"app\"\n");
+    assert_eq!(run("database"), refused("an app server"));
+    for unreadable in ["", "\"later\"\n"] {
+        write(dir.path(), "var/lib/sokmo/role.json", unreadable);
+        let (code, said) = run("app_database");
+        assert_eq!(code, Some(3));
+        assert!(
+            said.starts_with("Sokmo could not read what this server was set up as."),
+            "{said}"
+        );
+    }
 }
 
 /// The ID stands beside the key, and somebody can have changed or removed it.
