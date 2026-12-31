@@ -250,9 +250,8 @@ fn caught_up(deploy: &Deployment, live: Option<u64>) -> bool {
 /// [`deploy_again`] for the site, also when the copy is gone or a newer restore stands there.
 pub async fn site_misses_deploy(asked_for: &[BackupRestore]) -> laravel::Result<bool> {
     for restore in asked_for {
-        // The site uses this one, or stayed with it. What its database of before misses is over.
-        if restore.switched_at.is_some() {
-            return Ok(false);
+        if let Some(switched) = restore.switched_at {
+            return deploys::after_switch(restore, switched).await;
         }
         if deploy_again(restore).await? {
             return Ok(true);

@@ -80,6 +80,7 @@ const ready: Restore = {
     deploys: ['2026-12-22T09:00:00Z', '2026-12-22T15:00:00Z'],
     unsure: false,
     deploy_again: false,
+    has_redis: false,
     created_at: at,
     switched_at: null,
     finished_at: null,
@@ -210,6 +211,21 @@ it('compares both databases, and switches only with the name of the site', () =>
     expect(post).toHaveBeenCalledTimes(1);
 });
 
+it('says which jobs run again and warns about Redis only when the site has it', () => {
+    const dialog = (has_redis: boolean) => {
+        show({ ...ready, has_redis, deploys: [] });
+        act(() => buttons('Switch the site')[0].click());
+        const words = document.querySelector('dialog[open]')!.textContent;
+        expect(words).toContain('Jobs that waited in the database at backup time can run again.');
+        act(() => inDialog('Cancel').click());
+        return words;
+    };
+    expect(dialog(false)).not.toContain('Redis');
+    expect(dialog(true)).toContain(
+        'The restore leaves Redis unchanged. Its cache can hold old answers and its queue can hold jobs for data that is gone.',
+    );
+});
+
 it('shows what is lost before it goes back, and how much space a removal gives', () => {
     const remove = vi.spyOn(router, 'delete').mockImplementation(() => {});
     show(live, { disk });
@@ -248,6 +264,18 @@ it('marks the deploys since the switch before it goes back, and says that their 
     expect(before).not.toContain(again);
 });
 
+it('asks for a deploy after switching, even after the old database is gone', () => {
+    const reminder = 'Deploy the site again to run the missing migrations.';
+    for (const restore of [live, null, ready]) {
+        show(restore, { deploy_again: true });
+        expect(text()).toContain(reminder);
+        expect(text()).not.toContain('only in the restored database');
+        expect(text()).not.toContain('uses its own database again');
+    }
+    show(live, { deploy_again: false });
+    expect(text()).not.toContain(reminder);
+});
+
 it('asks for a deploy after going back, until the site had one', () => {
     show({ ...ready, deploy_again: true });
     expect(text()).toContain('Deploy the site again, so they run here too.');
@@ -258,7 +286,7 @@ it('asks for a deploy after going back, until the site had one', () => {
 });
 
 it('asks for that deploy once, also when the copy is gone or a newer restore stands there', () => {
-    const times = () => text().split('ran its migrations only in the restored database').length - 1;
+    const times = () => text().split('Deploy the site again').length - 1;
     show(null, { deploy_again: true });
     expect(times()).toBe(1);
     show(ready, { deploy_again: true });

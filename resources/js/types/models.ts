@@ -2012,6 +2012,7 @@ export interface Restore {
     deploys: Timestamp[];
     /** The site went back to its own database, which has not had the migrations of the live release. */
     deploy_again: boolean;
+    has_redis: boolean;
     created_at: Timestamp;
     switched_at: Timestamp | null;
     finished_at: Timestamp | null;

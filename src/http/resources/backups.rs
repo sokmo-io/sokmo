@@ -207,6 +207,7 @@ pub struct RestoreState {
     pub deploys: Vec<Timestamp>,
     /// The site went back to its own database, which has not had the migrations of the live release.
     pub deploy_again: bool,
+    pub has_redis: bool,
     pub created_at: Timestamp,
     pub switched_at: Option<Timestamp>,
     pub finished_at: Option<Timestamp>,
@@ -214,7 +215,7 @@ pub struct RestoreState {
 
 impl RestoreState {
     /// Needs the backup.
-    pub fn of(restore: &BackupRestore, deploys: Vec<Timestamp>, deploy_again: bool) -> Self {
+    pub fn of(restore: &BackupRestore, deploys: Vec<Timestamp>, deploy_again: bool, has_redis: bool) -> Self {
         Self {
             id: restore.public_id,
             status: restore.status,
@@ -245,6 +246,7 @@ impl RestoreState {
                 || crate::actions::restores::cleaning_up(restore),
             deploys,
             deploy_again,
+            has_redis,
             created_at: restore.created_at,
             switched_at: restore.switched_at,
             finished_at: restore.finished_at,

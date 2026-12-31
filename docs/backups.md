@@ -252,10 +252,10 @@ Restoring from the panel works for PostgreSQL. A backup of [MySQL or MariaDB](#m
 What a switch means:
 
 - **Newer data is missing.** The site no longer sees what the app saved after the backup. It is still in the old database until you remove that one. When you go back, what the app saved since the switch stays in the restored one.
-- **Migrations.** If you deployed after the backup, deploy again after the switch, so the newer migrations run. Do that before you remove the old database, because without it you cannot go back. The same goes for the way back: if you deployed after the switch, only the restored database had those migrations, so deploy again after going back. Both dialogs say how many deploys there were. After going back, the page keeps saying it until you deployed, or rolled back to a release that does not need them.
-- **Jobs and sign-ins** in the database are those of the backup. Jobs that waited then run again, such as emails.
+- **Migrations.** If a deploy ran migrations after the backup, deploy again before you remove the old database. Sokmo looks at the latest 64 deploys that may have run one, of any release. It uses the start of the step or, for older steps without a time, the start of the deploy. A migration can finish even if the deploy later fails or rolls back. When the log confirms a missed migration, **Backups** reminds you until a deploy that started after the switch succeeds with its migration step. Switching back and forth without that deploy keeps the reminder. If you go back, deploy again to run any migrations the old database missed.
+- **Jobs and sign-ins** in the database are those of the backup. Jobs that waited in the database at backup time can run again.
 - **Uploaded files** are not in a backup, so they stay as they are now.
-- **Redis** stays as it is now too. Its cache can hold answers from before the restore, and its queue can hold jobs for data that is not there any more.
+- **Redis** stays unchanged. If your site has Redis, the switch dialog warns that its cache can hold old answers and its queue can hold jobs for data that is gone.
 
 Good to know:
 

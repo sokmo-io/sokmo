@@ -1066,7 +1066,7 @@ export interface SiteBackups {
     disk: BackupDisk | null;
     /** The second database of the site, or why there is none. */
     restore: Restore | null;
-    /** The site went back to its own database, which has not had the migrations of the live release. */
+    /** The database now in use missed migrations of the live release. */
     deploy_again?: boolean;
     /** Temporary databases that a restore or a test left and that are not gone yet. */
     leftovers?: Leftover[];

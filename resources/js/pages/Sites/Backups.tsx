@@ -239,12 +239,8 @@ function LoadedPanel({
                     </Banner>
                 )}
                 {deploy_again && !(restore?.status === 'ready' && restore.deploy_again) && (
-                    <Banner
-                        tone="warn"
-                        icon="rollback"
-                        title="The live release ran its migrations only in the restored database."
-                    >
-                        The site uses its own database again, which does not have them yet. Deploy the site again.
+                    <Banner tone="warn" icon="database" title="This database is missing changes from the live release.">
+                        Deploy the site again to run the missing migrations.
                     </Banner>
                 )}
                 <Leftovers leftovers={backups.leftovers ?? []} />
