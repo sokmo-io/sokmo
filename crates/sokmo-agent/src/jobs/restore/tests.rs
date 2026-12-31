@@ -444,7 +444,7 @@ impl Fixture {
             database: DatabaseIdentity {
                 name: format!("sokmo_5r_{name}"),
                 // Every site has its own, and the tests share one server.
-                owner: format!("owner-{name}"),
+                owner: format!("owner-{}", name.replace('_', "-")),
                 kind: Default::default(),
             },
             id: format!(
@@ -515,7 +515,12 @@ impl Fixture {
 
     fn programs(&self) -> Programs {
         Programs {
-            prefix: Vec::new(),
+            // The switch helper connects directly. OldCluster has no Unix socket.
+            prefix: if self.host.port == 5432 {
+                Vec::new()
+            } else {
+                ["/usr/bin/env", "PGHOST=127.0.0.1"].map(Into::into).into()
+            },
             bin: self.host.bin.clone(),
             host: "127.0.0.1".into(),
             port: self.host.port,
@@ -1979,3 +1984,4 @@ fn restore_problems_recheck_a_failed_read_or_empty_size_once() {
 }
 
 mod missing;
+mod promotion;

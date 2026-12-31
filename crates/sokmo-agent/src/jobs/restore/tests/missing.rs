@@ -55,7 +55,7 @@ impl Host for Server {
             ("pg_catalog.pg_extension", "plpgsql\npostgis"),
             ("SHOW data_directory", "/data"),
             ("max_wal_size", "0\n7"),
-            ("FROM pg_class", "0\n2"),
+            ("SELECT count(*) FROM pg_class", "0\n2"),
             ("pg_database_size", "100"),
         ] {
             if sql.contains(part) {
@@ -383,4 +383,12 @@ fn a_locale_absent_from_postgresql_has_its_own_reason() {
         .create(&[], &Source::Backup { login, locale })
         .unwrap_err();
     assert_eq!(error.downcast_ref(), Some(&JobProblem::DatabaseLocaleUnavailable));
+}
+
+#[test]
+fn the_unfinished_copy_leaves_personal_logins_for_the_switch() {
+    let server = Server::default();
+    assert_eq!(server.restore(PROGRAM).problem, None);
+    let sql = server.sql.borrow();
+    assert!(!sql.contains("ALTER DEFAULT PRIVILEGES") && !sql.contains("GRANT CONNECT"));
 }

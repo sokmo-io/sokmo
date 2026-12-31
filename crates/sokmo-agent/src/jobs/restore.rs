@@ -30,6 +30,7 @@ use crate::remote_db::{query, query_for, random, safely, signed_in};
 
 mod create;
 mod locale;
+mod promotion;
 
 use create::Source;
 
@@ -403,7 +404,7 @@ impl<H: Host> Restore<'_, H> {
         // Up to the first try nothing has happened, so an error is an answer too.
         match self.has(copy, None) {
             Ok(true) => {}
-            Ok(false) => return Ok(Some(JobProblem::CopyMissing)),
+            Ok(false) => return Ok(Some(self.absent(copy, None)?.unwrap_or(JobProblem::CopyMissing))),
             Err(_) => return Ok(Some(JobProblem::SwitchFailed)),
         }
         let Ok(oids) = self.switch_oids(copy) else {
@@ -453,6 +454,11 @@ impl<H: Host> Restore<'_, H> {
     }
 
     fn close_connections(&self, oids: &SwitchOids) -> Result<Child> {
+        self.close_while_named(&self.database.name, oids.live, Some(oids.copy))
+    }
+
+    fn close_while_named(&self, name: &str, oid: u32, also: Option<u32>) -> Result<Child> {
+        let also = also.map(|other| format!(", '{other}'")).unwrap_or_default();
         // Take the list before checking the name, so even a rename between statements cannot add new connections.
         // With another isolation level the block would never see the new name.
         let sql = format!(
@@ -463,8 +469,8 @@ DECLARE
   until timestamptz := clock_timestamp() + interval '7 seconds';
 BEGIN
   WHILE clock_timestamp() < until LOOP
-    SELECT array_agg(pid) INTO sessions FROM pg_stat_activity WHERE datid IN ('{live}', '{copy}');
-    EXIT WHEN NOT EXISTS (SELECT FROM pg_database WHERE oid = '{live}' AND datname = '{name}');
+    SELECT array_agg(pid) INTO sessions FROM pg_stat_activity WHERE datid IN ('{oid}'{also});
+    EXIT WHEN NOT EXISTS (SELECT FROM pg_database WHERE oid = '{oid}' AND datname = '{name}');
     PERFORM pg_terminate_backend(pid) FROM unnest(sessions) AS s(pid);
     PERFORM pg_stat_clear_snapshot();
     PERFORM pg_sleep(0.02);
@@ -473,9 +479,6 @@ END
 $sokmo$;
 ",
             named(self.id),
-            live = oids.live,
-            copy = oids.copy,
-            name = self.database.name,
         );
         let mut command = self.programs.command("psql");
         command.args([
@@ -497,11 +500,15 @@ $sokmo$;
     }
 
     pub fn remove(&self, copy: &str, job: Option<&str>) -> Result<Option<JobProblem>> {
-        if self.has(copy, job)? {
-            let sql = format!("DROP DATABASE \"{copy}\" WITH (FORCE);");
-            if query(self.host, "postgres", &sql).is_err() {
-                return Ok(Some(JobProblem::RemoveFailed));
-            }
+        if !self.has(copy, job)? {
+            return match job {
+                Some(_) => self.absent(copy, job),
+                None => Ok(None),
+            };
+        }
+        let sql = format!("DROP DATABASE \"{copy}\" WITH (FORCE);");
+        if query(self.host, "postgres", &sql).is_err() {
+            return Ok(Some(JobProblem::RemoveFailed));
         }
         Ok(None)
     }
@@ -866,13 +873,9 @@ pub fn switch_happened(host: &impl Host, id: &str, cleanup: Cleanup) -> Result<b
 
 /// The mark is written in the same transaction as the names.
 fn switched(host: &impl Host, id: &str, cleanup: Cleanup) -> Result<bool> {
-    let sql =
-        format!("SELECT count(*) FROM pg_database WHERE shobj_description(oid, 'pg_database') LIKE 'sokmo:%:{id}';");
-    match query_for(host, &cleanup.seconds()?, "postgres", &sql)?.trim() {
-        "0" => Ok(false),
-        "1" => Ok(true),
-        _ => anyhow::bail!("Unexpected switch count from PostgreSQL"),
-    }
+    let old =
+        format!("SELECT count(*) FROM pg_database WHERE shobj_description(oid, 'pg_database') LIKE 'sokmo:%:{id}'");
+    promotion::proved(host, cleanup, &old, &format!("job = '{id}'"))
 }
 
 fn is_extension(name: &str) -> bool {

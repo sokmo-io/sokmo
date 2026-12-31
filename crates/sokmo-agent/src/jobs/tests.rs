@@ -424,6 +424,7 @@ fn switch(id: &str) -> Vec<u8> {
     let request = JobRequest {
         id: id.into(),
         work: JobWork::SwitchDatabase {
+            allow_missing: false,
             database: database(),
             copy: "planted_name_restored_20261223_040506".into(),
             keep_as: "planted_name_before_20261223_040507".into(),

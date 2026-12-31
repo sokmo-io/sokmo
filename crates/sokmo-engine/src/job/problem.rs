@@ -114,6 +114,10 @@ pub enum JobProblem {
     RestoreIncomplete,
     /// The databases could not change names. Nothing was changed.
     SwitchFailed,
+    /// A switch into a missing name found a database there.
+    DatabaseAppeared,
+    /// This switch had no old database to keep.
+    NoPreviousDatabase,
     /// The copy is not on the server, or not Sokmo's.
     CopyMissing,
     /// PostgreSQL did not remove the copy.
@@ -445,6 +449,12 @@ impl JobProblem {
             Self::SwitchFailed => {
                 "The database was busy the whole time, so nothing was changed. Try again in a quieter moment."
             }
+            Self::DatabaseAppeared => {
+                "A database now has the site's name. Check which database the site uses before switching."
+            }
+            Self::NoPreviousDatabase => {
+                "There was no previous database to keep. To use another backup, restore it first."
+            }
             Self::CopyMissing => "This copy of the database is no longer on the server.",
             Self::RemoveFailed => "PostgreSQL could not remove the copy. Try again.",
             _ => self.message(),
@@ -508,6 +518,8 @@ impl JobProblem {
             | Self::RestoreFailed
             | Self::RestoreIncomplete
             | Self::SwitchFailed
+            | Self::DatabaseAppeared
+            | Self::NoPreviousDatabase
             | Self::CopyMissing
             | Self::RemoveFailed => self.message_for_backup(),
             Self::CodeRefused

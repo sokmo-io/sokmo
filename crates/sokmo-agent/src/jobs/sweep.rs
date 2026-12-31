@@ -94,6 +94,9 @@ pub(super) fn allow_missing(work: &JobWork) -> bool {
         JobWork::RestoreDatabase {
             allow_missing: true,
             ..
+        } | JobWork::SwitchDatabase {
+            allow_missing: true,
+            ..
         }
     )
 }
@@ -135,8 +138,9 @@ impl<H: Host> Jobs<'_, H> {
         if !matches!(admission, Admission::Ready) {
             return Ok(admission);
         }
-        if let JobWork::RestoreDatabase { database, .. } = work
+        if let Some(database) = work.database()
             && database.kind == DatabaseKind::Postgresql
+            && (matches!(work, JobWork::RestoreDatabase { .. }) || allow_missing(work))
         {
             return Ok(match source(self.host, database, allow_missing(work)) {
                 Ok(_) => Admission::Ready,

@@ -22,6 +22,10 @@ impl Source {
         let Self::Backup { login, .. } = self else {
             return String::new();
         };
+        Self::missing_guard(database, *login)
+    }
+
+    pub(super) fn missing_guard(database: &DatabaseIdentity, login: u32) -> String {
         let DatabaseIdentity { name, owner, .. } = database;
         format!(
             r#"SELECT NOT EXISTS (SELECT FROM pg_database WHERE datname = '{name}')
