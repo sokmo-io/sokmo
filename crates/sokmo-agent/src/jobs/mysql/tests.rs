@@ -22,7 +22,10 @@ struct Server {
     asked: RefCell<Vec<(String, String)>>,
     version: &'static str,
     free: Cell<u64>,
-    live: u64,
+    live: Option<u64>,
+    refuse_copy: bool,
+    refuse_login: bool,
+    refuse_query: Option<&'static str>,
     /// What a job before left.
     left: RefCell<String>,
     /// The connections that are still open, one answer each time.
@@ -76,7 +79,22 @@ impl Host for Server {
         let user = args.iter().find_map(|arg| arg.strip_prefix("--user=")).unwrap();
         let sql = String::from_utf8(input.to_vec()).unwrap();
         self.asked.borrow_mut().push((user.to_owned(), sql.clone()));
+        ensure!(!self.refuse_copy || !sql.contains("CREATE USER"), "account refused");
+        if sql.contains("SUM(file_size)") || sql.contains("schemata s") {
+            assert_eq!(args[1], "60");
+        }
+        ensure!(
+            !self.refuse_query.is_some_and(|query| sql.contains(query)),
+            "query timed out"
+        );
         match sql.as_str() {
+            "SELECT 1;" => {
+                assert_eq!(user, ACCOUNT);
+                assert!(args.contains(&format!("--database={COPY}").as_str()));
+                assert_eq!(args[1], "15");
+                ensure!(!self.refuse_login, "login refused");
+                Ok("1\n".into())
+            }
             "SELECT @@GLOBAL.net_write_timeout;" => Ok(self.write_timeout.context("read failed")?.into()),
             "SET GLOBAL net_write_timeout = 21600;" => {
                 ensure!(!self.refuse_change, "change failed");
@@ -109,7 +127,9 @@ impl Server {
         } else if sql.contains("engine <> 'InnoDB' ORDER BY") {
             "searches\nold\u{202e}log\n".into()
         } else if sql.contains("schemata s") {
-            format!("shop\t{}\n", self.live)
+            self.live.map(|size| format!("shop\t{size}\n")).unwrap_or_default()
+        } else if sql.starts_with("SELECT COUNT(*) FROM information_schema.schemata") {
+            "0".into()
         } else if sql.contains("CONCAT('SELECT COUNT(*)") {
             format!("SELECT COUNT(*) FROM `{COPY}`.`orders`;\n")
         } else if match self.kind() {
@@ -133,7 +153,10 @@ fn server() -> Server {
         asked: RefCell::default(),
         version: "9.7.4",
         free: Cell::new(1 << 40),
-        live: 1 << 30,
+        live: Some(1 << 30),
+        refuse_copy: false,
+        refuse_login: false,
+        refuse_query: None,
         left: RefCell::default(),
         open: RefCell::default(),
         counts: "3\n",
@@ -395,7 +418,7 @@ fn a_test_says_why_a_backup_does_not_come_back() {
     assert_eq!(said(full), Some(JobProblem::RestoreFailed));
     server.free.set((1 << 30) + RESERVE);
     let small = Server {
-        live: 1,
+        live: Some(1),
         ..self::server()
     };
     small.free.set(2 * RESERVE - 1);
@@ -596,5 +619,85 @@ fn mariadb_checks_the_wait_before_the_dump_even_when_it_cannot_change_it() {
         let calls: Vec<_> = asked.iter().map(|(who, sql)| (who.as_str(), sql.as_str())).collect();
         assert_eq!(calls, expected.into_iter().map(|sql| ("root", sql)).collect::<Vec<_>>());
         assert_eq!(command.output().unwrap().stdout, b"started\n");
+    }
+}
+
+#[test]
+fn restore_problems_with_unreadable_sizes_say_nothing_about_the_backup() {
+    struct Unreadable;
+    impl Host for Unreadable {
+        fn config(&self, _: &str) -> Result<Option<String>> {
+            Ok(None)
+        }
+
+        fn run(&self, _: &str, _: &[&str], _: &[u8], _: &[i32]) -> Result<String> {
+            Ok("shop\tunknown".into())
+        }
+    }
+    for server in [server(), mariadb()] {
+        let database = server.site();
+        let mysql = Mysql {
+            host: &Unreadable,
+            bin: "/usr/bin",
+            id: ID,
+            database: &database,
+        };
+        let error = mysql.short_of(1).unwrap_err();
+        assert_eq!(
+            serde_json::to_value(error.downcast_ref::<JobProblem>()).unwrap(),
+            "database_unreadable"
+        );
+    }
+}
+
+#[test]
+fn restore_problems_signing_in_to_the_copy_are_about_setup() {
+    for mut server in [server(), mariadb()] {
+        server.refuse_login = true;
+        let error = server.job(&server.site()).make_copy().unwrap_err();
+        assert_eq!(error.downcast_ref(), Some(&JobProblem::DatabaseSetupFailed));
+    }
+}
+
+#[test]
+fn restore_problems_making_the_account_are_about_setup() {
+    for mut server in [server(), mariadb()] {
+        server.refuse_copy = true;
+        let error = server.job(&server.site()).make_copy().unwrap_err();
+        assert_eq!(
+            serde_json::to_value(error.downcast_ref::<JobProblem>()).unwrap(),
+            "database_setup_failed"
+        );
+    }
+}
+
+#[test]
+fn restore_problems_recheck_a_missing_size_once() {
+    for mut server in [server(), mariadb()] {
+        server.live = None;
+        let error = server.job(&server.site()).short_of(1).unwrap_err();
+        assert_eq!(error.downcast_ref(), Some(&JobProblem::DatabaseMissing));
+        assert_eq!(
+            all(&server, "root")
+                .matches("SELECT COUNT(*) FROM information_schema.schemata")
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn mysql_copy_queries_can_fail_after_import() {
+    for mut server in [server(), mariadb()] {
+        for sql in ["SELECT CONCAT", "orders", "SUM(file_size)"] {
+            server.refuse_query = Some(sql);
+            let error = server.job(&server.site()).count(1).unwrap_err();
+            assert_eq!(error.downcast_ref(), Some(&JobProblem::DatabaseUnavailable), "{sql}");
+        }
+        server.refuse_query = None;
+        assert_eq!(
+            server.job(&server.site()).count(2).unwrap(),
+            Err(JobProblem::RestoreIncomplete)
+        );
     }
 }

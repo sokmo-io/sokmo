@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use sokmo_engine::copies::COPIES_AGENT;
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::deploy::keys;
-use sokmo_engine::job::{JobAnswer, JobProblem, JobRequest, JobState, JobStatus, JobStep};
+use sokmo_engine::job::{JobAnswer, JobProblem, JobRequest, JobState, JobStatus, JobStep, JobWork};
 use sokmo_engine::mysql::agent_for;
 use sokmo_engine::restore::{Copy, Download, RESTORE_AGENT, copy_name, is_copy_name};
 
@@ -32,8 +32,8 @@ use super::{
 use crate::jobs::MoveRestore;
 use crate::models::{
     ActorType, AuditLog, Backup, BackupKey, BackupRestore, BackupStatus, Deployment, DeploymentStep, LineTone,
-    RestoreLine, RestorePurpose, RestoreStatus, RestoreStep, Server, ServerStatus, SetupStatus, Site, StepStatus,
-    StopCause, StorageConnection, User,
+    RestoreHelp, RestoreLine, RestorePurpose, RestoreStatus, RestoreStep, Server, ServerStatus, SetupStatus, Site,
+    StepStatus, StopCause, StorageConnection, User,
 };
 use crate::services::backup_files::{self, Unopened};
 use crate::services::commands;
@@ -480,6 +480,7 @@ async fn halt(remote: &dyn Remote, restore: &BackupRestore, reason: &str) -> lar
         if !can_stop(&restore) {
             return Ok(false);
         }
+        let mut end = End::Stopped(reason.to_owned());
         if let (Some(server_id), Some(job)) = (restore.server_id, restore.job_id) {
             restore_tests::stops(restore.id, job, StopCause::Person).await?;
             let server = Server::find_or_fail(server_id).await?;
@@ -496,6 +497,14 @@ async fn halt(remote: &dyn Remote, restore: &BackupRestore, reason: &str) -> lar
                 Some(status) if status.state == JobState::Succeeded => {
                     settle(&restore, End::Done(Some(Box::new(status)))).await?;
                     return Ok(false);
+                }
+                Some(status) if status.state == JobState::Failed => {
+                    let mut why = follow::explain(&status, &server.name, server.public_id);
+                    // Stop rules out the retry that could confirm a first refusal.
+                    if why.fault == Fault::Unsure && restore.attempt == 1 {
+                        why.fault = Fault::Other;
+                    }
+                    end = End::Failed(why);
                 }
                 None => match happened(&ssh, &restore).await {
                     Happened::Yes => {
@@ -531,8 +540,9 @@ async fn halt(remote: &dyn Remote, restore: &BackupRestore, reason: &str) -> lar
                 _ => {}
             }
         }
-        if settle(&restore, End::Stopped(reason.to_owned())).await? {
-            return Ok(true);
+        let stopped = matches!(end, End::Stopped(_));
+        if settle(&restore, end).await? {
+            return Ok(stopped);
         }
         // Its job was sent since the page was loaded, so that one has to stop.
         match BackupRestore::known().find(restore.id).await? {
@@ -651,6 +661,7 @@ fn line(tone: LineTone, text: impl Into<String>) -> RestoreLine {
         tone,
         text: text.into(),
         step: None,
+        help: None,
     }
 }
 
@@ -737,7 +748,7 @@ async fn call_off_late_switch(restore: &BackupRestore) -> laravel::Result<bool> 
         };
         let why = "Sokmo could not start this in time, so nothing was changed. Try again.".to_owned();
         record(&restore, &End::Failed(why.clone().into())).await?;
-        undone(restore, RestoreStatus::Failed, why).await?;
+        undone(restore, RestoreStatus::Failed, why.into()).await?;
         Ok(true)
     })
     .await
@@ -916,6 +927,7 @@ pub(super) struct Why {
     pub fault: Fault,
     /// In words that a person reads.
     pub text: String,
+    pub help: Option<RestoreHelp>,
 }
 
 impl From<String> for Why {
@@ -923,6 +935,7 @@ impl From<String> for Why {
         Self {
             fault: Fault::Other,
             text,
+            help: None,
         }
     }
 }
@@ -932,6 +945,14 @@ impl Why {
         Self {
             fault: Fault::Backup,
             text: text.into(),
+            help: None,
+        }
+    }
+
+    pub(super) fn line(&self) -> RestoreLine {
+        RestoreLine {
+            help: self.help,
+            ..line(LineTone::Bad, &self.text)
         }
     }
 }
@@ -988,7 +1009,7 @@ async fn send(remote: &dyn Remote, resolver: &Resolver, restore: &mut BackupRest
 
     let kept = restore.kept_name.as_deref().unwrap_or_default();
     let request = match restore.status {
-        RestoreStatus::Queued => Box::pin(prepare(resolver, &site, restore)).await?,
+        RestoreStatus::Queued => Box::pin(prepare(resolver, &ssh, &server, &site, restore)).await?,
         RestoreStatus::Switching => jobs::switch_database(&site, &restore.restored_name, kept),
         RestoreStatus::Returning => jobs::switch_database(&site, kept, &restore.restored_name),
         _ => {
@@ -1019,13 +1040,12 @@ async fn send(remote: &dyn Remote, resolver: &Resolver, restore: &mut BackupRest
         Start::Busy => {
             return Err(format!("{} is still busy with another job. Try again later.", server.name).into());
         }
-        Start::Unknown | Start::Refused(_) => {
-            return Err(format!(
-                "{} did not accept the job. Check the server and try again.",
-                server.name
-            )
-            .into());
+        Start::Refused(_) if matches!(request.work, JobWork::RestoreDatabase { .. }) => {
+            return Err(follow::database_problem(&ssh, &server, &site)
+                .await
+                .unwrap_or_else(|| refused(&server)));
         }
+        Start::Unknown | Start::Refused(_) => return Err(refused(&server)),
     }
     // The server works from here on. Trouble in the panel does not end that, and the minute's check
     // finds the job by its ID.
@@ -1036,6 +1056,14 @@ async fn send(remote: &dyn Remote, resolver: &Resolver, restore: &mut BackupRest
             true
         }
     })
+}
+
+fn refused(server: &Server) -> Why {
+    format!(
+        "{} did not accept the job. Check the server and try again.",
+        server.name
+    )
+    .into()
 }
 
 /// A second worker or a later request for the switch may have taken its place.
@@ -1163,8 +1191,38 @@ fn cannot_open(backup: &Backup, program: DatabaseKind) -> Option<String> {
     (backup.program() != program).then(|| format!("The backup is not of a database in {}.", program.name()))
 }
 
+/// A person can restore without the comparison. A test waits until the program answers.
+async fn live_before(
+    ssh: &Connection,
+    server: &Server,
+    site: &Site,
+    restore: &BackupRestore,
+) -> Result<Option<site_data::Database>, Why> {
+    match site_data::database(site, true).await {
+        Ok(live) => Ok(Some(live)),
+        Err(_) if !restore.purpose.is_test() => Ok(None),
+        Err(error) => {
+            tracing::warn!(restore_id = restore.id, %error, "could not read the database before a test");
+            Err(follow::database_problem(ssh, server, site).await.unwrap_or_else(|| {
+                format!(
+                    "Sokmo could not check the database of this site. Check {} on {}, then try again.",
+                    site.database_program().name(),
+                    server.name
+                )
+                .into()
+            }))
+        }
+    }
+}
+
 /// Looks at the file before the server gets work: is it there, whole, and made for our key?
-async fn prepare(resolver: &Resolver, site: &Site, restore: &BackupRestore) -> Result<JobRequest, Why> {
+async fn prepare(
+    resolver: &Resolver,
+    ssh: &Connection,
+    server: &Server,
+    site: &Site,
+    restore: &BackupRestore,
+) -> Result<JobRequest, Why> {
     let id = restore.id;
     let unexpected = |error: laravel::Error| {
         tracing::error!(restore_id = id, %error, "could not prepare the restore");
@@ -1201,16 +1259,7 @@ async fn prepare(resolver: &Resolver, site: &Site, restore: &BackupRestore) -> R
         .map_err(unexpected)?
         .ok_or_else(|| Why::of_backup("The team has no backup key any more, so nobody can open this backup here."))?;
 
-    // For the comparison before a switch. A restore goes on without it. A test does not: a program
-    // that is down would look like a bad backup.
-    let live = Box::pin(site_data::database(site, true)).await;
-    if restore.purpose.is_test()
-        && let Err(error) = &live
-    {
-        tracing::warn!(restore_id = id, %error, "could not read the database before a test");
-        return Err(format!("{} on the server did not answer.", program.name()).into());
-    }
-    if let Ok(live) = live {
+    if let Some(live) = Box::pin(live_before(ssh, server, site, restore)).await? {
         let made = backup.postgres_version.and_then(|version| u32::try_from(version).ok());
         if made.is_some_and(|made| made > live.version()) || backup.newer_than(live.release()) {
             return Err(Why::of_backup(JobProblem::OlderPostgres.message_for(program)));
@@ -1530,48 +1579,6 @@ fn still(restore: &BackupRestore) -> db::Builder<BackupRestore> {
     )
 }
 
-fn explain(problem: Option<JobProblem>, status: &JobStatus) -> Why {
-    let Some(problem) = problem else {
-        return "It failed on the server.".to_owned().into();
-    };
-    let mut text = problem.message_for(status.database).to_owned();
-    if !status.missing.is_empty() {
-        text = format!("{text} Missing: {}.", status.missing.join(", "));
-    }
-    if let Some(space) = status.space {
-        text = format!(
-            "{text} It needs about {} free and has {}.",
-            gigabytes(space.needed),
-            gigabytes(space.free)
-        );
-    }
-    Why {
-        fault: fault(problem, status.step),
-        text,
-    }
-}
-
-fn fault(problem: JobProblem, step: JobStep) -> Fault {
-    match problem {
-        JobProblem::BackupDamaged
-        | JobProblem::BackupKey
-        | JobProblem::OlderPostgres
-        | JobProblem::MissingDatabaseExtensions
-        | JobProblem::ExtensionsNotAllowed
-        | JobProblem::RestoreIncomplete => Fault::Backup,
-        JobProblem::DiskSpace => Fault::Space,
-        // Nothing of the backup was given to the program yet, so it is the server's own trouble.
-        JobProblem::RestoreFailed if step == JobStep::ReadingBackup => Fault::Other,
-        JobProblem::RestoreFailed => Fault::Unsure,
-        _ => Fault::Other,
-    }
-}
-
-fn gigabytes(bytes: u64) -> String {
-    let tenths = bytes.div_ceil(100_000_000);
-    format!("{}.{} GB", tenths / 10, tenths % 10)
-}
-
 /// "1284310 rows" as "1,284,310 rows".
 fn grouped(counted: &str) -> String {
     let (digits, rest) = counted.split_at(counted.find(' ').unwrap_or(counted.len()));
@@ -1625,8 +1632,8 @@ async fn settle(seen: &BackupRestore, end: End) -> laravel::Result<bool> {
         record(&restore, &end).await?;
         match end {
             End::Done(status) => done(restore, status.as_deref()).await?,
-            End::Failed(why) => undone(restore, RestoreStatus::Failed, why.text).await?,
-            End::Stopped(reason) => undone(restore, RestoreStatus::Stopped, reason).await?,
+            End::Failed(why) => undone(restore, RestoreStatus::Failed, why).await?,
+            End::Stopped(reason) => undone(restore, RestoreStatus::Stopped, reason.into()).await?,
         }
         Ok(true)
     })
@@ -1716,8 +1723,8 @@ pub(super) fn seconds(job: &JobStatus) -> Option<i32> {
     i32::try_from(finished.saturating_sub(job.started_at)).ok()
 }
 
-async fn undone(mut restore: BackupRestore, how: RestoreStatus, reason: String) -> laravel::Result<()> {
-    let log = with(&restore, line(LineTone::Bad, &reason));
+async fn undone(mut restore: BackupRestore, how: RestoreStatus, reason: Why) -> laravel::Result<()> {
+    let log = with(&restore, reason.line());
     let next = match restore.status {
         RestoreStatus::Queued | RestoreStatus::Restoring => how,
         // Nobody knows whether there is a copy of this restore, so there is nothing to go back to.
@@ -1733,7 +1740,10 @@ async fn undone(mut restore: BackupRestore, how: RestoreStatus, reason: String) 
     })
     .await?;
     begin(&mut restore, next).await?;
-    update!(restore { error: Some(reason) }).await
+    update!(restore {
+        error: Some(reason.text)
+    })
+    .await
 }
 
 /// How a step ended goes to the Diary beside who asked for it. A copy that is gone needs no line.

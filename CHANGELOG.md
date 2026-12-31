@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**A restore that fails because of the database says so.** When PostgreSQL, MySQL or MariaDB is stopped, or the site's
+database is gone or cannot be read, the page names that and what to do, and a weekly test does not count the backup as
+broken ([#1302](https://github.com/sokmo-io/sokmo/issues/1302)).
+
 **The recovery file is enough to come back.** It names the settings that you added to the panel, without their values,
 and says which to leave out at first and what to do when a passkey does not work at a new address. The card asks for a
 new file when those names change, and a restore stops before it changes anything when the panel cannot use its settings
@@ -2786,6 +2790,9 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 
 ### 0.22.0 — not published
 
+- A restore that cannot go on because of the database says why: the program cannot start or does not answer, the
+  database is gone or cannot be read, or the temporary copy cannot be prepared or checked. One that stopped before it
+  made a copy no longer waits for a clean-up ([#1302](https://github.com/sokmo-io/sokmo/issues/1302)).
 - The database and debug mode checks now leave out comments after values in `.env`. On Rust sites, `off` and `no`
   also mean debug mode is off ([#1287](https://github.com/sokmo-io/sokmo/issues/1287)).
 - Changing or removing a site no longer holds up the other sites while a worker finishes its job, which can take

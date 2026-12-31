@@ -24,16 +24,15 @@ use sokmo_engine::restore::{Download, Restored, Space};
 
 use super::Cleanup;
 use super::download::{Got, Object, open};
-use super::restore::{RESERVE, Tell, check, feed, free, send, temporary};
+use super::restore::{COUNTING, RESERVE, Tell, check, feed, free, send, temporary};
 use super::script::{Script, release, version};
+use super::sweep::read_problem;
 use crate::database::program::Program;
-use crate::database::{DATA, ask, ask_as, sites};
+use crate::database::{BUSY, DATA, ask, ask_as, sites};
 use crate::host::Host;
 
 /// SQL as text with gzip grows about this much, with its indexes.
 const GROWTH: u64 = 8;
-/// The longest that the program may take to count, in seconds. The job has its own limit.
-const COUNTING: &str = "21600";
 /// What a dump says about itself is in its first lines.
 const HEAD: u64 = 64 * 1024;
 const MARK: &str = "sokmo:job";
@@ -283,7 +282,7 @@ GRANT SHOW_ROUTINE ON *.* TO '{account}'@'localhost';
         let Some(release) = release(self.database.kind, &head) else {
             return damaged();
         };
-        let here = self.version()?;
+        let here = self.version().context(JobProblem::DatabaseUnavailable)?;
         let newer = main_version(&release) > main_version(&here);
         status.release = Some(release);
         if newer {
@@ -332,11 +331,17 @@ GRANT SHOW_ROUTINE ON *.* TO '{account}'@'localhost';
 
     /// The numbers when there is no room for a second copy.
     fn short_of(&self, compressed: u64) -> Result<Option<Space>> {
+        let why = || read_problem(self.host, self.database);
         let sizes = ask(
             self.host,
             &sizes_sql(self.database.kind, &[&self.database.name]).map_err(anyhow::Error::msg)?,
-        )?;
-        let live: u64 = sizes.split_whitespace().nth(1).context("no size")?.parse()?;
+        )
+        .with_context(why)?;
+        let live: u64 = sizes
+            .split_whitespace()
+            .nth(1)
+            .and_then(|size| size.parse().ok())
+            .with_context(why)?;
         let needed = live.max(compressed.saturating_mul(GROWTH)).saturating_add(RESERVE);
         let free = free(self.host, DATA)?;
         Ok((free < needed).then_some(Space { needed, free }))
@@ -354,12 +359,21 @@ CREATE DATABASE `{name}` CHARACTER SET utf8mb4;
 ",
             all_tables(&name)
         ))
+        .map_err(|error| {
+            error
+                .downcast::<JobProblem>()
+                .unwrap_or(JobProblem::DatabaseSetupFailed)
+        })?;
+        ask_as(self.host, &account, "SELECT 1;", BUSY, &[&format!("--database={name}")])
+            .context(JobProblem::DatabaseSetupFailed)?;
+        Ok(())
     }
 
     /// Reads every table once, with the rights of the job: the names come from the backup.
     fn count(&self, expected: usize) -> Result<Result<Restored, JobProblem>> {
         let (name, account) = (temporary(self.id), account(self.id));
-        let run = |sql: &str| ask_as(self.host, &account, sql, COUNTING, &["--raw"]);
+        let unavailable = JobProblem::DatabaseUnavailable;
+        let run = |sql: &str| ask_as(self.host, &account, sql, COUNTING, &["--raw"]).context(unavailable);
         // The program writes the questions itself. They go back as one text, whatever a name holds.
         let questions = run(&format!(
             "SELECT CONCAT('SELECT COUNT(*) FROM `{name}`.`', REPLACE(table_name, '`', '``'), '`;')
@@ -376,7 +390,8 @@ CREATE DATABASE `{name}` CHARACTER SET utf8mb4;
         let counts = counts
             .lines()
             .map(|line| line.trim().parse::<u64>())
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Result<Vec<_>, _>>()
+            .context(unavailable)?;
         if counts.len() != expected {
             return Ok(Err(JobProblem::RestoreIncomplete));
         }
@@ -397,11 +412,12 @@ CREATE DATABASE `{name}` CHARACTER SET utf8mb4;
                 fresh_sizes(self.database.kind),
                 name.replace('_', "\\_")
             ),
-        )?;
+        )
+        .context(unavailable)?;
         Ok(Ok(Restored {
             tables: counts.len().try_into()?,
             rows: counts.iter().sum(),
-            bytes: bytes.trim().parse()?,
+            bytes: bytes.trim().parse().context(unavailable)?,
         }))
     }
 }

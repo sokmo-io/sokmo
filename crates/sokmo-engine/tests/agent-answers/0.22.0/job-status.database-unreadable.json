@@ -1,0 +1,12 @@
+{
+"answer":"job",
+"id":"019b4d3c-7a00-7c3e-9b1a-0123456789ab",
+"kind":"restore_database",
+"state":"failed",
+"step":"reading_backup",
+"started_at":0,
+"updated_at":0,
+"finished_at":2,
+"bytes":0,
+"postgres":null,
+"problem":"database_unreadable"}

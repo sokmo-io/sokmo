@@ -1,5 +1,7 @@
 use super::*;
+use crate::actions::{database_answers, kept_databases};
 use sokmo_engine::job::SWITCH_NOT_KNOWN;
+use sokmo_engine::look::UnitState;
 
 /// How the note begins while the restore itself is over.
 const CLEANUP: &str = "Sokmo could not clean up the unfinished restore on";
@@ -24,6 +26,113 @@ fn pending_note(error: &str, server: &str) -> Option<String> {
         "{CLEANUP} {server}. Check that {} is running. Sokmo keeps asking.",
         program.name()
     ))
+}
+
+/// A test can stop before the job, and older agents can refuse it without a record.
+/// A refusal alone can also mean that the owner mark is wrong.
+pub(super) async fn database_problem(ssh: &Connection, server: &Server, site: &Site) -> Option<Why> {
+    let kind = site.database_program();
+    if kept_databases::can_ask(server)
+        && let Some(present) = kept_databases::exists(&*ssh.runner, kind, &site.database_name()).await
+    {
+        return (!present).then(missing_database);
+    }
+    let answers = database_answers::read(ssh).await.ok()?;
+    let program = answers.programs.iter().find(|answer| answer.kind == kind)?;
+    (!program.answers).then(|| unavailable(kind, program.state, &server.name, server.public_id))
+}
+
+fn unavailable(kind: DatabaseKind, state: Option<UnitState>, server: &str, id: Uuid) -> Why {
+    let program = kind.name();
+    let text = match state {
+        Some(UnitState::Stopped | UnitState::Failed) => {
+            format!("{program} is not running on {server}. An owner or admin can start it on the server page.")
+        }
+        Some(UnitState::Running) => {
+            format!("{program} is running but is not accepting connections on {server}. Check its log, then try again.")
+        }
+        Some(UnitState::Restarting) => format!("{program} is restarting on {server}. Try again in a moment."),
+        None => format!("{program} did not answer on {server}. Check the server page, then try again."),
+    };
+    Why {
+        text,
+        help: Some(RestoreHelp::Server(id)),
+        fault: Fault::Other,
+    }
+}
+
+fn missing_database() -> Why {
+    Why {
+        text: JobProblem::DatabaseMissing.message().to_owned(),
+        help: Some(RestoreHelp::ByHand),
+        fault: Fault::Other,
+    }
+}
+
+pub(super) fn explain(status: &JobStatus, server: &str, id: Uuid) -> Why {
+    let Some(problem) = status.problem else {
+        return "It failed on the server.".to_owned().into();
+    };
+    let program = status.database.name();
+    match problem {
+        JobProblem::DatabaseUnavailable => return unavailable(status.database, None, server, id),
+        JobProblem::DatabaseMissing => return missing_database(),
+        JobProblem::DatabaseSetupFailed => {
+            return format!(
+                "{program} could not prepare a temporary database on {server}. Check its log, then try again."
+            )
+            .into();
+        }
+        JobProblem::DatabaseUnreadable => {
+            return format!(
+                "{program} could not read the database of this site. Check its log on {server}, then try again."
+            )
+            .into();
+        }
+        // An older agent used the same reason before giving the program any data.
+        JobProblem::RestoreFailed if status.step == JobStep::ReadingBackup => {
+            return format!(
+                "The restore stopped before {program} could load the data. Check its log on {server}, then try again."
+            )
+            .into();
+        }
+        _ => {}
+    }
+    let mut text = problem.message_for(status.database).to_owned();
+    if !status.missing.is_empty() {
+        text = format!("{text} Missing: {}.", status.missing.join(", "));
+    }
+    if let Some(space) = status.space {
+        text = format!(
+            "{text} It needs about {} free and has {}.",
+            gigabytes(space.needed),
+            gigabytes(space.free)
+        );
+    }
+    Why {
+        fault: fault(problem),
+        help: None,
+        text,
+    }
+}
+
+fn fault(problem: JobProblem) -> Fault {
+    match problem {
+        JobProblem::BackupDamaged
+        | JobProblem::BackupKey
+        | JobProblem::OlderPostgres
+        | JobProblem::MissingDatabaseExtensions
+        | JobProblem::ExtensionsNotAllowed
+        | JobProblem::RestoreIncomplete => Fault::Backup,
+        JobProblem::DiskSpace => Fault::Space,
+        JobProblem::RestoreFailed => Fault::Unsure,
+        _ => Fault::Other,
+    }
+}
+
+fn gigabytes(bytes: u64) -> String {
+    let tenths = bytes.div_ceil(100_000_000);
+    format!("{}.{} GB", tenths / 10, tenths % 10)
 }
 
 /// What a step looks like in the output.
@@ -94,15 +203,15 @@ pub(super) async fn follow(remote: &dyn Remote, mut restore: BackupRestore) -> l
             return Ok(true);
         }
     };
-    let end = match (status.state, status.problem) {
-        (JobState::Running, _) => None,
+    let end = match status.state {
+        JobState::Running => None,
         // A word from a newer agent. Only the end time tells whether it still works.
-        (JobState::Unknown, _) if status.finished_at.is_none() => None,
-        (JobState::Succeeded, _) => Some(End::Done(Some(Box::new(status.clone())))),
-        (JobState::Stopped, _) => Some(End::Stopped(
+        JobState::Unknown if status.finished_at.is_none() => None,
+        JobState::Succeeded => Some(End::Done(Some(Box::new(status.clone())))),
+        JobState::Stopped => Some(End::Stopped(
             "It was stopped on the server. Nothing was changed.".to_owned(),
         )),
-        (JobState::Failed | JobState::Unknown, problem) => Some(End::Failed(explain(problem, &status))),
+        JobState::Failed | JobState::Unknown => Some(End::Failed(explain(&status, &server.name, server.public_id))),
     };
     if let Some(end) = end {
         Box::pin(settle(&restore, end)).await?;
@@ -146,5 +255,89 @@ mod tests {
             assert!(!note.contains("private"));
         }
         assert!(pending_note("Connection timed out", "web-1").is_none());
+    }
+
+    fn reason(problem: &str, step: &str, kind: DatabaseKind) -> Why {
+        let status: JobStatus = serde_json::from_value(json!({
+            "id": "job", "kind": "restore_database", "state": "failed", "step": step,
+            "started_at": 1, "updated_at": 2, "finished_at": 2, "bytes": 0, "database": kind,
+            "problem": problem
+        }))
+        .unwrap();
+        explain(&status, "db-1", Uuid::nil())
+    }
+
+    #[test]
+    fn restore_problems_are_about_the_database_and_leave_the_backup_untested() {
+        for kind in DatabaseKind::ALL {
+            let down = reason("database_unavailable", "starting", kind);
+            assert_eq!(down.fault, Fault::Other);
+            assert_eq!(down.help, Some(RestoreHelp::Server(Uuid::nil())));
+            assert_eq!(
+                down.text,
+                format!(
+                    "{} did not answer on db-1. Check the server page, then try again.",
+                    kind.name()
+                )
+            );
+            let missing = reason("database_missing", "starting", kind);
+            assert_eq!(missing.fault, Fault::Other);
+            assert_eq!(missing.help, Some(RestoreHelp::ByHand));
+            assert_eq!(
+                missing.text,
+                "The database of this site is not on the server any more. Put the backup back by hand."
+            );
+            let unreadable = reason("database_unreadable", "restoring_data", kind);
+            assert_eq!(unreadable.fault, Fault::Other);
+            assert!(unreadable.text.contains(kind.name()) && !unreadable.text.contains("backup"));
+        }
+    }
+
+    #[test]
+    fn only_a_confirmed_stop_suggests_starting_the_program() {
+        for (state, words) in [
+            (
+                UnitState::Stopped,
+                "is not running on web-1. An owner or admin can start it",
+            ),
+            (
+                UnitState::Failed,
+                "is not running on web-1. An owner or admin can start it",
+            ),
+            (
+                UnitState::Running,
+                "is running but is not accepting connections on web-1",
+            ),
+            (UnitState::Restarting, "is restarting on web-1"),
+        ] {
+            let why = unavailable(DatabaseKind::Postgresql, Some(state), "web-1", Uuid::nil());
+            assert!(why.text.contains(words), "{}", why.text);
+        }
+    }
+
+    #[test]
+    fn restore_problems_making_the_copy_name_the_program_and_server() {
+        for kind in DatabaseKind::ALL {
+            let why = reason("database_setup_failed", "restoring_data", kind);
+            assert_eq!(why.fault, Fault::Other);
+            assert_eq!(
+                why.text,
+                format!(
+                    "{} could not prepare a temporary database on db-1. Check its log, then try again.",
+                    kind.name()
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn restore_problems_before_an_old_agent_sent_data_say_nothing_about_the_backup() {
+        let why = reason("restore_failed", "reading_backup", DatabaseKind::Postgresql);
+        assert_eq!(why.fault, Fault::Other);
+        assert!(!why.text.contains("backup"), "{}", why.text);
+        assert_eq!(
+            reason("restore_failed", "restoring_data", DatabaseKind::Postgresql).fault,
+            Fault::Unsure
+        );
     }
 }

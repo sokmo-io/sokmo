@@ -1922,6 +1922,8 @@ export interface TestWeek {
     reason: string | null;
 }
 
+export type RestoreHelp = 'by_hand' | { server: PublicId };
+
 /** The weekly restore tests of a site. */
 export interface RestoreTests {
     unknown_restore?: boolean;
@@ -1939,6 +1941,7 @@ export interface RestoreTests {
         at: Timestamp;
         backup_at: Timestamp;
         reason: string | null;
+        help?: RestoreHelp;
     } | null;
     /** The newest test that did not restore, until the copies open again. `last` can be a later one that could not run. */
     failed:
@@ -2000,6 +2003,7 @@ export interface Restore {
     live_tables: number | null;
     live_bytes: number | null;
     error: string | null;
+    help?: RestoreHelp;
     /** The server has not got the current job yet. */
     waiting: boolean;
     /** Nobody knows how the last job ended: which database the site uses, or whether the copy is whole. */

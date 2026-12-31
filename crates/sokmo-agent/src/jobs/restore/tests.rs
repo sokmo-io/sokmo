@@ -1360,7 +1360,7 @@ fn a_new_database_belongs_to_the_site_only_after_its_extensions() {
         id: "019b4d3c-7a00-7c3e-9b1a-0123456789ab",
         database: &database,
     };
-    restore.create(&["pgstattuple".into()]).unwrap();
+    let password = restore.create(&["pgstattuple".into()]).unwrap();
     let sql = host.0.borrow();
     let at = |what: &str| sql.find(what).unwrap_or_else(|| panic!("no {what}"));
     let mark = unfinished_by("owner-1", restore.id);
@@ -1372,6 +1372,9 @@ fn a_new_database_belongs_to_the_site_only_after_its_extensions() {
     assert!(at("FROM PUBLIC;") < at("CREATE EXTENSION \"pgstattuple\""));
     assert!(at("CREATE EXTENSION \"pgstattuple\"") < at("OWNER TO \"shop\""));
     assert!(!sql.contains(" OWNER \"shop\""));
+    let name = temporary(restore.id);
+    let login = signed_in(restore.programs.port, &name, &name, &password);
+    assert!(sql.ends_with(&format!("{login}SELECT 1;")));
 }
 
 fn ask(database: &DatabaseIdentity, job: Option<&str>) -> Vec<u8> {
@@ -1743,4 +1746,197 @@ fn what_a_job_left_is_cleared_for_its_own_site_and_only_when_it_is_over() {
         (fixture.left(), fixture.count(&live)),
         (vec![live, copy], "20000".into())
     );
+}
+
+fn shop() -> DatabaseIdentity {
+    DatabaseIdentity {
+        name: "shop".into(),
+        owner: "owner-1".into(),
+        kind: Default::default(),
+    }
+}
+
+struct Refusal {
+    at: &'static str,
+    present: &'static str,
+    checks: Cell<usize>,
+}
+
+impl Host for Refusal {
+    fn run(&self, program: &str, args: &[&str], input: &[u8], _: &[i32]) -> Result<String> {
+        match program {
+            "/usr/bin/pg_lsclusters" => return Ok("18 main 5432 online postgres".into()),
+            "/usr/bin/df" => return Ok(u64::MAX.to_string()),
+            _ => {}
+        }
+        let sql = std::str::from_utf8(input)?;
+        if sql.starts_with("SELECT COUNT(*) FROM pg_database") {
+            assert_eq!(args[1], "5");
+            self.checks.set(self.checks.get() + 1);
+            return Ok(self.present.into());
+        }
+        assert_eq!(program, "/usr/bin/timeout");
+        if sql.contains("pg_database_size") {
+            assert_eq!(args[1], "600");
+        }
+        // Only the removal of an earlier copy may take as long as it needs: a large database goes slowly.
+        assert!(args[1].parse::<u64>().unwrap() > 0 || sql.contains("DROP DATABASE"));
+        ensure!(!sql.contains(self.at), "private detail");
+        if sql.contains("max_wal_size") && self.at != "no row" {
+            return Ok("100\n0".into());
+        }
+        if sql.contains("FROM pg_class") {
+            return Ok("0\n1".into());
+        }
+        Ok(String::new())
+    }
+}
+
+fn refused(at: &'static str, present: &'static str) -> Refusal {
+    Refusal {
+        at,
+        present,
+        checks: Cell::default(),
+    }
+}
+
+const RESTORE_ID: &str = "019b4d3c-7a00-7c3e-9b1a-0123456789ab";
+
+fn on<'a>(host: &'a Refusal, database: &'a DatabaseIdentity) -> Restore<'a, Refusal> {
+    Restore {
+        host,
+        programs: Programs::of("18"),
+        version: 18,
+        id: RESTORE_ID,
+        database,
+    }
+}
+
+#[test]
+fn restore_problems_do_not_wait_forever_for_postgresql() {
+    let host = refused("pg_database_size", "1");
+    let site = shop();
+    let restore = on(&host, &site);
+    restore.extensions(&[], &mut status(restore.id)).unwrap();
+    let error = restore.short_of("/data", 1).unwrap_err();
+    assert_eq!(error.downcast_ref(), Some(&JobProblem::DatabaseUnreadable));
+}
+
+#[test]
+fn restore_problems_signing_in_to_the_new_database_are_about_setup() {
+    let host = refused("\\connect", "1");
+    let site = shop();
+    let Err(error) = on(&host, &site).create(&[]) else {
+        panic!("the login was refused");
+    };
+    assert_eq!(error.downcast_ref(), Some(&JobProblem::DatabaseSetupFailed));
+}
+
+#[test]
+fn restore_problems_setting_up_the_role_or_copy_are_about_setup() {
+    for at in ["CREATE ROLE", "ALTER DATABASE"] {
+        let host = refused(at, "1");
+        let site = shop();
+        let error = on(&host, &site).create(&[]).unwrap_err();
+        assert_eq!(
+            serde_json::to_value(error.downcast_ref::<JobProblem>()).unwrap(),
+            "database_setup_failed",
+            "{at}"
+        );
+    }
+}
+
+fn restore_failure(at: &'static str, program: &str) -> JobStatus {
+    use super::super::{Jobs, Lane};
+    use base64::{Engine, prelude::BASE64_STANDARD};
+    use sokmo_engine::job::JobWork;
+
+    let host = refused(at, "1");
+    let folder = tempfile::tempdir().unwrap();
+    let jobs = Jobs {
+        host: &host,
+        lane: Lane::Jobs,
+        dir: folder.path().into(),
+        pipes: folder.path().into(),
+        lock: folder.path().join("lock"),
+    };
+    let (object, key) = seal(b"dump");
+    let url = format!("data:;base64,{}", BASE64_STANDARD.encode(&object));
+    let work = JobWork::RestoreDatabase {
+        database: shop(),
+        download: download(&url, object.len(), &key),
+        keep_as: None,
+    };
+    let mut report = status(RESTORE_ID);
+    let problem = jobs
+        .restore(&mut report, &work, |version| Programs {
+            prefix: ["/bin/sh", "-c", program].map(Into::into).into(),
+            ..Programs::of(version)
+        })
+        .unwrap();
+    jobs.end(&mut report, JobState::Failed, problem).unwrap();
+    jobs.read(&report.id).unwrap().unwrap()
+}
+
+#[test]
+fn restore_problems_reading_the_live_database_do_not_blame_the_backup() {
+    for at in ["pg_catalog.pg_extension", "pg_database_size"] {
+        let report = restore_failure(at, "cat >/dev/null");
+        assert_eq!(report.problem, Some(JobProblem::DatabaseUnreadable));
+        crate::kept_answers::keep(
+            "job-status.database-unreadable",
+            &sokmo_engine::job::JobAnswer::Job(report),
+        );
+    }
+}
+
+#[test]
+fn postgres_copy_queries_can_fail_after_import() {
+    for at in ["FROM pg_class", "ANALYZE", "pg_database_size('sokmo_restore_"] {
+        let report = restore_failure(at, "cat >/dev/null");
+        assert_eq!(report.step, JobStep::CountingRows);
+        assert_eq!(report.problem, Some(JobProblem::DatabaseUnavailable), "{at}");
+    }
+    let report = restore_failure("unused", "cat >/dev/null; echo '1; 1259 1 TABLE public orders shop'");
+    assert_eq!(report.problem, Some(JobProblem::RestoreIncomplete));
+}
+
+#[test]
+fn runuser_cannot_list_the_backup() {
+    for code in [126, 127] {
+        let report = restore_failure("unused", &format!("exit {code}"));
+        assert_eq!(report.problem, Some(JobProblem::DatabaseUnavailable));
+    }
+}
+
+#[test]
+fn runuser_cannot_start_the_import() {
+    for code in [126, 127] {
+        let report = restore_failure(
+            "unused",
+            &format!("cat >/dev/null; test \"$1\" = --list || exit {code}"),
+        );
+        assert_eq!(report.problem, Some(JobProblem::DatabaseUnavailable));
+    }
+}
+
+#[test]
+fn restore_problems_recheck_a_failed_read_or_empty_size_once() {
+    for (at, extensions) in [
+        ("pg_catalog.pg_extension", true),
+        ("pg_database_size", false),
+        ("no row", true),
+        ("no row", false),
+    ] {
+        let host = refused(at, "0");
+        let site = shop();
+        let restore = on(&host, &site);
+        let error = if extensions {
+            restore.extensions(&[], &mut status(restore.id)).unwrap_err()
+        } else {
+            restore.short_of("/data", 1).unwrap_err()
+        };
+        assert_eq!(error.downcast_ref(), Some(&JobProblem::DatabaseMissing));
+        assert_eq!(host.checks.get(), 1);
+    }
 }

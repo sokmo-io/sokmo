@@ -874,6 +874,45 @@ async fn a_test_that_passed_before_the_stop_keeps_its_result(app: Application) -
     Ok(())
 }
 
+#[laravel::test(app = local_storage)]
+async fn a_stop_reaches_the_retry_when_the_first_job_failed(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Tests::new(app)).await?;
+    Box::pin(it.due()).await?;
+    Box::pin(it.sent()).await?;
+    let seen = it.latest().await?;
+    let refused = || failed("restoring_data", "restore_failed");
+    let retry = Box::pin(it.told(refused())).await?;
+    assert_eq!((retry.status, retry.attempt), (RestoreStatus::Queued, 2));
+
+    let runner = FakeRunner::new();
+    runner.on_key("job.stop", refused());
+    Box::pin(restores::stop(&it.world.owner, &remote(&runner), &seen)).await?;
+    assert_eq!(runner.keys(), ["job.stop"]);
+    assert_eq!(it.latest().await?.status, RestoreStatus::Stopped);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_test_that_failed_before_the_stop_keeps_its_reason(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Tests::new(app)).await?;
+    for (problem, words) in [
+        ("database_setup_failed", "PostgreSQL could not prepare"),
+        ("restore_failed", "PostgreSQL refused"),
+    ] {
+        Box::pin(it.due()).await?;
+        Box::pin(it.sent()).await?;
+        let runner = FakeRunner::new();
+        runner.on_key("job.stop", failed("restoring_data", problem));
+        let test = it.latest().await?;
+        Box::pin(restores::stop(&it.world.owner, &remote(&runner), &test)).await?;
+        let ended = it.latest().await?;
+        assert_eq!((ended.status, ended.attempt), (RestoreStatus::NotRun, 1));
+        assert!(ended.error.unwrap().contains(words));
+        assert!(it.plan().await?.test_failing_since.is_none());
+    }
+    Ok(())
+}
+
 /// Only a newer agent knows what this end means. It is one, so the test does not run again.
 #[laravel::test(app = local_storage)]
 async fn a_test_with_an_unknown_end_keeps_it_when_a_deploy_comes(app: Application) -> laravel::Result<()> {
@@ -1792,5 +1831,79 @@ async fn a_test_still_waits_for_cleanup_after_a_day(app: Application) -> laravel
     }
     let done = Box::pin(it.told(answer("succeeded", "counting_rows", RESTORED))).await?;
     assert_eq!(done.status, RestoreStatus::Passed);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn weekly_database_problems_leave_the_copy_untested_until_next_night(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Tests::new(app)).await?;
+    it.channel().await?;
+    for (step, problem, words) in [
+        (
+            "restoring_data",
+            "database_setup_failed",
+            "PostgreSQL could not prepare",
+        ),
+        ("starting", "database_unavailable", "PostgreSQL did not answer"),
+        ("starting", "database_missing", "Put the backup back by hand"),
+        ("restoring_data", "database_unreadable", "PostgreSQL could not read"),
+    ] {
+        let test = Box::pin(it.ends(failed(step, problem))).await?;
+        assert_eq!(test.status, RestoreStatus::NotRun);
+        assert!(test.error.as_deref().unwrap().contains(words));
+        assert!(test.ready_at.is_none());
+        assert!(Backup::find_or_fail(it.backup.id).await?.restore_tested_at.is_none());
+        let plan = it.plan().await?;
+        assert!(plan.test_failing_since.is_none());
+        let wait = plan.next_test_at.unwrap().duration_since(laravel::now().timestamp());
+        assert!(wait.as_hours() > 0 && wait.as_hours() < 25);
+        restore_tests::tell().await?;
+        assert!(messages().await?.is_empty());
+        let page = Box::pin(it.page()).await;
+        assert!(page["tests"]["passed"].is_null() && page["tests"]["failed"].is_null());
+        assert_eq!(page["tests"]["last"]["status"], "not_run");
+    }
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_weekly_test_checks_the_program_when_the_live_read_fails(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Tests::new(app)).await?;
+    for (state, words) in [
+        (
+            Some("running"),
+            "PostgreSQL is running but is not accepting connections",
+        ),
+        (Some("stopped"), "PostgreSQL is not running"),
+        (Some("failed"), "PostgreSQL is not running"),
+        (None, "PostgreSQL did not answer"),
+    ] {
+        Box::pin(it.due()).await?;
+        let runner = FakeRunner::new();
+        runner.on_key(
+            "agent.version",
+            FakeResponse::ok().stdout("sokmo-agent 0.22.0 protocol 1 configured"),
+        );
+        runner.on_key("site.database.status", FakeResponse::exit(1));
+        runner.on_key("database.exists", FakeResponse::exit(1));
+        runner.on_key(
+            "database.answers",
+            FakeResponse::ok().stdout(
+                json!({
+                    "uptime":1,"programs":[{"kind":"postgresql","answers":false,"state":state}]
+                })
+                .to_string(),
+            ),
+        );
+        let test = Box::pin(it.advance(&runner)).await?;
+        assert_eq!(test.status, RestoreStatus::NotRun);
+        let reason = test.error.unwrap();
+        assert!(reason.contains(words), "{reason}");
+        assert!(!reason.contains("Start it"), "{reason}");
+        let host = Server::find_or_fail(it.world.site.server_id).await?;
+        let page = Box::pin(it.page()).await;
+        assert_eq!(page["tests"]["last"]["help"], json!({"server":host.public_id}));
+        assert!(sent_job(&runner).is_none());
+    }
     Ok(())
 }

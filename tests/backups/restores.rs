@@ -1625,6 +1625,28 @@ async fn a_switch_that_nobody_sent_in_time_is_called_off(app: Application) -> la
 }
 
 #[laravel::test(app = local_storage)]
+async fn a_restore_that_failed_before_the_stop_keeps_its_reason(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Restores::new(app)).await?;
+    Box::pin(it.requested()).await?;
+    Box::pin(it.sent()).await?;
+    let runner = FakeRunner::new();
+    runner.on_key(
+        "job.stop",
+        answer("failed", "starting", r#","problem":"database_missing""#),
+    );
+    let restore = it.latest().await?;
+    Box::pin(restores::stop(&it.world.owner, &remote(&runner), &restore)).await?;
+    let ended = it.latest().await?;
+    assert_eq!(ended.status, RestoreStatus::Failed);
+    assert_eq!(
+        ended.error.as_deref(),
+        Some(sokmo_engine::job::JobProblem::DatabaseMissing.message())
+    );
+    assert_eq!(ended.log.last().unwrap().text, ended.error.unwrap());
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
 async fn a_person_can_stop_it_and_an_old_agent_says_so(app: Application) -> laravel::Result<()> {
     let it = Box::pin(Restores::new(app)).await?;
     let restore = Box::pin(it.requested()).await?;
@@ -1946,5 +1968,69 @@ async fn the_restore_page_names_the_program_that_could_not_clean_up(app: Applica
         "{note}"
     );
     assert!(!note.contains("planted") && !note.contains("cannot reach"));
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_restore_keeps_the_database_problem_and_can_run_again(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Restores::new(app)).await?;
+    let host = Server::find_or_fail(it.world.site.server_id).await?;
+    for (problem, message, help) in [
+        (
+            "database_unavailable",
+            format!(
+                "PostgreSQL did not answer on {}. Check the server page, then try again.",
+                host.name
+            ),
+            json!({"server": host.public_id}),
+        ),
+        (
+            "database_missing",
+            "The database of this site is not on the server any more. Put the backup back by hand.".to_owned(),
+            json!("by_hand"),
+        ),
+    ] {
+        Box::pin(it.requested()).await?;
+        let runner = server("0.22.0");
+        let refusal = || answer("failed", "starting", &format!(r#","problem":"{problem}""#));
+        runner.on_key("job.start", refusal());
+        Box::pin(it.advance(&runner)).await?;
+        let (restore, more) = Box::pin(it.told(refusal())).await?;
+        assert!(!more);
+        assert_eq!(restore.status, RestoreStatus::Failed);
+        assert_eq!(restore.error.as_ref(), Some(&message));
+        assert_eq!(restore.log.last().unwrap().text, message);
+        let page = Box::pin(
+            it.world
+                .app
+                .get(format!("/sites/{}/backups", it.world.site.public_id))
+                .acting_as(&it.world.owner)
+                .into_future(),
+        )
+        .await;
+        assert_eq!(page.assert_inertia().prop("backups").unwrap()["restore"]["help"], help);
+        assert!(Backup::find_or_fail(it.backup.id).await?.restore_tested_at.is_none());
+    }
+    Box::pin(it.ready()).await?;
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn an_old_agents_refusal_needs_proof_that_the_database_is_missing(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Restores::new(app)).await?;
+    for present in [true, false] {
+        Box::pin(it.requested()).await?;
+        let runner = server("0.21.0");
+        runner.on_key(
+            "job.start",
+            FakeResponse::exit(1).stderr(sokmo_engine::copies::NO_SUCH_DATABASE),
+        );
+        runner.on_key("job.status", FakeResponse::ok().stdout(r#"{"answer":"unknown"}"#));
+        runner.on_key("database.exists", FakeResponse::ok().stdout(present.to_string()));
+        let (restore, more) = Box::pin(it.advance(&runner)).await?;
+        assert!(!more);
+        assert_eq!(restore.status, RestoreStatus::Failed);
+        assert_eq!(restore.error.unwrap().contains("by hand"), !present);
+    }
     Ok(())
 }

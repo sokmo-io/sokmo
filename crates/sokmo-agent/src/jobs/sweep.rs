@@ -4,6 +4,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{Result, ensure};
+use sokmo_engine::agent::DatabaseIdentity;
+use sokmo_engine::copies::DatabaseName;
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::job::{JobProblem, JobState, JobWork, job_id_time};
 
@@ -33,7 +35,44 @@ impl Pending {
     }
 }
 
+fn present(host: &impl Host, database: &DatabaseIdentity) -> Result<bool> {
+    let name = DatabaseName {
+        kind: database.kind,
+        name: database.name.clone(),
+    };
+    crate::database::present(host, name)
+}
+
+/// A failed read alone does not prove that the database disappeared after admission.
+pub(super) fn read_problem(host: &impl Host, database: &DatabaseIdentity) -> JobProblem {
+    match present(host, database) {
+        Ok(false) => JobProblem::DatabaseMissing,
+        _ => JobProblem::DatabaseUnreadable,
+    }
+}
+
 impl<H: Host> Jobs<'_, H> {
+    pub(super) fn admit(&self, now: Duration, work: &JobWork, cleanup: Cleanup) -> Result<Admission> {
+        let admission = self.sweep(now, work, cleanup)?;
+        if !matches!(admission, Admission::Ready) {
+            return Ok(admission);
+        }
+        let checked = self.check(work);
+        // PostgreSQL checks the database and its owner together. A marked MySQL or MariaDB
+        // account can outlive the database. A failed ownership check alone proves neither is gone.
+        if let JobWork::RestoreDatabase { database, .. } = work
+            && (checked.is_err() || database.kind != DatabaseKind::Postgresql)
+        {
+            match present(self.host, database) {
+                Ok(true) => {}
+                Ok(false) => return Ok(Admission::Refused(JobProblem::DatabaseMissing)),
+                Err(_) => return Ok(Admission::Refused(JobProblem::DatabaseUnavailable)),
+            }
+        }
+        checked?;
+        Ok(Admission::Ready)
+    }
+
     /// Removes old files and what killed writers left. A live or uncertain unit takes precedence over a refusal.
     pub(super) fn sweep(&self, now: Duration, work: &JobWork, cleanup: Cleanup) -> Result<Admission> {
         // Repair keeps its own data, but also changes PostgreSQL's settings when the two share a server.

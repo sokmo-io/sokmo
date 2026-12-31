@@ -10,7 +10,8 @@ use sokmo_engine::database::DatabaseKind;
 
 use crate::actions::database_copies::{self, Others};
 use crate::models::{
-    Backup, BackupPart, BackupRestore, BackupStatus, BackupTrigger, RestoreLine, RestoreStatus, Site, StorageOption,
+    Backup, BackupPart, BackupRestore, BackupStatus, BackupTrigger, RestoreHelp, RestoreLine, RestoreStatus, Site,
+    StorageOption,
 };
 use crate::services::remote::Remote;
 
@@ -196,6 +197,8 @@ pub struct RestoreState {
     pub live_tables: Option<i32>,
     pub live_bytes: Option<i64>,
     pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub help: Option<RestoreHelp>,
     /// The server has not got the current job yet.
     pub waiting: bool,
     /// Nobody knows how the last job ended: which database the site uses, or whether the copy is whole.
@@ -234,6 +237,7 @@ impl RestoreState {
             live_tables: restore.live_tables,
             live_bytes: restore.live_bytes,
             error: restore.error.clone(),
+            help: restore.help(),
             waiting: restore.job_id.is_none(),
             unsure: restore.unsure()
                 || restore.unseen_switch()

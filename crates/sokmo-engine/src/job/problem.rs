@@ -94,6 +94,14 @@ pub enum JobProblem {
     DiskSpace,
     /// The disk has room, and cannot take so many more files.
     DiskFiles,
+    /// The site's database program did not answer.
+    DatabaseUnavailable,
+    /// The server no longer has the database of this site.
+    DatabaseMissing,
+    /// The restore could not read the live database.
+    DatabaseUnreadable,
+    /// The database program could not prepare the temporary database or its login.
+    DatabaseSetupFailed,
     /// `pg_restore`, `mysql` or `mariadb` ended with an error.
     RestoreFailed,
     /// The new database does not have what the backup lists.
@@ -369,6 +377,16 @@ impl JobProblem {
 
     fn message_for_backup(self) -> &'static str {
         match self {
+            Self::DatabaseUnavailable => "The database program did not answer. Check the server and try again.",
+            Self::DatabaseMissing => {
+                "The database of this site is not on the server any more. Put the backup back by hand."
+            }
+            Self::DatabaseUnreadable => {
+                "Sokmo could not read the database of this site. Check the database log on the server, then try again."
+            }
+            Self::DatabaseSetupFailed => {
+                "The database program could not prepare a temporary database. Check its log on the server, then try again."
+            }
             Self::RestoreCleanup => {
                 "Sokmo could not clean up the last restore. Check that PostgreSQL is running, then try again."
             }
@@ -465,6 +483,10 @@ impl JobProblem {
             | Self::ExtensionsNotAllowed
             | Self::DiskSpace
             | Self::DiskFiles
+            | Self::DatabaseUnavailable
+            | Self::DatabaseMissing
+            | Self::DatabaseUnreadable
+            | Self::DatabaseSetupFailed
             | Self::RestoreFailed
             | Self::RestoreIncomplete
             | Self::SwitchFailed

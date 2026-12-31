@@ -237,14 +237,14 @@ impl<H: Host> Jobs<'_, H> {
             redis: None,
             redis_jobs: None,
         };
-        match self.sweep(now, &request.work, cleanup)? {
+        match self.admit(now, &request.work, cleanup)? {
             sweep::Admission::Busy(running) => return Ok(JobAnswer::Busy { running }),
             sweep::Admission::Refused(problem) => {
                 // No unit ran. Cleaning up this request would touch the previous restore again.
                 self.record(&mut status, JobState::Failed, Some(problem))?;
                 return Ok(JobAnswer::Job(status));
             }
-            sweep::Admission::Ready => self.check(&request.work)?,
+            sweep::Admission::Ready => {}
         }
         self.write(&mut status)?;
         if self.launch(&request, data).is_err() {
@@ -352,7 +352,7 @@ impl<H: Host> Jobs<'_, H> {
                 }
             }
             work @ (JobWork::RestoreDatabase { .. } | JobWork::SwitchDatabase { .. } | JobWork::RemoveCopy { .. }) => {
-                self.restore(&mut status, work)?
+                self.restore(&mut status, work, Programs::of)?
             }
             JobWork::Build(work) => self.build(&request).run(&mut status, work)?,
             JobWork::SetComposer { version, newest } => {
@@ -520,9 +520,14 @@ impl<H: Host> Jobs<'_, H> {
 
     /// An error means that a switch may have happened. [`Jobs::cut_off`] finds out, as soon as
     /// PostgreSQL answers.
-    fn restore(&self, status: &mut JobStatus, work: &JobWork) -> Result<Option<JobProblem>> {
-        let (database, otherwise) = match work {
-            JobWork::RestoreDatabase { database, .. } => (database, JobProblem::RestoreFailed),
+    fn restore(
+        &self,
+        status: &mut JobStatus,
+        work: &JobWork,
+        programs: impl FnOnce(&str) -> Programs,
+    ) -> Result<Option<JobProblem>> {
+        let (database, offline) = match work {
+            JobWork::RestoreDatabase { database, .. } => (database, JobProblem::DatabaseUnavailable),
             JobWork::SwitchDatabase { database, .. } => (database, JobProblem::SwitchFailed),
             JobWork::RemoveCopy { database, .. } => (database, JobProblem::RemoveFailed),
             _ => return Ok(Some(JobProblem::Unknown)),
@@ -541,13 +546,12 @@ impl<H: Host> Jobs<'_, H> {
             _ => None,
         };
         let result = tested.unwrap_or_else(|| {
-            // Without a cluster that is online, nothing begins.
             let Ok(version) = version(self.host) else {
-                return Ok(Some(otherwise));
+                return Ok(Some(offline));
             };
             let restore = Restore {
                 host: self.host,
-                programs: Programs::of(&version),
+                programs: programs(&version),
                 version: version.parse()?,
                 id: &id,
                 database,
@@ -561,15 +565,11 @@ impl<H: Host> Jobs<'_, H> {
                 _ => Ok(None),
             }
         });
-        let problem = match result {
-            Ok(problem) => problem,
-            Err(_)
-                if status.kind == JobKind::SwitchDatabase
-                    && restore::switch_happened(self.host, &id, Cleanup::Unit)? =>
-            {
-                None
-            }
-            Err(_) => Some(otherwise),
+        let problem = match (status.kind, result) {
+            (_, Ok(problem)) => problem,
+            (JobKind::SwitchDatabase, Err(_)) if restore::switch_happened(self.host, &id, Cleanup::Unit)? => None,
+            (JobKind::RestoreDatabase, Err(error)) => Some(error.downcast().unwrap_or(JobProblem::RestoreFailed)),
+            (_, Err(_)) => Some(offline),
         };
         if problem.is_some() {
             // A stop ends every process of the unit at once. If that is why a program failed, this

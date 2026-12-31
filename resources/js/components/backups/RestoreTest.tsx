@@ -10,6 +10,7 @@ import { calendarDay, formatBytes, formatDuration, plural } from '@/lib/format';
 import type { RestoreTests, TestWeek } from '@/types/models';
 
 import type { MarkState } from './NightMark';
+import { RestoreHelpLink } from './RestoreHelpLink';
 import { StateMark } from './StateMark';
 import { IconTile, type IconTone } from '@/components/Tile';
 
@@ -101,6 +102,7 @@ function verdictOf(tests: RestoreTests, planned: boolean, blocked: boolean): Ver
         <>
             {last.status === 'skipped' ? 'The last test was skipped' : 'The last test could not run'}{' '}
             <Time at={last.at} />. {last.reason}
+            <RestoreHelpLink help={last.help} />
         </>
     );
 
@@ -144,6 +146,7 @@ function verdictOf(tests: RestoreTests, planned: boolean, blocked: boolean): Ver
             lines: [
                 <>
                     <Time at={last.at} className="inline-block first-letter:uppercase" />. {last.reason}
+                    <RestoreHelpLink help={last.help} />
                 </>,
                 lastGood,
             ],

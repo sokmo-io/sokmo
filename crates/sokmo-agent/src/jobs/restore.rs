@@ -14,13 +14,16 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use sokmo_engine::agent::DatabaseIdentity;
 use sokmo_engine::copies::{Cleared, temporary_name, unfinished_mark};
+use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::job::{JobProblem, JobStatus, JobStep};
 use sokmo_engine::laravel_php::MAX_MISSING;
 use sokmo_engine::restore::{Download, Restored, Space};
 
 use super::download::{Got, Object, Plain, open};
+use super::sweep::read_problem;
 use super::{Cleanup, PROGRESS};
 use crate::copies::{FINISHED, Unfinished, working_sql};
+use crate::database::BUSY;
 use crate::host::Host;
 use crate::logins;
 use crate::remote_db::{query, query_for, random, safely, signed_in};
@@ -31,6 +34,9 @@ const LIST_LIMIT: usize = 64 * 1024 * 1024;
 pub const RESERVE: u64 = 512 * 1024 * 1024;
 /// A compressed dump grows about this much, with its indexes.
 const GROWTH: u64 = 4;
+const SIZE_SECONDS: &str = "600";
+/// A full scan can take hours. The job has its own limit.
+pub(super) const COUNTING: &str = "21600";
 const SWITCH_TRIES: usize = 3;
 /// The end of a `CREATE DATABASE` for `\gexec`: like the database in the row `d` of `pg_database`, whatever the cluster
 /// has. The names of two columns depend on the version (`daticulocale` until 16, `daticurules` from 16), so they are
@@ -148,7 +154,8 @@ impl<H: Host> Restore<'_, H> {
         if problem.is_some() {
             return Ok(problem);
         }
-        let folder = query(self.host, "postgres", "SHOW data_directory;")?;
+        let unavailable = JobProblem::DatabaseUnavailable;
+        let folder = query_for(self.host, BUSY, "postgres", "SHOW data_directory;").context(unavailable)?;
         let folder = folder.trim();
         if let Some(space) = self.short_of(folder, download.bytes)? {
             status.space = Some(space);
@@ -172,7 +179,7 @@ impl<H: Host> Restore<'_, H> {
 
         status.step = JobStep::CountingRows;
         tell(status)?;
-        let restored = check!(self.count(&contents, &password)?);
+        let restored = check!(self.count(&contents, &password).context(unavailable)?);
         self.complete(keep_as)?;
         status.restored = Some(restored);
         Ok(None)
@@ -194,35 +201,25 @@ impl<H: Host> Restore<'_, H> {
         let said = collect(child.stderr.take().context("no messages")?, 4096);
         let mut head = Vec::new();
         let mut buffer = vec![0; 64 * 1024];
-        let mut broken = false;
-        while head.len() < LIST_LIMIT {
-            match plain.read(&mut buffer) {
-                Ok(0) => break,
-                Ok(read) => {
-                    head.extend_from_slice(&buffer[..read]);
-                    // It has the whole list and reads no further.
-                    if stdin.write_all(&buffer[..read]).is_err() {
-                        break;
-                    }
-                }
-                Err(_) => {
-                    broken = true;
-                    break;
-                }
+        let broken = loop {
+            let Ok(read) = plain.read(&mut buffer) else { break true };
+            head.extend_from_slice(&buffer[..read]);
+            // It has the whole list and reads no further.
+            if read == 0 || stdin.write_all(&buffer[..read]).is_err() || head.len() >= LIST_LIMIT {
+                break false;
             }
-        }
+        };
         drop(stdin);
-        let done = child.wait()?.success();
+        let ended = child.wait()?;
         let list = list.join().unwrap_or_default();
         // "unsupported version (1.16) in file header": a newer pg_dump wrote a kind of file that this one
         // does not know.
         let newer = said.join().unwrap_or_default().contains("unsupported version");
-        Ok(if !broken && !done && newer {
-            Err(JobProblem::OlderPostgres)
-        } else if broken || !done {
-            Err(JobProblem::BackupDamaged)
-        } else {
-            Ok((head, list))
+        Ok(match (ended.success(), broken) {
+            _ if runuser_failed(ended) => Err(JobProblem::DatabaseUnavailable),
+            (true, false) => Ok((head, list)),
+            (false, false) if newer => Err(JobProblem::OlderPostgres),
+            _ => Err(JobProblem::BackupDamaged),
         })
     }
 
@@ -233,12 +230,13 @@ impl<H: Host> Restore<'_, H> {
             return Ok((Some(JobProblem::BackupDamaged), Vec::new()));
         }
         let trusted = "SELECT name || ' ' || bool_or(trusted) FROM pg_available_extension_versions GROUP BY name;";
-        let trusted = query(self.host, "postgres", trusted)?;
-        let live = query(
-            self.host,
-            &self.database.name,
-            "SELECT extname FROM pg_catalog.pg_extension;",
-        )?;
+        let trusted = query_for(self.host, BUSY, "postgres", trusted).context(JobProblem::DatabaseUnavailable)?;
+        let sql = "SELECT extname FROM pg_catalog.pg_extension;";
+        let live = query_for(self.host, BUSY, &self.database.name, sql)
+            .with_context(|| read_problem(self.host, self.database))?;
+        if live.trim().is_empty() && read_problem(self.host, self.database) == JobProblem::DatabaseMissing {
+            return Err(JobProblem::DatabaseMissing.into());
+        }
         let find = |name: &str| {
             trusted
                 .lines()
@@ -276,10 +274,11 @@ impl<H: Host> Restore<'_, H> {
                  - (SELECT coalesce(sum(size), 0) FROM pg_ls_waldir()))::bigint;",
             self.database.name
         );
-        let sizes = query(self.host, "postgres", &sizes)?;
-        let mut sizes = sizes.lines().map(|line| line.trim().parse::<u64>());
-        let live = sizes.next().context("no size")??;
-        let log = sizes.next().context("no log size")??;
+        let why = || read_problem(self.host, self.database);
+        let sizes = query_for(self.host, SIZE_SECONDS, "postgres", &sizes).with_context(why)?;
+        let mut sizes = sizes.lines().map(|line| line.trim().parse::<u64>().ok());
+        let live = sizes.next().flatten().with_context(why)?;
+        let log = sizes.next().flatten().with_context(why)?;
         let data = live.max(compressed.saturating_mul(GROWTH));
         let needed = data.saturating_add(log.min(data)).saturating_add(RESERVE);
         let free = free(self.host, folder)?;
@@ -294,8 +293,10 @@ impl<H: Host> Restore<'_, H> {
     /// server. A database that never checked its text can hold some that is not UTF-8, and its backup still has to come
     /// back.
     fn create(&self, special: &[String]) -> Result<String> {
-        clean(self.host, self.id, Cleanup::Work)?;
-        let password = random()?;
+        const SETUP_SECONDS: &str = "60";
+        let setup = JobProblem::DatabaseSetupFailed;
+        clean(self.host, self.id, Cleanup::Work).context(setup)?;
+        let password = random().context(setup)?;
         let (name, site) = (temporary(self.id), &self.database.name);
         let sql = format!(
             r#"{}BEGIN;
@@ -310,7 +311,7 @@ REVOKE ALL ON DATABASE "{name}" FROM PUBLIC;
             named(self.id),
             mark = unfinished_mark(&self.database.owner, self.id),
         );
-        query(self.host, "postgres", &sql)?;
+        query_for(self.host, SETUP_SECONDS, "postgres", &sql).context(setup)?;
         // The superuser adds these, so the site gets the database only after them. They go where `CREATE EXTENSION`
         // puts one that has no place of its own.
         let special: String = special
@@ -321,7 +322,9 @@ REVOKE ALL ON DATABASE "{name}" FROM PUBLIC;
             "SET search_path = public;\n{special}RESET search_path;\n\
              ALTER DATABASE \"{name}\" OWNER TO \"{site}\";\nGRANT ALL ON DATABASE \"{name}\" TO \"{site}\";\n"
         );
-        query(self.host, &name, &sql)?;
+        query_for(self.host, SETUP_SECONDS, &name, &sql).context(setup)?;
+        let login = signed_in(self.programs.port, &name, &name, &password);
+        query_for(self.host, BUSY, "postgres", &format!("{login}SELECT 1;")).context(setup)?;
         Ok(password)
     }
 
@@ -372,7 +375,7 @@ REVOKE ALL ON DATABASE "{name}" FROM PUBLIC;
              SELECT count(*) FROM pg_extension;\n\
              SELECT format('SELECT count(*) FROM ONLY %I.%I', n.nspname, c.relname) {TABLES} AND c.relkind = 'r' \\gexec\n"
         );
-        let said = query(self.host, "postgres", &sql)?;
+        let said = query_for(self.host, COUNTING, "postgres", &sql)?;
         let mut numbers = said.lines().map(|line| line.trim().parse::<u64>());
         let tables = numbers.next().context("no tables")??;
         let extensions = numbers.next().context("no extensions")??;
@@ -383,8 +386,9 @@ REVOKE ALL ON DATABASE "{name}" FROM PUBLIC;
         }
         // Without this the first pages after a switch are slow.
         let sql = format!("{login}SET client_min_messages = error;\nANALYZE;");
-        query(self.host, "postgres", &sql)?;
-        let bytes = query(self.host, "postgres", &format!("SELECT pg_database_size('{name}');"))?;
+        query_for(self.host, COUNTING, "postgres", &sql)?;
+        let size = format!("SELECT pg_database_size('{name}');");
+        let bytes = query_for(self.host, SIZE_SECONDS, "postgres", &size)?;
         Ok(Ok(Restored {
             tables: tables.try_into()?,
             rows,
@@ -678,6 +682,10 @@ fn wait(
     outcome(host, ended, &errors, status, folder)
 }
 
+fn runuser_failed(ended: ExitStatus) -> bool {
+    matches!(ended.code(), Some(126 | 127))
+}
+
 fn outcome(
     host: &impl Host,
     ended: ExitStatus,
@@ -687,6 +695,9 @@ fn outcome(
 ) -> Result<Option<JobProblem>> {
     if ended.success() {
         return Ok(None);
+    }
+    if status.database == DatabaseKind::Postgresql && runuser_failed(ended) {
+        return Ok(Some(JobProblem::DatabaseUnavailable));
     }
     let free = free(host, folder).ok();
     // MySQL says 1114 for a full disk, and also for a table in memory that reached its own limit.
