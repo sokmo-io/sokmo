@@ -817,6 +817,8 @@ all() {
     check "a background task goes on after its run" background_finishes
 
     echo "== An update of PHP"
+    # Whatever started in the 10 seconds before an installation starts again, on every version of PHP.
+    sleep 12
     pid=$(main_pid acme-worker@1.service)
     worker=$(main_pid blog-worker@1.service)
     check "an extension is reinstalled" apt-get install -yq --reinstall php8.5-mbstring
