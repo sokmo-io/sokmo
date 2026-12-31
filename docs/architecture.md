@@ -627,7 +627,7 @@ made safe, so a new name there needs step 2 first.
 | Status of a step of a deploy | Shows it as unknown. The step has not finished | Done |
 | Status of a build (`site_builds.state`) | Busy. No other build starts beside it | Open |
 | Kind or status of a backup | Shows **Unknown** in history. Leaves the row and file alone and never counts it as a good copy. Its site waits for `finished_at`. The server waits up to 7 hours for a sent job or 90 seconds after a claim | Done |
-| Status of a copy of the panel | Busy. Its file stays | Open |
+| Status of a copy of the panel | Shows **Unknown**. Busy until `finished_at` is set, or until 10 minutes without a sign of life, so the next nights still get a copy. Its file stays, and it never counts as a good copy | Done |
 | Trigger of a backup | Leaves that backup alone and goes on with the others | Open |
 | Backup of a restore whose status, purpose or stop cause is unknown | Stays until `finished_at` is set | Done |
 | Status, purpose or stop cause in the restore loop and weekly tests | Leaves the row alone. The site waits until `finished_at` is set. The server waits up to 13 hours for a sent job or 90 seconds after the last claim. Backups shows only the restores it can read | Done |
@@ -637,9 +637,9 @@ made safe, so a new name there needs step 2 first.
 | Language of a site | Shows it. Nothing runs on the server for this site | Open |
 | Status, web server or role of a server | Not ready, so nothing runs on it | Open |
 | Provider of a server | Shows the saved name. Everything else works | Open |
-| Kind of a channel | Shows it and leaves it out. The other channels get the message | Open |
-| Status of a panel update | Busy. The queues stay as they are, and no other update starts | Open |
-| Role in a team, scope of an access token | Allows nothing | Allows nothing, but the page fails |
+| Kind of a channel | Shows **Unknown** and leaves it out. The other channels get the message. A person can delete it, not change or test it | Done |
+| Status of a panel update | Busy until `finished_at` is set. The queues stay as they are, and no other update starts from the panel. An update over SSH still works | Done |
+| Role in a team or an invitation, scope of an access token or a connected app | Shows it as unknown. Allows nothing. Nobody can give, change or remove such a role, and a person can still revoke the token or the app | Done |
 
 ### Command palette
 

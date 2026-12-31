@@ -233,6 +233,9 @@ struct AppRow {
 /// Questions a newly connected app can answer, each with the tool it needs. `site` is one that has
 /// been deployed.
 fn examples(scope: TokenScope, site: Option<&str>) -> Vec<(ToolName, String)> {
+    if scope == TokenScope::Unknown {
+        return Vec::new();
+    }
     let mut examples = match site {
         Some(site) => vec![
             (ToolName::ListSites, "Which of my sites are down?".to_owned()),
@@ -257,7 +260,7 @@ fn examples(scope: TokenScope, site: Option<&str>) -> Vec<(ToolName, String)> {
         (TokenScope::Read, Some(_)) => {
             examples.push((ToolName::ServerMetrics, "How busy are my servers?".to_owned()));
         }
-        (_, None) => {}
+        (_, None) | (TokenScope::Unknown, _) => {}
     }
     examples
 }

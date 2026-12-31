@@ -116,6 +116,55 @@ it('says that email gets nothing without a mail server, in the list and in the f
     expect(document.querySelector('a[href$="docs/mail.md"]')).toBeNull();
 });
 
+it('shows a channel of a kind that only a newer version knows, and offers only to delete it', () => {
+    const channel = { name: 'Rooms', target: 'ops', events: [], created_at: '2026-12-22T01:00:00Z' };
+    const show = (type: 'slack' | 'unknown') =>
+        act(() =>
+            root.render(
+                <Notifications
+                    key={type}
+                    channels={[{ ...channel, id: 1, type, last_delivery: null }]}
+                    event_types={[]}
+                    deliveries={[]}
+                    channel_types={[]}
+                    can_manage
+                />,
+            ),
+        );
+    show('slack');
+    expect(document.body.textContent).toContain('Send test');
+    show('unknown');
+    expect(document.body.textContent).toContain('Unknown');
+    expect(document.body.textContent).not.toContain('Send test');
+    act(() => document.querySelector<HTMLElement>('[aria-label="More actions for Rooms"]')!.click());
+    const items = [...document.querySelectorAll('[role=menuitem]')].map((item) => item.textContent);
+    expect(items).toEqual(['Delete']);
+    act(() => document.querySelector<HTMLElement>('[role=menuitem]')!.click());
+    const question = document.querySelector('dialog[open]')!.textContent;
+    expect(question).toContain('Its settings go too');
+    expect(question).toContain('only a newer version of Sokmo can add this kind again');
+    expect(question).not.toContain('any time');
+});
+
+it('opens the agents page with a token of an unknown scope', () => {
+    page.url = '/agents';
+    const token = { id: 'a', name: 'ci', sites: null, created_at: '2026-12-21T10:00:00Z', calls_per_day: [] };
+    act(() =>
+        root.render(
+            <AgentsIndex
+                grants={[]}
+                tokens={[{ ...token, scope: 'unknown' }]}
+                sites={[]}
+                tools={[]}
+                mcp_url="https://panel.test/mcp"
+                can_manage
+            />,
+        ),
+    );
+    expect(document.body.textContent).toContain('ci');
+    expect(document.body.textContent).toContain('unknown');
+});
+
 it('remembers only the MCP client tab when a new token is shown', () => {
     page.url = '/agents';
     page.flash = { token: 'one-time-token' };

@@ -93,6 +93,17 @@ it('waits for another click if Continue fails before the automatic return', () =
     expect(post).toHaveBeenCalledTimes(2);
 });
 
+it('explains an unknown access and does not go on', () => {
+    vi.spyOn(router, 'replaceProp').mockImplementation(() => {});
+    const post = vi.spyOn(router, 'post').mockImplementation(() => {});
+    act(() => root.render(<Allowed app={{ ...app, scope: 'unknown' }} />));
+    tick(5000);
+    expect(post).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain('This version of Sokmo does not know the access');
+    expect(document.body.textContent).not.toContain('Access allowed');
+    expect(document.body.textContent).not.toContain('Continue');
+});
+
 it('has nothing to send once it is over', () => {
     const post = vi.spyOn(router, 'post').mockImplementation(() => {});
     act(() => root.render(<Allowed app={null} />));

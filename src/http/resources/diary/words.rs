@@ -101,7 +101,7 @@ impl<'a> Told<'a> {
     }
 
     fn role(&self, key: &str) -> Option<TeamRole> {
-        self.read(key)
+        self.read(key).filter(|role| *role != TeamRole::Unknown)
     }
 
     fn sha(&self) -> &'a str {

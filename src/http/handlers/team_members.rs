@@ -9,6 +9,7 @@ use crate::models::{Team, TeamRole, User};
 #[laravel::input]
 #[validate(authenticated)]
 pub struct NewRole {
+    #[validate(one_of([TeamRole::Owner, TeamRole::Admin, TeamRole::Deployer, TeamRole::Viewer]))]
     pub role: TeamRole,
 }
 

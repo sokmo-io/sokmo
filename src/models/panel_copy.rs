@@ -1,6 +1,7 @@
 use laravel::crypt::Encrypted;
 use laravel::db;
 use laravel::model::{BelongsTo, model};
+use laravel::prelude::*;
 use laravel::str::Uuid;
 use laravel::time::{Dates, Timestamp, ToSpan};
 
@@ -10,6 +11,8 @@ use crate::models::{BackupEvery, BackupPlan, BackupStatus, BackupTrigger, Storag
 pub const PANEL_COPY_KEEP_DAYS: i16 = 14;
 /// How long what a failed copy left keeps its storage connection.
 const SWEEP_DAYS: i64 = 3;
+/// A copy that runs gives a sign of life far more often than this. After it, its worker is gone.
+pub const PANEL_COPY_LOST_MINUTES: i64 = 10;
 
 /// The nightly copy of the panel's own database, and the key that opens it. There is one row at most, and it
 /// comes when the panel's owner turns the copy on.
@@ -108,8 +111,34 @@ pub struct PanelCopy {
 }
 
 impl PanelCopy {
+    /// The copies on their way, also one with a status that only a newer panel knows.
     pub fn active() -> db::Builder<Self> {
-        Self::query().filter(Self::status.is_in(BackupStatus::ACTIVE))
+        Self::query().filter(Self::status.is_in(BackupStatus::ACTIVE) | Self::unknown_work())
+    }
+
+    /// A copy that a newer panel left behind. Nobody works on it once it gave no sign for a while, and then it
+    /// no longer keeps the next night waiting.
+    pub(crate) fn unknown_work() -> db::Condition {
+        let known = BackupStatus::VARIANTS
+            .iter()
+            .copied()
+            .filter(|status| *status != BackupStatus::Unknown);
+        let lost = Self::lost_before();
+        let lately = Self::created_at.gt(lost) | Self::seen_at.gt(lost) | Self::start_after.gt(lost);
+        Self::finished_at.is_null() & Self::status.is_not_in(known) & lately
+    }
+
+    /// The same as [`PanelCopy::active`], for one that was read.
+    pub fn is_active(&self) -> bool {
+        let lately = [Some(self.created_at), self.seen_at, self.start_after]
+            .into_iter()
+            .flatten()
+            .any(|at| at > Self::lost_before());
+        self.status.active() || (self.status == BackupStatus::Unknown && self.finished_at.is_none() && lately)
+    }
+
+    fn lost_before() -> Timestamp {
+        laravel::now().minus(PANEL_COPY_LOST_MINUTES.minutes()).timestamp()
     }
 
     /// The good copies, newest first.

@@ -375,6 +375,13 @@ pub async fn start(user: &User, updater: &PanelUpdater, version: &str) -> larave
     if newer.is_none_or(|newer| newer.to_string() != version) {
         invalid!(version => format!("{version} is not the newest release any more. Reload the page and try again."));
     }
+    // The database knows only the names of this version, so it would allow another one.
+    if PanelUpdate::active()
+        .await?
+        .is_some_and(|run| run.status == PanelUpdateStatus::Unknown)
+    {
+        invalid!(version => "This version of Sokmo cannot read the state of the last update. Update over SSH instead.");
+    }
     let created = db::transaction(async |_| {
         create!(PanelUpdate {
             user_id: Some(user.id),
@@ -591,12 +598,13 @@ pub async fn follow_up(updater: &PanelUpdater) -> laravel::Result<()> {
             PanelUpdateStatus::Waiting => {
                 StartPanelUpdate.dispatch().await?;
             }
+            PanelUpdateStatus::Unknown => {}
             _ => check_running(&mut run, updater).await?,
         }
     }
     let ended = PanelUpdate::query()
         .filter(PanelUpdate::queues_paused.eq(true))
-        .filter(PanelUpdate::status.is_not_in(PanelUpdateStatus::ACTIVE))
+        .filter(PanelUpdate::status.is_in(PanelUpdateStatus::ENDED) | PanelUpdate::finished_at.is_not_null())
         .get()
         .await?;
     for mut run in ended {

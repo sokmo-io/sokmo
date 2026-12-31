@@ -57,7 +57,8 @@ async fn shared(request: &Request) -> laravel::Result<Props> {
         }),
     };
     // `current_team_id` can point at a team the person was taken out of.
-    let Some(team) = user.teams().joined().find(user.current_team_id).await? else {
+    let team = user.teams().joined().find(user.current_team_id).await?;
+    let Some(team) = team.filter(|team| team.join.role.can_view()) else {
         return Ok(props! {
             request_id => request.id(),
             auth,

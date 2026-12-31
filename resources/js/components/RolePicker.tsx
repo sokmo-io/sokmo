@@ -1,6 +1,6 @@
 import { Choice } from '@/components/Field';
 import { roles } from '@/lib/roles';
-import type { TeamRole } from '@/types/shared';
+import type { SavedRole, TeamRole } from '@/types/shared';
 
 export function RolePicker({
     value,
@@ -8,7 +8,7 @@ export function RolePicker({
     onChange,
     error,
 }: {
-    value: TeamRole;
+    value: SavedRole;
     options: TeamRole[];
     onChange: (role: TeamRole) => void;
     error?: string;
@@ -17,7 +17,7 @@ export function RolePicker({
         <Choice
             legend="Role"
             name="role"
-            value={value}
+            value={value === 'unknown' ? null : value}
             options={options.map((role) => ({
                 value: role,
                 label: <span className="capitalize">{role}</span>,

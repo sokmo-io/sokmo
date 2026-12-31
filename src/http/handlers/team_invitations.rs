@@ -11,6 +11,7 @@ pub struct NewInvitation {
     #[transform(lowercase)]
     #[validate(required, email, max_length(255))]
     pub email: String,
+    #[validate(one_of([TeamRole::Owner, TeamRole::Admin, TeamRole::Deployer, TeamRole::Viewer]))]
     pub role: TeamRole,
 }
 

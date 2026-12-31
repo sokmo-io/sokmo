@@ -28,7 +28,7 @@ pub use panel_update::{PanelRelease, PanelUpdate, PanelUpdateStatus, Security};
 mod open_database_login;
 mod owed_notice;
 mod panel_copy;
-pub use panel_copy::{PANEL_COPY_KEEP_DAYS, PanelCopy, PanelCopyPlan};
+pub use panel_copy::{PANEL_COPY_KEEP_DAYS, PANEL_COPY_LOST_MINUTES, PanelCopy, PanelCopyPlan};
 mod passkey;
 mod project;
 pub use project::{Project, ProjectPolicy};

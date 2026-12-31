@@ -18,7 +18,9 @@ vi.mock('@inertiajs/react', () => ({
 }));
 vi.mock('@/lib/toasts', async (original) => ({ ...(await original<object>()), notify }));
 vi.mock('@/layouts/SettingsLayout', () => ({ SettingsLayout: ({ children }: { children: ReactNode }) => children }));
-vi.mock('@/components/PanelUpdate', () => ({ usePanelUpdate: () => ({ update: null, active: false, away: false }) }));
+vi.mock('@/components/PanelUpdate', () => ({
+    usePanelUpdate: (update: unknown) => ({ update, active: false, away: false }),
+}));
 
 const updates = {
     release: null,
@@ -52,6 +54,12 @@ it('moves the daily check at once, and says so when it could not be saved', () =
     expect(notify).not.toHaveBeenCalled();
     options.onNetworkError();
     expect(notify).toHaveBeenCalledWith('error', expect.stringContaining('back where it was'));
+});
+
+it('says that the state of an update from a newer version is unknown', () => {
+    const last = { ...updates, last: { status: 'unknown', from_version: 'v0.1.0', to_version: 'v0.2.0' } };
+    act(() => root.render(<About updates={last as unknown as AboutPageProps['updates']} />));
+    expect(document.body.textContent).toContain('Update from v0.1.0 to v0.2.0: Unknown.');
 });
 
 it('links to what the panel sends out and what it keeps', () => {

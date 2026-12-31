@@ -184,12 +184,18 @@ async fn depart(member: &User, team_id: u64, actor: &User, sites: Vec<Site>) -> 
 }
 
 /// Moves someone who is working in a team they are not in to another of theirs, and returns
-/// whether there was one. With none, `current_team_id` keeps pointing at the old team.
+/// whether there was one. With none, `current_team_id` keeps pointing at the old team. A team where their role is
+/// one that this version does not know opens nothing, so it is none.
 pub async fn move_on(user: &User, left: u64) -> laravel::Result<bool> {
     let next = user
         .teams()
         .joined()
-        .query(|teams| teams.order_by(Team::name).order_by(Team::id))
+        .query(|teams| {
+            teams
+                .filter(Membership::role.is_in(TeamRole::ALL))
+                .order_by(Team::name)
+                .order_by(Team::id)
+        })
         .first()
         .await?
         .map(|team| team.model.id);

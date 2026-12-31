@@ -7,6 +7,11 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**After an update rolls back, copies of Sokmo, channels and roles with an unfamiliar name no longer break their pages.**
+Sokmo shows them as "Unknown". A channel of an unfamiliar kind gets nothing while all others get their messages, a copy
+or an update that only the newer version understands counts as still busy, and a role or an access that Sokmo does not
+know allows nothing ([#1280](https://github.com/sokmo-io/sokmo/issues/1280)).
+
 **After an update rolls back, a backup that is still being restored stays.** With a restore that only the newer version
 understands, the clean-up of old backups could delete the file before the restore was done
 ([#1280](https://github.com/sokmo-io/sokmo/issues/1280)).

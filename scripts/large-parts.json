@@ -108,7 +108,7 @@
         "resources/js/components/WhereItStopsCard.tsx > WhereItStopsCard": 35,
         "resources/js/components/backups/BackupSites.tsx > SitesView": 60,
         "resources/js/components/backups/FirstCopy.tsx > firstSteps": 35,
-        "resources/js/components/backups/PanelCopy.tsx > wordsFor": 40,
+        "resources/js/components/backups/PanelCopy.tsx > wordsFor": 35,
         "resources/js/components/backups/RestoreTest.tsx > verdictOf": 30,
         "resources/js/components/backups/StateCard.tsx > wordsOf": 55,
         "resources/js/components/build/BuildTrack.tsx > BuildTrack": 35,

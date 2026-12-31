@@ -29,10 +29,12 @@ export interface Team {
 }
 
 export type TeamRole = 'owner' | 'admin' | 'deployer' | 'viewer';
+/** A role as a row has it. `unknown` is one that only a newer version of Sokmo knows: it allows nothing. */
+export type SavedRole = TeamRole | 'unknown';
 
 /** A team the user belongs to, for the team switcher. */
 export interface TeamOption extends Team {
-    role: TeamRole;
+    role: SavedRole;
 }
 
 export interface FlashMessages {

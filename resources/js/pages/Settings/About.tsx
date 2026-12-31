@@ -92,6 +92,17 @@ function DocsLink({ href, about, children }: { href: string; about: string; chil
     );
 }
 
+/** The last update has a state that only a newer version knows. */
+function UnknownUpdate({ update }: { update: PanelUpdates['last'] }) {
+    if (update?.status !== 'unknown') return null;
+    return (
+        <p className="text-[12.5px] text-fg-muted">
+            Update from {update.from_version} to {update.to_version}: Unknown. This version of Sokmo cannot read its
+            state.
+        </p>
+    );
+}
+
 function Updates({ updates }: { updates: PanelUpdates }) {
     const { panel_version } = usePage().props;
     const { update, active, away } = usePanelUpdate(updates.last);
@@ -170,6 +181,7 @@ function Updates({ updates }: { updates: PanelUpdates }) {
                             Updated from {update.from_version} to {update.to_version} <Time at={update.finished_at} />.
                         </p>
                     )}
+                    <UnknownUpdate update={update} />
                     <FormAlert messages={[updates.check_error]} />
                     <Switch
                         label="Look for a new version every three hours"

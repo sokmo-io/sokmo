@@ -31,6 +31,9 @@ pub enum TeamRole {
     Admin,
     Deployer,
     Viewer,
+    /// A name from a newer panel. It allows nothing, and nobody can give it.
+    #[serde(other)]
+    Unknown,
 }
 
 impl TeamRole {
@@ -49,13 +52,14 @@ impl TeamRole {
                 "Restart processes",
             ],
             Self::Viewer => &["See every site, server and deploy"],
+            Self::Unknown => &[],
         }
     }
 
     pub const ALL: [Self; 4] = [Self::Owner, Self::Admin, Self::Deployer, Self::Viewer];
 
     pub fn can_view(self) -> bool {
-        true
+        self != Self::Unknown
     }
 
     pub fn can_deploy(self) -> bool {
@@ -67,12 +71,13 @@ impl TeamRole {
     }
 
     /// Whether someone with this role may give `other`, or change or remove a member who has it.
-    /// Admins cannot touch owners or admins, themselves included, so nobody raises their own role.
+    /// Admins cannot touch owners or admins, themselves included, so nobody raises their own role. A role that
+    /// this version does not know stays as it is.
     pub fn can_manage_role(self, other: Self) -> bool {
         match self {
-            Self::Owner => true,
+            Self::Owner => other != Self::Unknown,
             Self::Admin => matches!(other, Self::Deployer | Self::Viewer),
-            Self::Deployer | Self::Viewer => false,
+            Self::Deployer | Self::Viewer | Self::Unknown => false,
         }
     }
 
@@ -82,12 +87,13 @@ impl TeamRole {
             Self::Admin => "admin",
             Self::Deployer => "deployer",
             Self::Viewer => "viewer",
+            Self::Unknown => "unknown",
         }
     }
 
     /// "an admin", "a viewer".
     pub fn with_article(self) -> String {
-        let article = if matches!(self, Self::Owner | Self::Admin) {
+        let article = if matches!(self, Self::Owner | Self::Admin | Self::Unknown) {
             "an"
         } else {
             "a"
@@ -126,8 +132,8 @@ impl Team {
     /// The team the user is working in. A user who is no longer a member gets a 403...
     pub async fn current(user: &User) -> laravel::Result<Team> {
         match user.teams().joined().find(user.current_team_id).await? {
-            Some(membership) => Ok(membership.model),
-            None => Err(laravel::abort_with(403, "You are not a member of this team.")),
+            Some(membership) if membership.join.role.can_view() => Ok(membership.model),
+            _ => Err(laravel::abort_with(403, "You are not a member of this team.")),
         }
     }
 }
@@ -177,11 +183,12 @@ pub struct TeamPolicy;
 
 #[policy]
 impl TeamPolicy {
-    /// Any member may work in the team. To everyone else it does not exist.
+    /// Any member may work in the team. To everyone else it does not exist, and to somebody whose role this
+    /// version does not know.
     pub async fn switch(user: &User, team: &Team) -> laravel::Result<Access> {
         match user.teams().joined().find(team.id).await? {
-            Some(_) => Ok(Access::allow()),
-            None => Ok(Access::deny_as_not_found()),
+            Some(membership) if membership.join.role.can_view() => Ok(Access::allow()),
+            _ => Ok(Access::deny_as_not_found()),
         }
     }
 }

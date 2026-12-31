@@ -430,7 +430,7 @@ pub struct Member {
     pub last_active_at: Option<String>,
 }
 
-/// What a person may do in the team.
+/// What a person may do in the team. `unknown` is a role of a newer version of Sokmo, and allows nothing here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum MemberRole {
@@ -438,6 +438,7 @@ pub enum MemberRole {
     Admin,
     Deployer,
     Viewer,
+    Unknown,
 }
 
 /// The team's members, by name.

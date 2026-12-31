@@ -24,6 +24,8 @@ pub struct PanelCopyState {
     last_good: Option<Copy>,
     /// One is on its way, or waits for its second try.
     active: bool,
+    /// The newest one has a status that only a newer panel knows.
+    unknown: bool,
     /// Why there is no new good copy. Null while all is well.
     problem: Option<String>,
     /// How many nights in a row brought no copy, up to now.
@@ -69,6 +71,7 @@ impl PanelCopyState {
                 storage: None,
                 last_good: None,
                 active: false,
+                unknown: false,
                 problem: None,
                 without: 0,
                 downloaded_at: None,
@@ -83,7 +86,7 @@ impl PanelCopyState {
         // The next one starts within the minute, such as right after a restore. When it does not, nothing works here.
         let lately = laravel::now().minus(10.minutes()).timestamp();
         let due = plan.next_run_at <= laravel::now().timestamp() && plan.next_run_at > lately;
-        let running = newest.as_ref().filter(|copy| copy.status.active());
+        let running = newest.as_ref().filter(|copy| copy.is_active());
         let active = due || running.is_some();
         let coming = due || running.is_some_and(|copy| copy.created_at > lately);
         let missing = !coming && last_good_at.max(Some(plan.turned_on_at)) <= Some(long_ago);
@@ -115,6 +118,7 @@ impl PanelCopyState {
                 release: copy.release,
             }),
             active,
+            unknown: newest.is_some_and(|copy| copy.status == BackupStatus::Unknown),
             problem,
             without,
             downloaded_at: plan.downloaded_at,
@@ -154,8 +158,13 @@ pub async fn update(
     panel_updates::authorize(&user).await?;
     let now = daily::local_now(&request);
     let zone = now.time_zone().iana_name().unwrap_or("UTC");
-    Box::pin(panel_copies::turn_on(&user, input.storage, zone)).await?;
-    inertia::flash("success", "Sokmo copies itself every night. The first copy starts now.")?;
+    let waits = Box::pin(panel_copies::turn_on(&user, input.storage, zone)).await?;
+    let first = if waits {
+        "Sokmo copies itself every night. The first copy starts once the one on its way has ended."
+    } else {
+        "Sokmo copies itself every night. The first copy starts now."
+    };
+    inertia::flash("success", first)?;
     Ok(Redirect::back())
 }
 

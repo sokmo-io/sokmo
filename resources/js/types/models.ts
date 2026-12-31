@@ -29,6 +29,8 @@ export type DeploymentTrigger = 'push' | 'manual' | 'mcp' | 'unknown';
 export type StepStatus = 'pending' | 'running' | 'ok' | 'failed' | 'skipped' | 'unknown';
 export type ActorType = 'user' | 'agent' | 'github' | 'sokmo';
 export type TokenScope = 'read' | 'deploy' | 'admin';
+/** A scope as a row has it. `unknown` is one that only a newer version of Sokmo knows: it allows nothing. */
+export type SavedScope = TokenScope | 'unknown';
 export type LogKind = 'info' | 'warn' | 'err' | 'ok';
 export type DaemonKind = 'web' | 'worker' | 'scheduler';
 /** The daemons POST /sites/{site}/restart accepts; without one, both restart. */
@@ -1580,7 +1582,7 @@ export interface EnvKey {
 export interface AccessToken {
     id: PublicId;
     name: string;
-    scope: TokenScope;
+    scope: SavedScope;
     /** The domains the token is limited to; null when it reaches every site. */
     sites: string[] | null;
     expires_at?: Timestamp | null;
@@ -1774,6 +1776,8 @@ export interface PanelCopyState {
     last_good: { at: string; bytes: number | null; release: string } | null;
     /** One is on its way, or waits for its second try. */
     active: boolean;
+    /** The newest one has a state that only a newer version of Sokmo knows. */
+    unknown: boolean;
     /** Why there is no new good copy. */
     problem: string | null;
     /** Nights in a row without a copy, up to now. */
@@ -2192,6 +2196,8 @@ export interface SiteIncident {
 }
 
 export type ChannelType = 'webhook' | 'slack' | 'discord' | 'telegram' | 'email';
+/** `unknown` is one that only a newer version of Sokmo knows: nothing is sent to it. */
+export type SavedChannelType = ChannelType | 'unknown';
 /** `held` waits for the end of the quiet hours; `grouped` was then sent as part of one message. */
 export type DeliveryStatus = 'pending' | 'sent' | 'retrying' | 'failed' | 'held' | 'grouped';
 /** How important a message must be to reach a channel. */
@@ -2343,7 +2349,7 @@ export interface Heartbeat {
 
 export interface NotificationChannel extends Partial<ChannelRuleSettings> {
     id: Id;
-    type: ChannelType;
+    type: SavedChannelType;
     name: string;
     /** A hint such as the webhook's host or the email address; never a token or a full URL. */
     target: string;
@@ -2356,7 +2362,7 @@ export interface NotificationDelivery {
     id: Id;
     channel_id: Id;
     channel_name: string;
-    channel_type: ChannelType;
+    channel_type: SavedChannelType;
     event: NotificationEvent;
     title: string;
     status: DeliveryStatus;

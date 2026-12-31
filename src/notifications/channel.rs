@@ -174,6 +174,9 @@ pub enum ChannelKind {
     Discord,
     Telegram,
     Email,
+    /// A name from a newer panel. The page shows the channel, and nothing is sent to it.
+    #[serde(other)]
+    Unknown,
 }
 
 /// What a channel needs to send, stored encrypted as JSON.
@@ -198,9 +201,17 @@ pub enum ChannelSecrets {
     Email {
         address: String,
     },
+    /// Of a kind that only a newer panel knows. What it needs stays in the row: never save this one.
+    #[serde(other)]
+    Unknown,
 }
 
 impl Channel {
+    /// The channels that this version can send to.
+    pub fn known() -> db::Builder<Self> {
+        Self::query().filter(Self::kind.is_in(ChannelKind::ALL))
+    }
+
     pub fn subscribes_to(&self, event: EventType) -> bool {
         self.events.contains(&event)
     }
@@ -224,6 +235,7 @@ impl ChannelKind {
             Self::Discord => "Discord",
             Self::Telegram => "Telegram",
             Self::Email => "Email",
+            Self::Unknown => "Unknown",
         }
     }
 
@@ -233,6 +245,7 @@ impl ChannelKind {
             Self::Webhook | Self::Slack | Self::Discord => &["url"],
             Self::Telegram => &["bot_token", "chat_id"],
             Self::Email => &["email"],
+            Self::Unknown => &[],
         }
     }
 }
@@ -326,6 +339,10 @@ impl ChannelSettings {
                 };
                 ChannelSecrets::Email { address }
             }
+            ChannelKind::Unknown => {
+                errors.add("type", "Choose one of the listed kinds of channel.");
+                return Err(errors);
+            }
         };
 
         let target = match &secrets {
@@ -349,6 +366,7 @@ impl ChannelSecrets {
                 settings.chat_id = Some(chat_id.clone());
             }
             Self::Email { address } => settings.email = Some(address.clone()),
+            Self::Unknown => {}
         }
         settings
     }
@@ -482,7 +500,13 @@ impl ChannelPolicy {
         team_access(user, user.current_team_id, TeamRole::can_manage).await
     }
 
+    /// Also for a test message. A channel of an unknown kind keeps what a newer panel saved.
     pub async fn update(user: &User, channel: &Channel) -> laravel::Result<Access> {
+        if user.current_team_id == channel.team_id && channel.kind == ChannelKind::Unknown {
+            return Ok(Access::deny(
+                "This version of Sokmo does not know this kind of channel. Update Sokmo to use it.",
+            ));
+        }
         team_access(user, channel.team_id, TeamRole::can_manage).await
     }
 

@@ -9,8 +9,8 @@ import { Banner } from '@/components/FormAlert';
 import { useFlash } from '@/hooks/useFlash';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 
-/** For someone who is in no team: they start one, or sign out. */
-export default function NoTeam() {
+/** For someone who is in no team, or whose role only a newer version knows: they start one, or sign out. */
+export default function NoTeam({ unknown_role = false }: { unknown_role?: boolean }) {
     const { auth } = usePage().props;
     const { success } = useFlash();
     const form = useForm({ name: '' });
@@ -20,10 +20,14 @@ export default function NoTeam() {
         <AuthFrame>
             <div className="flex flex-col gap-6">
                 <div className="flex flex-col gap-1.5 text-center [overflow-wrap:anywhere]">
-                    <h1 className="text-display text-balance">You are not in a team</h1>
+                    <h1 className="text-display text-balance">
+                        {unknown_role ? 'Your role is unknown' : 'You are not in a team'}
+                    </h1>
                     <p className="text-[12.5px] leading-relaxed text-pretty text-fg-muted">
-                        You are signed in as {auth.user?.email}. Open an invitation link to join a team, or create your
-                        own.
+                        You are signed in as {auth.user?.email}.{' '}
+                        {unknown_role
+                            ? 'This version of Sokmo does not know your role in your team, so it shows nothing of it. Ask the owner of this panel to update Sokmo, or create a team of your own.'
+                            : 'Open an invitation link to join a team, or create your own.'}
                     </p>
                 </div>
                 {success && (

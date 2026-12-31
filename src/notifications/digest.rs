@@ -25,7 +25,7 @@ const DRAWN: usize = 6;
 
 /// Runs every minute. After the panel was off for days, a channel gets one summary, not one per day.
 pub async fn send_digests() -> laravel::Result<()> {
-    let due = Channel::query()
+    let due = Channel::known()
         .filter(Channel::digest_at.is_not_null() & Channel::next_digest_at.le(laravel::now()))
         .order_by(Channel::id)
         .get()
