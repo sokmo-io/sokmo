@@ -18,10 +18,10 @@ Open <http://localhost:8000>. The servers and sites are examples. Ctrl+C ends th
 
 ```shell
 docker run -d --name sokmo --restart unless-stopped -p 127.0.0.1:8000:8000 -v sokmo-data:/data ghcr.io/sokmo-io/sokmo:next
-docker logs sokmo
+docker logs -f sokmo
 ```
 
-The last line of the log has the link for your account. It works for 24 hours, and each start prints a new one until the
+Wait for **Sokmo is ready**. That line has the link for your account, and Ctrl+C ends the reading. It works for 24 hours, and each start prints a new one until the
 account exists.
 
 **`sokmo-data` holds everything:** the database, and the key that opens the saved secrets. Without it nobody can read the
@@ -79,4 +79,5 @@ The second command deletes your account and the keys of your servers for good. T
 |---|---|
 | `Your panel needs a place to keep its data` | Add `-v sokmo-data:/data` |
 | `The data in /data belongs to the demo` | Use another name for the volume |
-| `The file /data/key is missing` | Put the file back from your copy |
+| `Another container uses this volume` | Remove the old container first: `docker rm -f sokmo` |
+| `The file /data/key is missing` or `The database … is not complete` | Put your copy back into an empty volume, as above. Sokmo changed nothing |

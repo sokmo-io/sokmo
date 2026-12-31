@@ -6,6 +6,10 @@ set -euo pipefail
 files=/data/postgresql/18
 as_database() { gosu postgres "$@"; }
 as_panel() { gosu sokmo "$@"; }
+refuse() {
+    printf '%s\n' "$@" >&2
+    exit 64
+}
 
 if [[ ${1:-} == check ]]; then
     exec 3<>/dev/tcp/127.0.0.1/8000
@@ -15,28 +19,20 @@ if [[ ${1:-} == check ]]; then
     exit
 fi
 
-kind=own
-[[ ${SOKMO_DEMO:-} != true ]] || kind=demo
-# The first images made only demos and wrote no kind.
-before=$(cat /data/kind 2>/dev/null || { [[ ! -e /data/key ]] || echo demo; })
-if [[ -n $before && $before != "$kind" ]]; then
-    if [[ $before == demo ]]; then
-        echo 'The data in /data belongs to the demo. Start your own panel with another volume.' >&2
-    else
-        echo 'The data in /data belongs to a panel of your own. Start the demo without that volume.' >&2
-    fi
-    exit 64
-fi
+# The words that the panel itself takes for yes and no, so that both mean the same.
+case ${SOKMO_DEMO:-} in
+    [Tt][Rr][Uu][Ee] | 1 | [Yy][Ee][Ss] | [Oo][Nn]) kind=demo SOKMO_DEMO=true ;;
+    '' | [Ff][Aa][Ll][Ss][Ee] | 0 | [Nn][Oo] | [Oo][Ff][Ff]) kind=own SOKMO_DEMO=false ;;
+    *) refuse 'SOKMO_DEMO is either true or false.' ;;
+esac
+export SOKMO_DEMO
 if [[ $kind == demo ]]; then
     # The example owner has no phone to confirm a sign-in with.
     export SOKMO_REQUIRE_TWO_FACTOR=false
 elif ! mountpoint -q /data; then
-    cat >&2 <<'EOF'
-Your panel needs a place to keep its data. Start it with a volume:
-  docker run -d --name sokmo -p 127.0.0.1:8000:8000 -v sokmo-data:/data <image>
-Only want to look around? Start the demo with: -e SOKMO_DEMO=true
-EOF
-    exit 64
+    refuse 'Your panel needs a place to keep its data. Start it with a volume:' \
+        '  docker run -d --name sokmo -p 127.0.0.1:8000:8000 -v sokmo-data:/data <image>' \
+        'Only want to look around? Start the demo with: -e SOKMO_DEMO=true'
 elif [[ $APP_URL == https://* && -z ${SOKMO_TRUSTED_PROXIES:-} ]]; then
     # The container has no HTTPS of its own, so a proxy is in front of it. One on this machine comes in through the
     # gateway of the container, which the kernel writes as eight hex digits from right to left.
@@ -73,13 +69,36 @@ trap stop EXIT
 trap 'exit 0' TERM INT
 
 mkdir -p /data
-echo "$kind" >/data/kind.new
-mv /data/kind.new /data/kind
+# Two containers with one volume would each make a key or a database. The lock ends with this container.
+exec 9>/data/lock
+flock -n 9 || refuse 'Another container uses this volume. Stop it first.'
+
+# Nothing that is there already is ever written over: only an empty volume gets a kind, a key and a database.
+if [[ -e /data/kind ]]; then
+    before=$(</data/kind)
+elif [[ -e /data/ready ]]; then
+    # The first images made only demos and wrote no kind.
+    before=demo
+elif [[ -e /data/key || -e $files ]]; then
+    refuse 'Sokmo does not know the data in /data, so it changed nothing. Use another volume.'
+else
+    before=$kind
+    echo "$kind" >/data/kind.new
+    sync /data/kind.new
+    mv /data/kind.new /data/kind
+fi
+case $before in
+    "$kind") ;;
+    demo) refuse 'The data in /data belongs to the demo. Start your own panel with another volume.' ;;
+    own) refuse 'The data in /data belongs to a panel of your own. Start the demo without that volume.' ;;
+    *) refuse 'The file /data/kind cannot be read, so Sokmo changed nothing. It says own or demo.' ;;
+esac
+if [[ -e $files && ! -s $files/PG_VERSION ]]; then
+    refuse "The database in $files is not complete, so Sokmo changed nothing. Put your copy back."
+fi
 if [[ ! -s /data/key ]]; then
-    if [[ $kind == own && -s $files/PG_VERSION ]]; then
-        echo 'The file /data/key is missing. Without it nobody can read the keys of your servers. Put it back.' >&2
-        exit 1
-    fi
+    [[ ! -e $files ]] ||
+        refuse 'The file /data/key is missing. Without it nobody can read the keys of your servers. Put it back.'
     (umask 077 && echo "base64:$(head -c 32 /dev/urandom | base64)" >/data/key.new)
     sync /data/key.new
     mv /data/key.new /data/key
@@ -87,9 +106,9 @@ fi
 APP_KEY=$(</data/key)
 export APP_KEY
 
-if [[ ! -s $files/PG_VERSION ]]; then
+if [[ ! -e $files ]]; then
     # In a folder beside it, because one that was cut off halfway looks like a database and never starts.
-    rm -rf "$files" "$files.new"
+    rm -rf "$files.new"
     install -d -o postgres -g postgres -m 700 /data/postgresql "$files.new"
     run gosu postgres initdb -D "$files.new" --auth=peer --encoding=UTF8 --locale=C.UTF-8 >/dev/null
     mv "$files.new" "$files"
@@ -131,20 +150,21 @@ make_own() {
         as_database psql -q -d postgres -c 'CREATE DATABASE sokmo OWNER sokmo'
     # At each start, because the image may be newer than the data.
     run gosu sokmo ./sokmo migrate --force --quiet
+    # Empty when there is an account.
+    token=$(as_panel ./sokmo sokmo:setup-token)
     # The queues of the units in ops/install.sh.
     work queue:work --queue=high --concurrency=2 --sleep=1
     work queue:work --queue=maintenance --concurrency=4 --sleep=1
     work queue:work --queue=default,background --concurrency=8 --sleep=1
     work schedule:work
 }
+token=''
 if [[ $kind == demo ]]; then make_demo; else make_own; fi
 work serve --host 0.0.0.0 --port 8000
 
 # Last, so that it is what a person sees.
 welcome() {
     until "$0" check 2>/dev/null; do sleep 0.2; done
-    local token=''
-    [[ $kind == demo ]] || token=$(as_panel ./sokmo sokmo:setup-token)
     if [[ -n $token ]]; then
         echo "Sokmo is ready. Create your account within 24 hours: $APP_URL/login#setup=$token"
     else

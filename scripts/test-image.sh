@@ -97,8 +97,26 @@ own https://panel.example.com
 [[ $(curl --silent --max-time 5 --output /dev/null --write-out '%{redirect_url}' --header 'Host: panel.example.com' \
     --header 'X-Forwarded-Proto: https' "$address/servers") == https://panel.example.com/* ]] ||
     fail 'It does not believe the proxy on this machine.'
-docker rm --force "$name" >/dev/null
-name=$(docker run --detach --env SOKMO_DEMO=true --volume "$data:/data" "$image")
-until_ended
-[[ $(state '{{.State.ExitCode}}') == 64 ]] || fail 'The demo took the data of a panel.'
-echo 'ok  keeps the data of a panel of one'"'"'s own'
+# refused <words> <docker run argument>…: a start that must end and leave the data alone
+refused() {
+    local answer code=0
+    answer=$(docker run --rm --volume "$data:/data" "${@:2}" "$image" 2>&1) || code=$?
+    [[ $code == 64 && $answer == *"$1"* ]] || fail "It did not refuse with \"$1\", but ended with $code: $answer"
+}
+in_data() { docker run --rm --volume "$data:/data" --entrypoint bash "$image" -c "$1"; }
+refused 'Another container'
+docker stop "$name" >/dev/null
+refused 'panel of your own' --env SOKMO_DEMO=1
+in_data 'mv /data/key /data/away'
+refused 'key is missing'
+in_data 'mv /data/away /data/key; mv /data/postgresql/18/PG_VERSION /data/away'
+refused 'not complete'
+in_data 'mv /data/away /data/postgresql/18/PG_VERSION; mv /data/kind /data/away'
+refused 'does not know' --env SOKMO_DEMO=true
+in_data ': >/data/kind'
+refused 'cannot be read' --env SOKMO_DEMO=true
+in_data 'mv /data/away /data/kind'
+docker start "$name" >/dev/null
+for _ in $(seq 60); do sql 'SELECT 1' >/dev/null 2>&1 && break; sleep 0.5; done
+[[ $(sql 'SELECT count(*) FROM kept') == 0 ]] || fail 'A refused start changed the data.'
+echo 'ok  keeps the data of a panel of one'"'"'s own, and refuses what would harm it'
