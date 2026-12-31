@@ -1,14 +1,14 @@
 # Changelog
 
 All notable changes to Sokmo. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
-The panel has no stable release yet: `v0.2.0-rc.13` is a candidate for tests, with everything under Unreleased up to
+The panel has no stable release yet: `v0.2.0-rc.14` is a candidate for tests, with everything under Unreleased up to
 its tag. The server agent (`sokmo-agent`, installed as root from apt.sokmo.io) is versioned on its own: every version
 has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refuses an agent version without one.
 
 ## [Unreleased]
 
-**The demo runs on your own computer with one command.** From the next version on, each one comes with an image for ARM and
-x86-64 at `ghcr.io/sokmo-io/sokmo`. It holds the panel and its database, and nothing stays when it stops
+**The demo runs on your own computer with one command.** From `v0.2.0-rc.14` on, each version comes with an image for ARM
+and x86-64 at `ghcr.io/sokmo-io/sokmo`. It holds the panel and its database, and nothing stays when it stops
 ([#851](https://github.com/sokmo-io/sokmo/issues/851)).
 
 **A panel can open as a demo.** With `SOKMO_DEMO=true` the example servers and sites open without a sign-in, nothing can
