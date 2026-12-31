@@ -13,8 +13,8 @@ use crate::actions::environments::AppKeyPlace;
 use crate::actions::{backup_plans, backup_retention, backups, environments, restore_leftovers, restores};
 use crate::http::resources::{BackupRow, METRICS_FRESH_SECONDS, RestoreState};
 use crate::models::{
-    Backup, BackupEvery, BackupPlan, BackupRestore, BackupStatus, LeftoverReason, RestoreLeftover, Server, Site,
-    SitePolicy, StorageOption, TeamRole, User, newest_of,
+    Backup, BackupEvery, BackupPlan, BackupRestore, BackupStatus, LeftoverReason, RestoreLeftover, RestoreStatus,
+    Server, Site, SitePolicy, SiteRedis, StorageOption, TeamRole, User, newest_of,
 };
 
 const SHOWN: u64 = 100;
@@ -101,7 +101,7 @@ pub struct SiteBackups {
     restore: Option<RestoreState>,
     /// What a restore or a test left on the server, and that the server did not remove yet.
     leftovers: Vec<Leftover>,
-    /// The site went back to its own database, which has not had the migrations of the live release.
+    /// The database now in use missed migrations of the live release.
     deploy_again: bool,
     /// Says so when the app uses another database than the one in the backups.
     other_database: Option<String>,
@@ -195,17 +195,7 @@ impl SiteBackups {
             }
         });
         let asked_for = restores::asked_for(site).await?;
-        let restore = match restores::shown(&asked_for) {
-            Some(mut restore) => {
-                restore.load(BackupRestore::backup).await?;
-                Some(RestoreState::of(
-                    &restore,
-                    restores::deploys_since(&restore).await?,
-                    restores::deploy_again(&restore).await?,
-                ))
-            }
-            None => None,
-        };
+        let deploy_again = !tests.unknown_restore && restores::site_misses_deploy(&asked_for).await?;
         // The database may have grown since an old backup, and only a restore has measured it.
         let live_bytes = tests.live.max(restores::live(&asked_for)).map(|(_, bytes)| bytes);
         // The last good one comes at the end, so that both are one question.
@@ -222,13 +212,13 @@ impl SiteBackups {
             plan,
             nights,
             tests,
-            restore,
+            restore: shown_restore(site, &asked_for, deploy_again).await?,
             leftovers: restore_leftovers::of_site(site)
                 .await?
                 .iter()
                 .map(|left| Leftover::on(&server, left))
                 .collect(),
-            deploy_again: restores::site_misses_deploy(&asked_for).await?,
+            deploy_again,
             total: Backup::query().filter(Backup::site_id.eq(site.id)).count().await?,
             rows,
             last_good,
@@ -243,6 +233,27 @@ impl SiteBackups {
             can_manage: role.can_manage(),
         }))
     }
+}
+
+async fn shown_restore(
+    site: &Site,
+    asked_for: &[BackupRestore],
+    deploy_again: bool,
+) -> laravel::Result<Option<RestoreState>> {
+    let Some(mut restore) = restores::shown(asked_for) else {
+        return Ok(None);
+    };
+    restore.load(BackupRestore::backup).await?;
+    let has_redis = restore.status == RestoreStatus::Ready
+        && SiteRedis::of(site.id)
+            .await?
+            .is_some_and(|redis| redis.ever_ran() && !redis.unsure);
+    Ok(Some(RestoreState::of(
+        &restore,
+        restores::deploys_since(&restore).await?,
+        deploy_again && restores::deploy_again(&restore).await?,
+        has_redis,
+    )))
 }
 
 #[laravel::input]

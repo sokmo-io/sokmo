@@ -603,7 +603,13 @@ function SwitchDialog({
             <Points deployed={restore.deploys.length > 0}>
                 <li>The restored database takes the name of the current one, so the app needs no new setting.</li>
                 <li>The site has no database for a few seconds.</li>
-                <li>Jobs that waited at the time of the backup run again, such as emails.</li>
+                <li>Jobs that waited in the database at backup time can run again.</li>
+                {restore.has_redis && (
+                    <li>
+                        The restore leaves Redis unchanged. Its cache can hold old answers and its queue can hold jobs
+                        for data that is gone.
+                    </li>
+                )}
             </Points>
             <FormAlert messages={[error]} />
             <ActionBar cancel={close} busy={busy}>

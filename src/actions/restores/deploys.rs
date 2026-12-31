@@ -2,10 +2,14 @@ use std::time::Duration;
 
 use laravel::db;
 use laravel::prelude::*;
+use laravel::stream::TryStreamExt;
+use laravel::time::Timestamp;
+use sokmo_engine::deploy::keys;
 
 use super::{SWITCHES_WITHIN_HOURS, ago};
+use crate::actions::deploy_changes::Migrations;
 use crate::actions::deployments::SiteBusy;
-use crate::models::{BackupRestore, RestoreStatus, Site};
+use crate::models::{BackupRestore, Deployment, DeploymentStatus, DeploymentStep, RestoreStatus, Site, StepStatus};
 
 /// How long a deploy that has begun waits for a switch.
 const WAIT_MINUTES: i64 = 2;
@@ -60,4 +64,66 @@ pub async fn wait_for_switch(site: &Site) -> laravel::Result<bool> {
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
+}
+
+/// A successful migration step can also mean there was nothing to run. Only the output tells us.
+pub(super) async fn after_switch(restore: &BackupRestore, switched: Timestamp) -> laravel::Result<bool> {
+    let Some(site_id) = restore.site_id else {
+        return Ok(false);
+    };
+    if restore.status == RestoreStatus::Returning || restore.unsure() {
+        return Ok(false);
+    }
+    let mut on_copy = Deployment::started_at.gt(switched) & Deployment::finished_at.gt(switched);
+    if let (Some(from), Some(until)) = (restore.away_from, restore.away_until) {
+        on_copy |= Deployment::started_at.gt(from) & Deployment::finished_at.le(until);
+    }
+    let caught_up = Deployment::query()
+        .filter(Deployment::site_id.eq(site_id) & Deployment::status.eq(DeploymentStatus::Succeeded))
+        .filter(on_copy)
+        .has_where(
+            Deployment::steps,
+            DeploymentStep::key.eq(keys::MIGRATE) & DeploymentStep::status.eq(StepStatus::Ok),
+        )
+        .order_by(Deployment::finished_at.desc())
+        .value(Deployment::finished_at)
+        .await?
+        .flatten();
+
+    let from = match caught_up {
+        Some(at) if at > switched => return Ok(false),
+        Some(_) => restore.away_until.unwrap_or(restore.backup_at),
+        None => restore.backup_at,
+    };
+    missed_migrations(site_id, from, switched).await
+}
+
+/// Any release counts: a later one needs the migrations of those before it. After a rollback, the reminder asks for one
+/// deploy too many, which harms nothing.
+async fn missed_migrations(site_id: u64, from: Timestamp, switched: Timestamp) -> laravel::Result<bool> {
+    let legacy = DeploymentStep::started_at.is_null() & Deployment::started_at.gt(from);
+    let before = Deployment::query()
+        .filter(Deployment::id.eq(DeploymentStep::deployment_id) & Deployment::site_id.eq(site_id))
+        .filter(Deployment::status.is_in([
+            DeploymentStatus::Succeeded,
+            DeploymentStatus::Failed,
+            DeploymentStatus::RolledBack,
+        ]))
+        .filter(Deployment::finished_at.gt(from) & Deployment::finished_at.lt(switched))
+        .filter(DeploymentStep::started_at.gt(from) | legacy);
+    // Every line that `Migrations` counts has one of these. Most deploys run no migration and are not read.
+    let ran = DeploymentStep::output.like("%Migrating%")
+        | DeploymentStep::output.like("% ran.%")
+        | DeploymentStep::output.like("%DONE%");
+    let mut steps = DeploymentStep::query()
+        .filter(db::exists(before) & DeploymentStep::key.eq(keys::MIGRATE) & ran)
+        .filter(DeploymentStep::status.is_in([StepStatus::Ok, StepStatus::Failed]))
+        .limit(64)
+        .lazy_by_id_desc(8);
+    while let Some(step) = steps.try_next().await? {
+        if Migrations::of(&[step]).count > 0 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }

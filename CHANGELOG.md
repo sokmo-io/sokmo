@@ -7,6 +7,11 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**After you switch a site to a restored database, the page keeps telling you to deploy.** This happens when a deploy ran
+migrations after that backup, and it ends with the next successful deploy. The switch dialog also says what happens to
+waiting jobs and, when the site has Redis, to its cache and queue
+([#1305](https://github.com/sokmo-io/sokmo/issues/1305)).
+
 **A restore that fails because of the database says so.** When PostgreSQL, MySQL or MariaDB is stopped, or the site's
 database is gone or cannot be read, the page names that and what to do, and a weekly test does not count the backup as
 broken ([#1302](https://github.com/sokmo-io/sokmo/issues/1302)).

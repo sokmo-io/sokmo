@@ -93,7 +93,7 @@ pub struct Week {
 
 #[derive(Serialize)]
 pub struct RestoreTests {
-    unknown_restore: bool,
+    pub(super) unknown_restore: bool,
     passed: Option<Passed>,
     /// The newest test, when it did not pass.
     last: Option<Ended>,
