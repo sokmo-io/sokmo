@@ -74,6 +74,27 @@ struct Disk {
     mount: String,
     available_bytes: u64,
     used_percent: u64,
+    /// How many more files it can hold. `None` without such a limit, and from an agent that does not say it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    free_files: Option<u64>,
+}
+
+impl Disk {
+    fn is_full(&self) -> bool {
+        self.used_percent > 98 || self.available_bytes < 500 * 1024 * 1024
+    }
+}
+
+/// What the fullest of some disks still holds. Only for the time before the switch: afterwards [`classify`] decides
+/// about going back, and too few places for files are no reason to keep a broken release.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Room {
+    Enough,
+    /// Something can still be written, but not much.
+    Little,
+    NoSpace,
+    /// There is space, and no place for one more file.
+    NoFiles,
 }
 
 /// The name is from before there were other programs.
@@ -207,20 +228,6 @@ impl Diagnosis {
             reserved: counts.next().flatten(),
         };
 
-        let mut mounts = Vec::new();
-        for line in disks.lines().skip(1) {
-            let mut fields = line.split_whitespace();
-            let available = fields.next()?.parse::<i64>().ok()?;
-            let used_percent = fields.next()?.strip_suffix('%')?.parse().ok()?;
-            let mount = fields.collect::<Vec<_>>().join(" ");
-            if !mounts.iter().any(|disk: &Disk| disk.mount == mount) {
-                mounts.push(Disk {
-                    mount,
-                    available_bytes: available.max(0) as u64,
-                    used_percent,
-                });
-            }
-        }
         let mut app_log: Vec<String> = journal
             .lines()
             .rev()
@@ -233,13 +240,60 @@ impl Diagnosis {
             workers,
             oom_kills,
             memory,
-            disks: mounts,
+            disks: disks_of(disks)?,
             database,
             postgres,
             postgres_unused: false,
             app_log,
         })
     }
+
+    /// Any disk but `/` and `/home` belongs to the `database`. With `site_only` only the one with the site counts.
+    pub(crate) fn room(&self, database: bool, site_only: bool) -> Room {
+        let home = self.disks.iter().any(|disk| disk.mount == "/home");
+        let counts = |mount: &str| database || mount == "/home" || mount == "/" && !(site_only && home);
+        let any = |test: fn(&Disk) -> bool| self.disks.iter().any(|disk| counts(&disk.mount) && test(disk));
+        if any(|disk| disk.available_bytes < 1024 * 1024) {
+            Room::NoSpace
+        } else if any(|disk| disk.free_files == Some(0)) {
+            Room::NoFiles
+        } else if any(|disk| disk.is_full() || disk.free_files.is_some_and(|free| free < 100)) {
+            Room::Little
+        } else {
+            Room::Enough
+        }
+    }
+}
+
+/// Each disk once, from what `df` said about space and, in its own part, about places for files.
+fn disks_of(report: &str) -> Option<Vec<Disk>> {
+    // The line of the title is the last one when `df` had no answer about files.
+    let (report, files) = report.split_once("\n[files]").unwrap_or((report, ""));
+    let mut mounts = Vec::new();
+    for line in report.lines().skip(1) {
+        let mut fields = line.split_whitespace();
+        let available = fields.next()?.parse::<i64>().ok()?;
+        let used_percent = fields.next()?.strip_suffix('%')?.parse().ok()?;
+        let mount = fields.collect::<Vec<_>>().join(" ");
+        if !mounts.iter().any(|disk: &Disk| disk.mount == mount) {
+            mounts.push(Disk {
+                free_files: free_files(files, &mount),
+                mount,
+                available_bytes: available.max(0) as u64,
+                used_percent,
+            });
+        }
+    }
+    Some(mounts)
+}
+
+fn free_files(report: &str, mount: &str) -> Option<u64> {
+    report.lines().skip(2).find_map(|line| {
+        let mut fields = line.split_whitespace();
+        let total: u64 = fields.next()?.parse().ok()?;
+        let free = fields.next()?.parse().ok()?;
+        (total > 0 && fields.collect::<Vec<_>>().join(" ") == mount).then_some(free)
+    })
 }
 
 /// A safe, actionable summary with no raw journal or command output.
@@ -349,11 +403,7 @@ pub fn classify(d: &Diagnosis) -> Cause {
     let mut findings = Vec::new();
     let lines: Vec<_> = d.app_log.iter().map(|line| line.to_ascii_lowercase()).collect();
     let mentions = |pattern: &str| lines.iter().any(|line| line.contains(pattern));
-    if d.disks
-        .iter()
-        .any(|disk| disk.used_percent > 98 || disk.available_bytes < 500 * 1024 * 1024)
-        || mentions("no space left on device")
-    {
+    if d.disks.iter().any(Disk::is_full) || mentions("no space left on device") {
         findings.push(Finding::new(
             "The disk is full",
             "Free disk space or expand the volume.",
@@ -543,7 +593,8 @@ fn mysql_findings(d: &Diagnosis, lines: &[String], findings: &mut Vec<Finding>) 
 /// The last lines of a few logs, also when each of them is very long.
 const REPORT_ROOM: crate::OutputRoom = crate::OutputRoom::new(20_000, 4 * 1024 * 1024);
 
-pub(crate) async fn inspect(
+/// What the server says about itself, or `None` when nobody can ask it or it gives no whole answer.
+pub(crate) async fn look(
     runner: &(impl crate::Runner + ?Sized),
     site: &SiteTarget,
     agent: bool,
@@ -551,7 +602,7 @@ pub(crate) async fn inspect(
     postgres_here: bool,
     since: u64,
     trial: bool,
-) -> Option<Cause> {
+) -> Option<Diagnosis> {
     let mut command = crate::agent::site_diagnose(site.id, since, trial);
     if root {
         // Only the agent puts a site into MySQL or MariaDB.
@@ -586,7 +637,7 @@ pub(crate) async fn inspect(
         Diagnosis::parse(&output).ok()?
     };
     diagnosis.postgres_unused = !postgres_here;
-    Some(classify(&diagnosis))
+    Some(diagnosis)
 }
 
 #[cfg(test)]
@@ -649,6 +700,41 @@ mod tests {
         d.disks[0].used_percent = 30;
         d.disks[0].available_bytes -= 1;
         server(&d, "The disk is full");
+    }
+
+    /// `df` says 0 of 0 for a file system without a limit.
+    #[test]
+    fn free_places_for_files_count_only_before_the_switch() {
+        let read = |files: &str| {
+            Diagnosis::from_report(&format!(
+                "Id=a\nActiveState=active\nSubState=running\nResult=success\nNRestarts=0\nExecMainStatus=0\n\n\n\
+                 [memory]\nMemTotal: 100\nMemAvailable: 90\nSwapTotal: 0\nSwapFree: 0\noom_kill: 0\noom_kill: 0\n\
+                 [postgres]\nelsewhere\n\n[disks]\nAvail Use% Mounted on\n9000000000 10% /\n8000000000 10% /mnt/my disk\n\
+                 {files}[journal]\n"
+            ))
+            .unwrap()
+        };
+        for (files, room) in [
+            ("[files]\nInodes IFree Mounted on\n6000 9 /\n", Room::Little),
+            (
+                "[files]\nInodes IFree Mounted on\n6000 5000 /\n6000 0 /mnt/my disk\n",
+                Room::NoFiles,
+            ),
+            ("", Room::Enough),
+            ("[files]\n", Room::Enough),
+            (
+                "[files]\nInodes IFree Mounted on\n0 0 /\n- - /mnt/my disk\n",
+                Room::Enough,
+            ),
+            (
+                "[files]\nInodes IFree Mounted on\n6000 5000 /\n0 0 /mnt/my disk\n",
+                Room::Enough,
+            ),
+        ] {
+            let diagnosis = read(files);
+            assert_eq!(diagnosis.room(true, false), room, "{files}");
+            assert_eq!(classify(&diagnosis), Cause::Unknown, "{files}");
+        }
     }
 
     #[test]

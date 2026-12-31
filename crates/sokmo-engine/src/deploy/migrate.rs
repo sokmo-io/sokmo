@@ -1,4 +1,4 @@
-use super::{AGENT_WAITS, CommandStep, Duration, ReleaseTask, Scripts, lock_releases};
+use super::{AGENT_WAITS, CommandStep, Duration, Finding, Instant, ReleaseTask, Scripts, keys, lock_releases};
 
 use crate::Runner;
 use crate::step::{self, NEXT_COMMAND, Observer, StepEvent, StepRun};
@@ -46,27 +46,39 @@ impl Scripts {
         runner: &(impl Runner + ?Sized),
         observer: &mut (impl Observer + ?Sized),
         preparation: &CommandStep,
-    ) -> StepRun {
+        until: Option<Instant>,
+    ) -> (StepRun, Option<Finding>) {
         let CommandStep { planned: step, command } = preparation;
-        if self.site.php.is_none() || step.key != super::keys::MIGRATE {
-            return step::run_command_step(runner, observer, step, command).await;
-        }
         let started = step::start(observer, step);
         let mut run = step::run_command(runner, observer, step, command).await;
-        if let Some((code, detail)) = &run.failure
-            && let Some(failed) = COMMANDS.iter().find(|item| item.code == *code)
-        {
+        let failed = match &run.failure {
+            Some((code, _)) if self.site.php.is_some() && step.key == keys::MIGRATE => {
+                COMMANDS.iter().find(|item| item.code == *code)
+            }
+            _ => None,
+        };
+        if let Some(failed) = failed {
             observer.on_event(StepEvent::FailedCommand {
                 position: step.position,
                 command: failed.name,
             });
-            run.result = Err(match detail {
-                Some(detail) => format!("{} Error: {detail}", failed.failure),
-                None => failed.failure.to_owned(),
+            run.result = Err(match &run.failure {
+                Some((_, Some(detail))) => format!("{} Error: {detail}", failed.failure),
+                _ => failed.failure.to_owned(),
             });
         }
+        let database = match failed {
+            Some(failed) => matches!(failed.task, ReleaseTask::Migrate),
+            None => matches!(step.key, keys::MIGRATE | keys::BEFORE_LIVE),
+        };
+        let full = self.full_disk(runner, step, &run, database, until).await;
+        if let Some(Finding { message, action }) = &full {
+            // Which command failed also says whether the migrations ran.
+            let command = failed.map(|failed| format!("{} ", failed.failure)).unwrap_or_default();
+            run.result = Err(format!("{command}{message}. {action}"));
+        }
         step::finish(observer, step, started, &run.result);
-        run
+        (run, full)
     }
 
     pub(super) fn migrate_display(&self) -> String {

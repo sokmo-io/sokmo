@@ -474,6 +474,29 @@ describe('the banner of a deploy', () => {
         expect(tell({ steps: trial, site: live, newest: false })?.facts[0]).not.toContain('live release');
     });
 
+    it('leads to the server and the guide about a full disk when a download did not fit', () => {
+        const download: DeploymentStep[] = [
+            { position: 1, key: 'download', label: 'Download the release', status: 'failed' },
+        ];
+        const finding = {
+            message: 'The disk of the server is full',
+            action: 'Free some space, then deploy again.',
+        };
+        const full = { ...deployment, cause: 'server', findings: [finding] } as const;
+        const told = tell({ deployment: { ...full, findings: [finding] }, steps: download });
+        expect(told?.facts).toEqual([
+            'e19c3f4 failed at “Download”. The server has a problem, so Sokmo did not switch to it.',
+            'The disk of the server is full. Free some space, then deploy again.',
+        ]);
+        expect(kinds(told)).toEqual(['server', 'log-line']);
+        expect(told?.guide).toBe('disk-full');
+        const same = tell({ deployment: { ...full, findings: [finding] }, steps: download, site: live });
+        expect(same?.facts[0]).toBe('e19c3f4 failed at “Download”. The server has a problem.');
+        const memory = { message: 'The server is out of memory', action: 'Reduce queue workers.' };
+        expect(tell({ deployment: { ...full, findings: [memory] } })?.guide).toBe('failed-deploy');
+        expect(tell({})?.guide).toBe('failed-deploy');
+    });
+
     it('follows a missing key until it is set, then offers the deploy again', () => {
         expect(kinds(tell({ cause: missing }))).toEqual(['environment', 'log-line']);
         expect(kinds(tell({ cause: missing, canManage: false }))).toEqual(['log-line']);

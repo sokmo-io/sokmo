@@ -59,6 +59,7 @@ use crate::trial::{self, Trial};
 use crate::web_server::WebServer;
 
 mod deadline;
+mod full_disk;
 mod health;
 mod migrate;
 mod reach;
@@ -428,6 +429,8 @@ struct Tried<'a> {
     migrated: bool,
     /// Somebody goes back to it.
     kept: bool,
+    /// When the job has to end.
+    until: Option<Instant>,
 }
 
 struct Refused {
@@ -438,22 +441,26 @@ struct Refused {
 
 impl Refused {
     fn outcome(self, step: &'static str) -> DeployOutcome {
-        let Self { reason, cause, .. } = self;
-        let live = LiveRelease::Unchanged;
-        match cause {
-            Cause::Server(findings) => DeployOutcome::ServerProblem {
-                step,
-                reason,
-                findings,
-                live,
-            },
-            cause => DeployOutcome::Failed {
-                step,
-                reason,
-                live,
-                cause,
-            },
-        }
+        not_switched(step, self.reason, self.cause)
+    }
+}
+
+/// How a deploy ends that stopped before the switch.
+fn not_switched(step: &'static str, reason: String, cause: Cause) -> DeployOutcome {
+    let live = LiveRelease::Unchanged;
+    match cause {
+        Cause::Server(findings) => DeployOutcome::ServerProblem {
+            step,
+            reason,
+            findings,
+            live,
+        },
+        cause => DeployOutcome::Failed {
+            step,
+            reason,
+            live,
+            cause,
+        },
     }
 }
 

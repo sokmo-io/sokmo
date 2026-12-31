@@ -156,17 +156,12 @@ fn outcome(
             format!("The previous release is live again, but t{stopped}: {reason}. {by}."),
             Severity::Warning,
         ),
-        // A release that did not pass its trial was never live.
-        (DeploymentStatus::Failed, false)
-            if deployment.cause.as_deref() == Some("server") && failed_step != Some(TRY_NEW.0) =>
-        {
-            (
-                EventType::DeployFailed,
-                format!("Deploy of {sha} to {name} failed"),
-                details.server_problem(&by),
-                Severity::Warning,
-            )
-        }
+        (DeploymentStatus::Failed, false) if kept_for_server(deployment, failed_step) => (
+            EventType::DeployFailed,
+            format!("Deploy of {sha} to {name} failed"),
+            details.server_problem(&by),
+            Severity::Warning,
+        ),
         (DeploymentStatus::Failed, _) if out_of_reach_is_past(deployment, overtaken, site.status == SiteStatus::Up) => {
             (
                 EventType::DeployFailed,
@@ -194,7 +189,14 @@ fn outcome(
             } else {
                 format!("Deploy of {sha} to {name} failed")
             },
-            stopped_text(deployment, site, sha, &format!("T{stopped}: {reason}."), &by, overtaken),
+            stopped_text(
+                deployment,
+                site,
+                sha,
+                &details.stopped(&stopped, &reason, failed_step),
+                &by,
+                overtaken,
+            ),
             Severity::Danger,
         ),
     }
@@ -233,6 +235,22 @@ fn started_by(deployment: &Deployment) -> String {
         Trigger::Mcp => format!("Started by the AI client {} through MCP", deployment.actor),
         Trigger::Unknown => format!("Started by {}", deployment.actor),
     }
+}
+
+/// Whether the new release stayed live because of a problem of its server. One that stopped before the switch or
+/// did not pass its trial was never live.
+fn kept_for_server(deployment: &Deployment, failed_step: Option<&str>) -> bool {
+    deployment.cause.as_deref() == Some("server")
+        && !failed_step.is_some_and(|step| step == TRY_NEW.0 || prepares(step))
+}
+
+/// Whether this step of a deploy comes before anything of the new release runs for visitors.
+fn prepares(key: &str) -> bool {
+    DEPLOY_STEPS
+        .iter()
+        .take_while(|(step, _)| *step != "switch")
+        .chain([&BEFORE_LIVE])
+        .any(|(step, _)| *step == key)
 }
 
 /// A provisioning, deploy or rollback step's label.
@@ -281,9 +299,22 @@ impl<'a> Details<'a> {
         )
     }
 
+    /// A finding ends the message of a deploy that switched nothing, so the reason does not say it too.
+    fn stopped(&self, stopped: &str, reason: &str, failed_step: Option<&str>) -> String {
+        if failed_step.is_some_and(prepares) && !self.findings.is_empty() {
+            format!("T{stopped}.{}", self.extra_reason(""))
+        } else {
+            format!("T{stopped}: {reason}.")
+        }
+    }
+
     // The engine puts its summary and findings before a server error, and findings after a rollback error.
     fn extra_reason(&self, summary: &str) -> String {
-        let mut reason = self.reason.as_deref().unwrap_or_default().trim().trim_end_matches('.');
+        let mut told = self.reason.clone().unwrap_or_default();
+        for Finding { message, action } in self.findings {
+            told = told.replace(&format!("{message}. {action}"), "");
+        }
+        let mut reason = told.trim().trim_end_matches('.');
         reason = without_prefix(reason, summary);
         for finding in self.findings {
             reason = without_prefix(reason, &finding.message);
@@ -398,6 +429,31 @@ mod tests {
         assert_eq!(text.matches("Not rolled back").count(), 1);
         assert_eq!(text.matches("The disk is full").count(), 1);
         assert!(text.contains("Free space."));
+    }
+
+    #[test]
+    fn a_reason_that_is_the_finding_leaves_only_what_else_happened() {
+        let finding = Finding {
+            message: "The disk of the server is full".into(),
+            action: "Free some space, then deploy again.".into(),
+        };
+        let findings = [finding];
+        for (before, after, left) in [
+            ("", "", ""),
+            (
+                "",
+                " Its migrations have already run",
+                " Its migrations have already run.",
+            ),
+            ("The cache failed. ", "", " The cache failed."),
+        ] {
+            let reason = format!("{before}The disk of the server is full. Free some space, then deploy again.{after}");
+            let details = Details {
+                reason: Some(reason),
+                findings: &findings,
+            };
+            assert_eq!(details.extra_reason(""), left);
+        }
     }
 
     #[test]

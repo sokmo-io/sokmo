@@ -17,6 +17,7 @@ static ERRORS: LazyLock<RegexSet> = LazyLock::new(|| {
         r"^\S+\.go:[0-9]+:(?:[0-9]+:)? |^go: (?:errors? |.*: (?:reading |unknown revision|no such file))",
         r"\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b\s+(?i:is required|(?:is )?(?:not set|missing|undefined|empty)|isn[’']t set)\b",
         r"(?i:\b(?:missing|undefined)\b).*\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b",
+        r"(?i:\bno space left on device\b)",
     ])
     .unwrap()
 });

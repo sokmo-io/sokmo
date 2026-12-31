@@ -7,6 +7,12 @@ use crate::models::Server;
 /// How long snapshots are kept.
 pub const METRICS_KEPT_DAYS: i64 = 7;
 
+/// How old a snapshot may be to say how a server is now: three missed runs.
+pub const METRICS_FRESH_SECONDS: i64 = 20 * 60;
+
+/// From here on a disk is almost full.
+pub const ALMOST_FULL_PERCENT: i16 = 90;
+
 /// One run of the health scripts in `ops/provision/health` on a server. A column is `None` when
 /// its script failed (see `errors`), and the update counts are also `None` when the server could
 /// not tell (the script printed `-1`).

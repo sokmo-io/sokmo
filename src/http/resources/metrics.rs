@@ -6,8 +6,7 @@ use serde::Serialize;
 
 use crate::models::{METRICS_KEPT_DAYS, ServerMetric};
 
-/// How old a snapshot may be for the server cards to show it: three missed runs.
-pub const METRICS_FRESH_SECONDS: i64 = 20 * 60;
+pub use crate::models::METRICS_FRESH_SECONDS;
 
 /// The server page's metrics: the latest snapshot and the last 24 hours.
 #[derive(Serialize)]
