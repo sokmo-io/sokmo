@@ -480,6 +480,24 @@ fn a_result_that_comes_late_is_kept_for_the_panel() {
     );
 }
 
+/// Somebody copied a record by hand. Which job it tells of, nobody knows.
+#[test]
+fn a_record_under_the_name_of_another_job_stops_no_new_one() {
+    let fixture = Fixture::new();
+    let old = id(NEW, 1);
+    fixture.jobs().start(&switch(&old)).unwrap();
+    fixture.server.state.set("inactive");
+    fixture.server.owned.set(true);
+    let folder = fixture.dir.path().join("jobs");
+    let copies = [id(DAY * 8, 2), id(NEW, 3)].map(|id| folder.join(format!("{id}.json")));
+    for copy in &copies {
+        fs::copy(folder.join(format!("{old}.json")), copy).unwrap();
+    }
+
+    fixture.start(&id(NEW, 4)).unwrap();
+    assert_eq!(copies.map(|copy| copy.exists()), [false, true]);
+}
+
 /// Other jobs of the server do not wait for PostgreSQL then.
 #[test]
 fn a_switch_that_never_began_is_a_failure_at_once() {
