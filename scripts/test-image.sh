@@ -75,7 +75,7 @@ docker rm --volumes "$name" >/dev/null
 name=''
 
 own() {
-    name=$(docker run --detach --publish "127.0.0.1:$port:8000" --env APP_URL="$address" --volume "$data:/data" "$image")
+    name=$(docker run --detach --publish "127.0.0.1:$port:8000" --env APP_URL="$1" --volume "$data:/data" "$image")
     for _ in $(seq 120); do
         [[ $(docker logs "$name" 2>&1) == *'Sokmo is ready'* ]] && return
         [[ $(state '{{.State.Running}}') == true ]] || fail 'It ended while it started.'
@@ -84,7 +84,7 @@ own() {
     fail 'The panel did not open within a minute.'
 }
 sql() { docker exec "$name" gosu sokmo psql -d sokmo -Atc "$1"; }
-own
+own "$address"
 [[ $(docker logs "$name" 2>&1) == *"$address/login#setup="* ]] || fail 'It did not show the link for the first account.'
 [[ $(status "$address/servers") == 302 ]] || fail 'It opened without a sign-in.'
 [[ $(sql 'SELECT count(*) FROM servers') == 0 ]] || fail 'It has example servers.'
@@ -92,8 +92,11 @@ own
 sql 'CREATE TABLE kept (id int)' >/dev/null
 docker stop "$name" >/dev/null
 docker rm "$name" >/dev/null
-own
+own https://panel.example.com
 [[ $(sql 'SELECT count(*) FROM kept') == 0 ]] || fail 'The data is gone.'
+[[ $(curl --silent --max-time 5 --output /dev/null --write-out '%{redirect_url}' --header 'Host: panel.example.com' \
+    --header 'X-Forwarded-Proto: https' "$address/servers") == https://panel.example.com/* ]] ||
+    fail 'It does not believe the proxy on this machine.'
 docker rm --force "$name" >/dev/null
 name=$(docker run --detach --env SOKMO_DEMO=true --volume "$data:/data" "$image")
 until_ended

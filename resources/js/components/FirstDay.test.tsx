@@ -269,12 +269,23 @@ describe('what the example file asks for', () => {
 });
 
 it('names the setting, the file and the restart for a panel without HTTPS', async () => {
-    await show(<MissingAddress address={{ current: 'http://203.0.113.9', file: '/srv/panel/.env', local: false }} />);
+    await show(
+        <MissingAddress
+            address={{ current: 'http://203.0.113.9', file: '/srv/panel/.env', local: false, docker: false }}
+        />,
+    );
     for (const words of ['http://203.0.113.9', '/srv/panel/.env', 'APP_URL=https://', 'systemctl restart']) {
         expect(text()).toContain(words);
     }
-    await show(<MissingAddress address={{ current: 'http://localhost', file: '.env', local: true }} />);
+    await show(<MissingAddress address={{ current: 'http://localhost', file: '.env', local: true, docker: false }} />);
     expect(text()).not.toContain('systemctl');
+    await show(
+        <MissingAddress address={{ current: 'http://localhost', file: '/x/.env', local: false, docker: true }} />,
+    );
+    for (const words of ['docker rm -f sokmo', '-v sokmo-data:/data', '-e APP_URL=https://']) {
+        expect(text()).toContain(words);
+    }
+    expect(text()).not.toMatch(/systemctl|\/x\/\.env/);
 });
 
 it('compares a pasted .env first and saves only what is ticked, once', async () => {

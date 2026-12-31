@@ -37,6 +37,13 @@ Your panel needs a place to keep its data. Start it with a volume:
 Only want to look around? Start the demo with: -e SOKMO_DEMO=true
 EOF
     exit 64
+elif [[ $APP_URL == https://* && -z ${SOKMO_TRUSTED_PROXIES:-} ]]; then
+    # The container has no HTTPS of its own, so a proxy is in front of it. One on this machine comes in through the
+    # gateway of the container, which the kernel writes as eight hex digits from right to left.
+    gateway=$(awk '$2 == "00000000" { print $3; exit }' /proc/net/route)
+    [[ -z $gateway ]] || printf -v SOKMO_TRUSTED_PROXIES '%d.%d.%d.%d' \
+        "0x${gateway:6:2}" "0x${gateway:4:2}" "0x${gateway:2:2}" "0x${gateway:0:2}"
+    export SOKMO_TRUSTED_PROXIES=${SOKMO_TRUSTED_PROXIES:-}
 fi
 
 database='' step='' panel=()

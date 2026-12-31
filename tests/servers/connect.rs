@@ -1783,11 +1783,26 @@ async fn the_page_says_at_once_that_the_panel_needs_https(app: Application) -> l
     // Outside production the steps are for somebody's own computer.
     assert_eq!(missing["local"], true);
     assert_eq!(missing["file"], ".env");
+    assert_eq!(missing["docker"], false);
     app.post("/servers/connect")
         .acting_as(&user)
         .json(json!({"name":"web","provider":"","postgres_version":18}))
         .await
         .assert_invalid(&["panel"]);
+    Ok(())
+}
+
+fn container_without_https() -> Application {
+    app::testing::configure()
+        .with_env("APP_URL", "http://localhost:8000")
+        .with_env("SOKMO_DOCKER", "true")
+        .create()
+}
+
+#[laravel::test(app = container_without_https)]
+async fn a_container_gets_the_steps_of_a_container(app: Application) -> laravel::Result<()> {
+    let (user, _) = support::owner().await?;
+    assert_eq!(missing_address(&app, &user).await["docker"], true);
     Ok(())
 }
 

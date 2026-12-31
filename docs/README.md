@@ -17,6 +17,7 @@ These pages describe how Sokmo works inside and what it does on your servers. Th
 | Page | What it covers |
 |---|---|
 | [Rust, Go and PHP versions](build-versions.md) | Pinning and raising the version that builds an app |
+| [The panel in Docker](docker.md) | The demo, a panel of your own, its address, updates and copies |
 | [Connect servers](connect-servers.md) | What a server needs, and what happens to programs that run there already |
 | [The domains of a site](domains.md) | The main domain, redirects, and what to do when `www` and the bare domain change places |
 | [Protection of a site](protection.md) | Turning scanners away, limits for sign-ins and requests, and who is allowed |

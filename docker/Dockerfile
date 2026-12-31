@@ -22,7 +22,8 @@ RUN install -d -o sokmo -g sokmo /app/storage
 ENV APP_NAME=Sokmo APP_ENV=production APP_DEBUG=false APP_URL=http://localhost:8000 \
     LOG_CHANNEL=stderr LOG_LEVEL=info MAIL_MAILER=log FILESYSTEM_DISK=local \
     DB_CONNECTION=postgres DATABASE_URL=postgres://sokmo@localhost/sokmo?host=/run/postgresql \
-    SESSION_DRIVER=database CACHE_STORE=database QUEUE_CONNECTION=database
+    SESSION_DRIVER=database CACHE_STORE=database QUEUE_CONNECTION=database \
+    SOKMO_DOCKER=true
 
 EXPOSE 8000
 STOPSIGNAL SIGTERM
