@@ -8,8 +8,8 @@ in the site's **Settings**, under **Domains**. The change of the main domain its
 When you create a site or open **Domains**, choose the **Type** at your DNS provider and copy **Name** and **Value**, each with its own button.
 If your DNS provider adds `example.com` to the name, enter `shop` for `shop.example.com` or `@` for `example.com` itself.
 
-Both checks recognise Cloudflare's addresses. Cloudflare hides the server behind them, so check that the record
-in Cloudflare points to your server. Sokmo still flags any other address that leads elsewhere.
+Both places recognise Cloudflare's addresses. Cloudflare hides the server behind them, so check that the record
+in Cloudflare points to your server.
 
 ## When `shop.com` and `www.shop.com` change places
 

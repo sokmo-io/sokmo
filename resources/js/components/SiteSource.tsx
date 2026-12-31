@@ -288,7 +288,11 @@ export function DnsAnswer({ answer }: { answer: Answer }) {
     return (
         <>
             <p>{answer.status === 'missing' ? 'No record yet' : answer.advice}</p>
-            <RecordsToAdd {...answer} />
+            {/* Behind a proxy nobody connects directly, so a second kind of address adds nothing. */}
+            <RecordsToAdd
+                {...answer}
+                records={answer.status === 'proxied' ? answer.records.filter((one) => !one.optional) : answer.records}
+            />
         </>
     );
 }
@@ -296,6 +300,7 @@ export function DnsAnswer({ answer }: { answer: Answer }) {
 /** The DNS records as they have to be typed. */
 export function RecordsToAdd({ name, records }: Pick<Answer, 'name' | 'records'>) {
     if (!records.length) return null;
+    const short = subdomainOf(name);
     return (
         <div className="mt-2 flex flex-col gap-2">
             {records.map(({ record_type, value, optional, found }) => (
@@ -311,8 +316,8 @@ export function RecordsToAdd({ name, records }: Pick<Answer, 'name' | 'records'>
                 </div>
             ))}
             <p className="[overflow-wrap:anywhere]">
-                If your DNS provider adds the domain, enter <code className="text-fg">{subdomainOf(name) || '@'}</code>{' '}
-                for Name.
+                If your DNS provider adds <code className="text-fg">{short ? name.slice(short.length) : name}</code> by
+                itself, enter <code className="text-fg">{short || '@'}</code> for Name.
             </p>
         </div>
     );

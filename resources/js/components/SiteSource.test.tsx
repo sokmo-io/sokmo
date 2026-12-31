@@ -303,6 +303,11 @@ it('stops at an app it cannot run, before a server is asked for', () => {
     expect(view()).toContain('Couldn’t read the repository');
     expect(view()).toMatch(/Binary name.*?Create site/s);
 });
+const records = [
+    { record_type: 'A' as const, value: server.ip_address, optional: false, found: true },
+    { record_type: 'AAAA' as const, value: '2001:db8::8', optional: true, found: false },
+];
+
 it('shows the observed records, the exact record to copy and the temporary hostname', () => {
     expect(temporaryAddress('shop', server.ip_address)).toBe('shop.203-0-113-8.sslip.io');
     expect(temporaryAddress('shop', '2001:db8::1')).toBe('shop.2001-db8--1.sslip.io');
@@ -314,16 +319,14 @@ it('shows the observed records, the exact record to copy and the temporary hostn
     expect(view({})).not.toContain('Optional');
     expect(view({ status: 'elsewhere', advice: 'The A record points to 192.0.2.1.' })).toContain('points to 192.0.2.1');
     const advice = 'It goes through Cloudflare, which hides the server behind it.';
-    expect(words(view({ status: 'proxied', advice })).split(advice)).toHaveLength(2);
+    const proxied = words(view({ status: 'proxied', advice, records }));
+    expect(proxied.split(advice)).toHaveLength(2);
+    expect(proxied).toContain(server.ip_address);
+    expect(proxied).not.toMatch(/connect directly|AAAA/);
     expect(view({ status: 'matches', addresses: [server.ip_address] })).toMatch(
         /Points to 203.0.113.8.*?>A<.*?app.test.*?Copy/s,
     );
 });
-
-const records = [
-    { record_type: 'A' as const, value: server.ip_address, optional: false, found: true },
-    { record_type: 'AAAA' as const, value: '2001:db8::8', optional: true, found: false },
-];
 
 it('shows the IPv6 record second, as optional, and says which record is there', () => {
     const html = render(<RecordsToAdd name="shop.example.com" records={records} />);
@@ -336,12 +339,12 @@ it('shows the IPv6 record second, as optional, and says which record is there', 
 });
 
 it.each([
-    ['shop.example.com', 'shop'],
-    ['shop.eu.example.co.uk', 'shop.eu'],
-    ['example.com', '@'],
-])('gives the short name once for %s when the provider adds the domain', (name, short) => {
+    ['shop.example.com', '.example.com', 'shop'],
+    ['shop.eu.example.co.uk', '.example.co.uk', 'shop.eu'],
+    ['example.com', 'example.com', '@'],
+])('gives the short name once for %s when the provider adds the domain', (name, added, short) => {
     const text = words(render(<RecordsToAdd name={name} records={records} />));
-    expect(text.split(`If your DNS provider adds the domain, enter ${short} for Name.`)).toHaveLength(2);
+    expect(text.split(`If your DNS provider adds ${added} by itself, enter ${short} for Name.`)).toHaveLength(2);
 });
 
 it('fills in a free Linux user on the selected server', () => {
