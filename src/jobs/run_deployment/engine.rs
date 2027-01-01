@@ -286,6 +286,15 @@ impl HealthChecker for SiteHealth<'_> {
     }
 }
 
+/// The domain surely leads to another server. Behind Cloudflare or a proxy of the team nobody can say.
+async fn leads_elsewhere(server: &Server, site: &Site, dns: &dyn dns::Resolver) -> bool {
+    let Ok(found) = dns::status(dns, &site.domain, &server.public_addresses()).await else {
+        return false;
+    };
+    let away = actions::site_domains::leads_away(site, found).await;
+    matches!(away, Ok(Some(found)) if found.status == "elsewhere")
+}
+
 /// Lets the engine ask the app itself, so that another server cannot answer for it. An older agent cannot.
 async fn options(
     config: &Sokmo,
@@ -295,10 +304,7 @@ async fn options(
     dns: &dyn dns::Resolver,
 ) -> DeployOptions {
     let ask_app = actions::log_sources::has_agent(server, SITE_ANSWER_AGENT);
-    let domain_elsewhere = ask_app
-        && dns::status(dns, &site.domain, &server.public_addresses())
-            .await
-            .is_ok_and(|found| found.status == "elsewhere");
+    let domain_elsewhere = ask_app && leads_elsewhere(server, site, dns).await;
     DeployOptions {
         ask_app,
         try_release: actions::deployments::tries_first(server, site),
