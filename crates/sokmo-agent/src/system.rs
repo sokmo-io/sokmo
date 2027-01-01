@@ -889,8 +889,8 @@ fn limit_sites(host: &impl Host) -> Result<()> {
 }
 
 /// After MySQL or MariaDB came: the sites may reach it, and PostgreSQL and the sites leave it its memory.
-/// PostgreSQL gives its part back at its next restart, which somebody chooses when there are sites. It is an
-/// error when it refuses the settings for that.
+/// When the panel or a site is here, the owner chooses when to restart PostgreSQL to free that memory.
+/// Refusing the new settings is an error.
 pub fn share_with_databases(host: &impl Host) -> Result<()> {
     let records = registry::registrations(host, None)?;
     let role = role(host)?;
@@ -911,8 +911,9 @@ pub fn share_with_databases(host: &impl Host) -> Result<()> {
     Ok(())
 }
 
-fn tune_postgres(host: &impl Host, empty: bool, shared: bool) -> Result<()> {
+fn tune_postgres(host: &impl Host, no_sites: bool, shared: bool) -> Result<()> {
     postgres_config::configure(host, &Tuning::detect(host)?)?;
+    let empty = no_sites && registry::panel_unit(host)?.is_none();
     // A remote site still needs its listener even when PostgreSQL reports no users.
     if empty && postgres_config::pending(host)? && (!shared || postgres_config::unused(host).unwrap_or(false)) {
         postgres_config::restart(host)?;

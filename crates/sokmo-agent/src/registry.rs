@@ -678,8 +678,12 @@ pub fn validate(spec: &SiteSpec, records: &[Record], panel_port: Option<u16>) ->
     Ok(site)
 }
 
+pub fn panel_unit(host: &impl Host) -> Result<Option<String>> {
+    host.config("/etc/systemd/system/sokmo-web.service")
+}
+
 pub fn panel_port() -> Result<Option<u16>> {
-    let Some(unit) = read("/etc/systemd/system/sokmo-web.service")? else {
+    let Some(unit) = panel_unit(&crate::host::System)? else {
         return Ok(None);
     };
     let port = unit
