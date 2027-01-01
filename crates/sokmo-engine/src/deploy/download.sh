@@ -4,6 +4,7 @@ src="${tmp:?}/.source"
 (umask 077; cat > "$src")
 
 # --next resets the transfer options, including the protocol limits and the private URL.
+# --retry alone does not count a connection that breaks in the middle.
 get() {
   from=$1
   limit=$2
@@ -24,7 +25,8 @@ get() {
       set -- "$@" --range "$from-$to"
       from=$((to + 1))
     fi
-    set -- "$@" --fail --location --globoff --proto "$scheme" --proto-redir "$scheme" --retry 3 --connect-timeout 15 \
+    set -- "$@" --fail --location --globoff --proto "$scheme" --proto-redir "$scheme" --retry 3 --retry-all-errors \
+      --connect-timeout 15 \
       --config "$src" --output "$out" --write-out "$report"
     i=$((i + 1))
   done

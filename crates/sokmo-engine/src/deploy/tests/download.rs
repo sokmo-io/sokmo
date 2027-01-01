@@ -222,6 +222,56 @@ async fn a_short_download_stops_before_the_digest_check() {
     assert!(!lines.contains("SHA-256"));
 }
 
+/// Real curl, and a store that hangs up in the middle of the first answer for every range.
+#[test]
+fn a_connection_that_breaks_is_tried_again() {
+    use std::io::{BufRead, BufReader, Write};
+
+    let bytes: Vec<u8> = (0..300_000_u32).map(|n| (n % 251) as u8).collect();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let file = bytes.clone();
+    std::thread::spawn(move || {
+        let mut broken = std::collections::HashSet::new();
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let lines = BufReader::new(stream.try_clone().unwrap())
+                .lines()
+                .map_while(Result::ok);
+            let head: Vec<String> = lines.take_while(|line| !line.is_empty()).collect();
+            let range = head.iter().find_map(|line| line.strip_prefix("Range: bytes=")).unwrap();
+            let (from, to) = range.split_once('-').unwrap();
+            let (from, to) = (from.parse::<usize>().unwrap(), to.parse::<usize>().unwrap());
+            let part = &file[from..=to.min(file.len() - 1)];
+            let length = part.len();
+            let sent = if broken.insert(from) { length / 2 } else { length };
+            write!(
+                stream,
+                "HTTP/1.1 206 Partial Content\r\nContent-Length: {length}\r\nConnection: close\r\n\
+                 Content-Range: bytes {from}-{}/{}\r\n\r\n",
+                from + length - 1,
+                file.len()
+            )
+            .unwrap();
+            stream.write_all(&part[..sent]).unwrap();
+        }
+    });
+    let lab = Lab::new("breaks");
+    std::fs::create_dir_all(&lab.root).unwrap();
+    let script = include_str!("../download.sh").replace("{scheme}", "=http");
+    let mut shell = std::process::Command::new("bash")
+        .args(["-c", &format!("fail() {{ echo \"$1\" >&2; exit 1; }}\n{script}")])
+        .env("tmp", &lab.root)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let url = format!("url = \"http://{address}/a\"\n");
+    shell.stdin.take().unwrap().write_all(url.as_bytes()).unwrap();
+    assert!(shell.wait().unwrap().success());
+    assert!(std::fs::read(lab.root.join(".artifact")).unwrap() == bytes);
+}
+
 async fn deploy(lab: &Lab, release: Release) -> (DeployOutcome, String) {
     let plan = lab.plan(Runtime::Rust, release, fast());
     let mut lines = Vec::new();
