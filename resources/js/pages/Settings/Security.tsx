@@ -53,7 +53,10 @@ export default function SettingsSecurity({ two_factor, passkeys, devices }: Sett
                 asideAt="2xl"
                 aside={
                     <>
-                        <RecoveryCodesLeft state={two_factor} />
+                        <RecoveryCodesLeft
+                            state={two_factor}
+                            ways={[totp && 'your authenticator app', passkeys.length > 0 && 'a passkey']}
+                        />
                         <Password />
                     </>
                 }
@@ -94,25 +97,33 @@ function NotReported({ children }: { children: ReactNode }) {
     );
 }
 
-function RecoveryCodesLeft({ state }: { state: TwoFactorState }) {
+function RecoveryCodesLeft({ state, ways }: { state: TwoFactorState; ways: (string | false)[] }) {
     const left = state.recovery_codes_left;
     const [busy, setBusy] = useState(false);
+    /** The set that was to be replaced, until the new codes are here or the panel refused. */
+    const [replacing, setReplacing] = useState<string>();
+    // The answer with the new codes got lost: they are shown only once.
+    const lost = !busy && replacing !== undefined && replacing !== state.recovery_version;
 
     function replace() {
         router.post(
             '/settings/two-factor/recovery-codes',
             { recovery_version: state.recovery_version },
             {
-                onStart: () => setBusy(true),
+                onStart: () => {
+                    setBusy(true);
+                    setReplacing(state.recovery_version);
+                },
                 onSuccess: (page) => {
-                    if (!page.flash.recovery_codes?.length) {
-                        notify('error', 'The new codes didn’t appear here. Check your other tabs.');
-                        return;
-                    }
+                    if (!page.flash.recovery_codes?.length) return;
+                    setReplacing(undefined);
                     // The dialog gives focus back to its button when the visit ends.
                     requestAnimationFrame(() => document.getElementById('codes-title')?.focus());
                 },
-                onError: (errors) => notify('error', errors.recovery_version ?? 'Couldn’t get new codes. Try again.'),
+                onError: (errors) => {
+                    setReplacing(undefined);
+                    notify('error', errors.recovery_version ?? 'Couldn’t get new codes. Try again.');
+                },
                 onFinish: () => setBusy(false),
             },
         );
@@ -146,11 +157,13 @@ function RecoveryCodesLeft({ state }: { state: TwoFactorState }) {
                             Use a code after your password if you lose access to your passkey or authenticator app.
                         </p>
                     )}
-                    {left <= LOW_CODES ? (
+                    {lost || left <= LOW_CODES ? (
                         <Banner tone="warning" actions={button}>
-                            {left === 0
-                                ? 'No recovery codes left. Only your authenticator app or a passkey can complete sign-in.'
-                                : `Only ${plural(left, 'code')} left.`}
+                            {lost
+                                ? 'Your codes changed, but this page did not get the new ones. The codes you saved may not work any more. Get new codes again.'
+                                : left === 0
+                                  ? `No recovery codes left. Only ${ways.filter(Boolean).join(' or ')} can complete sign-in.`
+                                  : `Only ${plural(left, 'code')} left.`}
                         </Banner>
                     ) : (
                         <div className="flex flex-wrap items-center justify-between gap-2">

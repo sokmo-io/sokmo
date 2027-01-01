@@ -282,7 +282,7 @@ pub mod recovery_codes {
                 invalid!(recovery_version => "There is no second factor. Turn on two-factor sign-in first.");
             }
             if input.recovery_version != version(&user) {
-                invalid!(recovery_version => "Your recovery codes changed. Check the latest set before trying again.");
+                invalid!(recovery_version => "Your sign-in changed since this page was opened. Check it, then try again.");
             }
 
             let (codes, hashes) = two_factor::recovery_codes();

@@ -10,8 +10,8 @@ If you can still sign in, open **Settings → Security**. Under **Recovery codes
 app keep working.
 
 Choose **Copy all codes** or **Download .txt** and save the eight new codes somewhere safe. Sokmo shows them once.
-Each code works once after your password. The page warns you when two or fewer remain. When none remain, you need
-your authenticator app or a passkey to complete sign-in.
+Each code works once after your password. The page warns you when two or fewer remain. When none remain, only
+the authenticator app or passkey that you set up completes the sign-in.
 
 ## Open an account again
 
