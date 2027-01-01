@@ -1440,6 +1440,7 @@ export interface TwoFactorState {
     qr_svg?: string | null;
     secret?: string | null;
     recovery_codes_left: number;
+    recovery_version?: string;
     /** The panel requires it of this owner or admin and it is not on yet. */
     required?: boolean;
     /** A new password from the panel's server removed them in this browser, and there is no new one yet. */

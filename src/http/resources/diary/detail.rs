@@ -8,7 +8,8 @@ use super::words::describe;
 use crate::models::{ActorType, AuditLog};
 
 /// Actions whose row shows the whole sentence.
-const TOLD_IN_FULL: [&str; 21] = [
+const TOLD_IN_FULL: [&str; 22] = [
+    "two_factor.recovery_codes",
     "github.webhook",
     "deploy",
     "rollback",

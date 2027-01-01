@@ -10,6 +10,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 **A connection that breaks no longer fails a deploy.** Sokmo tries to download that part of the release again, up to
 three times ([#1343](https://github.com/sokmo-io/sokmo/issues/1343)).
 
+**New recovery codes without a new authenticator app.** Settings → Security has **Get new codes**. The old codes stop
+working at once, and the new ones are shown once to copy or download
+([#1346](https://github.com/sokmo-io/sokmo/issues/1346)).
+
 **The Memory card names the part of the panel.** When the panel and the sites share a server, the Databases tab shows
 what Sokmo's own panel uses, beside the databases and the sites. Needs agent 0.22.0
 ([#493](https://github.com/sokmo-io/sokmo/issues/493)).

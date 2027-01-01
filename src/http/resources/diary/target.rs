@@ -381,6 +381,7 @@ fn target_of(entry: &AuditLog) -> Option<(TargetKind, TargetKey)> {
         "team.create" => return Some((TargetKind::Team, TargetKey::Unnamed)),
         // The actor is the member. Other members need not read an email address here.
         "two_factor.enable"
+        | "two_factor.recovery_codes"
         | "two_factor.disable"
         | "login"
         | "sessions.revoke"
@@ -461,6 +462,29 @@ mod tests {
     use crate::models::ActorType;
     use laravel::time::{Dates, ToSpan};
     use serde_json::json;
+
+    #[test]
+    fn replacing_recovery_codes_names_the_change_and_only_the_person() {
+        let entry = AuditLog {
+            id: 1,
+            team_id: 1,
+            actor_type: ActorType::User,
+            actor_name: "Alex".into(),
+            action: "two_factor.recovery_codes".into(),
+            target: String::new(),
+            result: "succeeded".into(),
+            meta: None,
+            created_at: Timestamp::UNIX_EPOCH,
+            updated_at: Timestamp::UNIX_EPOCH,
+            team: Default::default(),
+            __connection: Default::default(),
+        };
+        assert_eq!(super::super::describe(&entry, false), "replaced their recovery codes.");
+        assert!(matches!(
+            target_of(&entry),
+            Some((TargetKind::User, TargetKey::Unnamed))
+        ));
+    }
 
     #[test]
     fn a_server_entry_follows_its_id_even_when_the_name_now_belongs_to_another() {
