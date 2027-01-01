@@ -64,11 +64,11 @@ export interface SiteRedis {
 
 export interface RedisChange {
     id: number;
-    kind: 'add' | 'limit' | 'move' | 'remove';
+    kind: 'add' | 'limit' | 'move' | 'remove' | 'unknown';
     limit_mb: number | null;
     places: RedisPlaces;
-    step: 'setup' | 'server' | 'environment' | 'undo';
-    state: 'queued' | 'running' | 'done' | 'failed';
+    step: 'setup' | 'server' | 'environment' | 'undo' | 'unknown';
+    state: 'queued' | 'running' | 'done' | 'failed' | 'unknown';
     actor: string;
     error: string | null;
     /** What a person has to know although it worked. */

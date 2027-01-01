@@ -204,13 +204,14 @@ impl Wish {
 
 impl RedisChangeKind {
     /// Its name in the Diary.
-    pub fn action(self) -> &'static str {
-        match self {
+    pub fn action(self) -> laravel::Result<&'static str> {
+        Ok(match self {
             Self::Add => "site.redis.add",
             Self::Limit => "site.redis.limit",
             Self::Move => "site.redis.move",
             Self::Remove => "site.redis.remove",
-        }
+            Self::Unknown => return Err(laravel::Error::msg("Unknown Redis change. Update Sokmo to read it.")),
+        })
     }
 }
 
@@ -224,7 +225,7 @@ pub fn old_agent(server: &Server) -> Option<String> {
 fn queue_moves(site: &Site, kind: RedisChangeKind, to: RedisPlaces) -> bool {
     let now = places(site);
     match kind {
-        RedisChangeKind::Limit => false,
+        RedisChangeKind::Limit | RedisChangeKind::Unknown => false,
         RedisChangeKind::Remove => now.queue && is_connected(site),
         RedisChangeKind::Add | RedisChangeKind::Move => now.queue != to.queue || (now.queue && !is_connected(site)),
     }
@@ -441,22 +442,22 @@ pub async fn start(remote: &dyn Remote, user: &User, site: &Site, wish: Wish) ->
             limit_mb: wish.limit().and_then(|limit| i32::try_from(limit).ok()),
             places: Json(to),
             replaces: Json(wish.replaces().to_vec()),
-            step: match kind {
-                RedisChangeKind::Add | RedisChangeKind::Limit => RedisStep::Server,
+            step: match wish {
+                Wish::Add { .. } | Wish::Limit { .. } => RedisStep::Server,
                 // The site leaves Redis first. Only then may the server take it away.
-                RedisChangeKind::Move | RedisChangeKind::Remove => RedisStep::Environment,
+                Wish::Move { .. } | Wish::Remove { .. } => RedisStep::Environment,
             },
         })
         .await?;
-        let meta = match kind {
-            RedisChangeKind::Add => json!({ "limit": wish.limit(), "places": to }),
-            RedisChangeKind::Limit => {
-                json!({ "from": has.map(|redis| redis.limit_mb), "limit": wish.limit() })
+        let meta = match wish {
+            Wish::Add { limit, .. } => json!({ "limit": limit, "places": to }),
+            Wish::Limit { limit, .. } => {
+                json!({ "from": has.map(|redis| redis.limit_mb), "limit": limit })
             }
-            RedisChangeKind::Move => json!({ "places": to }),
-            RedisChangeKind::Remove => json!({}),
+            Wish::Move { .. } => json!({ "places": to }),
+            Wish::Remove { .. } => json!({}),
         };
-        AuditLog::for_team(user, site.team_id, kind.action(), &site.domain, "started", Some(meta)).await?;
+        AuditLog::for_team(user, site.team_id, kind.action()?, &site.domain, "started", Some(meta)).await?;
         Ok(change)
     })
     .await?;
@@ -473,7 +474,7 @@ async fn dispatch(change_id: u64) {
 
 /// Every minute: goes on with the changes that a worker left, and asks what is there where nobody knows it.
 pub async fn move_along() -> laravel::Result<()> {
-    for change_id in SiteRedisChange::open()
+    for change_id in SiteRedisChange::known_open()
         .filter(SiteRedisChange::site_id.is_in(Server::site_ids()))
         .filter(SiteRedisChange::site_id.is_in(Site::work_ids()))
         .pluck(SiteRedisChange::id)

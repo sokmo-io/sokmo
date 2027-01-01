@@ -38,11 +38,20 @@ export const HIGH = 0.8;
 /** How long a change that is over still says something. */
 const TELLS_DAYS = 3;
 
-export const isOpen = (change?: RedisChange | null) => change?.state === 'queued' || change?.state === 'running';
+export type KnownChange = { [K in keyof RedisChange]: Exclude<RedisChange[K], 'unknown'> };
+
+export const knownChange = (change?: RedisChange | null): change is KnownChange =>
+    !!change && change.kind !== 'unknown' && change.step !== 'unknown' && change.state !== 'unknown';
+
+export const isOpen = (change?: RedisChange | null) =>
+    knownChange(change) && (change.state === 'queued' || change.state === 'running');
+
+/** One that only a newer version can read, and that has not ended. After its end, what the server says counts. */
+export const isForeign = (change?: RedisChange | null) => !!change && !change.finished_at && !knownChange(change);
 
 /** The last change, while its end is news. */
-export function newsOf(change: RedisChange | null | undefined, now: number): RedisChange | null {
-    if (!change?.finished_at || !(change.error || change.note)) return null;
+export function newsOf(change: RedisChange | null | undefined, now: number): KnownChange | null {
+    if (!knownChange(change) || !change.finished_at || !(change.error || change.note)) return null;
     return now - Date.parse(change.finished_at) < TELLS_DAYS * 86_400_000 ? change : null;
 }
 
@@ -96,7 +105,9 @@ export function sidesOf(page: SiteRedis, place: RedisPlace, site: Pick<RedisSite
 
 /** What somebody chose for an addition that did not come to its end. */
 export const chosenBefore = (page: SiteRedis, change?: RedisChange | null) =>
-    page.redis !== null && change?.kind === 'add' && change.state === 'failed' ? change.places : undefined;
+    page.redis !== null && change?.kind === 'add' && (change.state === 'failed' || change.state === 'unknown')
+        ? change.places
+        : undefined;
 
 /**
  * What "Add Redis" does: the cache moves at once, and the rest stays where it is. When the last addition did not come to
@@ -399,7 +410,7 @@ function missing({ page, change, site, clock }: Seen): Answer {
     };
 }
 
-const busyWords: Record<RedisChange['kind'], (name: string, limit: number | null) => [string, string]> = {
+const busyWords: Record<KnownChange['kind'], (name: string, limit: number | null) => [string, string]> = {
     add: (name) => ['Redis is being added.', `${name} goes on working. You can leave this page.`],
     limit: (_, limit) => [`The limit is changing to ${limit} MB.`, 'Redis keeps what is in it.'],
     move: (name) => [`${name} is moving its data.`, 'The app restarts for a moment.'],
@@ -409,7 +420,9 @@ const busyWords: Record<RedisChange['kind'], (name: string, limit: number | null
 /** The one sentence at the top of the page. */
 export function answerOf(seen: Seen): Answer {
     const { page, change, site } = seen;
-    if (change && isOpen(change)) {
+    if (isForeign(change))
+        return { tone: 'neutral', title: 'Unknown', text: 'Update Sokmo to see how the Redis change went.' };
+    if (knownChange(change) && isOpen(change)) {
         if (change.step === 'undo')
             return { tone: 'busy', title: 'The old settings are going back.', text: change.error ?? '' };
         if (change.step === 'setup' && site.setup_status === 'failed')
@@ -432,7 +445,7 @@ export function answerOf(seen: Seen): Answer {
 
 /** The three steps of the setup, while one runs. */
 export function setupStates(change?: RedisChange | null): StepState[] | null {
-    if (!change || change.kind !== 'add' || !isOpen(change)) return null;
+    if (!knownChange(change) || change.kind !== 'add' || !isOpen(change)) return null;
     switch (change.step) {
         case 'setup':
             return ['pending', 'pending', 'pending'];

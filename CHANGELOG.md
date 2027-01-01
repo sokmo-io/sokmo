@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**Redis still opens after an update goes back.** A change the older version cannot read shows as **Unknown**.
+Builds and weekly restore tests of other sites wait at most two hours after the job was sent
+([#1280](https://github.com/sokmo-io/sokmo/issues/1280)).
+
 **New site and Project still open after an update goes back.** A server pair that the older version cannot read
 shows as **Unknown**. Sokmo still closes unused firewall openings from connection tests
 ([#1280](https://github.com/sokmo-io/sokmo/issues/1280)).

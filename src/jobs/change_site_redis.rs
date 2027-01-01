@@ -38,7 +38,7 @@ impl ChangeSiteRedis {
         let work = jobs::watch(|| Box::pin(site_redis::advance(&*remote, &options, id)));
         claims::alone(&format!("redis-change:{id}"), work).await?;
         // A build can wait for it.
-        if let Some(change) = SiteRedisChange::find(id).await?
+        if let Some(change) = SiteRedisChange::known().find(id).await?
             && let Some(site) = Site::for_job(change.site_id).await?
         {
             server_builds::next_on(site.server_id).await;

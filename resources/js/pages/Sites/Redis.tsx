@@ -20,12 +20,15 @@ import {
     answerOf,
     changedPlaces,
     isHalfAdded,
+    isForeign,
     isHigh,
     isOpen,
+    knownChange,
     linesFor,
     newsOf,
     placesOnAdd,
     yourLines,
+    type KnownChange,
     type RedisSite,
 } from '@/lib/redis';
 import type { SshAccess } from '@/types/pages';
@@ -68,6 +71,8 @@ export function RedisPanel({ page, change, now: read, site, access, canManage, w
     const inside = useRef<HTMLDetailsElement>(null);
     useNews(change, site.name);
     const { working, exists, has, unsure, unread, lost } = standingOf(page, change, now);
+    const foreign = isForeign(change);
+    if (foreign) waits = 'Wait for the current Redis change to finish.';
     const locked = working || unsure || Boolean(waits);
 
     function openInside() {
@@ -97,15 +102,18 @@ export function RedisPanel({ page, change, now: read, site, access, canManage, w
                     <Places {...{ page, now, site, canManage, locked }} down={unread} quiet={isHigh(now) || lost} />
                 </div>
             ) : (
-                <Setup {...{ page, change, now, site, canManage, waits }} />
+                // What would happen next is only a guess then.
+                !foreign && <Setup {...{ page, change, now, site, canManage, waits }} />
             )}
-            <Questions
-                page={exists ? page : { ...page, redis: null }}
-                places={placesOnAdd(page, change, now)}
-                site={site}
-                access={access}
-                connect={inside}
-            />
+            {(has || !foreign) && (
+                <Questions
+                    page={exists ? page : { ...page, redis: null }}
+                    places={placesOnAdd(page, change, now)}
+                    site={site}
+                    access={access}
+                    connect={inside}
+                />
+            )}
             <Bottom {...{ page, now, site, canManage, locked }} onInside={exists ? openInside : undefined} />
         </div>
     );
@@ -120,7 +128,7 @@ function Head({ answer, children }: { answer: ReturnType<typeof answerOf>; child
     );
 }
 
-const unfinished: Record<RedisChange['kind'], string> = {
+const unfinished: Record<KnownChange['kind'], string> = {
     add: 'Redis is there, but the site does not use it',
     limit: 'The limit did not change',
     move: 'Nothing moved',
@@ -135,7 +143,7 @@ const notes: Record<NonNullable<RedisChange['note_about']>, string> = {
 };
 
 /** How the last change ended, when a person has to know more than that it worked. */
-function News({ change }: { change: RedisChange | null }) {
+function News({ change }: { change: KnownChange | null }) {
     if (!change) return null;
     return change.state === 'failed' ? (
         <Banner tone="danger" title={unfinished[change.kind]} role="status">
@@ -246,7 +254,7 @@ function useServer(read: RedisNow | null | undefined, change?: RedisChange | nul
 function useNews(change: RedisChange | null | undefined, name: string) {
     const watched = useRef(isOpen(change) ? change?.id : undefined);
     useEffect(() => {
-        if (!change) return;
+        if (!knownChange(change)) return;
         if (isOpen(change)) {
             watched.current = change.id;
         } else if (watched.current === change.id) {

@@ -135,14 +135,14 @@ pub async fn plan(user: &User, site: &Site, server: &Server, limit: u32) -> lara
     })
     .await?;
     let meta = json!({ "limit": limit, "places": PLACES });
-    let action = RedisChangeKind::Add.action();
+    let action = RedisChangeKind::Add.action()?;
     AuditLog::for_team(user, site.team_id, action, &site.domain, "started", Some(meta)).await?;
     Ok(())
 }
 
 /// Sends what waited for the setup, whose end it does not change. The minute's check does it too.
 pub async fn after_setup(site_id: u64) {
-    let waits = SiteRedisChange::open()
+    let waits = SiteRedisChange::known_open()
         .filter(SiteRedisChange::site_id.eq(site_id) & SiteRedisChange::step.eq(RedisStep::Setup))
         .value(SiteRedisChange::id)
         .await;
@@ -262,7 +262,7 @@ pub(super) async fn begin(remote: &dyn Remote, change: &SiteRedisChange) -> lara
         if let Some(reason) = Box::pin(refusal(&site, &server, None, &wish)).await? {
             return Ok(Turn::No(reason));
         }
-        let mine = SiteRedisChange::open()
+        let mine = SiteRedisChange::known_open()
             .filter(SiteRedisChange::id.eq(change.id) & SiteRedisChange::step.eq(RedisStep::Setup));
         update!(mine {
             step: RedisStep::Server,

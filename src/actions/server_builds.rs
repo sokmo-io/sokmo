@@ -36,8 +36,8 @@ use super::{agent_updates, log_sources};
 use crate::jobs::{BuildSite, ChangeComposer, RunDeployment};
 use crate::models::{
     AuditLog, BuildState, BuildTrouble, BuildsOn, Deployment, DeploymentStatus, DeploymentStep, FoundFrontend,
-    NextPush, Release, Runtime, Server, ServerComposer, Site, SiteBuild, StepStatus, Trigger, TroubleCode, User,
-    newest_of,
+    NextPush, Release, Runtime, Server, ServerComposer, Site, SiteBuild, SiteRedisChange, StepStatus, Trigger,
+    TroubleCode, User, newest_of,
 };
 use crate::services::github::{CodeToBuild, GitHub};
 use crate::services::jobs::{self, Next, Start};
@@ -541,8 +541,8 @@ pub async fn advance(remote: &dyn Remote, github: &GitHub, id: u64) -> laravel::
 /// every build.
 fn in_line(server_id: u64) -> db::Builder<SiteBuild> {
     SiteBuild::query()
-        .filter(SiteBuild::server_id.eq(server_id))
-        .filter(SiteBuild::site_id.is_in(Site::work_ids()))
+        .filter(SiteBuild::server_id.eq(server_id) & SiteBuild::site_id.is_in(Site::work_ids()))
+        .filter(SiteBuild::site_id.is_not_in(SiteRedisChange::deferred_sites()))
         .filter(db::raw!(
             "site_builds.state = 'waiting' AND NOT EXISTS (
                 SELECT FROM sites JOIN deployments ON deployments.site_id = sites.id

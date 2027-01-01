@@ -30,7 +30,7 @@ pub(super) const TRY_AGAIN: &str = "Try again.";
 
 /// Does the next part of a change, or asks how it is going. Only one worker may be here for a change.
 pub async fn advance(remote: &dyn Remote, options: &DeployOptions, id: u64) -> laravel::Result<Next> {
-    let Some(change) = SiteRedisChange::open()
+    let Some(change) = SiteRedisChange::known_open()
         .filter(SiteRedisChange::id.eq(id))
         .first()
         .await?
@@ -66,6 +66,7 @@ pub async fn advance(remote: &dyn Remote, options: &DeployOptions, id: u64) -> l
         }
         RedisStep::Environment => Box::pin(change_settings(remote, options, change, &site, &server)).await,
         RedisStep::Undo => Box::pin(undo(remote, options, change, &site, &server)).await,
+        RedisStep::Unknown => Ok(Next::Over),
     }
 }
 
@@ -99,7 +100,7 @@ async fn end(change: &SiteRedisChange, result: Result<Note, String>) -> laravel:
         let Some(site) = Site::query().lock_for_update().find(change.site_id).await? else {
             return Ok(());
         };
-        let open = SiteRedisChange::open()
+        let open = SiteRedisChange::known_open()
             .filter(SiteRedisChange::id.eq(change.id))
             .lock_for_update()
             .first()
@@ -121,7 +122,7 @@ async fn end(change: &SiteRedisChange, result: Result<Note, String>) -> laravel:
             doubt::note(&change).await?;
         }
         let (note_about, note) = note.unzip();
-        let action = change.kind.action();
+        let action = change.kind.action()?;
         update!(change {
             state,
             note,
@@ -149,7 +150,7 @@ async fn end(change: &SiteRedisChange, result: Result<Note, String>) -> laravel:
 /// Says why the panel waits, once.
 pub(super) async fn wait(change: &SiteRedisChange, note: Option<&str>) -> laravel::Result<()> {
     if change.error.as_deref() != note {
-        let open = SiteRedisChange::open().filter(SiteRedisChange::id.eq(change.id));
+        let open = SiteRedisChange::known_open().filter(SiteRedisChange::id.eq(change.id));
         update!(open { error: note }).await?;
     }
     Ok(())
@@ -180,7 +181,7 @@ pub(super) async fn done(change: &SiteRedisChange, ready: Option<RedisReady>) ->
         .insert()
         .await?;
         if change.kind == RedisChangeKind::Add {
-            let mine = SiteRedisChange::open().filter(SiteRedisChange::id.eq(change.id));
+            let mine = SiteRedisChange::known_open().filter(SiteRedisChange::id.eq(change.id));
             update!(mine {
                 step: RedisStep::Environment,
                 error: None::<String>,
@@ -250,8 +251,10 @@ async fn change_settings(
             Ok(Next::Ask)
         }
         _ => {
-            let (Some(site), Some(change)) = (Site::find(site.id).await?, SiteRedisChange::find(change.id).await?)
-            else {
+            let (Some(site), Some(change)) = (
+                Site::find(site.id).await?,
+                SiteRedisChange::known_open().find(change.id).await?,
+            ) else {
                 return Ok(Next::Over);
             };
             after_settings(remote, &change, &site, server).await

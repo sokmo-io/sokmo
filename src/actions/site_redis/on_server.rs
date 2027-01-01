@@ -70,7 +70,7 @@ async fn ready(
 
 /// Saves the ID of the job. `false` when another worker was first.
 async fn keep_id(change: &SiteRedisChange, job: Uuid) -> laravel::Result<bool> {
-    let unsent = SiteRedisChange::open().filter(
+    let unsent = SiteRedisChange::known_open().filter(
         SiteRedisChange::id.eq(change.id)
             & SiteRedisChange::step.eq(RedisStep::Server)
             & SiteRedisChange::job_id.is_null(),
@@ -83,7 +83,7 @@ async fn keep_id(change: &SiteRedisChange, job: Uuid) -> laravel::Result<bool> {
     .await?;
     won(
         saved,
-        SiteRedisChange::query().filter(SiteRedisChange::id.eq(change.id) & SiteRedisChange::job_id.eq(job)),
+        SiteRedisChange::known_open().filter(SiteRedisChange::id.eq(change.id) & SiteRedisChange::job_id.eq(job)),
     )
     .await
 }
@@ -116,8 +116,8 @@ async fn later(change: &SiteRedisChange, note: &str) -> laravel::Result<Next> {
         let reason = format!("The server worked on something else for two hours. {TRY_AGAIN}");
         return fail(change, reason).await;
     }
-    let sent =
-        SiteRedisChange::open().filter(SiteRedisChange::id.eq(change.id) & SiteRedisChange::step.eq(RedisStep::Server));
+    let sent = SiteRedisChange::known_open()
+        .filter(SiteRedisChange::id.eq(change.id) & SiteRedisChange::step.eq(RedisStep::Server));
     update!(sent {
         state: RedisChangeState::Queued,
         job_id: None::<Uuid>,

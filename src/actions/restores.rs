@@ -877,7 +877,7 @@ pub async fn advance(remote: &dyn Remote, resolver: &Resolver, id: u64) -> larav
     if !restore.purpose.is_test()
         && !cleans_up
         && let Some(server_id) = restore.server_id
-        && let Err(error) = Box::pin(restore_tests::make_way(remote, &[server_id])).await
+        && let Err(error) = Box::pin(restore_tests::make_way_for_restore(remote, server_id, &restore)).await
     {
         tracing::warn!(restore_id = id, %error, "could not stop a test for a restore");
     }

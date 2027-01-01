@@ -523,3 +523,30 @@ it('finishes setup without moving a queue whose name is uncertain', () => {
     press('Finish setup');
     expect(router.post.mock.calls[0][1]).toEqual({ redis: 7, limit_mb: 64, cache: true, replaces: [] });
 });
+
+it.each(['kind', 'step', 'state'] as const)('shows an unknown %s only until the change ends', (field) => {
+    const saved = change({ [field]: 'unknown' });
+    show(none, { change: saved });
+    expect(text()).toContain('Update Sokmo to see how the Redis change went.');
+    expect(text()).not.toContain('Redis is being added');
+    expect(text()).not.toContain('What Sokmo will set');
+    expect(buttons('Add Redis')).toEqual([]);
+    show(works, { change: saved });
+    expect(text()).toContain('Unknown');
+    expect(buttons('Remove Redis').some((button) => !button.disabled)).toBe(false);
+    const ended = { ...saved, finished_at: new Date().toISOString() };
+    show(works, { now: now({ status: down }), change: ended });
+    expect(text()).toContain('Redis does not answer.');
+    expect(text()).not.toContain('Update Sokmo');
+    show(works, { change: ended });
+    press('Change limit');
+    expect(document.querySelector('dialog[open]')).not.toBeNull();
+});
+
+it.each([{ step: 'unknown' }, { state: 'unknown' }] as const)('finishes what somebody chose after %j', (over) => {
+    const places = { cache: false, queue: true, sessions: false };
+    const finished_at = new Date().toISOString();
+    show(half, { now: now({ status: down }), change: change({ state: 'failed', places, finished_at, ...over }) });
+    press('Finish setup');
+    expect(router.post.mock.calls[0][1]).toEqual({ redis: 7, limit_mb: 64, queue: true, replaces: [] });
+});
