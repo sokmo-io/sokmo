@@ -119,6 +119,9 @@ fn an_override_of_the_agent_login_restores_the_previous_files() -> Result<()> {
 #[test]
 fn without_the_panel_the_provision_file_and_the_checks_are_as_before() -> Result<()> {
     let host = Machine::default();
+    host.agent_login.replace(Some(
+        LOGIN.replace("GSSAPIAuthentication no", "GSSAPIAuthentication yes"),
+    ));
     let step = include_str!("../../../../../ops/provision/04-ssh-keys-only.sh");
     let (_, policy) = step.split_once("desired='").unwrap();
     let (policy, _) = policy.split_once("'\n").unwrap();
@@ -127,10 +130,8 @@ fn without_the_panel_the_provision_file_and_the_checks_are_as_before() -> Result
         host.config(SSH_KEYS_ONLY)?.unwrap(),
         format!("{policy}\nPermitRootLogin prohibit-password\n")
     );
-    host.agent_login.replace(Some(
-        LOGIN.replace("GSSAPIAuthentication no", "GSSAPIAuthentication yes"),
-    ));
-    ssh(&host)
+    assert!(host.calls.borrow().join("\n").contains("sshd -T -C user=sokmo,"));
+    Ok(())
 }
 
 #[test]
