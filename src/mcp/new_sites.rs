@@ -30,6 +30,7 @@ const NAMED: usize = 20;
 
 pub(super) const fn runtime(runtime: Runtime) -> sokmo_mcp::Runtime {
     match runtime {
+        Runtime::Unknown => sokmo_mcp::Runtime::Unknown,
         Runtime::Rust => sokmo_mcp::Runtime::Rust,
         Runtime::Go => sokmo_mcp::Runtime::Go,
         Runtime::Php => sokmo_mcp::Runtime::Php,
@@ -64,6 +65,7 @@ const fn runtime_of(kind: Kind) -> Runtime {
 
 const fn app_name(runtime: Runtime) -> &'static str {
     match runtime {
+        Runtime::Unknown => "unknown language",
         Runtime::Rust => "Laravel for Rust",
         Runtime::Go => "Laravel for Go",
         Runtime::Php => "Laravel PHP",
@@ -584,6 +586,20 @@ pub(super) struct Whole {
     pub to_do: Vec<String>,
 }
 
+fn database_choice(
+    site: &sokmo_mcp::NewSite,
+    app: Option<&App>,
+    runtime: Runtime,
+    without: bool,
+) -> Option<DatabaseKindChoice> {
+    if without {
+        return None;
+    }
+    site.database_kind
+        .or_else(|| app.and_then(App::named_database))
+        .or_else(|| usual_database(runtime).map(choice_of))
+}
+
 /// Fills in what the caller left out. GitHub is asked only when something is missing.
 pub(super) async fn fill_in(caller: &Caller, site: &sokmo_mcp::NewSite) -> Result<Whole> {
     let asked = match site.runtime.as_deref() {
@@ -692,11 +708,7 @@ pub(super) async fn fill_in(caller: &Caller, site: &sokmo_mcp::NewSite) -> Resul
             free_name(caller, &server, folder.unwrap_or(&site.repository)).await?
         }
     };
-    let database_kind = (!without).then(|| {
-        let named = || app.as_ref().and_then(App::named_database);
-        let given = site.database_kind.or_else(named);
-        given.unwrap_or_else(|| choice_of(usual_database(runtime)))
-    });
+    let database_kind = database_choice(site, app.as_ref(), runtime, without);
     let builds_on = match (site.builds_on, &app) {
         (Some(sokmo_mcp::BuildsOn::Server), Some(app))
             if let Some(reason) = cannot_build(&server, app.has_a_frontend()) =>

@@ -36,7 +36,7 @@ export function SiteTile({ site }: { site: { runtime: Runtime; favicon_url?: str
 }
 
 /** The marks of Go and PHP are wide, so at the size of the Rust one nobody could read them. */
-const markSizes: Record<Runtime, number> = { rust: 14, go: 24, php: 19 };
+const markSizes: Record<Runtime, number> = { rust: 14, go: 24, php: 19, unknown: 16 };
 
 /** The mark of the site's language beside its name, unless its icon is that mark already. */
 export function SiteKind({ site }: { site: { runtime: Runtime; favicon_url?: string } }) {

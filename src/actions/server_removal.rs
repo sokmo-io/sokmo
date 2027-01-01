@@ -30,6 +30,10 @@ pub async fn remove(
     logins: Option<&[LoginElsewhere]>,
 ) -> laravel::Result<usize> {
     let missing = if server.unreachable_since().is_some() && confirmation == Some(&server.name) {
+        // Before any other server is asked about the databases of its sites.
+        if server.sites().filter(!Site::known_runtime()).exists().await? {
+            invalid!(server => "Sokmo cannot read the language of a site on this server. Update Sokmo before removing the server.");
+        }
         Box::pin(missing_elsewhere(server)).await?
     } else {
         HashMap::new()

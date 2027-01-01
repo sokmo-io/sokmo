@@ -42,6 +42,8 @@ interface Verb<T> {
     run: (item: T) => void;
 }
 
+const canRun = (site: PaletteSite) => site.runtime !== 'unknown';
+
 const siteVerbs: Array<Verb<PaletteSite>> = [
     {
         key: 'deploy',
@@ -50,6 +52,7 @@ const siteVerbs: Array<Verb<PaletteSite>> = [
         icon: 'deploy',
         keywords: 'ship release',
         who: 'deploy',
+        has: canRun,
         run: deploySite,
     },
     {
@@ -59,6 +62,7 @@ const siteVerbs: Array<Verb<PaletteSite>> = [
         icon: 'rollback',
         keywords: 'revert undo previous release',
         who: 'deploy',
+        has: canRun,
         run: rollBackSite,
     },
     {
@@ -76,6 +80,7 @@ const siteVerbs: Array<Verb<PaletteSite>> = [
         icon: 'restart',
         keywords: 'site app daemon process reboot',
         who: 'deploy',
+        has: canRun,
         run: ({ id }) => router.visit(`/sites/${id}?confirm=restart-web`),
     },
     {
@@ -85,6 +90,7 @@ const siteVerbs: Array<Verb<PaletteSite>> = [
         icon: 'restart',
         keywords: 'queue daemon process',
         who: 'deploy',
+        has: canRun,
         run: ({ id }) => router.visit(`/sites/${id}?confirm=restart-worker`),
     },
     {
@@ -94,6 +100,7 @@ const siteVerbs: Array<Verb<PaletteSite>> = [
         icon: 'restart',
         keywords: 'site web worker daemon processes all',
         who: 'deploy',
+        has: canRun,
         run: ({ id }) => router.visit(`/sites/${id}?confirm=restart-all`),
     },
     {

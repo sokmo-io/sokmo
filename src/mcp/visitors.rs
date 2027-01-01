@@ -71,7 +71,11 @@ pub(super) async fn set(
         sokmo_mcp::VisitorQuestion::Domain => VisitorQuestion::Domain,
     };
     let site = match input.site_id {
-        Some(id) => Some(find_site(caller, id).await?.public_id),
+        Some(id) => {
+            let site = find_site(caller, id).await?;
+            super::require_language(&site)?;
+            Some(site.public_id)
+        }
         None => None,
     };
     let own = input.title.is_some() || input.text.is_some();

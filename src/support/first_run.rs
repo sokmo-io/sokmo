@@ -7,7 +7,9 @@ use laravel::time::Timestamp;
 use serde::Serialize;
 
 use crate::actions::deployments::check_set_up;
-use crate::models::{DeploymentStatus, DropletState, Membership, ServerStatus, SetupStatus, SiteSetup, TeamRole, User};
+use crate::models::{
+    DeploymentStatus, DropletState, Membership, Runtime, ServerStatus, SetupStatus, SiteSetup, TeamRole, User,
+};
 use crate::support::mail::mail_is_set_up;
 use crate::support::status::FleetCounts;
 
@@ -78,6 +80,7 @@ struct Progress {
     /// Whether a connected bucket passed its last test. Null without a bucket.
     storage_works: Option<bool>,
     site_id: Option<Uuid>,
+    runtime: Option<Runtime>,
     site_name: Option<String>,
     setup: Option<db::Json<SiteSetup>>,
     deployment_id: Option<Uuid>,
@@ -146,7 +149,7 @@ impl Progress {
                     SELECT 1 FROM notification_channels WHERE team_id = {team_id} AND (kind <> 'email' OR {mail_ready})
                 ) AS has_channel,
                 (SELECT bool_or(test_error IS NULL) FROM storage_connections WHERE team_id = {team_id}) AS storage_works,
-                site.public_id AS site_id, site.name AS site_name, to_jsonb(site) AS setup,
+                site.public_id AS site_id, site.runtime, site.name AS site_name, to_jsonb(site) AS setup,
                 site.deployment_id, site.deployment_status, site.deployment_finished_at,
                 server.public_id AS server_id, server.name AS server_name, server.status AS server_status,
                 server.metrics_failed_at IS NOT NULL AND server.metrics_failures >= 2 AS server_unreachable,
@@ -154,7 +157,7 @@ impl Progress {
             FROM (SELECT 1) AS team
             LEFT JOIN github_apps AS github ON github.team_id = {team_id}
             LEFT JOIN LATERAL (
-                SELECT sites.id, sites.public_id, sites.name, sites.setup_status, sites.server_id,
+                SELECT sites.id, sites.public_id, sites.name, sites.runtime, sites.setup_status, sites.server_id,
                     sites.current_release_id, sites.database, sites.database_server_id, sites.database_network,
                     sites.database_login_open, sites.database_login_unsure,
                     latest.public_id AS deployment_id, latest.status AS deployment_status,
@@ -303,6 +306,9 @@ impl Progress {
                 StepState::Blocked
             };
         };
+        if self.runtime == Some(Runtime::Unknown) {
+            return StepState::Blocked;
+        }
         let status = setup.setup_status;
         if check_set_up(setup).is_ok() {
             return StepState::Done;

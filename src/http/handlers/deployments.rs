@@ -97,6 +97,7 @@ const FEW_SITES: usize = 10;
 /// A site in the filter.
 #[derive(Deserialize, Serialize)]
 struct SiteOption {
+    runtime: Runtime,
     id: Uuid,
     name: String,
     domain: String,
@@ -105,6 +106,7 @@ struct SiteOption {
 impl From<&Site> for SiteOption {
     fn from(site: &Site) -> Self {
         Self {
+            runtime: site.runtime,
             id: site.public_id,
             name: site.name.clone(),
             domain: site.domain.clone(),
@@ -363,14 +365,14 @@ async fn site_options(
     let limit = if poll { 0 } else { i64::try_from(FEW_SITES)? + 1 };
     let (version, db::Json(mut sites)) = db::query!(
         "WITH choices AS (
-            SELECT id, public_id, name, domain, current_release_id FROM sites
+            SELECT id, public_id, name, domain, runtime, current_release_id FROM sites
             WHERE team_id = {team} AND ({project}::bigint IS NULL OR project_id = {project})
          )
          SELECT coalesce(bit_xor(hashtextextended(
                     ROW(s.id, s.current_release_id, d.id, d.status, f.github_run_id, f.github_run_attempt)::text, 0
                 )), 0)::text,
                 (SELECT coalesce(jsonb_agg(picker ORDER BY domain), '[]'::jsonb) FROM (
-                    SELECT public_id AS id, name, domain FROM choices ORDER BY domain LIMIT {limit}
+                    SELECT public_id AS id, name, domain, runtime FROM choices ORDER BY domain LIMIT {limit}
                 ) picker)
          FROM choices s
          LEFT JOIN LATERAL (

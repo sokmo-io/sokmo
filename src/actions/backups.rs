@@ -373,6 +373,11 @@ fn unknown_at_work() -> db::Condition {
         & (sent | Backup::claimed_at.ge(claims::lost()))
 }
 
+/// Whether this version knows the backup and the language of its site.
+pub async fn may_work(backup: &Backup) -> laravel::Result<bool> {
+    Backup::for_work().filter(Backup::id.eq(backup.id)).exists().await
+}
+
 enum Claim {
     Taken(Box<Backup>),
     Waits,

@@ -340,18 +340,26 @@ pub enum Runtime {
     Rust,
     Go,
     Php,
+    /// Only a newer panel knows it. It is never saved.
+    #[serde(other)]
+    Unknown,
 }
 
 impl Runtime {
+    pub const UNKNOWN: &str =
+        "The language of this site is unknown. A newer version of Sokmo saved it. Update Sokmo to change this site.";
     pub const KNOWN: [Self; 3] = [Self::Rust, Self::Go, Self::Php];
 }
 
-impl From<Runtime> for sokmo_engine::Runtime {
-    fn from(runtime: Runtime) -> Self {
+impl TryFrom<Runtime> for sokmo_engine::Runtime {
+    type Error = laravel::Error;
+
+    fn try_from(runtime: Runtime) -> laravel::Result<Self> {
         match runtime {
-            Runtime::Rust => Self::Rust,
-            Runtime::Go => Self::Go,
-            Runtime::Php => Self::Php,
+            Runtime::Rust => Ok(Self::Rust),
+            Runtime::Go => Ok(Self::Go),
+            Runtime::Php => Ok(Self::Php),
+            Runtime::Unknown => Err(laravel::Error::msg(Runtime::UNKNOWN)),
         }
     }
 }
@@ -523,6 +531,14 @@ impl Site {
         self.removing_at.is_some()
     }
 
+    pub(super) async fn work_access(&self, user: &User, allows: fn(TeamRole) -> bool) -> laravel::Result<Access> {
+        let access = team_access(user, self.team_id, allows).await?;
+        if access.allowed() && self.runtime == Runtime::Unknown {
+            return Ok(Access::deny(Runtime::UNKNOWN));
+        }
+        Ok(access)
+    }
+
     pub(crate) fn known_runtime() -> db::Condition {
         Self::runtime.is_in(Runtime::KNOWN)
     }
@@ -555,7 +571,9 @@ impl Site {
 
     /// Whether only a newer panel knows what the site does now, so its app is not restarted without a person.
     pub fn is_unfamiliar(&self) -> bool {
-        self.status == SiteStatus::Unknown || self.setup_status == SetupStatus::Unknown
+        self.runtime == Runtime::Unknown
+            || self.status == SiteStatus::Unknown
+            || self.setup_status == SetupStatus::Unknown
     }
 
     /// An unknown status does not say that the site never had a release.
@@ -641,13 +659,13 @@ impl Site {
     }
 
     /// The site as the engine sees it. Fails for values the engine refuses, such as a port below 1024...
-    pub fn target(&self) -> Result<SiteTarget, ValidationError> {
+    pub fn target(&self) -> laravel::Result<SiteTarget> {
         let port = u16::try_from(self.port).map_err(|_| ValidationError::Port(0))?;
         let target = SiteTarget {
             id: self.id,
             database: self.database_name(),
             domain: self.domain.clone(),
-            runtime: self.runtime.into(),
+            runtime: self.runtime.try_into()?,
             php: self.php().filter(|_| self.runtime == Runtime::Php),
             php_settings: self.chosen_php(),
             // The agent keeps what a job gave the site, and refuses them for a site that it does not know.
@@ -740,11 +758,11 @@ impl SitePolicy {
     }
 
     pub async fn deploy(user: &User, site: &Site) -> laravel::Result<Access> {
-        team_access(user, site.team_id, TeamRole::can_deploy).await
+        site.work_access(user, TeamRole::can_deploy).await
     }
 
     pub async fn update(user: &User, site: &Site) -> laravel::Result<Access> {
-        team_access(user, site.team_id, TeamRole::can_manage).await
+        site.work_access(user, TeamRole::can_manage).await
     }
 
     pub async fn download_app_key(user: &User, site: &Site) -> laravel::Result<Access> {

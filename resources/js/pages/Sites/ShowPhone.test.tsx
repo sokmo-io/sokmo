@@ -523,3 +523,18 @@ it('dates the serving release and the rollback dialog from the switch after the 
     press('Roll back');
     expect(sheet()?.querySelector('time')?.getAttribute('datetime')).toBe(live_at);
 });
+
+it('explains a newer site language once and offers no work', () => {
+    for (const tab of ['overview', 'settings', 'deployments', 'backups'] as const) {
+        show({ tab, site: { ...site, runtime: 'unknown', setup_status: tab === 'overview' ? 'unknown' : 'ok' } });
+        expect(document.body.textContent).toContain(site.name);
+        expect(document.body.textContent).toContain(site.domain);
+        expect(document.body.textContent).toContain('The language of this site is unknown');
+        expect(
+            document.body.textContent?.match(/A newer version of Sokmo saved it\. Update Sokmo to change this site\./g),
+        ).toHaveLength(1);
+        for (const action of ['Deploy now', 'Run setup', 'Retry setup', 'Remove site', 'Queue workers']) {
+            expect(button(action)).toBeUndefined();
+        }
+    }
+});

@@ -67,6 +67,7 @@ pub fn build_file(build: &Build) -> Option<String> {
         return None;
     }
     let (template, language) = match build.runtime {
+        Runtime::Unknown => return None,
         Runtime::Php => (PHP, "Laravel PHP"),
         Runtime::Rust => (RUST, "Laravel for Rust"),
         Runtime::Go => (GO, "Laravel for Go"),
@@ -74,6 +75,7 @@ pub fn build_file(build: &Build) -> Option<String> {
     let mut file = Lines(template.to_owned());
     file.swap("branches: [main]", &format!("branches: ['{}']", build.branch));
     match build.runtime {
+        Runtime::Unknown => return None,
         Runtime::Php => {
             let version = build.php.unwrap_or(PhpVersion::SUGGESTED);
             let suggested = format!("PHP_VERSION: '{}'", PhpVersion::SUGGESTED);

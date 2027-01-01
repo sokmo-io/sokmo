@@ -102,7 +102,7 @@ pub fn needed() -> String {
 
 /// The sites of a server that can answer for it.
 pub async fn sites(server_id: u64) -> laravel::Result<Vec<Site>> {
-    Site::query()
+    Site::for_work()
         .filter(Site::server_id.eq(server_id) & Site::setup_status.eq(SetupStatus::Ok))
         .filter(Site::removing_at.is_null())
         .with(Site::favicon_version)
@@ -127,7 +127,7 @@ impl Wish {
             VisitorChoice::Site => match self.site {
                 None => Some(("site", "Choose a site.".to_owned())),
                 Some(id) => {
-                    let found = Site::query()
+                    let found = Site::for_work()
                         .filter(Site::public_id.eq(id) & Site::server_id.eq(server.id))
                         .filter(Site::setup_status.eq(SetupStatus::Ok) & Site::removing_at.is_null())
                         .value(Site::id)

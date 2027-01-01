@@ -17,6 +17,7 @@ export const stayWords: Record<TuningStay, string> = {
     not_deployed: 'Not deployed yet',
     down: 'Does not answer now',
     unknown: 'Its status is unknown',
+    unknown_language: 'Its language is unknown. Update Sokmo to change this site.',
     old_release: 'Still runs an older release',
     unsaved: 'Has settings that are not in use yet',
     busy: 'A deploy or another change is running',

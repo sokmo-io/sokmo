@@ -96,7 +96,7 @@ fn no_mail(site: &Site) -> Option<NoMail> {
         Some(Some(mailer)) if mailer == "log" => Some(NoMail::Log),
         Some(Some(mailer)) if !mailer.is_empty() && !(site.runtime == Runtime::Rust && is_blank(&mailer)) => None,
         Some(None) => None,
-        _ => (site.runtime != Runtime::Go).then_some(NoMail::Unset),
+        _ => matches!(site.runtime, Runtime::Php | Runtime::Rust).then_some(NoMail::Unset),
     }
 }
 
@@ -142,6 +142,7 @@ fn goes(runtime: Runtime, channel: Option<Option<String>>, stack: Option<Option<
         channel => channel.flatten(),
     };
     match runtime {
+        Runtime::Unknown => Goes::NobodyKnows,
         Runtime::Php => match (channel.as_deref(), stack) {
             // The stack is read only when it is the channel.
             (None | Some("stack"), Some(None)) => Goes::NobodyKnows,

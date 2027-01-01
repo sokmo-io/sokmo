@@ -25,6 +25,8 @@ use sokmo_mcp::AppCommand;
 
 mod missing_site;
 
+pub use missing_site::refusal_now;
+
 use super::environments::NoAppKey;
 use super::php_versions::{agent_refusal, away, server_at_work, site_at_work};
 use super::{agent_updates, databases, environments, health, sites};
@@ -111,6 +113,7 @@ pub enum Stay {
     Down,
     /// Only a newer panel knows the status of the site.
     Unknown,
+    UnknownLanguage,
     /// `current` moved on, but the app did not. Our restart would start a release that has not worked yet.
     OldRelease,
     /// Our restart would put these into use as well.
@@ -132,6 +135,7 @@ impl Stay {
             Self::NotDeployed => "not deployed yet",
             Self::Down => "does not answer now",
             Self::Unknown => "its status is unknown",
+            Self::UnknownLanguage => Runtime::UNKNOWN,
             Self::OldRelease => "still runs an older release",
             Self::Unsaved => "has settings that are not in use yet",
             Self::Busy => "a deploy or another change is running",
@@ -310,6 +314,10 @@ impl Plan {
         let tuned = tuned(server_id).await?;
         let mut plan = Self::default();
         for site in sites {
+            if site.runtime == Runtime::Unknown {
+                plan.stay.push((site, Stay::UnknownLanguage));
+                continue;
+            }
             let changed = tuned.contains(&site.id);
             let ours = way(&site) == Some(Way::Socket) && uncertain(&site).is_none();
             let direct = ours && !address_waits_for_restart(&site);
@@ -386,14 +394,11 @@ pub async fn start(
         {
             invalid!(tuning => "Sokmo is already changing the sites of this server.");
         }
-        if let Some(reason) = refusal(&server) {
+        if let Some(reason) = refusal_now(&server).await? {
             invalid!(tuning => reason);
         }
         if let Some(reason) = Box::pin(server_at_work(&server)).await? {
             invalid!(tuning => reason);
-        }
-        if server.sites().filter(!Site::known_runtime()).exists().await? {
-            invalid!(tuning => "Sokmo cannot read the language of a site on this server. Update Sokmo before changing database addresses.");
         }
         let plan = Box::pin(Plan::of(&server)).await?;
         let (mut sites, others) = match direction {

@@ -11,7 +11,7 @@ use serde::Serialize;
 
 use crate::actions::backup_coverage::{NightReason, SiteCoverage};
 use crate::models::{
-    BackupDefault, BackupEvery, BackupPlan, BackupStatus, PANEL_COPY_KEEP_DAYS, PanelCopyPlan, Server, Site,
+    BackupDefault, BackupEvery, BackupPlan, BackupStatus, PANEL_COPY_KEEP_DAYS, PanelCopyPlan, Runtime, Server, Site,
 };
 
 const NIGHTS: usize = 14;
@@ -426,7 +426,12 @@ async fn mark(
         });
         let runs = runs_of.remove(&site.id).unwrap_or_default();
         let deleted = deleted_of.remove(&site.domain).unwrap_or_default();
-        let nights = nights(zone, schedule, &runs, &deleted)?;
+        let mut nights = nights(zone, schedule, &runs, &deleted)?;
+        if site.runtime == Runtime::Unknown {
+            for night in nights.iter_mut().filter(|night| night.state == NightState::Due) {
+                night.state = NightState::Unknown;
+            }
+        }
         site.nights = nights.iter().map(|night| night.state.code()).collect();
         site.night_reasons = nights
             .into_iter()

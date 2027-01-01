@@ -239,6 +239,7 @@ fn site_summary(site: &Site, projects: &HashMap<u64, String>) -> sokmo_mcp::Site
         repository: site.repository.clone(),
         branch: site.branch.clone(),
         runtime: new_sites::runtime(site.runtime),
+        runtime_error: (site.runtime == Runtime::Unknown).then(|| Runtime::UNKNOWN.into()),
         php_version: site.php_version.clone(),
         database_kind: (site.database != "none").then(|| site.database_kind.clone()),
         status: match site.status {
@@ -425,10 +426,18 @@ async fn admin_user(call: &Call, caller: &Caller) -> Result<User> {
     Ok(user)
 }
 
+fn require_language(site: &Site) -> Result<()> {
+    if site.runtime == Runtime::Unknown {
+        return Err(PanelError::Conflict(Runtime::UNKNOWN.into()));
+    }
+    Ok(())
+}
+
 async fn managed_site(call: &Call, caller: &Caller, site_id: i64) -> Result<(User, Site)> {
     use laravel::prelude::*;
     let user = admin_user(call, caller).await?;
     let site = find_site(caller, site_id).await?;
+    require_language(&site)?;
     if !user
         .can(crate::models::SitePolicy::update, &site)
         .await
@@ -495,6 +504,7 @@ async fn authorized_site(call: &Call, caller: &Caller, site_id: i64, deploy: boo
     let site = find_site(caller, site_id).await?;
     let user = token_user(call, site.team_id).await?;
     let allowed = if deploy {
+        require_language(&site)?;
         user.can(SitePolicy::deploy, &site).await
     } else {
         user.can(SitePolicy::view, &site).await
@@ -804,6 +814,7 @@ impl PanelApi for Panel {
             .clone()
             .scope(async move {
                 let site = authorized_site(&self.call, caller, site_id, false).await?;
+                require_language(&site)?;
                 actions::site_data::queue(&site).await.map_err(|error| {
                     let locked = error.is::<actions::site_data::TableLocked>();
                     let words = if locked {
@@ -1368,7 +1379,11 @@ impl PanelApi for Panel {
                 let last_deployment = deployments::latest(&site).await.map_err(internal)?;
                 let daemons = site.daemons().order_by(Daemon::id).get().await.map_err(internal)?;
                 let kept = kept_releases(&site).await?;
-                let choices = actions::deployments::rollback_choices(&site).await.map_err(internal)?;
+                let choices = if site.runtime == Runtime::Unknown {
+                    Vec::new()
+                } else {
+                    actions::deployments::rollback_choices(&site).await.map_err(internal)?
+                };
                 let coverage = SiteCoverage::load(Of::Site(site.id)).await.map_err(internal)?;
                 let changed = WhatChanged::load(&site).await.map_err(internal)?;
                 let stops = WhereItStops::load(&site).await.map_err(internal)?;
@@ -1508,6 +1523,7 @@ impl PanelApi for Panel {
             .clone()
             .scope(async move {
                 let site = find_site(&caller, site_id).await?;
+                require_language(&site)?;
                 let remote = laravel::resolve::<dyn Remote>().await.map_err(internal)?;
                 let lines = actions::site_logs::tail(&*remote, &site, kind(daemon), lines)
                     .await

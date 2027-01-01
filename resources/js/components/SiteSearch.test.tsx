@@ -464,3 +464,18 @@ it('asks for what changed since the last answer, and for all sites when one is g
     act(() => root.render(<Poll />));
     expect(reload).toHaveBeenCalledWith({ only: ['sites', 'sites_total', 'read_at', 'fleet'], onBefore: markPoll });
 });
+
+it('opens a newer site from search but offers work only for its neighbour', async () => {
+    search.mockResolvedValue({ ...answer, sites: [site('shop'), site('blog', { runtime: 'unknown' })] });
+    openSearch();
+    await settle();
+    type('deploy blog');
+    expect(commands()).not.toContain('deploy-blog');
+    type('deploy shop');
+    expect(commands()).toContain('deploy-shop');
+    type('blog');
+    expect(commands()).toContain('site-blog');
+    expect(text()).not.toContain('↵ deploy');
+    key('Enter');
+    expect(visit).toHaveBeenCalledWith('/sites/blog');
+});

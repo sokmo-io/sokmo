@@ -340,9 +340,10 @@ export function CommandPalette() {
         // Once an action waits for its site, the keys that act on a site have nothing to add.
         const site = asked ? undefined : command.site;
         setOpen(false);
-        if (site && deploy && modifiers?.mod) {
+        const canRun = deploy && site?.runtime !== 'unknown';
+        if (site && canRun && modifiers?.mod) {
             deploySite(site);
-        } else if (site && deploy && modifiers?.alt) {
+        } else if (site && canRun && modifiers?.alt) {
             rollBackSite(site);
         } else if (site && modifiers?.shift) {
             copyText(site.domain, site.domain);
@@ -639,7 +640,7 @@ function PaletteKeys({ listId, results, activeCommand, deploy, loading }: Result
                     <span>
                         <kbd className={kbd}>↵</kbd> open
                     </span>
-                    {deploy && (
+                    {deploy && activeCommand.site.runtime !== 'unknown' && (
                         <>
                             <span>
                                 <kbd className={kbd}>{mod}↵</kbd> deploy

@@ -77,6 +77,7 @@ pub enum NightReason {
 /// One site and its backups.
 #[derive(Serialize)]
 pub struct SiteCoverage {
+    pub runtime: Runtime,
     pub id: Uuid,
     pub name: String,
     pub domain: String,
@@ -348,16 +349,18 @@ impl SiteCoverage {
     pub async fn count(team_id: u64, late: Timestamp) -> laravel::Result<TeamCount> {
         let team = i64::try_from(team_id)?;
         let now = laravel::now().timestamp();
+        let runtimes = serde_json::to_value(Runtime::KNOWN)?;
         let counted = db::query!(
             // Materialized, or PostgreSQL looks for the database of a site once for each number.
             "WITH all_sites AS MATERIALIZED (
                 SELECT sites.public_id, plans.every, plans.time_zone, plans.next_run_at, plans.updated_at,
+                    jsonb_exists({runtimes}::jsonb, sites.runtime) AS known,
                     EXISTS (SELECT 1 FROM site_databases WHERE site_databases.site_id = sites.id) AS covered
                 FROM sites LEFT JOIN backup_plans plans ON plans.site_id = sites.id
                 WHERE sites.team_id = {team} AND sites.removing_at IS NULL
              )
              SELECT count(*) FILTER (WHERE covered) AS covered, count(*) FILTER (WHERE NOT covered) AS others,
-                min(next_run_at) FILTER (WHERE covered AND next_run_at > {now}) AS next_run_at,
+                min(next_run_at) FILTER (WHERE covered AND known AND next_run_at > {now}) AS next_run_at,
                 -- Such a plan still waits for the scheduler, or was saved with its next run after that.
                 COALESCE(jsonb_agg(jsonb_build_array(public_id, every, time_zone))
                     FILTER (WHERE covered AND every <> 'off' AND (next_run_at <= {now} OR updated_at >= {late})), '[]') AS plans
@@ -372,7 +375,7 @@ impl SiteCoverage {
 impl From<CoverageRow> for SiteCoverage {
     fn from(row: CoverageRow) -> Self {
         let every = row.every.unwrap_or(BackupEvery::Off);
-        let other_database = row.uses_another();
+        let other_database = row.runtime != Runtime::Unknown && row.uses_another();
         let first = row.first_status.and_then(|copy| {
             if copy == BackupStatus::Unknown {
                 return None;
@@ -395,6 +398,7 @@ impl From<CoverageRow> for SiteCoverage {
             } else {
                 Coverage::of(every, row.failing_since, row.turned_on_at, row.last_good_at)
             },
+            runtime: row.runtime,
             id: row.id,
             name: row.name,
             domain: row.domain,
@@ -405,7 +409,8 @@ impl From<CoverageRow> for SiteCoverage {
             every,
             keep_days: row.keep_days,
             storage: row.storage,
-            next_run_at: row.next_run_at,
+            // The scheduler leaves out a site whose language it does not know.
+            next_run_at: row.next_run_at.filter(|_| row.runtime != Runtime::Unknown),
             last_good_at: row.last_good_at,
             bytes: row.bytes,
             needs_agent: row.old_server_id.zip(row.old_server).map(|(id, name)| OldServer {

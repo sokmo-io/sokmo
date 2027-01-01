@@ -1,3 +1,5 @@
+use laravel::head::{self, Head};
+use laravel::inertia::{self, props};
 use laravel::prelude::*;
 use laravel::str::Uuid;
 use serde::{Deserialize, Serialize};
@@ -26,8 +28,26 @@ pub enum SiteTab {
     Build,
 }
 
+pub(super) async fn detail(mut site: Site) -> laravel::Result<super::SiteDetail> {
+    site.load_missing(super::SiteDetail::relations()).await?;
+    Site::load_latest_check(std::slice::from_mut(&mut site)).await?;
+    super::SiteDetail::load(&site).await
+}
+
 impl SiteTab {
-    pub(super) async fn check(self, site: &Site) -> laravel::Result<()> {
+    pub(super) async fn open(self, site: &Site) -> laravel::Result<Option<Response>> {
+        head::merge(Head::new().title(self.title(&site.name)));
+        if site.runtime == Runtime::Unknown {
+            // A normal tab can ask the server for live data about the app.
+            let site = detail(site.clone()).await?;
+            return Ok(Some(
+                inertia::render(
+                    "Sites/Show",
+                    props! { tab => self, site, can_manage => false, can_deploy => false },
+                )
+                .into_response(),
+            ));
+        }
         if matches!(self, SiteTab::Php | SiteTab::Build) && site.runtime != Runtime::Php {
             return Err(laravel::abort(404));
         }
@@ -35,7 +55,7 @@ impl SiteTab {
             let server = Server::find_or_fail(site.server_id).await?;
             site_protection::shown_mode(site, &server).or_abort(404)?;
         }
-        Ok(())
+        Ok(None)
     }
 
     pub(super) fn title(self, site: &str) -> String {

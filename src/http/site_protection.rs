@@ -281,7 +281,7 @@ fn hours(site: &Site, days: &[SiteProtectionDay]) -> Vec<HourRow> {
                 at: Timestamp::from_second(i64::try_from(*at).ok()?).ok()?,
                 through: match site.runtime {
                     Runtime::Php => Some(hour.through.unwrap_or(0)),
-                    Runtime::Rust | Runtime::Go => None,
+                    Runtime::Rust | Runtime::Go | Runtime::Unknown => None,
                 },
                 only_counted: site_protection::only_counted(site, *at, hour),
                 files: hour.files.map(FilesRow::from),

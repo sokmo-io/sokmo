@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::support::backups::World;
 use crate::support::s3::local_storage;
+use app::actions::backup_coverage::SiteCoverage;
 use app::actions::backups;
 use app::models::{
     Backup, BackupEvery, BackupKind, BackupPlan, BackupRestore, BackupStatus, BackupTrigger, RestoreStatus, Server,
@@ -533,5 +534,33 @@ async fn an_open_page_hears_that_a_run_did_not_come(app: Application) -> laravel
         assert!(late[0]["nights"].as_str().unwrap().ends_with("sm"), "{late}");
         assert_eq!(ask(20 * 60).await, json!([]));
     }
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_site_of_a_newer_version_promises_no_next_copy(app: Application) -> laravel::Result<()> {
+    app.travel_to(at(23, "00:10"));
+    let world = World::new(app).await?;
+    let mut plan = planned(&world.team, &world.site, at(14, "12:00"), 30).await?;
+    update!(plan {
+        next_run_at: Some(at(23, "01:00"))
+    })
+    .await?;
+    let shown = async || page(&world, "/backups?view=sites").await;
+    let before = shown().await;
+    assert!(before["sites"][0]["next_run_at"].is_string());
+    assert!(before["sites"][0]["nights"].as_str().unwrap().ends_with('d'));
+    let late = laravel::now().timestamp();
+    let count = async || SiteCoverage::count(world.team.id, late).await;
+    assert!(count().await?.next_run_at.is_some());
+
+    let id = world.site.id.cast_signed();
+    db::query!("UPDATE sites SET runtime = 'future' WHERE id = {id}")
+        .update()
+        .await?;
+    let after = shown().await;
+    assert_eq!(after["sites"][0]["next_run_at"], Value::Null);
+    assert!(after["sites"][0]["nights"].as_str().unwrap().ends_with('u'));
+    assert!(count().await?.next_run_at.is_none());
     Ok(())
 }

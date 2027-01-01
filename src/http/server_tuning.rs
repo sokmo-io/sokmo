@@ -117,7 +117,7 @@ impl TuningReport {
             direct: plan.direct.len(),
             changed_since: plan.changed_since.into_iter().map(|site| site.name).collect(),
             run: RunRow::latest(server.id).await?,
-            problem: tuning::refusal(server),
+            problem: tuning::refusal_now(server).await?,
             postgres,
             memory,
             values,

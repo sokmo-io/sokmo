@@ -174,6 +174,7 @@ pub(crate) fn can_share(server: &Server, site: &Site) -> bool {
     server.ssh_user == sokmo_engine::agent::USER
         && site.team_id == server.team_id
         && site.server_id == server.id
+        && site.runtime != Runtime::Unknown
         && !site.removing()
         && site.setup_status == crate::models::SetupStatus::Ok
 }
@@ -287,6 +288,9 @@ pub fn health_path_problem(path: &str) -> Option<&'static str> {
 /// Saves the site and queues its setup. When the server of its database lacks the program, that is
 /// installed first and the setup waits for it.
 pub async fn create(user: &User, team_id: u64, input: NewSite) -> laravel::Result<(Site, Server)> {
+    if input.runtime == Runtime::Unknown {
+        invalid!(runtime => "Unknown language. Choose Rust, Go or PHP.");
+    }
     let path = input.health_path.as_deref().unwrap_or("/up");
     if let Some(problem) = health_path_problem(path) {
         invalid!(health_path => problem);
@@ -318,10 +322,11 @@ pub(crate) fn queues_refusal(server: &Server, queues: &[String]) -> Option<Strin
 }
 
 /// What most apps of this kind use. The form suggests the same: `suggestedDatabase` in `databaseChoice.ts`.
-pub const fn usual_database(runtime: Runtime) -> DatabaseKind {
+pub const fn usual_database(runtime: Runtime) -> Option<DatabaseKind> {
     match runtime {
-        Runtime::Php => DatabaseKind::Mysql,
-        Runtime::Rust | Runtime::Go => DatabaseKind::Postgresql,
+        Runtime::Php => Some(DatabaseKind::Mysql),
+        Runtime::Rust | Runtime::Go => Some(DatabaseKind::Postgresql),
+        Runtime::Unknown => None,
     }
 }
 
@@ -336,7 +341,7 @@ fn chosen_database(input: &NewSite, combined: bool) -> laravel::Result<(&str, Da
     };
     let kind = match (place, input.database_kind.as_deref()) {
         ("file", None | Some("sqlite")) | ("none", None) => DatabaseKind::Postgresql,
-        (_, None) => usual_database(input.runtime),
+        (_, None) => usual_database(input.runtime).or_abort(422)?,
         ("file", _) | (_, Some("sqlite")) => {
             invalid!(database_kind => "Only SQLite is a file in the folder of the site.");
         }
@@ -735,7 +740,8 @@ pub(crate) async fn busy(sites: &[Site]) -> laravel::Result<bool> {
 
 /// Whether something else than a deploy works on the site.
 async fn site_held(site: &Site) -> laravel::Result<bool> {
-    let held = site.removing()
+    let held = site.runtime == Runtime::Unknown
+        || site.removing()
         || site.revoking_database()
         || site.environment_pending_at.is_some()
         || site.setup_status.is_busy();

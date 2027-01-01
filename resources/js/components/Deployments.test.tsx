@@ -264,3 +264,12 @@ it('leaves the row alone when the repository or hash is not a commit address', (
         expect(document.querySelector('a[href*="/commit/"]')).toBeNull();
     }
 });
+
+it('does not offer a deploy when filtering by a newer site language', () => {
+    show({
+        sites: [shop, { ...docs, runtime: 'unknown' }],
+        filters: { site: docs.id, result: null },
+        deployments: [deploy('a', 'succeeded')],
+    });
+    expect(button('Deploy docs')).toBeUndefined();
+});

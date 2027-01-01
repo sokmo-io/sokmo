@@ -268,7 +268,7 @@ pub(super) fn last_value(environment: &str, key: &str) -> Option<Option<String>>
 }
 
 pub(super) fn raw_value<'a>(environment: &'a str, key: &str, runtime: Runtime) -> Option<&'a str> {
-    sokmo_engine::look::effective(runtime.into(), raw_values(environment, key)).map(str::trim)
+    sokmo_engine::look::effective(runtime.try_into().ok()?, raw_values(environment, key)).map(str::trim)
 }
 
 /// What the app reads for a key: `Some(None)` when it is made of others, which only a loader of `.env` can say.
@@ -819,6 +819,7 @@ impl UpdateEnvironment {
         match runtime {
             Runtime::Php => Some(dotenv::for_php(written)),
             Runtime::Rust => Some(written),
+            Runtime::Unknown => None,
             Runtime::Go => {
                 let line = dotenv::for_go(value, written.clone())?;
                 // `with_url` writes this one again later, always in the usual form.
@@ -1139,7 +1140,7 @@ pub(crate) fn has_app_key(site: &Site) -> bool {
 fn app_key(environment: &str, runtime: Runtime) -> Option<String> {
     // Not trimmed: the space tells a comment from a value.
     let read = read_app_key(sokmo_engine::look::effective(
-        runtime.into(),
+        runtime.try_into().ok()?,
         raw_values(environment, APP_KEY),
     )?);
     // Behind an empty first line an app on Rust does not find its key. It is still the one to keep.
