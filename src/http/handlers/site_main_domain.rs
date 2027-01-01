@@ -13,6 +13,7 @@ pub struct NewMainDomain {
     #[validate(required, max_length(253))]
     pub domain: String,
     /// What the old main domain does afterwards.
+    #[validate(not_one_of([DomainRole::Unknown]))]
     pub old_role: DomainRole,
     /// Whether `APP_URL` gets the new domain too.
     #[serde(default)]
