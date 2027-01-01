@@ -7,6 +7,9 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**A restart of the server lets the panel finish first.** With sites on the same server, the panel's workers end their
+work before SSH, the web server, the databases and the sites stop ([#493](https://github.com/sokmo-io/sokmo/issues/493)).
+
 **The site page still opens after an update goes back.** A process kind or status the older version does not know
 shows as **Unknown** ([#1280](https://github.com/sokmo-io/sokmo/issues/1280)).
 

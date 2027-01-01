@@ -1414,6 +1414,9 @@ write_unit() {
 [Unit]
 Description=$description
 After=network-online.target postgresql.service
+# Keep local services available while the panel drains, without starting them.
+After=ssh.socket ssh.service caddy.service nginx.service mysql.service mariadb.service
+After=php8.3-fpm.service php8.4-fpm.service php8.5-fpm.service php8.6-fpm.service
 Wants=network-online.target
 StartLimitIntervalSec=0
 
@@ -1496,6 +1499,30 @@ restart_services() {
     systemctl restart sokmo-web.service
     systemctl --no-block restart "${units[@]}"
     ok "Started sokmo-web. Workers restart after their current jobs finish."
+}
+
+# At boot and daemon-reload, order the sites themselves. After= on their slice
+# would let them stop alongside the panel. A template drop-in covers every worker.
+install_site_order() {
+    local dir=/etc/systemd/system-generators
+    mkdir -p "$dir"
+    cat >"$dir/.sokmo-panel.tmp" <<'EOF'
+#!/bin/bash
+set -eu
+dirs=()
+for file in /etc/systemd/system/*-{web,worker@,scheduler,hold,redis}.service; do
+    [[ -f $file && ! -L $file ]] || continue
+    [[ $(<"$file")$'\n' == *$'\nSlice=sokmo-sites.slice\n'* ]] || continue
+    dirs+=("$1/${file##*/}.d")
+done
+((${#dirs[@]})) || exit 0
+mkdir -p "${dirs[@]}"
+for dir in "${dirs[@]}"; do
+    printf '%s\n' '[Unit]' 'Before=sokmo-web.service sokmo-worker.service sokmo-maintenance.service sokmo-background.service' >"$dir/50-sokmo-panel.conf"
+done
+EOF
+    chmod 755 "$dir/.sokmo-panel.tmp"
+    mv -f "$dir/.sokmo-panel.tmp" "$dir/sokmo-panel"
 }
 
 # Lets the panel ask for a newer release (ops/update.sh says how). The scripts come from $staging: the
@@ -2056,6 +2083,7 @@ main() {
     wait_until_up "$release" ||
         fail 3 "The panel did not pass its health check within 30 seconds: $problem. Look for the reason with: sudo journalctl -u sokmo-web -n 100"
     forget_previous
+    install_site_order
     # First, so that after a power cut the boot unit of this release puts the panel's site back.
     install_updater
     install_rescue
