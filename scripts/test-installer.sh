@@ -31,6 +31,44 @@ check_worker worker 'high --concurrency=2' 21900
 check_worker maintenance 'maintenance --concurrency=4' 21900
 check_worker background 'default,background --concurrency=8' 6900
 
+# Only ordering: a panel on its own must not start optional services.
+check_order() {
+    local file=$1
+    shift
+    diff -u <(printf '%s\n' "$@" | sort) <(awk '
+        /^\[/ { unit = $0 == "[Unit]" }
+        unit && /^(After|Before|Wants|Requires|BindsTo|PartOf)=/ {
+            sub(/=/, " ")
+            for (i = 2; i <= NF; i++) print $1 "=" $i
+        }
+    ' "$file" | sort) || { echo "Wrong order in $file" >&2; exit 1; }
+}
+panel=(sokmo-{web,worker,maintenance,background}.service)
+for unit in "${panel[@]}"; do
+    check_order "$work/units/$unit" Wants=network-online.target After=network-online.target \
+        After={postgresql,mysql,mariadb,ssh,caddy,nginx}.service After=ssh.socket After=php8.{3,4,5,6}-fpm.service
+done
+grep -Fxq 'TimeoutStopSec=30' "$work/units/sokmo-web.service"
+
+# The next reload finds sites added after the panel, including every instance of the worker template.
+install_site_order
+generator=$work/units-generators/sokmo-panel
+mkdir "$work/alone" "$work/generated"
+sed 's/^Slice=.*/Slice=system.slice/' ops/templates/site-web.service >"$work/units/other-web.service"
+"$generator" "$work/alone"
+[[ -z $(find "$work/alone" -mindepth 1) ]]
+cp ops/templates/site-web.service "$work/units/app-web.service"
+cp ops/templates/site-php-web.service "$work/units/shop-web.service"
+cp ops/templates/site-worker.service "$work/units/shop-worker@.service"
+cp ops/templates/site-scheduler.service "$work/units/shop-scheduler.service"
+cp ops/templates/site-hold.service "$work/units/app-hold.service"
+cp crates/sokmo-engine/src/redis/site-redis.service "$work/units/shop-redis.service"
+"$generator" "$work/generated"
+for unit in {app-web,shop-web,shop-worker@,shop-scheduler,app-hold,shop-redis}.service; do
+    check_order "$work/generated/$unit.d/50-sokmo-panel.conf" "${panel[@]/#/Before=}"
+done
+echo "ok: panel services stop before SSH, web servers, databases and sites"
+
 # The page for a panel that is away stands inside the web server's own file.
 [[ $(away_page) == '<!doctype html>'*'Sokmo is not answering yet'*'</html>' && $(away_page) != *[\`\'\$\{\}]* ]]
 grep -Fq "return 200 '$(away_page)';" <(domain=panel.example.com port=8000 nginx_site)
@@ -63,9 +101,13 @@ if mv --version >/dev/null 2>&1; then
     grep -Fxq "ExecStart=/bin/bash $updater run %i" "$work/units/sokmo-update-run@.service"
     grep -Fxq "ExecStopPost=/bin/bash $updater finish %i" "$work/units/sokmo-update-run@.service"
     grep -Fxq "ExecStart=/bin/bash $updater finish" "$work/units/sokmo-update-boot.service"
+    check_order "$work/units/sokmo-update-boot.service" "${panel[@]/#/After=}" After={postgresql,caddy,nginx}.service
     if command -v perl >/dev/null; then perl -c "$work/needrestart/conf.d/51-sokmo-update.conf" 2>/dev/null; fi
     if command -v systemd-analyze >/dev/null; then
-        systemd-analyze verify --recursive-errors=no "$work/units/sokmo-update.socket" "$work/units/sokmo-update-boot.service" \
+        mkdir -p "$work/home/panel/current"
+        cp /bin/true "$work/home/panel/current/sokmo"
+        systemd-analyze verify --recursive-errors=no "$work/units"/sokmo-{web,worker,maintenance,background}.service \
+            "$work/units/sokmo-update.socket" "$work/units/sokmo-update-boot.service" \
             "$work/units/sokmo-update@.service:sokmo-update@1.service" \
             "$work/units/sokmo-update-run@.service:sokmo-update-run@v0.2.0.service"
     fi
