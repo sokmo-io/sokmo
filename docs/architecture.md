@@ -635,6 +635,9 @@ made safe, so a new name there needs step 2 first.
 | Trigger of a backup | Goes on. It is a backup like any other, and its page names who made it | Done |
 | Backup of a restore whose status, purpose or stop cause is unknown | Stays until `finished_at` is set | Done |
 | Status, purpose or stop cause in the restore loop and weekly tests | Leaves the row alone. The site waits until `finished_at` is set. The server waits up to 13 hours for a sent job or 90 seconds after the last claim. Backups shows only the restores it can read | Done |
+| State of a database program (`server_databases.state`) | Shows **Unknown**. Leaves the program alone and holds setup for sites that need it. Other programs go on | Done |
+| Question for visitors (`visitor_answers.question`) | Shows the questions it knows. Keeps all answers on the server and in the panel. Sending any change needs an update because the server replaces all answers together | Done |
+| Choice for visitors (`visitor_answers.answer`) | Shows **Unknown** for that answer and shows the other as usual. Keeps both answers and waits for an update before sending changes | Done |
 | State of a database password change | Leaves it alone and keeps the next password change of that site waiting until `finished_at` is set | Done |
 | Direction or state of a tuning, or the state of one of its sites | Leaves the whole run alone and keeps the next tuning of that server waiting until `finished_at` is set | Done |
 | State, network or problem of a server pair | Shows **Unknown** and closes any unused firewall opening from the test, but does not test the pair or suggest it for a new site | Done |

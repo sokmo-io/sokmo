@@ -20,7 +20,7 @@ import { cn } from '@/lib/cn';
 import { hasSecondProgram, memoryWith } from '@/lib/databasePrograms';
 import { formatChoice, formatGigabytes, formatMonth, formatNumber, plural } from '@/lib/format';
 import type { Tone } from '@/lib/status';
-import type { DatabaseKind } from '@/types/models';
+import type { DatabaseKind, ServerProgram } from '@/types/models';
 import type { ServerPrograms as Programs, ServerShowPageProps } from '@/types/pages';
 
 import { StartButton, StartFailed, useStartDatabase } from './StartDatabase';
@@ -58,6 +58,15 @@ const almostFull = ({ running, connections, max_connections: most }: Program) =>
 
 const nameOf = ({ kind, release, version }: Program) => `${partName(kind)} ${release ?? version}`;
 
+export function UnknownProgram({ program }: { program?: ServerProgram | null }) {
+    if (program?.state !== 'unknown') return null;
+    return (
+        <Banner tone="info" title={`${partName(program.kind)} ${program.version} · Unknown`}>
+            Update Sokmo to see the state of this program.
+        </Banner>
+    );
+}
+
 /** What the server has beside its PostgreSQL, over the list of databases. The panel can share the server too. */
 export function ServerPrograms({ page, onAdd }: { page: ServerShowPageProps; onAdd: (kind: DatabaseKind) => void }) {
     const known = page.database_programs;
@@ -89,6 +98,7 @@ function Known({
     const running = installation?.state === 'installing' ? installation : null;
     return (
         <>
+            <UnknownProgram program={known.programs.find(({ state }) => state === 'unknown')} />
             {failed && (
                 <div className="flex flex-col gap-2">
                     <Banner

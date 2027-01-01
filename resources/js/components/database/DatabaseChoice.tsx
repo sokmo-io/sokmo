@@ -183,6 +183,7 @@ function Says({ wish }: { wish: AppDatabaseWish }) {
 const words = (state: DatabaseCard['state'], remote: boolean) =>
     ({
         ready: `Runs ${remote ? 'there' : 'here'} already`,
+        unknown: 'Unknown',
         installing: `Being installed ${remote ? 'there' : 'here'}`,
         new: `New ${remote ? 'there' : 'here'}`,
         file: 'One file',
@@ -544,6 +545,7 @@ function About({
             </Fact>
         );
     }
+    if (state === 'unknown') return null;
     if (card.program) {
         const { until, used_by } = card.program;
         const where = remote ? 'there' : 'here';

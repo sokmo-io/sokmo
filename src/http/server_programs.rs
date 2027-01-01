@@ -132,7 +132,9 @@ impl ServerPrograms {
                         release: said.map(|said| said.version.clone()),
                         state: program.state,
                         // One that sites use is asked every minute, which is newer.
-                        running: if stopped.contains(&program.kind) {
+                        running: if program.state == ProgramState::Unknown {
+                            None
+                        } else if stopped.contains(&program.kind) {
                             Some(false)
                         } else {
                             said.map(|said| said.running || used.contains(&program.kind))
@@ -303,7 +305,7 @@ pub struct SetupDatabase {
 impl SetupDatabase {
     pub async fn load(site: &Site) -> laravel::Result<Option<Self>> {
         let waits = matches!(site.setup_status, SetupStatus::Pending | SetupStatus::Failed);
-        if !waits || !site.uses_program() || site.database_program() == DatabaseKind::Postgresql {
+        if !site.uses_program() || site.database_program() == DatabaseKind::Postgresql {
             return Ok(None);
         }
         let server_id = site.database_server_id.unwrap_or(site.server_id);
@@ -311,7 +313,7 @@ impl SetupDatabase {
         let Some(added) = added.filter(|added| added.program() == site.database_program()) else {
             return Ok(None);
         };
-        if added.state == ProgramState::Ready {
+        if added.state == ProgramState::Ready || (!waits && added.state != ProgramState::Unknown) {
             return Ok(None);
         }
         let server = Server::find_or_fail(server_id).await?;

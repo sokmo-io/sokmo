@@ -139,6 +139,15 @@ it('shows what visitors see and saves only the question that changed', () => {
     expect(text()).not.toContain('leads nowhere yet');
 });
 
+it.each([true, false])('keeps the other answer visible when a save would lose one (roomy %s)', (wide) => {
+    roomy = wide;
+    card({ domain: answer({ answer: 'unknown' }), refusal: 'Update Sokmo before changing what visitors see.' });
+    expect(text()).toContain('Unknown');
+    expect(text()).toContain('Update Sokmo');
+    expect(text()).toContain(wide ? 'There is no site at this address' : 'Short page');
+    expect(button('Save')).toBeUndefined();
+});
+
 it('says what a server does by itself while nobody has chosen', () => {
     card({ address: null, domain: null });
     expect(text()).toContain('Visitors are sent to https://');

@@ -223,7 +223,7 @@ async fn row_details(sites: &[i64]) -> laravel::Result<HashMap<i64, RowDetails>>
                 SELECT 1 FROM daemons WHERE site_id = sites.id AND kind = 'worker' AND status = 'failed'
             ) AS worker_failed,
             EXISTS (
-                SELECT 1 FROM visitor_answers WHERE site_id = sites.id AND answer = 'site'
+                SELECT 1 FROM visitor_answers WHERE site_id = sites.id AND answer = 'site' AND question IN ('address', 'domain')
             ) AS default_site
          FROM sites
          JOIN projects ON projects.id = sites.project_id

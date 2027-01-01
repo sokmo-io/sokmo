@@ -49,6 +49,9 @@ type Look = MakingLook | 'unknown';
 
 export function lookOf(pair: MakingPair): Look {
     if ([pair.state, pair.network, pair.problem].includes('unknown')) return 'unknown';
+    if ([pair.app, pair.database].some((server) => server.steps.some((step) => step.status === 'unknown'))) {
+        return 'unknown';
+    }
     if (stopped(pair, 'app') || stopped(pair, 'database')) return 'stopped';
     if (pair.state === 'connected') return 'connected';
     if (pair.state === 'failed') return pair.problem === 'agent' ? 'untested' : 'broken';

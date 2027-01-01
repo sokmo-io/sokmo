@@ -27,8 +27,8 @@ use super::database_programs::{sites_in, work_in};
 use super::log_sources::has_agent;
 use super::server_changes;
 use crate::models::{
-    ALMOST_FULL_PERCENT, DatabaseMonitor, METRICS_FRESH_SECONDS, MissedChecks, Server, ServerMetric, ServerStatus,
-    Site, SiteStatus,
+    ALMOST_FULL_PERCENT, DatabaseMonitor, METRICS_FRESH_SECONDS, MissedChecks, Server, ServerDatabase, ServerMetric,
+    ServerStatus, Site, SiteStatus,
 };
 use crate::notifications::{
     Answered, NotificationSettings, Outage, SiteMonitor, Subject, database_down, database_recovered,
@@ -72,6 +72,16 @@ async fn used() -> laravel::Result<HashMap<u64, Vec<DatabaseKind>>> {
             used.entry(server).or_default().push(kind);
         }
     }
+    let unknown = ServerDatabase::query()
+        .filter(!ServerDatabase::known_state())
+        .get()
+        .await?;
+    for row in unknown {
+        if let Some(kinds) = used.get_mut(&row.server_id) {
+            kinds.retain(|kind| *kind != row.program());
+        }
+    }
+    used.retain(|_, kinds| !kinds.is_empty());
     Ok(used)
 }
 
@@ -81,7 +91,7 @@ pub async fn ask_all(remote: &dyn Remote) -> laravel::Result<()> {
         used.get(&monitor.server_id)
             .is_some_and(|kinds| kinds.contains(&monitor.program()))
     };
-    for monitor in DatabaseMonitor::query().with(DatabaseMonitor::server).get().await? {
+    for monitor in monitors().with(DatabaseMonitor::server).get().await? {
         if !monitor.server.known() {
             continue;
         }
@@ -251,7 +261,7 @@ pub struct UncheckedDatabase {
 
 pub async fn unchecked_on(server_id: u64) -> laravel::Result<Vec<UncheckedDatabase>> {
     let oldest = laravel::now().minus(FRESH_MINUTES.minutes()).timestamp();
-    let rows = DatabaseMonitor::query()
+    let rows = monitors()
         .filter(DatabaseMonitor::server_id.eq(server_id) & DatabaseMonitor::unchecked.is_not_null())
         .order_by(DatabaseMonitor::id)
         .get()
@@ -507,9 +517,18 @@ pub async fn explained(sites: &[Site]) -> laravel::Result<HashSet<u64>> {
         .collect())
 }
 
+fn monitors() -> db::Builder<DatabaseMonitor> {
+    let unknown = ServerDatabase::query()
+        .filter(
+            ServerDatabase::server_id.eq(DatabaseMonitor::server_id) & ServerDatabase::kind.eq(DatabaseMonitor::kind),
+        )
+        .filter(!ServerDatabase::known_state());
+    DatabaseMonitor::query().filter(!db::exists(unknown))
+}
+
 fn fresh() -> db::Builder<DatabaseMonitor> {
     let oldest = laravel::now().minus(FRESH_MINUTES.minutes()).timestamp();
-    DatabaseMonitor::query().filter(DatabaseMonitor::checked_at.ge(oldest))
+    monitors().filter(DatabaseMonitor::checked_at.ge(oldest))
 }
 
 /// Those whose checks fail, and those that just began to answer after the team was told: what fails with them most

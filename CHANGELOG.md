@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**Server and site pages still open after an update goes back.** A database program in a state that only a newer version
+knows shows as **Unknown**, and the other programs keep working. Answers for visitors that this version cannot read stay
+as they are until you update Sokmo ([#1280](https://github.com/sokmo-io/sokmo/issues/1280)).
+
 **On the server of the panel, the form for a new site suggests PostgreSQL when the app names no database.** It runs there
 already, so nothing is installed and memory stays free. You can still choose another one
 ([#493](https://github.com/sokmo-io/sokmo/issues/493)).

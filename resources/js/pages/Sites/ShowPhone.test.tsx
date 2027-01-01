@@ -443,6 +443,28 @@ it('keeps both ways after a failed deletion until the server confirms it began',
     expect(button('Continue', sheet()!)).toBeDefined();
 });
 
+it.each(['pending', 'ok'] as const)('shows an unknown database program state when setup is %s', (setup_status) => {
+    show({
+        tab: 'overview',
+        site: { ...site, setup_status, database_kind: 'mysql' },
+        database_choice: 'local',
+        setup_database: {
+            server_id: 'one',
+            server_name: 'db-1',
+            kind: 'mysql',
+            version: '9.7',
+            state: 'unknown',
+            log: [],
+            error: null,
+            started_at: '2026-12-21T12:00:00Z',
+            finished_at: null,
+        },
+    });
+    expect(document.body.textContent).toContain('MySQL 9.7 · Unknown');
+    expect(document.body.textContent).not.toContain('Installing MySQL');
+    expect(button('Retry setup')).toBeUndefined();
+});
+
 it('says that the setup is unknown and offers nothing that would start beside it', () => {
     show({ tab: 'overview', site: { ...site, status: 'unknown', setup_status: 'unknown' } });
     expect(document.body.textContent).toContain('The status of the site setup is unknown');

@@ -38,6 +38,7 @@ mod ssh_access;
 mod tuning;
 mod unknown_agent_phase;
 mod unknown_pairs;
+mod unknown_program;
 mod unknown_servers;
 mod unknown_tunings;
 mod web_server_choice;
