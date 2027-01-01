@@ -417,6 +417,21 @@ Options:
 
 Rerunning it upgrades the panel: `.env`, the database and storage are kept. Only one install or update can run at a time.
 
+### On this server
+
+The installer puts a root service beside the updater. Anyone who controls the panel can start it through `/run/sokmo-local-server.sock` and supply the first agent key. Whoever holds the matching private key then has the same rights the panel has on any other managed server. The service can retry with that key, but cannot replace it. It accepts only one public key line followed by the end of input. It uses the domain and web server that root saved, sets up an app and database server and runs only steps 03 and 08 from the root copy. It requires agent 0.23.0 or later to keep the owner’s password login and the panel’s PostgreSQL running as before. The panel can read the result and log in `/var/lib/sokmo-local-server/`. Older releases have no such socket.
+
+Before offering local setup, the panel can read `/var/lib/sokmo-local-server/status.json`. Older installations without the service and Docker have no file. The installer writes `ready` after starting the socket. Updates refresh only a missing or `ready` report. Root syncs the new file, renames it over the previous one and syncs the directory. The file belongs to `root:sokmo-panel` with mode `0640`, and the directory has mode `0750`.
+
+Each version 1 report gives the installed `web_server` (`nginx` or `caddy`), `memory_mib` from MemTotal and the Linux `boot_id`. The installer checks the server's own public addresses, preferring IPv4. When it finds none, it omits `address`. A DNS answer alone cannot identify the server behind a proxy or NAT.
+
+| `state` | What the panel knows |
+| --- | --- |
+| `ready` | The service is installed. The fields `step`, `reason`, `key`, `port` and `host_key` are null. |
+| `running` | The service recorded the agent public key's OpenSSH SHA256 fingerprint in `key` and the current `step` before acknowledging the request. A different boot ID means the run was interrupted. |
+| `done` | The agent answered and SSH on loopback presented this server's Ed25519 public `host_key` on `port`. Only this state has values for those two fields. |
+| `failed` | The report keeps the run's facts, fingerprint and last step. Only this state has a `reason`, one of `provision`, `agent_unconfirmed`, `ssh_unverified` or `interrupted`. The log gives the next step. |
+
 ### Update from the panel
 
 An owner of the first team starts it in Settings, About. The panel has no root rights: it sends a version number to a socket, and a root-owned updater does the rest.

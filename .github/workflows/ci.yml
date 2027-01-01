@@ -205,6 +205,9 @@ jobs:
                   - name: Verify signed installer downloads
                     run: bash scripts/test-installer.sh
 
+                  - name: Set up the agent on the panel server
+                    run: bash scripts/test-local-server.sh
+
                   # The two together stop at every 10th command; without STEP it stops at every one.
                   - name: Stop and resume the installer and the updater, from command 1
                     run: START=1 STEP=20 bash scripts/test-installer-recovery.sh
@@ -217,7 +220,7 @@ jobs:
 
             - name: bash -n
               run: |
-                  for script in ops/install.sh ops/update.sh ops/restore.sh ops/provision/*.sh ops/provision/health/*.sh; do
+                  for script in ops/install.sh ops/update.sh ops/restore.sh ops/local-server.sh ops/provision/*.sh ops/provision/health/*.sh; do
                       bash -n "$script"
                   done
 
@@ -225,7 +228,7 @@ jobs:
               run: |
                   command -v shellcheck >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q shellcheck; }
                   shellcheck --version
-                  shellcheck ops/install.sh ops/update.sh ops/restore.sh ops/provision/*.sh ops/provision/health/*.sh scripts/*.sh docker/*.sh crates/sokmo-agent/src/php/*.sh crates/sokmo-agent/src/database/*.sh
+                  shellcheck ops/install.sh ops/update.sh ops/restore.sh ops/local-server.sh ops/provision/*.sh ops/provision/health/*.sh scripts/*.sh docker/*.sh crates/sokmo-agent/src/php/*.sh crates/sokmo-agent/src/database/*.sh
 
             # Render the templates as the deploy engine does (crates/sokmo-engine/src/site.rs), with
             # every placeholder in ops/templates/README.md set, then let systemd check the units.

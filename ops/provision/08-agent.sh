@@ -5,7 +5,8 @@
 # write the sshd rule and sudoers: the package runs the same command after
 # every upgrade, so servers keep the settings their agent version needs.
 #
-# Input:  SOKMO_REPLACE_KEY  optional; the fingerprint of the key of an earlier Sokmo that a person agreed to
+# Input:  SOKMO_MIN_AGENT_VERSION  optional; on the panel, check before writing settings or the key
+#         SOKMO_REPLACE_KEY  optional; the fingerprint of the key of an earlier Sokmo that a person agreed to
 #                            replace in the panel. Any other key that is not this panel's own ends the step
 set -Eeuo pipefail
 umask 022
@@ -66,6 +67,48 @@ fi
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+
+prepare_apt() {
+    local fingerprints
+    # The agent comes from apt.sokmo.io, so unattended-upgrades keeps it current.
+    printf '%s\n' "$SOKMO_APT_KEY" >"$work/key.asc"
+    fingerprints=$(gpg --batch --show-keys --with-colons "$work/key.asc" 2>/dev/null | awk -F: '/^fpr/ {print $10}')
+    [[ $fingerprints == "$apt_fingerprint" ]] || fail "The APT key is not Sokmo's (fingerprint $apt_fingerprint)."
+    gpg --batch --yes --dearmor -o "$work/keyring.gpg" "$work/key.asc"
+    install -o root -g root -m 0644 "$work/keyring.gpg" /usr/share/keyrings/sokmo-archive-keyring.gpg
+    # The first install needs the source and pin before sokmo-agent exists; after
+    # that `sokmo-agent configure` keeps them current (same contents).
+    printf '%s\n' 'deb [signed-by=/usr/share/keyrings/sokmo-archive-keyring.gpg] https://apt.sokmo.io stable main' \
+        >/etc/apt/sources.list.d/sokmo.list
+    cat >/etc/apt/preferences.d/sokmo <<'PIN'
+Package: sokmo-agent
+Pin: origin apt.sokmo.io
+Pin-Priority: 500
+
+Package: sokmo-agent
+Pin: version *
+Pin-Priority: -1
+
+Package: *
+Pin: origin apt.sokmo.io
+Pin-Priority: -1
+PIN
+    export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l
+    apt-get update -q -o Dir::Etc::sourcelist=sources.list.d/sokmo.list -o Dir::Etc::sourceparts=- \
+        -o APT::Get::List-Cleanup=0 >/dev/null || fail "Cannot read https://apt.sokmo.io."
+}
+
+# An older agent would disable the owner's password and restart the panel's PostgreSQL.
+# Ask for exactly the version checked, even if another apt update runs in between.
+agent_version=
+if [[ -n ${SOKMO_MIN_AGENT_VERSION:-} ]]; then
+    prepare_apt
+    if ! candidate=$(LC_ALL=C apt-cache policy sokmo-agent | awk '$1 == "Candidate:" {print $2}') ||
+        [[ ! $candidate =~ ^[0-9] ]] || ! dpkg --compare-versions "$candidate" ge "$SOKMO_MIN_AGENT_VERSION"; then
+        fail "This server needs sokmo-agent $SOKMO_MIN_AGENT_VERSION or later. Try again later."
+    fi
+    agent_version="=$candidate"
+fi
 
 state=/var/lib/sokmo
 [[ ! -L $state ]] || fail "Unsafe registry directory."
@@ -167,39 +210,14 @@ fi
 # Also when an earlier try ended before it.
 sync "$keys" || fail "Could not save the folder of the new key on the disk. Try again."
 # END NEW KEY
-# The agent comes from apt.sokmo.io, so unattended-upgrades keeps it current.
-printf '%s\n' "$SOKMO_APT_KEY" >"$work/key.asc"
-fingerprints=$(gpg --batch --show-keys --with-colons "$work/key.asc" 2>/dev/null | awk -F: '/^fpr/ {print $10}')
-[[ $fingerprints == "$apt_fingerprint" ]] || fail "The APT key is not Sokmo's (fingerprint $apt_fingerprint)."
-gpg --batch --yes --dearmor -o "$work/keyring.gpg" "$work/key.asc"
-install -o root -g root -m 0644 "$work/keyring.gpg" /usr/share/keyrings/sokmo-archive-keyring.gpg
-# The first install needs the source and pin before sokmo-agent exists; after
-# that `sokmo-agent configure` keeps them current (same contents).
-printf '%s\n' 'deb [signed-by=/usr/share/keyrings/sokmo-archive-keyring.gpg] https://apt.sokmo.io stable main' \
-    >/etc/apt/sources.list.d/sokmo.list
-cat >/etc/apt/preferences.d/sokmo <<'PIN'
-Package: sokmo-agent
-Pin: origin apt.sokmo.io
-Pin-Priority: 500
-
-Package: sokmo-agent
-Pin: version *
-Pin-Priority: -1
-
-Package: *
-Pin: origin apt.sokmo.io
-Pin-Priority: -1
-PIN
-export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l
-apt-get update -q -o Dir::Etc::sourcelist=sources.list.d/sokmo.list -o Dir::Etc::sourceparts=- \
-    -o APT::Get::List-Cleanup=0 >/dev/null || fail "Cannot read https://apt.sokmo.io."
+[[ -n ${SOKMO_MIN_AGENT_VERSION:-} ]] || prepare_apt
 if [[ ${SOKMO_IMPORTS:-} ]]; then
     # An older agent refuses the files of sites that a panel set up as root.
     version=$(LC_ALL=C apt-cache policy sokmo-agent | awk '$1 == "Candidate:" {print $2}')
     dpkg --compare-versions "$version" ge 0.17.0 ||
         fail "This server has sites, so it needs sokmo-agent 0.17.0 or later. Its sites did not change. Try again later."
 fi
-apt-get install -y -q nftables sokmo-agent >/dev/null || fail "Cannot install nftables and sokmo-agent."
+apt-get install -y -q nftables "sokmo-agent${agent_version:-}" >/dev/null || fail "Cannot install nftables and sokmo-agent."
 if [[ $role != app_database ]]; then
     version=$(dpkg-query -W -f='${Version}' sokmo-agent)
     dpkg --compare-versions "$version" ge 0.7.5 || fail "This role needs sokmo-agent 0.7.5 or later."

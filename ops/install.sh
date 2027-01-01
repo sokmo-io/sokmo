@@ -88,6 +88,7 @@ held_list=/var/lib/sokmo-held-packages
 # The updater's scripts, and the progress it shows to the panel.
 updater_dir=/usr/local/lib/sokmo-update
 update_dir=/var/lib/sokmo-update
+local_dir=/var/lib/sokmo-local-server
 # The one command for a lost password or second factor. There is no general `sokmo` command.
 rescue=/usr/local/sbin/sokmo-rescue
 
@@ -366,10 +367,13 @@ yes_or_no() {
 
 saved() { sed -n "s/^$1=//p" "$2" 2>/dev/null || true; }
 
+memory_mib() { awk '/^MemTotal:/ { printf "%d", $2 / 1024 }' /proc/meminfo; }
+boot_id() { cat /proc/sys/kernel/random/boot_id; }
+
 # Below these, step 1 refuses the server. Under 4 GB of disk, step 2 leaves out the swap file.
 look_at_server() {
     local memory disk
-    memory=$(awk '/^MemTotal:/ { printf "%d", $2 / 1024 }' /proc/meminfo)
+    memory=$(memory_mib)
     disk=$(df -Pm / | awk 'NR == 2 { print $4 }')
     passed "$os_name, x86-64"
     check_postgresql
@@ -1382,7 +1386,7 @@ on_exit() {
     exit "$status"
 }
 
-# Prints one value of status.json, which only write_status writes.
+# Both services write compact JSON with fixed fields.
 status_field() { sed -n "s/.*\"$1\":\"\{0,1\}\([^\",}]*\).*/\1/p" "$update_dir/status.json" 2>/dev/null || true; }
 
 # write_status <state> <step> [<from> <to> <started_at>]: shows the panel how its update is going.
@@ -1393,7 +1397,7 @@ write_status() {
     from=${3-$(status_field from)} to=${4-$(status_field to)} started=${5-$(status_field started_at)}
     if ! install -m 640 -o root -g "$user" /dev/null "$file.new" ||
         ! printf '{"from":"%s","to":"%s","state":"%s","step":"%s","serving":"%s","boot_id":"%s","started_at":%s,"updated_at":%s}\n' \
-            "$from" "$to" "$1" "$2" "$(serving_version)" "$(</proc/sys/kernel/random/boot_id)" "$started" "$(date +%s)" >"$file.new" ||
+            "$from" "$to" "$1" "$2" "$(serving_version)" "$(boot_id)" "$started" "$(date +%s)" >"$file.new" ||
         ! sync "$file.new"; then
         rm -f "$file.new"
         warn "Could not write the progress of the update to $file. Check the free disk space."
@@ -1525,30 +1529,14 @@ EOF
     mv -f "$dir/.sokmo-panel.tmp" "$dir/sokmo-panel"
 }
 
-# Lets the panel ask for a newer release (ops/update.sh says how). The scripts come from $staging: the
-# panel's user owns the unpacked release, and root must not run a file that this user can change.
-install_updater() {
-    local run="/bin/bash $updater_dir/current/update.sh" new=$updater_dir/$release
-    install -d -m 755 "$updater_dir"
-    if [[ ! -d $new ]]; then
-        rm -rf "$updater_dir"/*.new
-        mkdir "$new.new"
-        install -m 755 "$staging"/ops/{install,update,restore}.sh "$new.new/"
-        sync -f "$new.new"
-        mv -T "$new.new" "$new"
-    fi
-    # One rename changes all scripts. A running copy keeps the files it has open.
-    ln -sfn "$release" "$updater_dir/current.new"
-    mv -T -f "$updater_dir/current.new" "$updater_dir/current"
-    find "$updater_dir" -mindepth 1 -maxdepth 1 -type d ! -name "$release" -exec rm -rf {} +
-    install -d -m 750 -o root -g "$user" "$update_dir"
-
-    write_file /etc/systemd/system/sokmo-update.socket <<EOF
+install_request() {
+    local name=$1 description=$2 run=$3
+    write_file "/etc/systemd/system/$name.socket" <<EOF
 [Unit]
-Description=Update requests from the Sokmo panel
+Description=$description requests from the Sokmo panel
 
 [Socket]
-ListenStream=/run/sokmo-update.sock
+ListenStream=/run/$name.sock
 SocketUser=root
 SocketGroup=$user
 SocketMode=0660
@@ -1558,10 +1546,10 @@ MaxConnections=1
 [Install]
 WantedBy=sockets.target
 EOF
-    # It only answers. The connection closes when this unit ends, so the update has its own unit.
-    write_file /etc/systemd/system/sokmo-update@.service <<EOF
+    # It only answers. The connection closes when this unit ends, so the work has its own unit.
+    write_file "/etc/systemd/system/$name@.service" <<EOF
 [Unit]
-Description=Sokmo panel update request
+Description=Sokmo panel $description request
 CollectMode=inactive-or-failed
 
 [Service]
@@ -1574,6 +1562,72 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ReadWritePaths=$state_dir
 EOF
+}
+
+install_local_server() {
+    local run="/bin/bash $updater_dir/current/local-server.sh"
+    install -d -m 750 -o root -g "$user" "$local_dir"
+    install_request sokmo-local-server "Local server" "$run"
+    # The two provision steps install packages and create a login. Only this unit needs those rights.
+    write_file /etc/systemd/system/sokmo-local-server-run.service <<EOF
+[Unit]
+Description=Install the Sokmo agent on the panel's server
+After=sokmo-local-server-boot.service network-online.target ssh.socket ssh.service
+CollectMode=inactive-or-failed
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+NotifyAccess=all
+Environment=HOME=/root
+ExecStart=$run run
+ExecStopPost=$run finish
+TimeoutStartSec=10
+RuntimeMaxSec=3000
+TimeoutStopSec=300
+EOF
+    write_file /etc/systemd/system/sokmo-local-server-boot.service <<EOF
+[Unit]
+Description=Finish a local Sokmo setup that a restart cut off
+Before=sokmo-web.service
+
+[Service]
+Type=oneshot
+ExecStart=$run finish
+TimeoutStartSec=600
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=$local_dir
+
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
+# Lets the panel ask for a newer release (ops/update.sh says how). The scripts come from $staging: the
+# panel's user owns the unpacked release, and root must not run a file that this user can change.
+install_updater() {
+    local run="/bin/bash $updater_dir/current/update.sh" new=$updater_dir/$release
+    install -d -m 755 "$updater_dir"
+    if [[ ! -d $new ]]; then
+        rm -rf "$updater_dir"/*.new
+        mkdir "$new.new"
+        install -m 755 "$staging"/ops/{install,update,restore}.sh "$new.new/"
+        if [[ -f $staging/ops/local-server.sh ]]; then
+            install -m 755 "$staging/ops/local-server.sh" "$new.new/"
+            mkdir "$new.new/provision"
+            install -m 644 "$staging"/ops/provision/{03-sokmo-user.sh,08-agent.sh,sokmo-archive-keyring.asc} "$new.new/provision/"
+        fi
+        sync -f "$new.new"
+        mv -T "$new.new" "$new"
+    fi
+    # One rename changes all scripts. A running copy keeps the files it has open.
+    ln -sfn "$release" "$updater_dir/current.new"
+    mv -T -f "$updater_dir/current.new" "$updater_dir/current"
+    find "$updater_dir" -mindepth 1 -maxdepth 1 -type d ! -name "$release" -exec rm -rf {} +
+    install -d -m 750 -o root -g "$user" "$update_dir"
+
+    install_request sokmo-update Update "$run"
     # An update has to end before the panel stops waiting for it (60 minutes without news).
     write_file /etc/systemd/system/sokmo-update-run@.service <<EOF
 [Unit]
@@ -1608,15 +1662,27 @@ TimeoutStartSec=600
 [Install]
 WantedBy=multi-user.target
 EOF
+    # Older releases have no local setup.
+    if [[ -f $new/local-server.sh ]]; then install_local_server; fi
     # An automatic library update must not restart an update that is running.
     if [[ -d /etc/needrestart/conf.d ]]; then
         write_file /etc/needrestart/conf.d/51-sokmo-update.conf <<'EOF'
 $nrconf{override_rc}{qr(^sokmo-update)} = 0;
+$nrconf{override_rc}{qr(^sokmo-local-server)} = 0;
 EOF
     fi
     systemctl daemon-reload
     systemctl enable sokmo-update.socket sokmo-update-boot.service >/dev/null
     systemctl restart sokmo-update.socket
+    if [[ -f $new/local-server.sh ]]; then
+        systemctl enable sokmo-local-server.socket sokmo-local-server-boot.service >/dev/null
+        systemctl restart sokmo-local-server.socket
+        bash "$new/local-server.sh" initialize "$web_server"
+    elif [[ -f $local_dir/status.json && $(update_dir=$local_dir status_field state) == ready ]]; then
+        # A release without the service can no longer accept requests.
+        rm -f "$local_dir/status.json"
+        sync "$local_dir"
+    fi
     ok "The panel can install newer releases"
 }
 
