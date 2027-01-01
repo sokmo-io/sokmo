@@ -55,9 +55,20 @@ struct Cluster {
 
 const CONFIG: &str = "/etc/postgresql/18/main";
 
+/// Below the ports that Linux and macOS give to outgoing connections: one of those could take it
+/// while PostgreSQL is stopped.
+fn port_of_its_own() -> Option<u16> {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    (0..1000).find_map(|_| {
+        let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let port = u16::try_from(20_000 + (std::process::id().wrapping_mul(16) + next) % 10_000).ok()?;
+        std::net::TcpListener::bind(("127.0.0.1", port)).is_ok().then_some(port)
+    })
+}
+
 impl Cluster {
     fn new() -> Result<Self> {
-        let port = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
+        let port = port_of_its_own().context("no free port")?;
         let cluster = Self {
             dir: tempfile::tempdir()?,
             bin: std::env::var("SOKMO_TEST_PG_BIN")?,
