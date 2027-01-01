@@ -7,18 +7,21 @@ use laravel::queue::{Queueable, job};
 use serde_json::json;
 use sokmo_engine::{ProvisionOutcome, ProvisionPlan, ProvisionScripts, ServerTarget, run_provision};
 
+use crate::actions::local_server::{self, STEPS};
 use crate::actions::{found_programs, own_pairs, server_agents, server_pairs, server_visitors};
 use crate::config::sokmo::Sokmo;
-use crate::models::{ActorType, AuditLog, PROVISION_STEPS, ProvisionStep, Server, ServerStatus, StepStatus, WebServer};
+use crate::models::{ActorType, AuditLog, ProvisionStep, Server, ServerStatus, StepStatus, WebServer};
 
 use crate::notifications;
-use crate::services::remote::Remote;
+use crate::services::local_server::{Found, LocalServer};
+use crate::services::remote::{Remote, private_key};
+use crate::services::ssh_keys;
 use crate::services::step_log::{self, StepSink};
 use crate::support::writes::once;
 
-/// Provisions a server with the 8 scripts in `ops/provision`, as `root`.
+/// Uses the local service on this machine and the provisioning scripts on other servers.
 ///
-/// A run skips the steps an earlier run finished (`servers.provision_step`), so retrying a failed
+/// A remote run skips the steps an earlier run finished (`servers.provision_step`), so retrying a failed
 /// provision continues at the step that failed. Each step's status, output and duration go to
 /// `provision_steps` while it runs.
 #[derive(Queueable)]
@@ -63,88 +66,17 @@ impl ProvisionServer {
         };
 
         let mut sink = ProvisionSteps::prepare(&server).await?;
-        let role = server.role.provisioning()?;
-        let completed = role.progress(server.provision_step.clamp(0, 7) as u8);
-        let steps = role.steps(server.web_server.engine()?);
-        let failed = |reason: String| ProvisionOutcome::Failed {
-            position: completed + 1,
-            step: steps[usize::from(completed)].0,
-            reason,
-        };
-        let kept_open = own_pairs::kept_open(&server).await?;
-        let outcome = if completed == 7 || server.ssh_user == sokmo_engine::agent::USER {
-            ProvisionOutcome::Succeeded
+        let outcome = if server.runs_panel {
+            Box::pin(install_local(&server, &mut sink)).await?
         } else {
-            match remote.connect(&server).await {
-                Err(error) => failed(error.to_string()),
-                Ok(connection) => match plan(&server, &connection.target, &config, &kept_open) {
-                    Err(reason) => failed(reason),
-                    Ok(mut plan) => {
-                        if !server.console_access && completed < 4 {
-                            let panel = server
-                                .ssh_public_key
-                                .as_deref()
-                                .and_then(crate::services::ssh_keys::fingerprint);
-                            let keys = crate::actions::connect::owner_keys(&server).await?;
-                            plan = plan.require_owner_key(keys, panel.as_deref());
-                            if !crate::actions::connect::made_here(&server).await? {
-                                plan = plan.require_sign_in();
-                            }
-                        }
-                        plan = plan.with_restart_wait(remote.restart_wait());
-                        if sink.step(2).is_some_and(|step| step.restarts) {
-                            plan = plan.after_restart();
-                        }
-                        let (observer, events) = step_log::channel();
-                        let engine = async {
-                            let mut observer = observer;
-                            run_provision(&plan, &*connection.runner, &mut observer, completed).await
-                        };
-                        let (outcome, stored) = tokio::join!(engine, step_log::record(events, &mut sink));
-                        stored?;
-                        outcome
-                    }
-                },
-            }
+            Box::pin(scripts(&server, &*remote, &config, &mut sink)).await?
         };
-
         let mut server = Server::find_or_fail(server.id).await?;
         if !server.known() || !server.knows_agent_phase() {
             return Ok(());
         }
         let outcome = if outcome == ProvisionOutcome::Succeeded {
-            let label = steps[7].1;
-            sink.started(8, label, "bash ops/provision/08-agent.sh").await?;
-            sink.output(8, "Installing the Sokmo agent, then signing in with its own key.\n")
-                .await?;
-            let start = std::time::Instant::now();
-            let result = Box::pin(server_agents::enroll(&*remote, &mut server)).await;
-            let elapsed = start.elapsed().as_millis() as i32;
-            match result {
-                Ok(()) => {
-                    laravel::db::transaction(async |_| {
-                        sink.finished(8, StepStatus::Ok, "Agent verified.", elapsed).await?;
-                        update!(server {
-                            status: ServerStatus::Ready,
-                            provision_step: PROVISION_STEPS.len() as i16,
-                        })
-                        .await?;
-                        server_visitors::start(&server).await?;
-                        server_agents::finish(&mut server).await
-                    })
-                    .await?;
-                    ProvisionOutcome::Succeeded
-                }
-                Err(error) => {
-                    let reason = error.to_string();
-                    sink.finished(8, StepStatus::Failed, &reason, elapsed).await?;
-                    ProvisionOutcome::Failed {
-                        position: 8,
-                        step: "agent",
-                        reason,
-                    }
-                }
-            }
+            Box::pin(sign_in(&mut server, &*remote, &mut sink)).await?
         } else {
             outcome
         };
@@ -152,9 +84,10 @@ impl ProvisionServer {
             ProvisionOutcome::Succeeded => ("succeeded", json!({ "server_id": server.id })),
             ProvisionOutcome::Failed { position, step, reason } => {
                 sink.fail_unstarted(i16::from(*position), reason).await?;
-                // Nothing was changed. A server whose address was typed in is looked at here first.
                 laravel::db::transaction(async |_| {
-                    found_programs::note(&mut server, reason).await?;
+                    if !server.runs_panel {
+                        found_programs::note(&mut server, reason).await?;
+                    }
                     server.setup_stopped(reason).await
                 })
                 .await?;
@@ -186,6 +119,139 @@ impl ProvisionServer {
 
         Ok(())
     }
+}
+
+async fn scripts(
+    server: &Server,
+    remote: &dyn Remote,
+    config: &Sokmo,
+    sink: &mut ProvisionSteps,
+) -> laravel::Result<ProvisionOutcome> {
+    let role = server.role.provisioning()?;
+    let completed = role.progress(server.provision_step.clamp(0, 7) as u8);
+    let steps = role.steps(server.web_server.engine()?);
+    let failed = |reason: String| ProvisionOutcome::Failed {
+        position: completed + 1,
+        step: steps[usize::from(completed)].0,
+        reason,
+    };
+    let kept_open = own_pairs::kept_open(server).await?;
+    let outcome = if completed == 7 || server.ssh_user == sokmo_engine::agent::USER {
+        ProvisionOutcome::Succeeded
+    } else {
+        match remote.connect(server).await {
+            Err(error) => failed(error.to_string()),
+            Ok(connection) => match plan(server, &connection.target, config, &kept_open) {
+                Err(reason) => failed(reason),
+                Ok(mut plan) => {
+                    if !server.console_access && completed < 4 {
+                        let panel = server
+                            .ssh_public_key
+                            .as_deref()
+                            .and_then(crate::services::ssh_keys::fingerprint);
+                        let keys = crate::actions::connect::owner_keys(server).await?;
+                        plan = plan.require_owner_key(keys, panel.as_deref());
+                        if !crate::actions::connect::made_here(server).await? {
+                            plan = plan.require_sign_in();
+                        }
+                    }
+                    plan = plan.with_restart_wait(remote.restart_wait());
+                    if sink.step(2).is_some_and(|step| step.restarts) {
+                        plan = plan.after_restart();
+                    }
+                    let (observer, events) = step_log::channel();
+                    let engine = async {
+                        let mut observer = observer;
+                        run_provision(&plan, &*connection.runner, &mut observer, completed).await
+                    };
+                    let (outcome, stored) = tokio::join!(engine, step_log::record(events, sink));
+                    stored?;
+                    outcome
+                }
+            },
+        }
+    };
+    Ok(outcome)
+}
+
+async fn install_local(server: &Server, sink: &mut ProvisionSteps) -> laravel::Result<ProvisionOutcome> {
+    let local = laravel::resolve::<LocalServer>().await?;
+    sink.started(1, STEPS[0].1, "").await?;
+    let start = std::time::Instant::now();
+    let report = local.report().await;
+    let key = local_server::check(&local, &report)
+        .map_err(laravel::Error::msg)
+        .and_then(|()| private_key(server))
+        .and_then(|key| {
+            ssh_keys::public_key(key).map_err(|_| {
+                laravel::Error::msg("Sokmo cannot read its agent key. Restore a panel copy with the original key.")
+            })
+        });
+    let public = match key {
+        Ok(public) => public,
+        Err(error) => return sink.local_failure(1, error.to_string(), start).await,
+    };
+    sink.finished(1, StepStatus::Ok, "", start.elapsed().as_millis() as i32)
+        .await?;
+    sink.started(2, STEPS[1].1, "").await?;
+    let start = std::time::Instant::now();
+    let Found { address, port, host } = match local.install(&public).await {
+        Ok(found) => found,
+        Err(reason) => return sink.local_failure(2, reason, start).await,
+    };
+    update!(Server::query().filter(Server::id.eq(server.id)) {
+        ip_address: address.unwrap_or(server.ip_address),
+        ssh_port: i32::from(port),
+        host_key: Some(host.as_str()),
+        host_key_fingerprint: ssh_keys::fingerprint(&host),
+        host_key_trusted_at: laravel::now(),
+    })
+    .await?;
+    sink.finished(2, StepStatus::Ok, "", start.elapsed().as_millis() as i32)
+        .await?;
+    Ok(ProvisionOutcome::Succeeded)
+}
+
+async fn sign_in(
+    server: &mut Server,
+    remote: &dyn Remote,
+    sink: &mut ProvisionSteps,
+) -> laravel::Result<ProvisionOutcome> {
+    let (position, step) = if server.runs_panel {
+        sink.started(3, STEPS[2].1, "").await?;
+        (3, STEPS[2].0)
+    } else {
+        let label = server.role.provisioning()?.steps(server.web_server.engine()?)[7].1;
+        sink.started(8, label, "bash ops/provision/08-agent.sh").await?;
+        sink.output(8, "Installing the Sokmo agent, then signing in with its own key.\n")
+            .await?;
+        (8, "agent")
+    };
+    let start = std::time::Instant::now();
+    let result = Box::pin(server_agents::enroll(remote, server)).await;
+    let elapsed = start.elapsed().as_millis() as i32;
+    if let Err(error) = result {
+        let reason = error.to_string();
+        sink.finished(position, StepStatus::Failed, &reason, elapsed).await?;
+        return Ok(ProvisionOutcome::Failed {
+            position: position as u8,
+            step,
+            reason,
+        });
+    }
+    laravel::db::transaction(async |_| {
+        sink.finished(position, StepStatus::Ok, "Agent verified.", elapsed)
+            .await?;
+        update!(server {
+            status: ServerStatus::Ready,
+            provision_step: position,
+        })
+        .await?;
+        server_visitors::start(server).await?;
+        server_agents::finish(server).await
+    })
+    .await?;
+    Ok(ProvisionOutcome::Succeeded)
 }
 
 fn plan(server: &Server, target: &ServerTarget, config: &Sokmo, kept_open: &[String]) -> Result<ProvisionPlan, String> {
@@ -260,7 +326,7 @@ fn is_address_list(list: &str) -> bool {
         })
 }
 
-/// The server's 8 step rows, kept up to date while provisioning runs.
+/// The server's step rows, kept up to date while provisioning runs.
 pub struct ProvisionSteps {
     server_id: u64,
     role: sokmo_engine::provision::ProvisionRole,
@@ -269,10 +335,32 @@ pub struct ProvisionSteps {
 }
 
 impl ProvisionSteps {
-    /// Makes sure the 8 rows exist, and resets the steps that have not finished yet.
+    async fn local_failure(
+        &mut self,
+        position: i16,
+        reason: String,
+        start: std::time::Instant,
+    ) -> laravel::Result<ProvisionOutcome> {
+        self.finished(
+            position,
+            StepStatus::Failed,
+            &reason,
+            start.elapsed().as_millis() as i32,
+        )
+        .await?;
+        Ok(ProvisionOutcome::Failed {
+            position: position as u8,
+            step: STEPS[position as usize - 1].0,
+            reason,
+        })
+    }
+
+    /// Makes sure the rows exist, and resets the steps that have not finished yet.
     async fn prepare(server: &Server) -> laravel::Result<Self> {
         let role = server.role.provisioning()?;
-        for (position, (key, label)) in (1i16..).zip(role.steps(server.web_server.engine()?)) {
+        let ordinary = role.steps(server.web_server.engine()?);
+        let steps = if server.runs_panel { &STEPS[..] } else { &ordinary[..] };
+        for (position, &(key, label)) in (1i16..).zip(steps) {
             let status = if !role.needs(key) {
                 StepStatus::Skipped
             } else if position <= server.provision_step {
@@ -310,7 +398,11 @@ impl ProvisionSteps {
                         position,
                         key,
                         label,
-                        command: format!("bash ops/provision/{position:02}-…"),
+                        command: if server.runs_panel {
+                            String::new()
+                        } else {
+                            format!("bash ops/provision/{position:02}-…")
+                        },
                         status,
                     }))
                     .await?;

@@ -186,7 +186,12 @@ fn steps_to_come(server: &Server) -> Vec<ProvisionStepRow> {
     };
     let steps = role.steps(web);
     let next = i16::from(role.progress(server.provision_step.clamp(0, 8) as u8)) + 1;
-    steps[..count]
+    let steps = if server.runs_panel {
+        &crate::actions::local_server::STEPS[..]
+    } else {
+        &steps[..count]
+    };
+    steps
         .iter()
         .zip(1..)
         .map(|((key, label), position)| {

@@ -452,6 +452,9 @@ impl Server {
 
     pub async fn required_agent(&self) -> laravel::Result<(u64, u64, u64)> {
         let mut version = self.required_agent_for_databases().await?;
+        if self.runs_panel {
+            version = version.max((0, 23, 0));
+        }
         if self.role.can_create_site() && self.web_server != WebServer::Caddy {
             version = version.max(sokmo_engine::agent::WEB_SERVER_AGENT);
         }

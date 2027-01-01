@@ -493,20 +493,25 @@ async fn lost_server_operations() -> laravel::Result<(usize, usize)> {
                 switches += 1;
                 "server.agent"
             } else {
+                let reason = if server.runs_panel {
+                    "Setup on this server stopped. Press Retry to continue with the saved agent key."
+                } else {
+                    PROVISION
+                };
                 for mut step in server
                     .provision_steps()
                     .filter(ProvisionStep::status.eq(StepStatus::Running))
                     .get()
                     .await?
                 {
-                    let output = format!("{}{PROVISION}\n", step.output);
+                    let output = format!("{}{reason}\n", step.output);
                     update!(step {
                         status: StepStatus::Failed,
                         output,
                     })
                     .await?;
                 }
-                server.setup_stopped(PROVISION).await?;
+                server.setup_stopped(reason).await?;
                 provisions += 1;
                 "server.provision"
             };

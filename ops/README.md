@@ -421,6 +421,14 @@ Rerunning it upgrades the panel: `.env`, the database and storage are kept. Only
 
 The installer puts a root service beside the updater. Anyone who controls the panel can start it through `/run/sokmo-local-server.sock` and supply the first agent key. Whoever holds the matching private key then has the same rights the panel has on any other managed server. The service can retry with that key, but cannot replace it. It accepts only one public key line followed by the end of input. It uses the domain and web server that root saved, sets up an app and database server and runs only steps 03 and 08 from the root copy. It requires agent 0.23.0 or later to keep the owner’s password login and the panel’s PostgreSQL running as before. The panel can read the result and log in `/var/lib/sokmo-local-server/`. Older releases have no such socket.
 
+Only an owner working in the first team can start setup with `POST /servers/local`. There is no button yet. The server needs at least 1,900 MiB of memory and a known address. The panel saves one server in the team’s default project and encrypts its agent key before asking the service to start. Another request returns the same server. There is no connect command or root login.
+
+Setup has three steps. **Check this server** reads the local report. **Install the agent** sends the public key and waits for a report with its fingerprint. **Sign in** uses the saved host key and port to reach `sokmo@127.0.0.1`. Once the agent confirms its version and settings, waiting sites can start. Retry sends the same key, even after a worker stops. PostgreSQL stays on port 5432 because the panel uses it for sign-in, queued work and the cache.
+
+Setup does not start on a server that already has the key of another agent, for example after an earlier copy of the panel was restored. Use that server from the list, or restore the copy that has its key. When neither exists, remove `/etc/ssh/sokmo/authorized_keys/sokmo` as root and try again.
+
+After a restore, Sokmo keeps using loopback only when the machine’s Ed25519 host key matches the key saved for that server. Otherwise the server keeps its network address and loses the mark that says it runs the panel.
+
 Before offering local setup, the panel can read `/var/lib/sokmo-local-server/status.json`. Older installations without the service and Docker have no file. The installer writes `ready` after starting the socket. Updates refresh only a missing or `ready` report. Root syncs the new file, renames it over the previous one and syncs the directory. The file belongs to `root:sokmo-panel` with mode `0640`, and the directory has mode `0750`.
 
 Each version 1 report gives the installed `web_server` (`nginx` or `caddy`), `memory_mib` from MemTotal and the Linux `boot_id`. The installer checks the server's own public addresses, preferring IPv4. When it finds none, it omits `address`. A DNS answer alone cannot identify the server behind a proxy or NAT.

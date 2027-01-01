@@ -11,6 +11,7 @@ pub mod health_report;
 pub mod jobs;
 pub mod known_browsers;
 pub mod live_logs;
+pub mod local_server;
 pub mod oauth_clients;
 pub mod object_storage;
 pub mod own_settings;

@@ -111,16 +111,21 @@ impl PanelDumper {
 
 /// PostgreSQL refuses a `pg_dump` that is older than itself, so take the one that came with it.
 async fn program_of_server() -> laravel::Result<PathBuf> {
-    let (version,): (i32,) = db::query!("SELECT current_setting('server_version_num')::int")
-        .select_one_as()
-        .await?
-        .ok_or_else(|| laravel::Error::msg("the database did not say its version"))?;
-    let own = PathBuf::from(format!("/usr/lib/postgresql/{}/bin/pg_dump", version / 10_000));
+    let version = postgres_version().await?;
+    let own = PathBuf::from(format!("/usr/lib/postgresql/{version}/bin/pg_dump"));
     Ok(if own.exists() {
         own
     } else {
         Path::new("pg_dump").to_owned()
     })
+}
+
+pub(crate) async fn postgres_version() -> laravel::Result<i16> {
+    let (version,): (i32,) = db::query!("SELECT current_setting('server_version_num')::int")
+        .select_one_as()
+        .await?
+        .ok_or_else(|| laravel::Error::msg("the database did not say its version"))?;
+    Ok(i16::try_from(version / 10_000)?)
 }
 
 fn database_url() -> laravel::Result<String> {

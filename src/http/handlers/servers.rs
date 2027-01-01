@@ -149,6 +149,7 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
     Ok(inertia::render(
         "Servers/Create",
         props! {
+            local_server => super::local_server::choice(&user).await?,
             postgres_versions => PostgresChoice::offered(),
             postgres_default => POSTGRES_DEFAULT,
             missing_address => crate::actions::connect::missing_address(),

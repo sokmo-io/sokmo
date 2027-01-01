@@ -59,7 +59,6 @@
         "src/http/handlers/sites.rs > create": 140,
         "src/http/handlers/sites.rs > show": 260,
         "src/http/handlers/sites.rs > update": 120,
-        "src/jobs/provision_server.rs > ProvisionServer::handle": 150,
         "src/mcp.rs": 1800,
         "src/mcp.rs > Panel::create_site": 110,
         "src/mcp/new_sites.rs > App::notes": 110,
@@ -213,7 +212,6 @@
         "src/actions/metrics.rs > collect": 60,
         "src/actions/releases.rs > poll": 30,
         "src/http/handlers/backups.rs > index": 30,
-        "src/jobs/provision_server.rs > handle": 30,
         "src/jobs/server_upkeep.rs > handle": 75
     }
 }

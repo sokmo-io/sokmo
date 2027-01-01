@@ -89,6 +89,8 @@ pub(super) struct ServerDetail {
     found: Option<FoundDetail>,
     #[serde(skip_serializing_if = "Option::is_none")]
     droplet: Option<DropletDetail>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    runs_panel: bool,
     project_id: Uuid,
     #[serde(skip_serializing_if = "Option::is_none")]
     root_key_choices: Option<Vec<RootKeyRow>>,
@@ -229,6 +231,7 @@ impl ServerDetail {
                 programs: programs_there,
             }),
             droplet,
+            runs_panel: server.runs_panel,
             project_id: server.project.public_id,
             open_alerts: server.metric_alerts.open(),
             unreachable_since: away,

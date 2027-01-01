@@ -311,6 +311,11 @@ pub fn private_key(server: &Server) -> laravel::Result<&str> {
         _ => return Err(laravel::Error::msg("Unknown server SSH identity")),
     };
     let Some(private_key) = key else {
+        if server.runs_panel {
+            return Err(laravel::Error::msg(
+                "The panel has lost its agent key. Restore a panel copy that contains the key.",
+            ));
+        }
         return Err(laravel::Error::msg(format!(
             "Sokmo has no SSH key for {}. Remove the server and add it again.",
             server.name

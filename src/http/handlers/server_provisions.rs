@@ -43,6 +43,11 @@ pub async fn store(
         if current.known_status() == ServerStatus::Provisioning && current.provision_started_at.is_some() {
             invalid!(server => "Server setup is already in progress.");
         }
+        if current.runs_panel {
+            let name = current.name.clone();
+            crate::actions::local_server::retry(&user, current).await?;
+            return Ok(name);
+        }
         if current.needs_an_answer() {
             invalid!(server => "Answer the question on the page of this server first.");
         }
