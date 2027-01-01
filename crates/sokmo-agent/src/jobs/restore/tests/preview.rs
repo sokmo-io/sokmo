@@ -319,9 +319,10 @@ impl Host for Locked<'_> {
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .spawn()?;
+            // Every grant writes to this table. Before PostgreSQL 18 a grant does not wait for the table it is for.
             writeln!(
                 child.stdin.as_mut().unwrap(),
-                "BEGIN; LOCK TABLE users IN ACCESS EXCLUSIVE MODE; SELECT 'held';"
+                "BEGIN; LOCK TABLE pg_catalog.pg_class IN SHARE MODE; SELECT 'held';"
             )?;
             let mut ready = String::new();
             BufReader::new(child.stdout.take().unwrap()).read_line(&mut ready)?;
@@ -334,7 +335,7 @@ impl Host for Locked<'_> {
 
 #[test]
 #[ignore = "needs the programs of PostgreSQL"]
-fn a_locked_old_table_keeps_the_copy_closed_without_failing_the_switch_or_a_new_login() {
+fn a_lock_in_the_old_database_keeps_the_copy_closed_without_failing_the_switch_or_a_new_login() {
     let cluster = OldCluster::new();
     let fixture = Fixture::on(cluster.port, "busy", "");
     let writer = fixture.person("writer", LoginAccess::Write);
