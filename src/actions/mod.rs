@@ -18,6 +18,7 @@ pub mod build_frontends;
 pub mod build_memory;
 pub mod build_settings;
 pub mod builds;
+pub(crate) mod certificate_alerts;
 pub mod certificates;
 pub mod claims;
 pub mod cloudflare;

@@ -46,6 +46,19 @@ They also hear "Security update for Sokmo": a new version fixes a security probl
 problem, says what could happen, and has the command to update. Only the channels of the team that was made at the
 installation get it. It does not wait for the end of quiet hours, unless you hold "down" messages back too.
 
+## Certificate ends soon
+
+Choose **Certificate ends soon** for one warning per domain and one message when a new certificate is good again.
+Channels that heard **Site down** before the update start with this warning on. You can change it for each channel.
+
+Sokmo warns you with seven days left at most. For a short certificate it waits until the last fifth of its life.
+The message gives the end time and one thing to check. If a DNS record leads elsewhere, the warning says so.
+Open **Settings** on the site to see **Domains**.
+
+Sokmo uses a fresh [security check](security-checks.md) from the server. A missing reading or a DNS lookup that
+fails leaves the warning as it was. Removed sites and domains get no message. Behind Cloudflare or another proxy,
+visitors see the proxy’s certificate, so Sokmo skips the certificate on your server.
+
 ## When a deploy ends
 
 If a deploy rolls back, or a server problem prevents a rollback, the message gives the reason when one is

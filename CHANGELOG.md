@@ -7,6 +7,11 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**Sokmo tells you before a certificate ends.** Certificates renew by themselves. When one has a week or less left,
+the new alert "Certificate ends soon" says which domain, until when, and what to check. A second message comes when it
+is good again. Channels that hear "Site down" get it by themselves
+([#1338](https://github.com/sokmo-io/sokmo/issues/1338)).
+
 **DNS records are easier to add.** Name and value have their own Copy button, and the page says what to enter when your
 DNS provider adds the domain by itself. A new site behind Cloudflare is no longer told that its domain leads to another
 server ([#1336](https://github.com/sokmo-io/sokmo/issues/1336)).

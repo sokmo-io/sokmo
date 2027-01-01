@@ -11,6 +11,9 @@ If your DNS provider adds `example.com` to the name, enter `shop` for `shop.exam
 Both places recognise Cloudflare's addresses. Cloudflare hides the server behind them, so check that the record
 in Cloudflare points to your server.
 
+If a certificate has yet to renew in its last week, [Certificate ends soon](notifications.md#certificate-ends-soon)
+can warn your team. Choose it under **Notifications**.
+
 ## When `shop.com` and `www.shop.com` change places
 
 Say that `www.shop.com` redirected to `shop.com`, now or some time ago, and you now make `www.shop.com` the main domain.
