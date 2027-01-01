@@ -199,6 +199,12 @@ the database. A failed grant never deletes the database.
 
 ## Database programs
 
+From agent 0.22.0, the PostgreSQL entry of `database status` can include `panel_memory_bytes`.
+It adds the anonymous and shared memory of `sokmo-web`, `sokmo-worker`, `sokmo-maintenance` and
+`sokmo-background`. The panel shows this part of the memory already kept for Ubuntu and sites
+separately. Free memory stays the same. Without all four readings, or with an older agent,
+the amount is unknown and the chart stays as it was.
+
 | Command | Called by | Changes | Checks first | Send twice |
 |---|---|---|---|---|
 | `database status` | Panel | Nothing, it reads | No input. No lock | Safe |

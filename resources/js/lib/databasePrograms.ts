@@ -30,11 +30,12 @@ export const memoryWith = (memory: ServerMemory, kind: string | null, redis = 0)
 });
 
 export interface MemoryLayer {
-    key: 'kept' | 'free' | 'redis' | DatabaseKind;
+    key: 'kept' | 'panel' | 'free' | 'redis' | DatabaseKind;
     mb: number;
     /** How much of it is used now. */
     now?: number | null;
     label: string;
+    amount?: string;
     note: string;
 }
 
@@ -52,6 +53,9 @@ export function memoryLayers(memory: ServerMemory): { layers: MemoryLayer[]; fre
     const programs = [...memory.programs, ...memory.offered];
     // Of the rounded numbers, so that the parts of the picture add up to the whole.
     const redis = memory.redis ?? 0;
+    const panel = memory.panel ?? 0;
+    const panelShown = panel ? Math.max(1, shown(panel)) : 0;
+    const keptAmount = gigabytes(((shown(memory.kept) - panelShown) / 10) * 1024);
     const taken = programs.reduce((sum, { most }) => sum + shown(most), shown(memory.kept) + shown(redis));
     const free = ((shown(memory.total) - taken) / 10) * 1024;
     return {
@@ -59,10 +63,14 @@ export function memoryLayers(memory: ServerMemory): { layers: MemoryLayer[]; fre
         layers: [
             {
                 key: 'kept',
-                mb: memory.kept,
+                mb: memory.kept - panel,
                 label: memory.sites ? 'Ubuntu and sites' : 'Ubuntu',
-                note: `${gigabytes(memory.kept)}, always kept`,
+                amount: keptAmount,
+                note: `${keptAmount}, always kept`,
             },
+            ...(panel
+                ? [{ key: 'panel' as const, mb: panel, label: 'Sokmo panel', note: `${gigabytes(panel)} now` }]
+                : []),
             ...programs.map((program) => ({
                 key: program.kind,
                 mb: program.most,

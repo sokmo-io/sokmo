@@ -841,6 +841,7 @@ fn other_status(host: &impl Host, installed: &Installed, memory: u64) -> Result<
         version: version.unwrap_or_else(|| installed.version.clone()),
         running,
         memory_bytes: if running { held(host, program.unit) } else { None },
+        panel_memory_bytes: None,
         memory_limit_bytes: number(0).map(|cache| match number(2).filter(|_| mariadb) {
             // Until its next start it keeps the one it has, whatever the other cache is now.
             Some(aria) => cache + most(0, installed.kind, memory) - temporary_cache(0) * MIB + aria,
@@ -890,12 +891,25 @@ fn postgres_status(host: &impl Host, memory: u64) -> Result<DatabaseProgram> {
         } else {
             None
         },
+        panel_memory_bytes: panel_memory(host),
         version: version.unwrap_or(major),
         running,
         memory_limit_bytes: number(0).map(|cache| most(cache, DatabaseKind::Postgresql, memory)),
         connections: number(2).and_then(|open| u32::try_from(open).ok()),
         max_connections: number(1).and_then(|most| u32::try_from(most).ok()),
     })
+}
+
+// The installer puts the panel beside PostgreSQL. A partial count would understate its use.
+fn panel_memory(host: &impl Host) -> Option<u64> {
+    if !host.exists("/etc/systemd/system/sokmo-web.service").ok()? {
+        return None;
+    }
+    ["sokmo-web", "sokmo-worker", "sokmo-maintenance", "sokmo-background"]
+        .into_iter()
+        .try_fold(0_u64, |sum, name| {
+            sum.checked_add(held(host, &format!("{name}.service"))?)
+        })
 }
 
 /// What a program takes with a full cache and many connections.

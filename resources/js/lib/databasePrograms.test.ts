@@ -65,3 +65,20 @@ it('counts the Redis that a new site gets', () => {
     expect(free / 1024).toBeCloseTo(1.2);
     expect(memoryLayers(memoryWith(memory, 'mysql')).layers.map(({ key }) => key)).not.toContain('redis');
 });
+
+it('shows the panel once inside the same reserve, only with a reading', () => {
+    const { layers, free } = memoryLayers({ ...memory, panel: 104 });
+    expect(layers.slice(0, 2).map(({ label, mb }) => [label, mb])).toEqual([
+        ['Ubuntu and sites', 510],
+        ['Sokmo panel', 104],
+    ]);
+    expect(free).toBe(memoryLayers(memory).free);
+    for (const panel of [null, 0]) {
+        expect(memoryLayers({ ...memory, panel })).toEqual(memoryLayers(memory));
+    }
+});
+
+it('splits the displayed reserve without changing the rounded total', () => {
+    const { layers } = memoryLayers({ ...memory, kept: 620, panel: 154 });
+    expect(layers.slice(0, 2).map(({ note }) => plain(note))).toEqual(['0.4 GB, always kept', '0.2 GB now']);
+});

@@ -615,6 +615,9 @@ impl Host for Server {
                 ensure!(self.runs.get(), "MySQL does not run");
                 self.sql(std::str::from_utf8(input)?)
             }
+            ("/usr/bin/timeout", _) if args.contains(&"/usr/lib/postgresql/18/bin/postgres") => {
+                "postgres (PostgreSQL) 18.1\n".into()
+            }
             ("/usr/bin/timeout", _) if args.contains(&"--version") && self.mariadb() => {
                 "/usr/sbin/mariadbd  Ver 12.3.4-MariaDB-ubu2404 for debian-linux-gnu on x86_64 (mariadb.org binary distribution)\n".into()
             }
@@ -775,7 +778,10 @@ impl Host for Server {
                 self.start();
                 String::new()
             }
-            (SYSTEMCTL, "show") => format!("/system.slice/{}\n", self.program.get().unit),
+            (SYSTEMCTL, "show") => format!("/system.slice/{}\n", args.last().unwrap()),
+            ("/usr/bin/timeout", _) if args.contains(&"/usr/bin/pg_lsclusters") && self.file(PG_STATS).is_some() => {
+                "18 main 5432 down postgres /data\n".into()
+            }
             _ => bail!("unexpected {call}"),
         })
     }
@@ -1758,6 +1764,29 @@ fn a_drop_in_that_systemd_never_loaded_is_loaded_by_the_next_run() -> Result<()>
 }
 
 #[test]
+fn the_status_counts_only_the_four_panel_services_and_needs_every_reading() -> Result<()> {
+    let server = Server::installed();
+    let put = |path: &str, text: &str| server.files.borrow_mut().insert(path.into(), text.into());
+    put("/var/lib/sokmo/role.json", r#""app_database""#);
+    put(PG_STATS, "");
+    assert_eq!(answer(&server)?[0]["kind"], "postgresql");
+    assert!(answer(&server)?[0].get("panel_memory_bytes").is_none());
+
+    let stat = |unit: &str| format!("/sys/fs/cgroup/system.slice/sokmo-{unit}.service/memory.stat");
+    for unit in ["web", "worker", "maintenance", "background", "agent"] {
+        put(&format!("/etc/systemd/system/sokmo-{unit}.service"), "");
+        put(&stat(unit), "anon 20000000\nfile 9000000\nshmem 1000\n");
+    }
+    let reports = answer(&server)?;
+    assert_eq!(reports[0]["panel_memory_bytes"], 80_004_000);
+    assert!(reports[1].get("panel_memory_bytes").is_none());
+    keep("database-status.panel", &told(&server)?);
+    put(&stat("maintenance"), "anon 10\n");
+    assert!(answer(&server)?[0].get("panel_memory_bytes").is_none());
+    Ok(())
+}
+
+#[test]
 fn the_status_never_fails_because_of_one_program() -> Result<()> {
     let server = Server::installed();
     let stat = "anon 200000000\nfile 900000000\nshmem 1000\n";
@@ -1770,6 +1799,7 @@ fn the_status_never_fails_because_of_one_program() -> Result<()> {
         version: "9.7.4".into(),
         running: true,
         memory_bytes: Some(200_001_000),
+        panel_memory_bytes: None,
         memory_limit_bytes: Some((768 + 224) << 20),
         connections: Some(3),
         max_connections: Some(200),
