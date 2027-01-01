@@ -36,7 +36,7 @@ export function FirstDeploy({ site, keys, before, canManage, canDeploy, onEnviro
         return () => window.removeEventListener('focus', retry);
     }, [query, retry]);
     const points = dns.data?.status === 'matches';
-    const onGitHub = site.builds_on !== 'server';
+    const onGitHub = site.builds_on === 'github';
     // The panel answers this for the people who may deploy.
     const build = useFirstBuild(onGitHub && canDeploy ? site.id : null);
 
@@ -119,9 +119,11 @@ export function FirstDeploy({ site, keys, before, canManage, canDeploy, onEnviro
                         )
                     }
                 >
-                    {ready
-                        ? `Press it once. After that, a push to ${site.branch ?? 'your branch'} goes live by itself.`
-                        : 'Possible once the setup is done.'}
+                    {site.builds_on === 'unknown'
+                        ? 'Where it is built · Unknown. Update Sokmo before deploying.'
+                        : ready
+                          ? `Press it once. After that, a push to ${site.branch ?? 'your branch'} goes live by itself.`
+                          : 'Possible once the setup is done.'}
                 </Step>
             </ol>
         </Card>

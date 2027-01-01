@@ -43,6 +43,7 @@ impl ProvisionServer {
         let Some(server) = laravel::db::transaction(async |_| {
             let mut server = Server::query().lock_for_update().find_or_fail(self.server.id).await?;
             if server.known_status() != ServerStatus::Provisioning
+                || !server.knows_agent_phase()
                 || server.maintenance_claimed
                 || server.maintenance_id != self.maintenance_id
             {
@@ -108,7 +109,7 @@ impl ProvisionServer {
         };
 
         let mut server = Server::find_or_fail(server.id).await?;
-        if !server.known() {
+        if !server.known() || !server.knows_agent_phase() {
             return Ok(());
         }
         let outcome = if outcome == ProvisionOutcome::Succeeded {

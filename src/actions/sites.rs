@@ -95,6 +95,7 @@ pub struct NewSite {
     pub php_version: Option<String>,
     /// `server` or `github`. Without one, GitHub Actions.
     #[fill(skip)]
+    #[validate(one_of([BuildsOn::Github, BuildsOn::Server]))]
     pub builds_on: Option<BuildsOn>,
     /// The local port the app listens on. Without one, the server's next free port is taken...
     #[fill(skip)]
@@ -288,6 +289,9 @@ pub fn health_path_problem(path: &str) -> Option<&'static str> {
 /// Saves the site and queues its setup. When the server of its database lacks the program, that is
 /// installed first and the setup waits for it.
 pub async fn create(user: &User, team_id: u64, input: NewSite) -> laravel::Result<(Site, Server)> {
+    if input.builds_on == Some(BuildsOn::Unknown) {
+        invalid!(builds_on => BuildsOn::UNKNOWN);
+    }
     if input.runtime == Runtime::Unknown {
         invalid!(runtime => "Unknown language. Choose Rust, Go or PHP.");
     }
@@ -414,7 +418,7 @@ async fn save(user: &User, team_id: u64, input: NewSite) -> laravel::Result<(Sit
         if server.known_status() == ServerStatus::Waiting {
             invalid!(server_id => "Connect this server first.");
         }
-        if server.switching_agent {
+        if server.switch_holds_work() {
             invalid!(server_id => "Wait for the server to finish switching to the agent.");
         }
         let php = match (input.runtime, input.php_version.as_deref()) {
@@ -833,7 +837,7 @@ pub async fn remove(
         }
         // The job ends a build that runs. The rest has to end first.
         let holds = site_held(&site).await? || !deployments::only_building(&site).await?;
-        if app.switching_agent || holds {
+        if app.switch_holds_work() || holds {
             invalid!(confirmation => "Wait for setup and deployments to finish.");
         }
         let gone = app.unreachable_since().is_some();

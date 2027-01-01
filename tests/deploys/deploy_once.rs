@@ -79,7 +79,7 @@ async fn deliver(app: &Application, event: &str, delivery: &str, body: &str) -> 
         .await
 }
 
-fn build_on_github(app: &Application) -> Arc<FakeHttpClient> {
+pub(super) fn build_on_github(app: &Application) -> Arc<FakeHttpClient> {
     let http = Arc::new(FakeHttpClient::new());
     support::github_branch(&http, "main", SHA);
     support::github_runs(&http, &[], &[]);
@@ -88,7 +88,7 @@ fn build_on_github(app: &Application) -> Arc<FakeHttpClient> {
     http
 }
 
-fn deploy_run(site: &Site, run_attempt: Option<u64>) -> DeployWorkflowRun {
+pub(super) fn deploy_run(site: &Site, run_attempt: Option<u64>) -> DeployWorkflowRun {
     DeployWorkflowRun {
         site_id: site.id,
         sha: SHA.to_owned(),

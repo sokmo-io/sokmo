@@ -366,3 +366,24 @@ it.each([390, 1440])('links the waiting push by its entire hash at %i px', async
     expect(link?.target).toBe('_blank');
     expect(document.querySelector('button a, a a')).toBeNull();
 });
+
+it.each(['server', 'github'])('shows the waiting push before choosing %s for an unknown place', async (place) => {
+    await show({ builds_on: 'unknown', waiting_push: { sha: 'b7e21d0ffff', message: 'Add gift cards' } });
+    expect(text()).toContain('Add gift cards');
+    expect(text()).toContain('b7e21d0 waits');
+    expect(text()).not.toContain('the build that runs now');
+    act(() => radio(place).click());
+    expect(dialog()).toContain('builds the waiting push now');
+    expect(dialog()).not.toContain('The next push');
+});
+
+it('shows an unknown build place without selecting or offering it', async () => {
+    await show({ builds_on: 'unknown' });
+    expect(text()).toContain('Unknown');
+    expect(text()).toContain('Update Sokmo');
+    expect(radio('github').checked).toBe(false);
+    expect(radio('server').checked).toBe(false);
+    expect(radio('unknown')).toBeNull();
+    act(() => radio('github').click());
+    expect(dialog()).toContain('Unknown');
+});

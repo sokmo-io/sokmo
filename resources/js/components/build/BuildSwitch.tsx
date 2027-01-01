@@ -91,7 +91,11 @@ export function BuildSwitch({
                         )
                     )}
                     {!github && <Fact mark={<Shield size={16} />}>{TRUST}</Fact>}
-                    <Fact mark={<Globe size={16} />}>The site stays as it is. The next push builds the new way.</Fact>
+                    <Fact mark={<Globe size={16} />}>
+                        {build.waiting_push
+                            ? `${github ? 'GitHub Actions' : 'The server'} builds the waiting push now.`
+                            : 'The site stays as it is. The next push builds the new way.'}
+                    </Fact>
                     <Fact mark={<Rollback size={16} />}>
                         {github
                             ? 'Your commands and memory stay saved, so you can come back.'
@@ -117,9 +121,10 @@ function Way({
 }: {
     title: string;
     site: SiteDetail;
-    place: BuildsOn;
+    place: SiteBuild['builds_on'];
     after?: boolean;
 }) {
+    if (place === 'unknown') return <p>{title} · Unknown</p>;
     const github = place === 'github';
     return (
         <div

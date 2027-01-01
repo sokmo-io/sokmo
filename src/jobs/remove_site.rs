@@ -375,7 +375,7 @@ async fn reach(remote: &dyn Remote, site: &Site) -> Result<Option<(Server, Conne
         .first_or_fail()
         .await
         .map_err(|_| "Could not load the app server. Check the server and retry.")?;
-    if app.switching_agent || app.ssh_user != agent::USER {
+    if app.switch_holds_work() || app.ssh_user != agent::USER {
         return Err("Switch the server to the Sokmo agent before removing this site.".into());
     }
     let connection = remote
@@ -409,7 +409,7 @@ async fn reach_database(remote: &dyn Remote, site: &Site) -> Result<Option<(Serv
     if host.unreachable_since().is_some() && !site.drop_database {
         return Ok(None);
     }
-    if host.switching_agent || host.ssh_user != agent::USER {
+    if host.switch_holds_work() || host.ssh_user != agent::USER {
         return Err(Stopped::from(format!(
             "Switch the database server {} to the Sokmo agent before removing this site.",
             host.name

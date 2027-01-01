@@ -18,7 +18,7 @@ export function BuildPlaces({
     describedBy,
     invalid = false,
 }: {
-    value: BuildsOn;
+    value: BuildsOn | 'unknown';
     onChange: (place: BuildsOn) => void;
     /** Nothing when Sokmo does not know enough of the app. */
     suggested?: BuildsOn;

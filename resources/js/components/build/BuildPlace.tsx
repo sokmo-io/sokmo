@@ -33,6 +33,11 @@ export function BuildPlace({
         <Card as="section" aria-labelledby="build-place-title">
             <CardHeader id="build-place-title" title="Where it is built" icon="rocket" />
             <CardBody>
+                {build.builds_on === 'unknown' && (
+                    <p className="mb-3 text-[13px] text-attention-fg">
+                        Unknown. Update Sokmo or choose where to build this site.
+                    </p>
+                )}
                 <BuildPlaces
                     value={build.builds_on}
                     onChange={onChange}
@@ -56,17 +61,19 @@ export function BuildPlace({
                     <span className="min-w-0 text-pretty [overflow-wrap:anywhere]">{said}</span>
                 </p>
             )}
-            {!here && file && !file.builds_branch && (
+            {build.builds_on === 'github' && file && !file.builds_branch && (
                 <div className="border-t border-line p-4 text-[12.5px]">
                     <BuildOfBranch site={site} branch={site.branch ?? ''} build={file} />
                 </div>
             )}
-            {build.waiting_push && <WaitingPush repo={site.repository} push={build.waiting_push} />}
+            <WaitingPush repo={site.repository} build={build} />
         </Card>
     );
 }
 
-function WaitingPush({ push, repo }: { repo?: string; push: NonNullable<SiteBuild['waiting_push']> }) {
+function WaitingPush({ build, repo }: { repo?: string; build: SiteBuild }) {
+    const push = build.waiting_push;
+    if (!push) return null;
     return (
         <div className={note}>
             <GitHub size={16} aria-hidden="true" className="mt-px shrink-0" />
@@ -78,7 +85,9 @@ function WaitingPush({ push, repo }: { repo?: string; push: NonNullable<SiteBuil
                     <Commit sha={push.sha} repo={repo} />{' '}
                     {push.unsure_since
                         ? 'waits. Sokmo asks GitHub which commit is the newest before it builds.'
-                        : 'is next. It builds when the build that runs now has ended.'}
+                        : build.builds_on === 'unknown'
+                          ? 'waits until you choose where to build this site.'
+                          : 'is next. It builds when the build that runs now has ended.'}
                 </span>
             </p>
         </div>

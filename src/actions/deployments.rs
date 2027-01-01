@@ -11,8 +11,8 @@ pub use refusals::{AgeUnknown, LiveUnknown, NewerBuildLive, NoLongerWanted, NotF
 
 use crate::jobs::RunDeployment;
 use crate::models::{
-    ActorType, AuditLog, BuildCommands, Deployment, DeploymentStatus, DeploymentStep, OUT_OF_REACH, Release, Runtime,
-    Server, ServerStatus, SetupStatus, Site, SiteBuild, SiteSetup, StepStatus, Trigger, User,
+    ActorType, AuditLog, BuildCommands, BuildsOn, Deployment, DeploymentStatus, DeploymentStep, OUT_OF_REACH, Release,
+    Runtime, Server, ServerStatus, SetupStatus, Site, SiteBuild, SiteSetup, StepStatus, Trigger, User,
 };
 
 /// The steps of a deploy as `(key, label)`, in the engine's order (`sokmo_engine::DeployPlan`). A site that
@@ -120,6 +120,13 @@ impl Actor<'_> {
             Actor::GitHub => "GitHub",
         }
     }
+}
+
+pub(crate) fn check_build_place(site: &Site) -> Result<(), NotSetUp> {
+    if site.builds_on == BuildsOn::Unknown {
+        return Err(NotSetUp(BuildsOn::UNKNOWN));
+    }
+    Ok(())
 }
 
 /// Why the site cannot have its first deploy yet. A live site keeps its releases while new settings
@@ -748,7 +755,7 @@ pub(super) async fn only_building(site: &Site) -> laravel::Result<bool> {
 /// `.env` a deploy relies on.
 pub(super) async fn site_taken(server: &Server, site: &Site) -> laravel::Result<bool> {
     Ok(server.known_status() != ServerStatus::Ready
-        || server.switching_agent
+        || server.switch_holds_work()
         || site.environment_pending_at.is_some()
         || site.removing()
         || site.setup_status.is_busy()
@@ -812,6 +819,9 @@ async fn enqueue(
             .first_or_fail()
             .await?;
 
+        if matches!(operation, Operation::Deploy(None) | Operation::Suggested) {
+            check_build_place(&locked)?;
+        }
         if let Operation::Deploy(Some(build)) = operation
             && let Some(started) = resume_build(&locked, build).await?
         {

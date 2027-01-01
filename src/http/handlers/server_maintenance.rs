@@ -56,8 +56,7 @@ async fn prepare(
 ) -> laravel::Result<(Option<ServerDatabase>, &'static str, sokmo_engine::RemoteCommand)> {
     if server.known_status() != ServerStatus::Ready
         || server.ssh_user != agent::USER
-        || server.switching_agent
-        || server.agent_phase.is_some()
+        || server.switch_holds_maintenance()
     {
         invalid!(operation => "Switch this server to the Sokmo agent first.");
     }

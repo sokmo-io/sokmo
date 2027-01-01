@@ -61,7 +61,7 @@ pub mod starts {
         if !database_answers::supported(&server) {
             invalid!(program => "This needs a newer sokmo-agent. The server installs it by itself within a day.");
         }
-        if server.agent_phase.is_some() {
+        if server.switch_holds_maintenance() {
             invalid!(program => "Sokmo is updating the agent on this server. Try again in a few minutes.");
         }
         let name = kind.name();

@@ -126,7 +126,7 @@ async fn claim(server_id: u64, site_id: u64) -> laravel::Result<Claim> {
             .exists()
             .await?;
         // The end of an agent switch sends a first or failed setup again, but not a change of a site.
-        let switching = server.switching_agent;
+        let switching = server.switch_holds_work();
         if site.setup_status.is_busy() && !site.removing() {
             return Ok(Claim::Over);
         }

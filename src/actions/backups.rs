@@ -423,7 +423,7 @@ async fn claim(id: u64) -> laravel::Result<Claim> {
         }
         let in_the_way = backup.start_after.is_some_and(|at| at > laravel::now().timestamp())
             || server.known_status() != ServerStatus::Ready
-            || server.switching_agent
+            || server.switch_holds_work()
             || site.removing()
             || site.setup_status.is_busy()
             // A build does not touch the database, and the deploy after it makes a backup give way.

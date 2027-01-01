@@ -135,7 +135,8 @@ export function SiteRunsCard({ site, canManage }: { site: SiteDetail; canManage:
     );
 }
 
-const buildPlace = (site: SiteDetail) => (site.builds_on === 'server' ? 'On its server' : 'GitHub Actions');
+const buildPlace = (site: SiteDetail) =>
+    ({ server: 'On its server', github: 'GitHub Actions', unknown: 'Unknown' })[site.builds_on];
 
 function Row({
     label,
@@ -203,7 +204,7 @@ function ChangeBranch({
     // A typed name is not looked up letter by letter.
     const listed = data?.branches.includes(chosen) ?? false;
     const build = useBranchAnswer<BranchBuild>(
-        changed && listed && site.builds_on !== 'server'
+        changed && listed && site.builds_on === 'github'
             ? `/sites/${site.id}/branch?${new URLSearchParams({ branch: chosen })}`
             : null,
     );
@@ -298,6 +299,7 @@ export function BuildOfBranch({
     build?: BranchBuild;
     pushes?: PushDestination['state'];
 }) {
+    if (site.builds_on === 'unknown') return <p>Where it is built · Unknown. Update Sokmo before the next push.</p>;
     const file = build?.file ?? 'the build workflow';
     if (site.builds_on === 'server' || build?.builds_branch) {
         return <NextPush site={site} branch={branch} file={file} pushes={pushes} />;

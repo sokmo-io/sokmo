@@ -90,6 +90,15 @@ function frontendRepair(
     }
 }
 
+const elsewhere: Record<Exclude<SiteDetail['builds_on'], 'server'>, Repair> = {
+    unknown: { title: 'Where it is built · Unknown', text: 'Update Sokmo before building again.', does: null },
+    github: {
+        title: 'GitHub Actions builds this site now',
+        text: 'A push starts a build there when the branch has a workflow file.',
+        does: { kind: 'log' },
+    },
+};
+
 /** What to do about a build that made no release. */
 export function buildRepair({
     build,
@@ -104,13 +113,7 @@ export function buildRepair({
     canDeploy: boolean;
     canManage: boolean;
 }): Repair {
-    if (site.builds_on === 'github') {
-        return {
-            title: 'GitHub Actions builds this site now',
-            text: 'A push starts a build there when the branch has a workflow file.',
-            does: { kind: 'log' },
-        };
-    }
+    if (site.builds_on !== 'server') return elsewhere[site.builds_on];
     const { offer, problem, state } = build;
     const server = site.server_name ?? 'the server';
     const short = shortSha(sha);

@@ -16,6 +16,7 @@ pub async fn store(Authenticated(user): Authenticated<User>, server: Server) -> 
             .lock_for_update()
             .first_or_fail()
             .await?;
+        locked.check_agent_phase()?;
         if !locked.can_switch_agent() || locked.switching_agent {
             invalid!(server => "Only ready servers using root can switch to the agent.");
         }

@@ -13,7 +13,8 @@ use sokmo_engine::database::DatabaseKind;
 use crate::actions::backup_plans::MISSING_AFTER_DAYS;
 use crate::actions::database_logins::OwnDatabase;
 use crate::models::{
-    BackupEvery, BackupStatus, Provider, RestorePurpose, RestoreStatus, Runtime, Server, ServerRole, StopCause,
+    AgentPhase, BackupEvery, BackupStatus, Provider, RestorePurpose, RestoreStatus, Runtime, Server, ServerRole,
+    StopCause,
 };
 
 /// How a site's backups are doing, worst first.
@@ -53,6 +54,8 @@ pub struct OldServer {
     pub name: String,
     /// The switch to the agent is on its way.
     pub switching: bool,
+    #[serde(skip_serializing_if = "crate::models::AgentPhase::known")]
+    pub agent_phase: Option<AgentPhase>,
 }
 
 impl OldServer {
@@ -61,6 +64,7 @@ impl OldServer {
         (!server.on_agent()).then(|| Self {
             id: server.public_id,
             switching: server.switching_agent,
+            agent_phase: server.agent_phase,
             name: server.name.clone(),
         })
     }
@@ -199,6 +203,7 @@ struct CoverageRow {
     old_server_id: Option<Uuid>,
     old_server: Option<String>,
     old_server_switching: bool,
+    old_agent_phase: Option<AgentPhase>,
     reason: Option<String>,
     test_failed: Option<String>,
     first_status: Option<BackupStatus>,
@@ -283,7 +288,7 @@ impl SiteCoverage {
                 projects.public_id AS project_id, projects.name AS project, plans.every, plans.keep_days, storage.public_id AS storage, plans.next_run_at,
                 plans.time_zone, plans.turned_on_at, plans.failing_since, good.started_at AS last_good_at, good.bytes,
                 active.status AS active, old.public_id AS old_server_id, old.name AS old_server,
-                COALESCE(old.switching_agent, false) AS old_server_switching,
+                COALESCE(old.switching_agent, false) AS old_server_switching, old.agent_phase AS old_agent_phase,
                 CASE WHEN plans.failing_since IS NOT NULL THEN (
                     SELECT error FROM backups WHERE site_id = sites.id AND kind = 'database' AND status = 'failed'
                         AND storage_connection_id = plans.storage_connection_id
@@ -417,6 +422,7 @@ impl From<CoverageRow> for SiteCoverage {
                 id,
                 name,
                 switching: row.old_server_switching,
+                agent_phase: row.old_agent_phase,
             }),
             active: row.active,
             reason: if other_database {

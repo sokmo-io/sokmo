@@ -153,11 +153,11 @@ function Loaded({
                         draft={draft}
                         onChange={(commands) => setDraft({ ...draft, commands: { ...draft.commands, ...commands } })}
                         errors={errors}
-                        locked={locked}
+                        locked={locked || build.builds_on === 'unknown'}
                     />
                 </div>
                 <div className="flex min-w-0 flex-col gap-3.5">
-                    <BuildWay site={site} build={build} />
+                    {build.builds_on !== 'unknown' && <BuildWay site={site} build={build} />}
                     {here && (
                         <BuildMemory
                             build={build}

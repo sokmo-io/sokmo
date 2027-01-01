@@ -395,7 +395,7 @@ async fn refresh_on(
     connection: &Connection,
     site: &mut Site,
 ) -> laravel::Result<()> {
-    if server.known_status() != ServerStatus::Ready || server.switching_agent {
+    if server.known_status() != ServerStatus::Ready || server.switch_holds_work() {
         return Err(laravel::Error::msg("Database server is not ready."));
     }
     let kind = site.database_program();
@@ -567,7 +567,7 @@ pub async fn create(
     site: &mut Site,
 ) -> laravel::Result<()> {
     let mut server = host(site).await?;
-    if server.known_status() != ServerStatus::Ready || server.switching_agent {
+    if server.known_status() != ServerStatus::Ready || server.switch_holds_work() {
         return Err(laravel::Error::msg("Database server is not ready."));
     }
     let db = remote

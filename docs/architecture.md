@@ -628,6 +628,7 @@ made safe, so a new name there needs step 2 first.
 | Status of a deploy | Busy until `finished_at` is set. No other deploy starts beside it, and a person can stop its open build. A build that was sent ends when the server says so, and the deploy stays as it is | Done |
 | Trigger of a deploy | Goes on, and names no trigger | Done |
 | Status of a step of a deploy | Shows it as unknown. The step has not finished | Done |
+| Where a site is built (`sites.builds_on`) | Shows **Unknown** and the waiting push. Choosing a place lets that push build now. New builds and deploys wait. Sent builds and queued deploys go on. A branch change cancels the waiting push. Other sites go on | Done |
 | Status of a build (`site_builds.state`) | Busy until `finished_at` is set. Other builds on that server wait up to 2 hours after it was sent | Done |
 | Kind or status of a backup | Shows **Unknown** in history. Leaves the row and file alone and never counts it as a good copy. Its site waits for `finished_at`. The server waits up to 7 hours for a sent job or 90 seconds after a claim | Done |
 | Status of a copy of the panel | Shows **Unknown**. Busy until `finished_at` is set, or until 10 minutes without a sign of life, so the next nights still get a copy. Its file stays, and it never counts as a good copy | Done |
@@ -645,6 +646,7 @@ made safe, so a new name there needs step 2 first.
 | Setup status of a site | Busy. The site is not set up again. A deploy or a scheduled backup that waits stays queued. The weekly tests of other sites on its server wait no longer than a setup can take | Done |
 | Language of a site | Says the language is unknown. Work on the site waits. SSH keys still sync so that a person who left the team loses access | Done |
 | Status, web server or role of a server | Shows **Unknown**. The server is not ready. Nothing runs on it and the saved names stay as they are | Done |
+| Step of the agent switch (`servers.agent_phase`) | Shows **Unknown**. Leaves the step and keys alone. An expired first setup fails and allows removal. Retry needs a newer panel. A standalone switch holds work, including database starts, maintenance and removals, for up to 185 minutes from its recorded start. Deploys use the saved login. Backups still need the agent. Site health checks and server metrics go on | Done |
 | Provider of a server | Shows the saved name. Everything else works | Done |
 | Kind of a channel | Shows **Unknown** and leaves it out. The other channels get the message. A person can delete it, not change or test it | Done |
 | Status of a panel update | Busy until `finished_at` is set. The queues stay as they are, and no other update starts from the panel. An update over SSH still works | Done |

@@ -157,6 +157,9 @@ pub async fn save(user: &User, site: &Site, changes: Changes) -> laravel::Result
         let found = read.or_else(|| site.frontend_found.as_deref().cloned());
         let from = site.builds_on;
         let builds_on = changes.builds_on.unwrap_or(from);
+        if builds_on == BuildsOn::Unknown {
+            invalid!(build => BuildsOn::UNKNOWN);
+        }
         if builds_on != from
             && builds_on == BuildsOn::Server
             && let Some(reason) = refusal(&server, site.runtime, found.as_ref().is_some_and(|found| found.builds))

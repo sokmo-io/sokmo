@@ -73,7 +73,7 @@ pub async fn look_everywhere() -> laravel::Result<()> {
 }
 
 pub async fn look(github: &GitHub, app: &GitHubApp) -> laravel::Result<()> {
-    let sites = Site::for_work().filter(Site::team_id.eq(app.team_id)).get().await?;
+    let sites = Site::for_build().filter(Site::team_id.eq(app.team_id)).get().await?;
     let sites: Vec<_> = sites
         .into_iter()
         .filter(|site| !site.removing() && !builds_here(site) && check_set_up(site).is_ok())

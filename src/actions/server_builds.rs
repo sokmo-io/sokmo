@@ -96,7 +96,7 @@ fn too_old_to(what: &str, server: &Server, needed @ (major, minor, patch): (u64,
 /// Builds the push that waits on the site, when nothing else happens there. A build of an earlier push that still
 /// waits for its turn takes the newer commit instead. One that a person asked for keeps its own.
 pub async fn begin(site_id: u64) -> laravel::Result<()> {
-    let Some(site) = pushes::waiting().find(site_id).await? else {
+    let Some(site) = SiteBuild::waiting_pushes().find(site_id).await? else {
         return Ok(());
     };
     if builds_here(&site) && site.next_push.as_ref().is_some_and(|push| push.unsure_since.is_some()) {
@@ -324,6 +324,7 @@ async fn with_rows<T>(site: &Site, work: impl AsyncFnOnce(Server, Site) -> larav
         .lock_for_update()
         .first_or_fail()
         .await?;
+    deployments::check_build_place(&site)?;
     Box::pin(work(server, site)).await
 }
 
@@ -414,18 +415,15 @@ async fn new_release(site: &Site, commit: &NextPush, branch: Option<&str>) -> la
 
 /// Every minute: goes on with the builds that a worker left, and begins with the pushes that wait.
 pub async fn move_along() -> laravel::Result<()> {
-    // Not those that `advance` leaves alone.
-    let known = SiteBuild::on_known_servers()
-        .filter(SiteBuild::job_id.is_not_null() | SiteBuild::site_id.is_in(Site::work_ids()))
-        .filter(db::raw!(
-            "(site_builds.job_id IS NOT NULL OR site_builds.deployment_id IN (
-                SELECT id FROM deployments WHERE status IN ('queued', 'running', 'succeeded', 'failed', 'rolled_back')
-            ))"
-        ));
+    let known = SiteBuild::for_worker().filter(db::raw!(
+        "(site_builds.job_id IS NOT NULL OR site_builds.deployment_id IN (
+            SELECT id FROM deployments WHERE status IN ('queued', 'running', 'succeeded', 'failed', 'rolled_back')
+        ))"
+    ));
     for build_id in known.order_by(SiteBuild::id).pluck(SiteBuild::id).await? {
         BuildSite { build_id }.dispatch().await?;
     }
-    let waiting = pushes::waiting().order_by(Site::id).pluck(Site::id).await?;
+    let waiting = SiteBuild::waiting_pushes().order_by(Site::id).pluck(Site::id).await?;
     for site_id in waiting {
         // One site's trouble must not keep the others waiting.
         if let Err(error) = Box::pin(begin(site_id)).await {
@@ -497,7 +495,7 @@ pub(super) fn trouble(code: TroubleCode, text: impl Into<String>) -> BuildTroubl
 
 /// Sends the build to the server when it is its turn, or asks how it is going.
 pub async fn advance(remote: &dyn Remote, github: &GitHub, id: u64) -> laravel::Result<Next> {
-    let Some(build) = SiteBuild::on_known_servers().find(id).await? else {
+    let Some(build) = SiteBuild::for_worker().find(id).await? else {
         return Ok(Next::Over);
     };
     let server = Server::find_or_fail(build.server_id).await?;
@@ -541,7 +539,7 @@ pub async fn advance(remote: &dyn Remote, github: &GitHub, id: u64) -> laravel::
 /// every build.
 fn in_line(server_id: u64) -> db::Builder<SiteBuild> {
     SiteBuild::query()
-        .filter(SiteBuild::server_id.eq(server_id) & SiteBuild::site_id.is_in(Site::work_ids()))
+        .filter(SiteBuild::server_id.eq(server_id) & SiteBuild::site_id.is_in(Site::build_ids()))
         .filter(SiteBuild::site_id.is_not_in(SiteRedisChange::deferred_sites()))
         .filter(SiteBuild::site_id.is_not_in(SitePhpChange::deferred_sites()))
         .filter(db::raw!(
@@ -731,7 +729,7 @@ async fn claim(
     let mine = || SiteBuild::query().filter(SiteBuild::id.eq(build.id) & SiteBuild::job_id.eq(job));
     let claimed = db::transaction(async |_| {
         Server::query().lock_for_update().find_or_fail(build.server_id).await?;
-        let mut site = Site::for_work().lock_for_update().find_or_fail(build.site_id).await?;
+        let mut site = Site::for_build().lock_for_update().find_or_fail(build.site_id).await?;
         let mut deployment = Deployment::find_or_fail(build.deployment_id).await?;
         let overtaken = site.next_push.is_some() && of_a_push(&deployment);
         if deployment.release_id != release.id || overtaken || site.removing() || !its_turn(build).await? {

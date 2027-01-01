@@ -159,7 +159,7 @@ pub(crate) async fn other_work(server: &Server, site: &Site) -> laravel::Result<
     if let Some(reason) = site.finish_removal() {
         return Ok(Some(reason));
     }
-    if server.switching_agent {
+    if server.switch_holds_work() {
         return Ok(Some("Wait for the server to finish switching to the agent."));
     }
     if sites::busy(std::slice::from_ref(site)).await? {

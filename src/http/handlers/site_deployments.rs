@@ -75,7 +75,7 @@ pub async fn show(
     Query(input): Query<Preview>,
 ) -> laravel::Result<Json<Value>> {
     user.authorize(SitePolicy::deploy, &site).await?;
-    if let Err(error) = deployments::check_set_up(&site) {
+    if let Err(error) = deployments::check_build_place(&site).and_then(|()| deployments::check_set_up(&site)) {
         return Ok(Json(json!({ "error": error.to_string() })));
     }
     site.load((Site::server, Site::current_release)).await?;
@@ -324,6 +324,7 @@ pub struct DeploySite {
     /// The one that the window showed.
     pub branch: Option<String>,
     /// As the review said it.
+    #[validate(one_of([BuildsOn::Github, BuildsOn::Server]))]
     pub builds_on: Option<BuildsOn>,
 }
 
@@ -333,6 +334,9 @@ pub async fn store(
     github: Inject<GitHub>,
     Valid(input): Valid<DeploySite>,
 ) -> laravel::Result<Redirect> {
+    if let Err(error) = deployments::check_build_place(&site) {
+        invalid!(deploy => error.to_string());
+    }
     site.load(Site::current_release).await?;
     if site.current_release.as_ref().map(|r| &r.sha) != input.live_sha.as_ref()
         || (input.live_id.is_some() && site.current_release_id != input.live_id)

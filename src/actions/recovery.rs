@@ -454,7 +454,7 @@ async fn lost_server_operations() -> laravel::Result<(usize, usize)> {
     const PROVISION: &str = "Server setup stopped. Check SSH access and click Retry to resume setup.";
     let cutoff = laravel::now().minus(PROVISION_LOST_AFTER_MINUTES.minutes());
     db::transaction(async |_| {
-        let expired = Server::query()
+        let mut expired = Server::query()
             .filter(Server::known_names())
             .filter(
                 (Server::switching_agent.eq(true) & Server::agent_switch_started_at.lt(&cutoff))
@@ -464,6 +464,7 @@ async fn lost_server_operations() -> laravel::Result<(usize, usize)> {
             .skip_locked()
             .get()
             .await?;
+        expired.retain(|server| !server.switching_agent || server.knows_agent_phase());
         let message = |server: &Server| {
             let job = if server.switching_agent {
                 SwitchServerAgent::NAME

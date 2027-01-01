@@ -52,7 +52,11 @@ function PanelAccess({ server, canManage }: { server: ServerDetail; canManage: b
         <Card>
             <CardHeader icon="ssh-key" title="Panel SSH access" />
             <CardBody className="flex flex-col items-start gap-3 text-[13px] text-fg-muted" aria-live="polite">
-                {server.ssh_user === 'sokmo' && !server.public_key ? (
+                {server.agent_phase === 'unknown' ? (
+                    <Banner tone="warning" title="Agent switch · Unknown">
+                        Update Sokmo to continue the switch.
+                    </Banner>
+                ) : server.ssh_user === 'sokmo' && !server.public_key ? (
                     <>
                         <p>
                             Sokmo connects as <InlineCode>sokmo</InlineCode>. SSH uses keys only. Your server controls

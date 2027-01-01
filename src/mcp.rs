@@ -771,7 +771,7 @@ impl PanelApi for Panel {
         self.context.clone().scope(async {
             let (user, site) = managed_site(&self.call, caller, site_id).await?;
             if site.server.team_id != site.team_id || site.server.known_status() != ServerStatus::Ready
-                || site.server.switching_agent || site.removing() || site.revoking_database()
+                || site.server.switch_holds_work() || site.removing() || site.revoking_database()
                 || actions::php_versions::site_busy(&site).await.map_err(internal)?
             {
                 return Err(PanelError::Conflict("Wait for the site and server to be ready.".into()));
@@ -786,7 +786,7 @@ impl PanelApi for Panel {
                             internal(error)
                         }
                     })?;
-                    if host.known_status() != ServerStatus::Ready || host.switching_agent {
+                    if host.known_status() != ServerStatus::Ready || host.switch_holds_work() {
                         return Err(PanelError::Conflict("Wait for the database server to be ready.".into()));
                     }
                 }
@@ -1194,7 +1194,7 @@ impl PanelApi for Panel {
                     name: site.name,
                     branch: site.branch,
                     health_path: site.health_path,
-                    builds_on: builds::told(site.builds_on),
+                    builds_on: builds::told(site.builds_on)?,
                     to_do: whole.to_do,
                 })
             })
@@ -1553,6 +1553,7 @@ impl PanelApi for Panel {
             .clone()
             .scope(async move {
                 let site = authorized_site(&self.call, &caller, site_id, true).await?;
+                builds::told(site.builds_on)?;
                 let mut releases = site
                     .releases()
                     .filter(Release::sha.eq(&sha))

@@ -26,8 +26,8 @@ pub async fn schedule(delivery: &mut GitHubDelivery) -> laravel::Result<usize> {
             "EXISTS (SELECT FROM github_deliveries WHERE id = {id} AND pending_build IS NOT NULL
                 AND (pending_build->'waiting_sites' IS NULL OR pending_build->'waiting_sites' @> jsonb_build_array(sites.id)))"
         ));
-    let waiting = matching.clone().filter(!Site::known_runtime()).pluck(Site::id).await?;
-    let sites = matching.filter(Site::known_runtime()).get().await?;
+    let waiting = matching.clone().filter(!Site::known_build()).pluck(Site::id).await?;
+    let sites = matching.filter(Site::known_build()).get().await?;
 
     let mut queued = 0;
     for site in sites {

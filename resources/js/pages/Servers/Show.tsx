@@ -1,5 +1,6 @@
 import { useState } from 'react';
 
+import { Banner } from '@/components/FormAlert';
 import { sshCommand } from '@/components/Ident';
 import { AuthorizeByHand } from '@/components/server-setup/AuthorizeByHand';
 import { SetupProgress } from '@/components/server-setup/SetupProgress';
@@ -16,6 +17,15 @@ import { useServerPolls } from '@/components/server/useServerPolls';
 import { setupChecklist, setupStop } from '@/lib/serverSetup';
 import { overviewAnswer } from '@/lib/serverState';
 import type { ServerShowPageProps } from '@/types/pages';
+
+function AgentSwitch({ server, tab }: ServerShowPageProps) {
+    if (server.agent_phase !== 'unknown' || (server.status === 'ready' && tab === 'access')) return null;
+    return (
+        <Banner tone="warning" title="Agent switch · Unknown">
+            Update Sokmo to continue the switch.
+        </Banner>
+    );
+}
 
 /*
  * One server: its state, address and buttons, and under them the tabs. While
@@ -42,17 +52,24 @@ export default function ServersShow(page: ServerShowPageProps) {
     }
 
     const answer = overviewAnswer(page);
-    if (server.status === 'unknown') {
+    const serverSites = sites.length > 0 && <ServerSites server={server} sites={sites} />;
+    const removal = canManage && (
+        <RemoveServer server={server} sites={sites} databases={databases.length} logins={page.logins_elsewhere} />
+    );
+    if (setup.blocked) {
         return (
             <>
                 <ServerHeader page={page} answer={answer} onRestart={() => setFix('restart')} />
-                {sites.length > 0 && <ServerSites server={server} sites={sites} />}
+                <AgentSwitch {...page} />
+                {serverSites}
+                {failed && removal}
             </>
         );
     }
     return (
         <>
             <ServerHeader page={page} answer={answer} onRestart={() => setFix('restart')} />
+            <AgentSwitch {...page} />
             {!pinned && !failed && <HostKeyCard server={server} mismatch={false} />}
             {waiting && <AuthorizeByHand server={server} setup={setup} items={items} canManage={canManage} />}
             {(server.status === 'provisioning' || failed) && (
@@ -63,18 +80,11 @@ export default function ServersShow(page: ServerShowPageProps) {
             )}
             {!ready && (
                 <>
-                    {sites.length > 0 && <ServerSites server={server} sites={sites} />}
+                    {serverSites}
                     {(pinned || failed) && (
                         <HostKeyCard server={server} mismatch={setupStop(server, steps) === 'identity'} />
                     )}
-                    {canManage && (
-                        <RemoveServer
-                            server={server}
-                            sites={sites}
-                            databases={databases.length}
-                            logins={page.logins_elsewhere}
-                        />
-                    )}
+                    {removal}
                 </>
             )}
             {ready && (

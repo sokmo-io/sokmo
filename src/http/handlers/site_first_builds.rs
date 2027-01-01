@@ -49,7 +49,7 @@ pub async fn show(
     github: Inject<GitHub>,
 ) -> laravel::Result<Json<Option<FirstBuild>>> {
     user.authorize(SitePolicy::deploy, &site).await?;
-    if server_builds::builds_here(&site) {
+    if site.builds_on == crate::models::BuildsOn::Unknown || server_builds::builds_here(&site) {
         return Ok(Json(None));
     }
     // As Deploy now: a build that Sokmo knows counts while the branch has its commit.

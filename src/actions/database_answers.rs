@@ -51,7 +51,9 @@ const NAMED: u64 = 3;
 
 /// Whether this server says it. An older agent is not asked, and nothing changes for it.
 pub fn supported(server: &Server) -> bool {
-    server.known_status() == ServerStatus::Ready && !server.switching_agent && has_agent(server, DATABASE_ANSWERS_AGENT)
+    server.known_status() == ServerStatus::Ready
+        && !server.switch_holds_work()
+        && has_agent(server, DATABASE_ANSWERS_AGENT)
 }
 
 /// The programs that sites use, by the ID of the server that has them. No site needs any other.

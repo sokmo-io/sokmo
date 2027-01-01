@@ -570,7 +570,7 @@ async fn wake_sites() -> laravel::Result<()> {
     for site in waiting {
         // The end of an agent switch sends the setups itself.
         if site.server.known_status() == ServerStatus::Ready
-            && !site.server.switching_agent
+            && !site.server.switch_holds_work()
             && matches!(standing(&site).await?, Standing::Ready)
         {
             ready.push(site);

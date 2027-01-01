@@ -153,6 +153,7 @@ export interface ServerSummary {
     metrics_at?: Timestamp | null;
     /** The sokmo-agent version on a server run through the agent. Missing on root servers. */
     agent_version?: string | null;
+    agent_phase?: 'key_stored' | 'bootstrapped' | 'verified' | 'unknown' | null;
     /** The agent is out of date or its settings are not applied; the server page says why. */
     agent_needs_attention?: boolean;
     /** Missing when nothing waits, or when the server does not answer. */
@@ -735,7 +736,7 @@ export type SiteFrontend =
 
 /** Where a site is built and how. */
 export interface SiteBuild {
-    builds_on: BuildsOn;
+    builds_on: BuildsOn | 'unknown';
     /** Why its server cannot build it. */
     refusal: string | null;
     /** Nothing for an app without one, and while nobody read the code. */
@@ -1011,7 +1012,7 @@ export interface LaravelSupport {
 
 export interface SiteDetail {
     /** Where it is built. */
-    builds_on: BuildsOn;
+    builds_on: BuildsOn | 'unknown';
     /** Its server builds the JavaScript too, with the values of its environment for the browser. */
     builds_frontend: boolean;
     /** For whom it answers besides its own visitors: people at the IP address, or at a domain without a site. */
@@ -1896,6 +1897,7 @@ export interface OldServer {
     name: string;
     /** The switch to the agent is on its way. */
     switching: boolean;
+    agent_phase?: ServerDetail['agent_phase'];
 }
 
 export interface BackupSummary {

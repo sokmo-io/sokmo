@@ -38,6 +38,7 @@ async fn sites_at_rest(server: &Server) -> laravel::Result<Vec<Site>> {
 }
 
 pub async fn enroll(remote: &dyn Remote, server: &mut Server) -> laravel::Result<()> {
+    server.check_agent_phase()?;
     if server.ssh_user == agent::USER {
         let (connection, _) = verify(remote, server).await?;
         if server.agent_phase == Some(AgentPhase::Verified) {
@@ -55,7 +56,6 @@ pub async fn enroll(remote: &dyn Remote, server: &mut Server) -> laravel::Result
         }
         return Ok(());
     }
-
     bootstrap_key(server)?;
     let sites = sites_at_rest(server).await?;
     let mut imports = Vec::new();
@@ -191,6 +191,7 @@ async fn retire(remote: &dyn Remote, server: &Server) -> laravel::Result<()> {
 
 /// Commit with the caller's final provisioning step so a crash cannot strand a server.
 pub async fn finish(server: &mut Server) -> laravel::Result<()> {
+    server.check_agent_phase()?;
     update!(server {
         agent_phase: None::<AgentPhase>,
         ssh_private_key: None::<String>,
