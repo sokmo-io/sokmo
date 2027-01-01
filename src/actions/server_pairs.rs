@@ -285,11 +285,14 @@ pub(super) async fn take_place(mut pair: ServerPair, server: &Server) -> laravel
 /// private network could have one by now. A site that uses the connection keeps it as it is.
 pub fn can_test_again(pair: &ServerPair, in_use: bool) -> bool {
     let encrypted = pair.state == PairState::Connected && pair.network == Some(PairNetwork::Encrypted);
-    !in_use && (pair.state == PairState::Failed || encrypted)
+    pair.known() && !in_use && (pair.state == PairState::Failed || encrypted)
 }
 
 /// Tries a connection again that failed, that could not be tested, or that could be a private one by now.
 pub async fn retry(user: &User, pair: &ServerPair) -> laravel::Result<()> {
+    if !pair.known() {
+        return Ok(());
+    }
     if pair.state != PairState::Failed
         && !can_test_again(pair, in_use(pair.app_server_id, pair.database_server_id).await?)
     {
@@ -314,7 +317,9 @@ pub async fn retry(user: &User, pair: &ServerPair) -> laravel::Result<()> {
         }
     }
     // Nobody has started another test in the meantime.
-    let same = ServerPair::query().filter(ServerPair::id.eq(pair.id) & ServerPair::state.eq(pair.state));
+    let same = ServerPair::query()
+        .filter(ServerPair::id.eq(pair.id) & ServerPair::state.eq(pair.state))
+        .filter(ServerPair::known_names());
     update!(same {
         state: PairState::Making,
         problem: None::<PairProblem>,
@@ -334,10 +339,7 @@ pub async fn server_ready(server_id: u64) {
 }
 
 async fn queue(server_id: u64) -> laravel::Result<()> {
-    if let Some(pair) = ServerPair::of(server_id)
-        .await?
-        .filter(|pair| PairState::OPEN.contains(&pair.state))
-    {
+    if let Some(pair) = ServerPair::of(server_id).await?.filter(ServerPair::needs_test) {
         ConnectServerPair { pair_id: pair.id }.dispatch().await?;
     }
     Ok(())
@@ -348,7 +350,9 @@ pub async fn follow_up() -> laravel::Result<()> {
     let left = ServerPair::query()
         .filter(ServerPair::app_server_id.is_in(Server::known_ids()))
         .filter(ServerPair::database_server_id.is_in(Server::known_ids()))
-        .filter(ServerPair::state.is_in(PairState::OPEN) | ServerPair::opening.is_not_null())
+        .filter(
+            (ServerPair::known_names() & ServerPair::state.is_in(PairState::OPEN)) | ServerPair::opening.is_not_null(),
+        )
         .pluck(ServerPair::id)
         .await?;
     for pair_id in left {
@@ -370,8 +374,8 @@ pub async fn advance(remote: &dyn Remote, id: u64) -> laravel::Result<Option<Spa
     if !app.known() || !database.known() {
         return Ok(None);
     }
-    if !PairState::OPEN.contains(&pair.state) {
-        if pair.opening.is_some() && claim(id).await? {
+    if !pair.needs_test() {
+        if pair.opening.is_some() && claim(&pair).await? {
             let closed = Box::pin(close(remote, id, &app, &database, pair.program())).await;
             release(id).await?;
             closed?;
@@ -410,7 +414,7 @@ pub async fn advance(remote: &dyn Remote, id: u64) -> laravel::Result<Option<Spa
             Some(_) => {}
         }
     }
-    if !claim(id).await? {
+    if !claim(&pair).await? {
         return Ok(None);
     }
     let result = Box::pin(test(remote, &pair, &mut app, &mut database)).await;
@@ -696,22 +700,22 @@ async fn forget_opening(id: u64) -> laravel::Result<()> {
     Ok(())
 }
 
-async fn claim(id: u64) -> laravel::Result<bool> {
+async fn claim(expected: &ServerPair) -> laravel::Result<bool> {
     db::transaction(async |_| {
-        let mut pair = ServerPair::query().lock_for_update().find_or_fail(id).await?;
-        if pair.at_work() {
+        let mut pair = ServerPair::query().lock_for_update().find_or_fail(expected.id).await?;
+        if pair.at_work() || pair.needs_test() != expected.needs_test() {
             return Ok(false);
         }
-        let state = if PairState::OPEN.contains(&pair.state) {
-            PairState::Testing
+        let claimed_until = Some(laravel::now().timestamp().plus(CLAIM_MINUTES.minutes()));
+        if pair.needs_test() {
+            update!(pair {
+                state: PairState::Testing,
+                claimed_until
+            })
+            .await?;
         } else {
-            pair.state
-        };
-        update!(pair {
-            state,
-            claimed_until: Some(laravel::now().timestamp().plus(CLAIM_MINUTES.minutes())),
-        })
-        .await?;
+            update!(pair { claimed_until }).await?;
+        }
         Ok(true)
     })
     .await

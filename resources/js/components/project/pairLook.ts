@@ -45,7 +45,10 @@ export const stopped = (pair: MakingPair, role: 'app' | 'database') =>
 const moves = (server: MakingServer) =>
     server.failure === null && !server.waits_for_you && server.steps.some((step) => step.status !== 'ok');
 
-export function lookOf(pair: MakingPair): MakingLook {
+type Look = MakingLook | 'unknown';
+
+export function lookOf(pair: MakingPair): Look {
+    if ([pair.state, pair.network, pair.problem].includes('unknown')) return 'unknown';
     if (stopped(pair, 'app') || stopped(pair, 'database')) return 'stopped';
     if (pair.state === 'connected') return 'connected';
     if (pair.state === 'failed') return pair.problem === 'agent' ? 'untested' : 'broken';
@@ -61,7 +64,10 @@ export function lookOf(pair: MakingPair): MakingLook {
 
 /** Whether something can change without anyone pressing a button. */
 export function atWork(pair: MakingPair): boolean {
-    if (pair.open || moves(pair.app) || moves(pair.database)) return true;
+    if (pair.open) return true;
+    // Nothing moves in a pair that only a newer version can read.
+    if (lookOf(pair) === 'unknown') return false;
+    if (moves(pair.app) || moves(pair.database)) return true;
     // A server that waits is picked up in a terminal, or on its own page.
     return ['working', 'testing', 'commands', 'waits', 'question', 'check'].includes(lookOf(pair));
 }
@@ -69,13 +75,14 @@ export function atWork(pair: MakingPair): boolean {
 /** Its servers can have a site now. */
 export const readyForSites = (pair: MakingPair) => ['connected', 'untested'].includes(lookOf(pair));
 
-const pills: Record<MakingLook, { tone: Tone; label: string }> = {
+const pills: Record<Look, { tone: Tone; label: string }> = {
     stopped: { tone: 'bad', label: 'Needs you' },
     broken: { tone: 'bad', label: 'Not connected' },
     check: { tone: 'bad', label: 'Needs you' },
     question: { tone: 'warn', label: 'Needs you' },
     waits: { tone: 'warn', label: 'Waits for you' },
     commands: { tone: 'info', label: 'Waiting' },
+    unknown: { tone: 'neutral', label: 'Unknown' },
     working: { tone: 'info', label: 'Setting up' },
     testing: { tone: 'info', label: 'Setting up' },
     untested: { tone: 'neutral', label: 'Not tested' },
@@ -85,6 +92,6 @@ const pills: Record<MakingLook, { tone: Tone; label: string }> = {
 /** The one that needs a person first, for the pill beside the name of the project. */
 export function pillOf(pairs: MakingPair[]): { tone: Tone; label: string } | undefined {
     const looks = pairs.map(lookOf);
-    const first = (Object.keys(pills) as MakingLook[]).find((look) => looks.includes(look));
+    const first = (Object.keys(pills) as Look[]).find((look) => looks.includes(look));
     return first && pills[first];
 }

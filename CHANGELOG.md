@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**New site and Project still open after an update goes back.** A server pair that the older version cannot read
+shows as **Unknown**. Sokmo still closes unused firewall openings from connection tests
+([#1280](https://github.com/sokmo-io/sokmo/issues/1280)).
+
 **Database and Tuning still open after an update goes back.** A change that the older version cannot read shows as
 **Unknown** and no longer stops recovery for other sites and servers
 ([#1280](https://github.com/sokmo-io/sokmo/issues/1280)).

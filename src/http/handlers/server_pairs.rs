@@ -386,6 +386,7 @@ impl PairProblem {
                 "The app server could not reach the database server, neither over the private network nor over the internet. Look for a firewall at DigitalOcean that covers these droplets."
             }
             Self::Panel => "Whoever started this may not manage servers any more. Try again to go on in your own name.",
+            Self::Unknown => "Sokmo cannot read what went wrong. Update Sokmo to check the connection.",
         }
     }
 }
@@ -408,8 +409,9 @@ pub async fn making(project: &Project, may_manage: bool) -> laravel::Result<Vec<
     let has_sites = Site::query().filter(Site::project_id.eq(project.id)).exists().await?;
     let mut shown = Vec::new();
     for pair in pairs {
-        if (has_sites && pair.state == PairState::Connected)
-            || server_pairs::in_use(pair.app_server_id, pair.database_server_id).await?
+        if pair.known()
+            && ((has_sites && pair.state == PairState::Connected)
+                || server_pairs::in_use(pair.app_server_id, pair.database_server_id).await?)
         {
             continue;
         }

@@ -2,7 +2,7 @@ import { Link, router } from '@inertiajs/react';
 import { useState, type ReactNode } from 'react';
 
 import { Button } from '@/components/Button';
-import { Card, CardHeader } from '@/components/Card';
+import { Card, CardBody, CardHeader } from '@/components/Card';
 import { FormAlert } from '@/components/FormAlert';
 import { Icon } from '@/components/Icon';
 import { Check, X } from '@/components/icons';
@@ -35,8 +35,23 @@ const wireOf: Record<MakingLook, WireState> = {
 export function Making({ pair, servers = [] }: { pair: MakingPair; servers?: ProjectServer[] }) {
     const { manage } = usePermissions();
     const look = lookOf(pair);
-    const wire = wireOf[look];
     const commands = useCommands(pair);
+    if (look === 'unknown') {
+        const server = ({ id, name }: MakingPair['app']) => (
+            <Link href={`/servers/${id}`} className="font-mono text-accent-fg hover:underline">
+                {name}
+            </Link>
+        );
+        return (
+            <Card as="section">
+                <CardHeader icon="link" title="Connection" description="Unknown" />
+                <CardBody className="text-[13px] text-fg-2 [overflow-wrap:anywhere]">
+                    Update Sokmo to check the connection between {server(pair.app)} and {server(pair.database)}.
+                </CardBody>
+            </Card>
+        );
+    }
+    const wire = wireOf[look];
     const marks: Record<WireState, ReactNode> = {
         connected: <Check size={12} />,
         waiting: <i className="size-2 rounded-full bg-current" />,

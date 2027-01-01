@@ -309,10 +309,13 @@ fn links(
         let is_theirs = |link: &Link| (link.server_id, link.database_server_id) == (app.public_id, keeper.public_id);
         if !links.iter().any(|(_, _, link)| is_theirs(link)) {
             let mut link = link(app, keeper, &[], &[]);
-            if pair.state == PairState::Connected {
-                link.network = pair.network.map(|network| match network {
-                    PairNetwork::Private => "private".to_owned(),
-                    PairNetwork::Encrypted => "public".to_owned(),
+            if !pair.known() {
+                link.state = LinkState::Unknown;
+            } else if pair.state == PairState::Connected {
+                link.network = pair.network.and_then(|network| match network {
+                    PairNetwork::Private => Some("private".to_owned()),
+                    PairNetwork::Encrypted => Some("public".to_owned()),
+                    PairNetwork::Unknown => None,
                 });
                 if link.state == LinkState::Waiting {
                     link.state = LinkState::Ready;

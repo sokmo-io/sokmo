@@ -1,7 +1,7 @@
 use std::net::IpAddr;
 
 use laravel::auth::{Access, policy};
-use laravel::db::Json;
+use laravel::db::{self, Json};
 use laravel::model::model;
 use laravel::prelude::*;
 use laravel::str::Uuid;
@@ -51,6 +51,8 @@ pub enum PairState {
     Testing,
     Connected,
     Failed,
+    #[serde(other)]
+    Unknown,
 }
 
 impl PairState {
@@ -63,6 +65,8 @@ pub enum PairNetwork {
     Private,
     /// Over the internet, where every connection is encrypted.
     Encrypted,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
@@ -82,6 +86,8 @@ pub enum PairProblem {
     Unreachable,
     /// Whoever started this may not do it any more.
     Panel,
+    #[serde(other)]
+    Unknown,
 }
 
 /// Who may come through the firewall of the database server, and to which of its addresses.
@@ -93,6 +99,34 @@ pub struct Opening {
 }
 
 impl ServerPair {
+    pub fn known(&self) -> bool {
+        self.state != PairState::Unknown
+            && self.network != Some(PairNetwork::Unknown)
+            && self.problem != Some(PairProblem::Unknown)
+    }
+
+    pub(crate) fn known_names() -> db::Condition {
+        let states = PairState::VARIANTS
+            .iter()
+            .copied()
+            .filter(|state| *state != PairState::Unknown);
+        let networks = PairNetwork::VARIANTS
+            .iter()
+            .copied()
+            .filter(|network| *network != PairNetwork::Unknown);
+        let problems = PairProblem::VARIANTS
+            .iter()
+            .copied()
+            .filter(|problem| *problem != PairProblem::Unknown);
+        Self::state.is_in(states)
+            & (Self::network.is_null() | Self::network.is_in(networks))
+            & (Self::problem.is_null() | Self::problem.is_in(problems))
+    }
+
+    pub(crate) fn needs_test(&self) -> bool {
+        self.known() && PairState::OPEN.contains(&self.state)
+    }
+
     /// The pair that a server is part of.
     pub async fn of(server_id: u64) -> laravel::Result<Option<Self>> {
         Self::first_where(Self::app_server_id.eq(server_id) | Self::database_server_id.eq(server_id)).await

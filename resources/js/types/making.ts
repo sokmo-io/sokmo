@@ -101,12 +101,12 @@ export interface MakingServer {
 /** An app server and a database server on their way. */
 export interface MakingPair {
     id: PublicId;
-    state: 'making' | 'testing' | 'connected' | 'failed';
-    problem: 'database' | 'agent' | 'app_agent' | 'server' | 'firewall' | 'unreachable' | 'panel' | null;
+    state: 'making' | 'testing' | 'connected' | 'failed' | 'unknown';
+    problem: 'database' | 'agent' | 'app_agent' | 'server' | 'firewall' | 'unreachable' | 'panel' | 'unknown' | null;
     message: string | null;
     detail: string | null;
     /** What the test went over. */
-    network: 'private' | 'encrypted' | null;
+    network: 'private' | 'encrypted' | 'unknown' | null;
     /** Whether DigitalOcean put both in one private network, once it has said so. */
     shares_network: boolean | null;
     /** The firewall is open for the test. */
