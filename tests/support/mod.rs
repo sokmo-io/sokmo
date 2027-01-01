@@ -19,6 +19,20 @@ use laravel::time::{Dates, ToSpan};
 use laravel::{Application, queue};
 use sokmo_github::FakeHttpClient;
 
+pub async fn upgrading_mysql(server_id: u64) -> laravel::Result<()> {
+    let id = server_id.cast_signed();
+    laravel::db::query!("ALTER TABLE server_databases DROP CONSTRAINT server_databases_state_known")
+        .statement()
+        .await?;
+    laravel::db::query!(
+        "INSERT INTO server_databases (server_id, kind, version, state, actor, created_at, updated_at)
+         VALUES ({id}, 'mysql', '9.7', 'upgrading', 'Ada', now(), now())"
+    )
+    .statement()
+    .await?;
+    Ok(())
+}
+
 /// A user who belongs to their current team with the given role...
 pub async fn member(role: TeamRole) -> laravel::Result<(User, Team)> {
     let user = User::factory().with_role(role).create().await?;

@@ -4,7 +4,7 @@ import { useState, type ReactNode } from 'react';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { Dialog } from '@/components/Dialog';
-import { FormAlert } from '@/components/FormAlert';
+import { Banner, FormAlert } from '@/components/FormAlert';
 import { ChevronRight, Clock, Eye } from '@/components/icons';
 import { StatusMark } from '@/components/StatusLed';
 import { useRoomy } from '@/hooks/useWide';
@@ -42,12 +42,13 @@ export const visitorAddress = (server: { ip_address: string | null }, question: 
 export function VisitorsCard({
     server,
     visitors,
-    manage,
+    manage: mayManage,
 }: {
     server: ServerDetail;
     visitors: ServerVisitors;
     manage: boolean;
 }) {
+    const manage = mayManage && !visitors.refusal;
     const roomy = useRoomy();
     const [drafts, setDrafts] = useState<Drafts>({});
     const [errors, setErrors] = useState<Record<string, string>>({});
@@ -110,19 +111,22 @@ export function VisitorsCard({
         return theirs.answer === 'page' && JSON.stringify(mine.page) === JSON.stringify(theirs.page);
     }
 
-    const flow = (question: VisitorQuestion) => (
-        <AnswerFlow
-            question={question}
-            server={server.id}
-            address={visitorAddress(server, question)}
-            draft={draftOf(question)}
-            sites={visitors.sites}
-            errors={errorsOf(errors, question)}
-            onChange={(draft) => change(question, draft)}
-            onEdit={manage ? () => setEditing(question) : undefined}
-            fixed={!manage}
-        />
-    );
+    const flow = (question: VisitorQuestion) =>
+        visitors[question]?.answer === 'unknown' ? (
+            <p className="text-ui text-fg-muted">Unknown</p>
+        ) : (
+            <AnswerFlow
+                question={question}
+                server={server.id}
+                address={visitorAddress(server, question)}
+                draft={draftOf(question)}
+                sites={visitors.sites}
+                errors={errorsOf(errors, question)}
+                onChange={(draft) => change(question, draft)}
+                onEdit={manage ? () => setEditing(question) : undefined}
+                fixed={!manage}
+            />
+        );
     const header = (
         <CardHeader id="visitors-title" title="Visitors without a site" icon="domain" description={roomy && INTRO} />
     );
@@ -156,6 +160,7 @@ export function VisitorsCard({
     return (
         <Card as="section" id="visitors" aria-labelledby="visitors-title" className="scroll-mt-24">
             {header}
+            {visitors.refusal && <Banner tone="info" title={visitors.refusal} className="mx-4 mb-3" />}
             {roomy ? (
                 <div className="@container border-t border-line">
                     <div className="@min-[940px]:grid @min-[940px]:grid-cols-2 @min-[940px]:grid-rows-[repeat(4,auto)]">
@@ -173,6 +178,7 @@ export function VisitorsCard({
                                         </p>
                                     </div>
                                     <When
+                                        blocked={Boolean(visitors.refusal)}
                                         waiting={visitors[question]?.waiting ?? false}
                                         changed={changed.includes(question)}
                                     />
@@ -284,7 +290,8 @@ export function VisitorsCard({
     );
 }
 
-function When({ waiting, changed }: { waiting: boolean; changed: boolean }) {
+function When({ waiting, changed, blocked }: { waiting: boolean; changed: boolean; blocked: boolean }) {
+    if (blocked) return null;
     const Mark = waiting && !changed ? Clock : Eye;
     return (
         <span className="flex shrink-0 items-center gap-1.5 text-[12px] leading-4 whitespace-nowrap text-fg-muted">
@@ -306,6 +313,9 @@ function Row({
     visitors: ServerVisitors;
     onOpen: () => void;
 }) {
+    if (visitors[question]?.answer === 'unknown') {
+        return <p className="px-4 py-3 text-ui">{questions[question].ask} · Unknown</p>;
+    }
     const said: Record<NonNullable<AnswerDraft['answer']>, ReactNode> = {
         page: draft.page ? 'Your own page' : 'Short page',
         site: `Shows ${visitors.sites.find(({ id }) => id === draft.site)?.name ?? 'a site'}`,
@@ -325,7 +335,7 @@ function Row({
                 <span className="-my-1 block truncate py-1 text-[14px] leading-5 font-medium text-fg">
                     {draft.answer ? said[draft.answer] : 'Not chosen yet'}
                 </span>
-                {visitors[question]?.waiting && draft.answer && (
+                {!visitors.refusal && visitors[question]?.waiting && draft.answer && (
                     <span className="block text-[12px] leading-4 text-fg-muted">Seen in a few minutes</span>
                 )}
             </span>

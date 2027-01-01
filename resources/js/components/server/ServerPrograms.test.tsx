@@ -124,6 +124,18 @@ it('shows both programs beside each other, and words where a bar would be empty'
     expect(text).toContain('Apr 2034');
 });
 
+it('shows an unfamiliar state beside the other program without offering a start or retry', () => {
+    const text = strip({
+        programs: [postgres, { ...mysql, state: 'unknown', running: null }],
+        installation: { ...installation, state: 'unknown' },
+        can_start: true,
+    }).textContent;
+    expect(text).toContain('PostgreSQL 18.1');
+    expect(text).toContain('MySQL 9.7');
+    expect(text).toContain('Unknown');
+    expect(text).not.toMatch(/Start MySQL|Try again|not installed|Installing/);
+});
+
 it('says that a program is stopped, and nothing about its connections then', () => {
     const card = strip({ programs: [postgres, { ...mysql, running: false }] }).querySelector(
         'article[aria-label="MySQL 9.7.4"]',

@@ -37,6 +37,8 @@ pub enum VisitorQuestion {
     Address,
     /// A domain points to the server, and no site has it.
     Domain,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
@@ -47,20 +49,43 @@ pub enum VisitorChoice {
     Send,
     /// The connection closes.
     Nothing,
+    #[serde(other)]
+    Unknown,
 }
 
 impl VisitorQuestion {
     pub const ALL: [Self; 2] = [Self::Address, Self::Domain];
 
-    pub fn engine(self) -> Question {
+    pub fn engine(self) -> laravel::Result<Question> {
         match self {
-            Self::Address => Question::Address,
-            Self::Domain => Question::Domain,
+            Self::Address => Ok(Question::Address),
+            Self::Domain => Ok(Question::Domain),
+            Self::Unknown => Err(laravel::Error::msg(VisitorAnswer::UPDATE)),
         }
     }
 }
 
 impl VisitorAnswer {
+    pub(crate) const UPDATE: &str = "Update Sokmo before changing what visitors see on this server.";
+
+    pub(crate) fn known_names() -> laravel::db::Condition {
+        let choices = VisitorChoice::VARIANTS
+            .iter()
+            .copied()
+            .filter(|choice| *choice != VisitorChoice::Unknown);
+        Self::question.is_in(VisitorQuestion::ALL) & Self::answer.is_in(choices)
+    }
+
+    pub(crate) fn known(&self) -> bool {
+        self.question != VisitorQuestion::Unknown && self.answer != VisitorChoice::Unknown
+    }
+
+    pub(crate) async fn blocks_removal(site: &crate::models::Site) -> laravel::Result<bool> {
+        let answers = Self::query().filter(Self::server_id.eq(site.server_id));
+        Ok(answers.filter(!Self::known_names()).exists().await?
+            && Self::query().filter(Self::site_id.eq(site.id)).exists().await?)
+    }
+
     pub async fn on(server_id: u64) -> laravel::Result<Vec<Self>> {
         Self::query()
             .filter(Self::server_id.eq(server_id))
@@ -72,14 +97,18 @@ impl VisitorAnswer {
     /// The questions that this site answers.
     pub async fn by_site(site_id: u64) -> laravel::Result<Vec<VisitorQuestion>> {
         Self::query()
+            .filter(Self::question.is_in(VisitorQuestion::ALL))
             .filter(Self::site_id.eq(site_id) & Self::answer.eq(VisitorChoice::Site))
             .order_by(Self::question)
             .pluck(Self::question)
             .await
     }
 
-    pub fn engine(&self) -> Answer {
-        match (self.answer, self.site_id, &self.address) {
+    pub fn engine(&self) -> Option<Answer> {
+        if !self.known() {
+            return None;
+        }
+        Some(match (self.answer, self.site_id, &self.address) {
             (VisitorChoice::Site, Some(id), _) => Answer::Site { id },
             (VisitorChoice::Send, _, Some(to)) => Answer::Send { to: to.clone() },
             (VisitorChoice::Nothing, ..) => Answer::Nothing,
@@ -90,20 +119,21 @@ impl VisitorAnswer {
                     logo: self.logo.as_deref().map(Base64::encode_string),
                 }),
             },
-        }
+        })
     }
 }
 
 /// Both answers of a server, as its agent takes them.
-pub fn visitors(answers: &[VisitorAnswer]) -> Visitors {
-    let answer = |question| {
-        answers
-            .iter()
-            .find(|answer| answer.question == question)
-            .map(VisitorAnswer::engine)
-    };
-    Visitors {
-        address: answer(VisitorQuestion::Address),
-        domain: answer(VisitorQuestion::Domain),
+pub fn visitors(answers: &[VisitorAnswer]) -> Option<Visitors> {
+    // The agent replaces the whole file, including any questions that this panel cannot name.
+    let mut visitors = Visitors::default();
+    for row in answers {
+        let slot = match row.question {
+            VisitorQuestion::Address => &mut visitors.address,
+            VisitorQuestion::Domain => &mut visitors.domain,
+            VisitorQuestion::Unknown => return None,
+        };
+        *slot = Some(row.engine()?);
     }
+    Some(visitors)
 }

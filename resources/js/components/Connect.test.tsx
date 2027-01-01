@@ -51,6 +51,11 @@ function view(changes: Partial<ServerDetail>) {
 /** What a person reads and copies, without the colours. */
 const words = (html: string) =>
     Object.assign(document.createElement('div'), { innerHTML: html }).textContent.replaceAll('\u00a0', ' ');
+it('names a program of unknown state on the server overview', () => {
+    const programs: ServerDetail['programs'] = [{ kind: 'mysql', version: '9.7', state: 'unknown' }];
+    expect(words(view({ status: 'ready', programs }))).toContain('MySQL 9.7 · Unknown');
+});
+
 it('requires an owner to verify an unpinned host before provisioning', () => {
     const html = view({ host_key_fingerprint: null });
     expect(words(html)).toContain('ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub');

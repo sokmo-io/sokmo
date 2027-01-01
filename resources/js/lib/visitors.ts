@@ -43,7 +43,7 @@ const withoutHttps = (to: string) => to.replace(/^https:\/\//i, '');
 
 export function asDraft(saved: VisitorAnswer | null | undefined): AnswerDraft {
     return {
-        answer: saved?.answer ?? null,
+        answer: saved?.answer === 'unknown' ? null : (saved?.answer ?? null),
         site: saved?.site ?? null,
         to: withoutHttps(saved?.to ?? ''),
         page: saved?.page ?? null,

@@ -199,6 +199,7 @@ pub(super) async fn restart_first(
         .await?;
     } else {
         ServerDatabase::query()
+            .filter(ServerDatabase::known_state())
             .filter(ServerDatabase::server_id.eq(server.id))
             .update()
             .restart_pending(true)

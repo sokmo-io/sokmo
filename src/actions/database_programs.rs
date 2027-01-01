@@ -270,6 +270,12 @@ pub async fn refusals(
     let mut bound = Bound::of(&ids).await?;
     let there = |server: &Server| programs.get(&server.id).and_then(|programs| second(programs));
     let refusal = |server: &Server, kind: DatabaseKind, bound: Option<&Bound>| {
+        if programs
+            .get(&server.id)
+            .is_some_and(|all| all.iter().any(|one| one.state == ProgramState::Unknown))
+        {
+            return Some(ProgramState::UPDATE.to_owned());
+        }
         match there(server) {
             Some(there) if there == kind => return too_old(server, kind),
             Some(there) => return Some(other_program(there)),
@@ -387,9 +393,8 @@ pub(super) async fn begin(
         Some(added) if added.state == ProgramState::Ready && added.program() == kind => {
             invalid!(of_kind() => format!("{} has {name} {} already.", server.name, added.version));
         }
-        Some(added) if !added.failed() => {
-            invalid!(of_kind() => other_program(added.program()));
-        }
+        Some(added) if added.state == ProgramState::Unknown => invalid!(of_kind() => ProgramState::UPDATE),
+        Some(added) if !added.failed() => invalid!(of_kind() => other_program(added.program())),
         _ => {}
     }
     if let Some(bound) = Bound::of(&[server.id]).await?.remove(&server.id) {
@@ -485,6 +490,7 @@ pub enum Standing {
     Ready,
     /// The setup of the site begins when it is there.
     Installing,
+    Unknown,
     /// Why there is none.
     Missing(laravel::Error),
 }
@@ -501,6 +507,7 @@ pub async fn standing(site: &Site) -> laravel::Result<Standing> {
     Ok(match added {
         Some(added) if added.state == ProgramState::Ready => Standing::Ready,
         Some(added) if added.installing() => Standing::Installing,
+        Some(added) if added.state == ProgramState::Unknown => Standing::Unknown,
         added => {
             let server = Server::find_or_fail(server_id).await?;
             Standing::Missing(

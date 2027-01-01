@@ -305,6 +305,9 @@ pub async fn retry(user: &User, pair: &ServerPair) -> laravel::Result<()> {
     if pair.problem == Some(PairProblem::Database) {
         let server = Server::find_or_fail(pair.database_server_id).await?;
         let added = ServerDatabase::on(server.id).await?;
+        if added.as_ref().is_some_and(|added| added.state == ProgramState::Unknown) {
+            invalid!(pair => ProgramState::UPDATE);
+        }
         let other = added.as_ref().filter(|added| !added.failed());
         if let Some(other) = other.filter(|added| added.program() != pair.program()) {
             invalid!(pair => database_programs::other_program(other.program()));
@@ -374,13 +377,16 @@ pub async fn advance(remote: &dyn Remote, id: u64) -> laravel::Result<Option<Spa
     if !app.known() || !database.known() {
         return Ok(None);
     }
-    if !pair.needs_test() {
+    let close_unused = async || {
         if pair.opening.is_some() && claim(&pair).await? {
             let closed = Box::pin(close(remote, id, &app, &database, pair.program())).await;
             release(id).await?;
             closed?;
         }
-        return Ok(None);
+        Ok(None)
+    };
+    if !pair.needs_test() {
+        return close_unused().await;
     }
     if [&app, &database]
         .iter()
@@ -391,6 +397,7 @@ pub async fn advance(remote: &dyn Remote, id: u64) -> laravel::Result<Option<Spa
     if pair.program() != DatabaseKind::Postgresql {
         match ServerDatabase::on(database.id).await? {
             None => return Box::pin(install(&pair, &database)).await,
+            Some(added) if added.state == ProgramState::Unknown => return close_unused().await,
             Some(added) if added.program() != pair.program() => {
                 if added.failed() {
                     return Box::pin(install(&pair, &database)).await;

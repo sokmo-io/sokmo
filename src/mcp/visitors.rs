@@ -7,7 +7,7 @@ use laravel::validation::Validate;
 use sokmo_mcp::{Caller, PanelError};
 
 use super::{Result, admin_required, find_site, internal, refused, signed};
-use crate::actions::server_visitors::{self, Wish};
+use crate::actions::server_visitors::{self, Choice, Wish};
 use crate::models::{Server, ServerPolicy, ServerStatus, User, VisitorAnswer, VisitorChoice, VisitorQuestion};
 use crate::services::dns::Resolver;
 use crate::services::remote::Remote;
@@ -42,6 +42,7 @@ pub(super) async fn of(caller: &Caller, servers: &[Server]) -> Result<HashMap<u6
                 VisitorChoice::Page | VisitorChoice::Site => sokmo_mcp::VisitorChoice::Page,
                 VisitorChoice::Send => sokmo_mcp::VisitorChoice::Send,
                 VisitorChoice::Nothing => sokmo_mcp::VisitorChoice::Nothing,
+                VisitorChoice::Unknown => continue,
             },
             site_id,
             to: answer.address,
@@ -52,6 +53,7 @@ pub(super) async fn of(caller: &Caller, servers: &[Server]) -> Result<HashMap<u6
         match answer.question {
             VisitorQuestion::Address => server.address = Some(view),
             VisitorQuestion::Domain => server.domain = Some(view),
+            VisitorQuestion::Unknown => continue,
         }
     }
     Ok(found)
@@ -91,10 +93,10 @@ pub(super) async fn set(
     };
     let wish = Wish {
         answer: match input.answer {
-            sokmo_mcp::VisitorChoice::Page => VisitorChoice::Page,
-            sokmo_mcp::VisitorChoice::Site => VisitorChoice::Site,
-            sokmo_mcp::VisitorChoice::Send => VisitorChoice::Send,
-            sokmo_mcp::VisitorChoice::Nothing => VisitorChoice::Nothing,
+            sokmo_mcp::VisitorChoice::Page => Choice::Page,
+            sokmo_mcp::VisitorChoice::Site => Choice::Site,
+            sokmo_mcp::VisitorChoice::Send => Choice::Send,
+            sokmo_mcp::VisitorChoice::Nothing => Choice::Nothing,
         },
         site,
         to: input.to,

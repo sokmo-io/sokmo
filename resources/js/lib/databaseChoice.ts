@@ -104,7 +104,7 @@ export function databaseWarning(
     return `Your app ${madeFor}. Run its tests on ${chosen} first.`;
 }
 
-export type CardState = 'ready' | 'installing' | 'new' | 'file';
+export type CardState = 'ready' | 'installing' | 'unknown' | 'new' | 'file';
 
 export interface DatabaseCard {
     kind: NewDatabase;
@@ -127,6 +127,13 @@ export function databaseCard(
     if (kind === 'sqlite') return { kind, state: 'file' };
     if (!host) return { kind, state: 'new', refusal: 'This project has no database server that is ready.' };
     const program = host.programs.find((program) => program.kind === kind && program.state !== 'failed');
+    if (program?.state === 'unknown') {
+        return {
+            kind,
+            state: 'unknown',
+            refusal: host.refusals[kind] ?? 'Unknown database program state. Update Sokmo to continue.',
+        };
+    }
     const refusal = driverRefusal(kind, project) ?? guest?.[kind] ?? host.refusals[kind];
     if (program) return { kind, state: program.state === 'ready' ? 'ready' : 'installing', program, refusal };
     return { kind, state: 'new', refusal };

@@ -245,6 +245,15 @@ it.each([
     expect(atWork({ ...saved, open: true })).toBe(true);
 });
 
+it('does not promise progress or poll for an unfamiliar installation step', () => {
+    const database = server('db-1', { steps: [{ ...step('Install MySQL 9.7'), status: 'unknown' }] });
+    const making: MakingPair = { ...pair, state: 'making', network: null, database };
+    show(making);
+    expect(text()).toContain('Unknown');
+    expect(text()).not.toContain('few minutes');
+    expect(atWork(making)).toBe(false);
+});
+
 it('says which server stopped, and tries only that one again', () => {
     const post = vi.spyOn(router, 'post').mockImplementation(() => {});
     show({

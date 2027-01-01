@@ -526,7 +526,7 @@ export interface NewProgram {
 export interface ProgramInstallation {
     kind: DatabaseKind;
     version: string;
-    state: 'installing' | 'failed';
+    state: 'installing' | 'failed' | 'unknown';
     error: string | null;
     log: OutputLine[];
     started_at: Timestamp;
@@ -654,7 +654,7 @@ export interface OwnPage {
 }
 
 export interface VisitorAnswer {
-    answer: VisitorChoice;
+    answer: VisitorChoice | 'unknown';
     /** The server has not confirmed it yet. */
     waiting: boolean;
     site: PublicId | null;
@@ -664,6 +664,7 @@ export interface VisitorAnswer {
 }
 
 export interface ServerVisitors {
+    refusal?: string;
     /** The agent version that the server still needs for this. */
     agent_needed?: string;
     /** Null while nobody has answered: the web server does what it did before. */

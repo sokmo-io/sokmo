@@ -95,6 +95,13 @@ impl From<&str> for Stopped {
 
 impl RemoveSite {
     async fn carry_out(&self, remote: &dyn Remote, resolver: &Resolver, site: &Site) -> Result<Removed, Stopped> {
+        if self.instead.as_ref().is_some_and(Checked::unknown)
+            || VisitorAnswer::blocks_removal(site)
+                .await
+                .map_err(|_| "Could not check visitor answers. Try again.")?
+        {
+            return Err(VisitorAnswer::UPDATE.into());
+        }
         // Before anything else: the number can belong to another site, and each server has to compare the copies.
         let Some((app, connection, version)) = Box::pin(reach(remote, site)).await? else {
             return Ok(Removed {
@@ -252,7 +259,7 @@ impl RemoveSite {
                 meta["number_taken"] = true.into();
                 // The server shows the site that has the number now. A question without a row keeps its answer.
                 VisitorAnswer::query()
-                    .filter(VisitorAnswer::site_id.eq(site.id))
+                    .filter(VisitorAnswer::site_id.eq(site.id) & VisitorAnswer::known_names())
                     .delete()
                     .await?;
             }

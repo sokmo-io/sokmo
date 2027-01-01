@@ -195,7 +195,7 @@ async fn can_start(site: &Site) -> laravel::Result<bool> {
     // So does one whose database program is being installed: the end of that sends the setup again.
     Ok(!matches!(
         database_programs::standing(site).await?,
-        Standing::Installing
+        Standing::Installing | Standing::Unknown
     ))
 }
 
@@ -339,8 +339,10 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
         )));
     }
 
-    if let Standing::Missing(reason) = database_programs::standing(site).await? {
-        return Err(reason);
+    match database_programs::standing(site).await? {
+        Standing::Unknown => return Err(laravel::Error::msg(crate::models::ProgramState::UPDATE)),
+        Standing::Missing(reason) => return Err(reason),
+        Standing::Installing | Standing::Ready => {}
     }
 
     let target = site.target()?;

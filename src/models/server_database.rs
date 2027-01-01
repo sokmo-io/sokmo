@@ -57,6 +57,12 @@ pub enum ProgramState {
     /// The panel lost the server during the job, or right after a failure. The program can be there, also
     /// partly, so it stays the only choice until the server says what it has. Pages read "failed".
     Unclear,
+    #[serde(other)]
+    Unknown,
+}
+
+impl ProgramState {
+    pub(crate) const UPDATE: &str = "Unknown database program state. Update Sokmo to continue.";
 }
 
 /// What each program of a server uses, from the agent's last answer.
@@ -89,6 +95,15 @@ pub struct ServerProgram {
 }
 
 impl ServerDatabase {
+    pub(crate) fn known_state() -> laravel::db::Condition {
+        Self::state.is_in(
+            ProgramState::VARIANTS
+                .iter()
+                .copied()
+                .filter(|state| *state != ProgramState::Unknown),
+        )
+    }
+
     pub async fn on(server_id: u64) -> laravel::Result<Option<Self>> {
         Self::first_where(Self::server_id.eq(server_id)).await
     }
@@ -173,8 +188,12 @@ impl Server {
             kind: added.program(),
             version: added.version.clone(),
             state: added.shown(),
-            restart_pending: added.restart_pending,
-            unreachable_on: unreachable_on(added.program()),
+            restart_pending: added.state != ProgramState::Unknown && added.restart_pending,
+            unreachable_on: if added.state == ProgramState::Unknown {
+                Vec::new()
+            } else {
+                unreachable_on(added.program())
+            },
         });
         own.into_iter().chain(added).collect()
     }

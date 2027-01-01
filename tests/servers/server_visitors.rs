@@ -718,7 +718,7 @@ async fn a_removed_site_becomes_the_standard_page(app: Application) -> laravel::
     page.assert_inertia()
         .equals("visitors.domain.answer", "page")
         .equals("visitors.domain.site", Value::Null);
-    assert_eq!(shop.answers().await?[0].engine(), Answer::Page { own: None });
+    assert_eq!(shop.answers().await?[0].engine(), Some(Answer::Page { own: None }));
     assert!(server_visitors::supported(&shop.server));
     Ok(())
 }

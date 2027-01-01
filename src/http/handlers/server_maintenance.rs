@@ -60,9 +60,15 @@ async fn prepare(
     {
         invalid!(operation => "Switch this server to the Sokmo agent first.");
     }
-    let second = ServerDatabase::on(server.id)
-        .await?
-        .filter(|program| program.state == ProgramState::Ready);
+    let second = ServerDatabase::on(server.id).await?;
+    if matches!(operation, Operation::RestartDatabase)
+        && second
+            .as_ref()
+            .is_some_and(|program| program.state == ProgramState::Unknown)
+    {
+        invalid!(operation => ProgramState::UPDATE);
+    }
+    let second = second.filter(|program| program.state == ProgramState::Ready);
     // The page offers a restart for this too.
     let is_away = |kind| server.database_unreachable.iter().any(|(away, _)| *away == kind);
     let (action, command) = match operation {

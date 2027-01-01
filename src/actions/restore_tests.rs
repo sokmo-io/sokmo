@@ -340,6 +340,9 @@ pub async fn refused(server: &Server, backup: &Backup) -> laravel::Result<Option
         return Ok(None);
     }
     let here = ServerDatabase::on(server.id).await?;
+    if here.as_ref().is_some_and(|row| row.state == ProgramState::Unknown) {
+        return Ok(Some(ProgramState::UPDATE.to_owned()));
+    }
     let older = here.is_some_and(|here| backup.newer_than(Some(&here.version)));
     Ok(older.then(|| JobProblem::OlderPostgres.message_for(kind).to_owned()))
 }
@@ -440,8 +443,16 @@ pub(super) async fn in_the_way(server_id: u64, test: &BackupRestore) -> laravel:
     if copies.exists().await? {
         return Ok(true);
     }
-    let installing = ServerDatabase::server_id.eq(server_id) & ServerDatabase::state.eq(ProgramState::Installing);
-    if ServerDatabase::query().filter(installing).exists().await? {
+    let program = Backup::query()
+        .filter(Backup::id.eq(test.backup_id.unwrap_or_default()))
+        .select_column(Backup::database_kind);
+    let installing = ServerDatabase::state.eq(ProgramState::Installing);
+    let unknown = !ServerDatabase::known_state() & ServerDatabase::kind.is_in(program);
+    if ServerDatabase::query()
+        .filter(ServerDatabase::server_id.eq(server_id) & (installing | unknown))
+        .exists()
+        .await?
+    {
         return Ok(true);
     }
     let build = SiteBuild::open().filter(SiteBuild::deployment_id.eq(Deployment::id));

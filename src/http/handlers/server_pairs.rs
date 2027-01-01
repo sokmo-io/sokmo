@@ -437,6 +437,7 @@ impl MakingPair {
                 key: kind.key().to_owned(),
                 label: format!("Install {} {}", kind.name(), pair.database_version),
                 status: match state {
+                    Some(ProgramState::Unknown) => StepStatus::Unknown,
                     Some(ProgramState::Ready) => StepStatus::Ok,
                     Some(ProgramState::Installing) => StepStatus::Running,
                     Some(ProgramState::Failed) => StepStatus::Failed,

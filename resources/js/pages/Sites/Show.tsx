@@ -9,6 +9,7 @@ import { FirstDeploy } from '@/components/FirstDeploy';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { Reaction, WentDown, Who } from '@/components/notifications/Outages';
 import { PageHeader } from '@/components/PageHeader';
+import { UnknownProgram } from '@/components/server/ServerPrograms';
 import { useSiteRestart } from '@/components/site/restart';
 import { RestartDialog } from '@/components/site/RestartDialog';
 import { SetupBanner } from '@/components/site/SetupBanner';
@@ -99,6 +100,7 @@ function SitesShow(page: SiteShowPageProps) {
     const canManage = page.can_manage === true;
     const pageErrors = usePage().props.errors as Record<string, string | undefined> | undefined;
     const state = siteReadiness(page);
+    const setupNews = page.setup_database?.state === 'unknown' ? null : state.setupNews;
     const canDeploy = page.can_deploy === true && !state.removing;
     const { deploying, environmentPending, setupBusy, setUp } = state;
     /** A form on the page has changes that are not saved. */
@@ -227,14 +229,15 @@ function SitesShow(page: SiteShowPageProps) {
                 messages={actionErrorKeys.map((key) => rollback.errors[key] ?? pageErrors?.[key])}
             />
             {state.setup === 'unknown' && <SiteUnknown />}
-            {state.setupNews && (
+            <UnknownProgram program={page.setup_database} />
+            {setupNews && (
                 <SetupBanner
                     stage={page.setup_stage}
                     php={site.php_version}
                     output={page.setup_php ?? []}
                     installation={page.setup_database}
                     hasDatabase={database_choice === 'local' || database_choice === 'server'}
-                    status={state.setupNews}
+                    status={setupNews}
                     error={site.setup_error}
                     errorCode={site.setup_error_code}
                     serverName={site.server_name}

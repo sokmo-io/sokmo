@@ -216,6 +216,7 @@ async fn site_setup(site: &Site) -> Result<Option<sokmo_mcp::SiteSetup>> {
         SetupStatus::Unknown => "unknown",
         SetupStatus::Pending => match standing(site).await.map_err(internal)? {
             Standing::Installing => "installing_database",
+            Standing::Unknown => "unknown",
             _ => "waiting",
         },
     };
@@ -1288,6 +1289,7 @@ impl PanelApi for Panel {
                                 state: match program.state {
                                     ProgramState::Installing => "installing",
                                     ProgramState::Ready => "ready",
+                                    ProgramState::Unknown => "unknown",
                                     ProgramState::Failed | ProgramState::Unclear => "failed",
                                 }
                                 .to_owned(),

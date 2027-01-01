@@ -183,6 +183,31 @@ async fn opening(pair: &mut ServerPair) -> laravel::Result<()> {
 }
 
 #[laravel::test]
+async fn an_unfamiliar_program_only_closes_the_opening_after_the_claim_expires(
+    app: Application,
+) -> laravel::Result<()> {
+    let (_, team) = owner().await?;
+    let (mut pair, _, data) = pair(&team, "web").await?;
+    crate::support::upgrading_mysql(data.id).await?;
+    opening(&mut pair).await?;
+    update!(pair {
+        database_kind: "mysql",
+        database_version: "9.7",
+        state: PairState::Testing,
+        claimed_until: Some(laravel::now().minus(1.minute()).timestamp()),
+    })
+    .await?;
+
+    let runner = FakeRemote::new().install(&app);
+    app.job(ConnectServerPair { pair_id: pair.id }).await.assert_succeeded();
+    assert_eq!(runner.keys(), ["database.close"]);
+    let left = ServerPair::find_or_fail(pair.id).await?;
+    assert!(left.opening.is_none() && left.claimed_until.is_none());
+    assert_eq!(left.state, PairState::Testing);
+    Ok(())
+}
+
+#[laravel::test]
 async fn the_worker_only_closes_the_recorded_opening_and_tries_again_if_it_has_to(
     app: Application,
 ) -> laravel::Result<()> {

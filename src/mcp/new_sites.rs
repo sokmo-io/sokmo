@@ -15,7 +15,7 @@ use crate::actions::build_memory::too_small;
 use crate::actions::php_versions::cannot_host;
 use crate::actions::server_builds::cannot_build;
 use crate::actions::sites::usual_database;
-use crate::models::{BuildsOn, Runtime, Server, ServerRole, ServerStatus, Site};
+use crate::models::{BuildsOn, ProgramState, Runtime, Server, ServerRole, ServerStatus, Site};
 use crate::services::build_file::{self, program_of};
 use crate::services::github::{Detection, GitHub, ONLY_THE_TOP};
 use crate::services::recognise::{Answer, Apps, Certainty, Database, Feature, Kind, Project, Reason, plain_name};
@@ -817,7 +817,13 @@ async fn installs_first(
         None => None,
     };
     let keeper = host.as_ref().unwrap_or(server);
-    let there = keeper.keeps(program).await.map_err(internal)?;
+    let programs = keeper.programs().await.map_err(internal)?;
+    if programs.iter().any(|one| one.state == ProgramState::Unknown) {
+        return Ok(Some(ProgramState::UPDATE.to_owned()));
+    }
+    let there = programs
+        .iter()
+        .any(|one| one.kind == program && one.state == ProgramState::Ready);
     Ok((!there).then(|| {
         format!(
             "Sokmo installs {} on {} first. site_status has setup until the site is ready for a deploy.",

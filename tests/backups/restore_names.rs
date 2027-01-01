@@ -270,6 +270,7 @@ async fn scheduled_copy(shop: &Site) -> laravel::Result<(BackupPlan, i64)> {
         site_name: &shop.name,
         domain: &shop.domain,
         database_name: "shop",
+        database_kind: &shop.database_kind,
         actor: "The schedule",
         status: BackupStatus::Succeeded,
         first: true,
@@ -419,6 +420,40 @@ async fn unknown_runtime_restores(app: Application) -> laravel::Result<()> {
     assert!(held.stopping.is_none() && held.finished_at.is_none());
     assert_eq!(remote.connections.load(std::sync::atomic::Ordering::Relaxed), 0);
     restores::advance(&remote, &Resolver::default(), next).await?;
+    assert_eq!(remote.connections.load(std::sync::atomic::Ordering::Relaxed), 1);
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_unfamiliar_program_holds_only_its_queued_weekly_test(_app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = owner().await?;
+    let mut mysql = site(&team).await?;
+    update!(mysql { database_kind: "mysql" }).await?;
+    let mut postgres = site(&team).await?;
+    update!(postgres {
+        server_id: mysql.server_id
+    })
+    .await?;
+    let weekly = async |shop: &Site| -> laravel::Result<u64> {
+        let (_, copy) = scheduled_copy(shop).await?;
+        let test = queued(shop).await?.cast_signed();
+        db::query!("UPDATE backup_restores SET purpose = 'weekly_test', backup_id = {copy} WHERE id = {test}")
+            .update()
+            .await?;
+        Ok(test.cast_unsigned())
+    };
+    let waits = weekly(&mysql).await?;
+    let next = weekly(&postgres).await?;
+    crate::support::upgrading_mysql(mysql.server_id).await?;
+    let remote = FakeRemote::new().refusing("offline");
+    let resolver = Resolver::default();
+    restores::advance(&remote, &resolver, waits).await?;
+    assert_eq!(remote.connections.load(std::sync::atomic::Ordering::Relaxed), 0);
+    let held = BackupRestore::find_or_fail(waits).await?;
+    assert_eq!(held.status, RestoreStatus::Queued);
+    assert!(held.claimed_at.is_none() && held.job_id.is_none());
+    restores::advance(&remote, &resolver, next).await?;
     assert_eq!(remote.connections.load(std::sync::atomic::Ordering::Relaxed), 1);
     Ok(())
 }

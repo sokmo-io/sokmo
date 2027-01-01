@@ -1,4 +1,5 @@
 import { expect, it } from 'vite-plus/test';
+import type { ServerProgram } from '@/types/models';
 
 import {
     chosenDatabase,
@@ -63,7 +64,7 @@ it('warns in one sentence when the app is made for another one', () => {
 });
 
 it('says how a program stands on the server', () => {
-    const program = (state: 'installing' | 'ready' | 'failed') => ({
+    const program = (state: ServerProgram['state']) => ({
         kind: 'mysql' as const,
         version: '9.7',
         state,
@@ -71,13 +72,16 @@ it('says how a program stands on the server', () => {
         sites: [],
         used_by: 0,
     });
-    const host = (state?: 'installing' | 'ready' | 'failed', refusals: { mysql?: string; mariadb?: string } = {}) => ({
+    const host = (state?: ServerProgram['state'], refusals: { mysql?: string; mariadb?: string } = {}) => ({
         programs: state ? [program(state)] : [],
         memory: null,
         refusals,
     });
     expect(databaseCard('mysql', host('ready')).state).toBe('ready');
     expect(databaseCard('mysql', host('installing')).state).toBe('installing');
+    const unknown = databaseCard('mysql', host('unknown'));
+    expect(unknown.state).toBe('unknown');
+    expect(unknown.refusal).toContain('Update Sokmo');
     // One that failed can be tried again, and nothing of it is there.
     expect(databaseCard('mysql', host('failed'))).toEqual({ kind: 'mysql', state: 'new', refusal: undefined });
     expect(databaseCard('mysql', host(undefined, { mysql: 'No room.' })).refusal).toBe('No room.');

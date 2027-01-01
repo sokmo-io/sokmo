@@ -2,9 +2,10 @@ use crate::backup_retention::{clean, good, path, world};
 use crate::support::backups::{World, confirmed, job, remote, server, site};
 use crate::support::{FakeRemote, owner, s3};
 use app::actions::{after_restore, backup_plans, backups, restore_tests, restores, retention};
-use app::jobs::{FollowBackup, StartBackup};
+use app::jobs::{FollowBackup, RemoveSite, StartBackup};
 use app::models::{
     Backup, BackupEvery, BackupKind, BackupPlan, BackupRestore, BackupStatus, BackupTrigger, RestoreStatus, Site,
+    VisitorAnswer, VisitorChoice, VisitorQuestion,
 };
 use app::services::public_http::Resolver;
 use laravel::model::{create, update};
@@ -65,6 +66,45 @@ async fn insert(site: &Site, status: BackupStatus) -> laravel::Result<u64> {
 async fn queued_as_unknown(site: &Site) -> laravel::Result<u64> {
     // A site can have one with a known status beside it, but not two of those.
     insert(site, BackupStatus::Unknown).await
+}
+
+#[laravel::test]
+async fn an_unfamiliar_replacement_stops_removal_before_it_stops_a_backup(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = owner().await?;
+    let mut shop = site(&team).await?;
+    let backup = queued(&shop).await?;
+    create!(VisitorAnswer {
+        server_id: shop.server_id,
+        question: VisitorQuestion::Domain,
+        answer: VisitorChoice::Site,
+        site_id: Some(shop.id),
+    })
+    .await?;
+    let removal_id = laravel::str::uuid();
+    update!(shop {
+        removing_at: laravel::now(),
+        removal_id,
+    })
+    .await?;
+    let remote = remote(&server("0.17.0"));
+    let connections = remote.connections.clone();
+    remote.install(&app);
+    app.job(RemoveSite {
+        site_id: shop.id,
+        removal_id,
+        instead: Some(serde_json::from_value(json!({"answer":"redirect"}))?),
+    })
+    .await
+    .assert_succeeded();
+    assert_eq!(connections.load(std::sync::atomic::Ordering::Relaxed), 0);
+    assert_eq!(Backup::find_or_fail(backup).await?.status, BackupStatus::Queued);
+    let site = Site::find_or_fail(shop.id).await?;
+    assert_eq!(
+        site.removal_error.as_deref(),
+        Some("Update Sokmo before changing what visitors see on this server.")
+    );
+    Ok(())
 }
 
 #[laravel::test]

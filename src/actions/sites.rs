@@ -226,6 +226,7 @@ pub async fn retry_setup(user: &User, site: Site) -> laravel::Result<()> {
     let domain = site.domain.clone();
     match database_programs::standing(&site).await? {
         Standing::Ready => {}
+        Standing::Unknown => invalid!(setup => ProgramState::UPDATE),
         Standing::Installing => {
             let name = site.database_program().name();
             invalid!(setup => format!("{name} is being installed. The setup starts by itself when it is there."));
@@ -391,6 +392,9 @@ async fn give_program(
         let queued = database_programs::begin(user, server, kind.key(), &version, &asked).await?;
         return Ok((true, queued));
     };
+    if there.state == ProgramState::Unknown {
+        invalid!(database_kind => ProgramState::UPDATE);
+    }
     if version.is_some_and(|version| version != there.version) {
         let (server, name, version) = (&server.name, kind.name(), &there.version);
         invalid!(database_version => format!("{server} has {name} {version}, one for all its sites. Choose that one."));
@@ -874,6 +878,9 @@ pub async fn remove(
         }
         if copies.is_some_and(|copies| !valid_copies(copies, &site.database_name())) {
             invalid!(drop_database => "One of these names is not a copy of this database. Look again at what goes with it.");
+        }
+        if VisitorAnswer::blocks_removal(&site).await? {
+            invalid!(confirmation => VisitorAnswer::UPDATE);
         }
         if gone {
             let open = Box::pin(server_removal::forget(user, &servers, vec![site], logins)).await?;

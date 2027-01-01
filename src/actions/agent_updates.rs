@@ -554,6 +554,7 @@ async fn save(
     }
     if let Some(restart_pending) = helper.database_restart_pending {
         ServerDatabase::query()
+            .filter(ServerDatabase::known_state())
             .filter(ServerDatabase::server_id.eq(server.id) & ServerDatabase::restart_pending.eq(!restart_pending))
             .update()
             .restart_pending(restart_pending)

@@ -409,7 +409,7 @@ export interface ServerProgram {
     kind: DatabaseKind;
     /** The one somebody chose, such as "18" or "9.7". */
     version: string;
-    state: 'installing' | 'ready' | 'failed';
+    state: 'installing' | 'ready' | 'failed' | 'unknown';
     /** New settings wait for its restart. */
     restart_pending?: boolean;
     /** Sites on other servers use these addresses, and it does not listen there until its restart. */

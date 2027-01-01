@@ -34,7 +34,7 @@ const LOOKUP: Duration = Duration::from_secs(3);
 #[derive(Clone, Debug)]
 pub struct Wish {
     #[validate(required)]
-    pub answer: VisitorChoice,
+    pub answer: Choice,
     /// For `site`.
     pub site: Option<Uuid>,
     /// For `send`.
@@ -44,6 +44,16 @@ pub struct Wish {
     pub text: Option<String>,
     /// The version of a logo that this server has already, or a new picture in base64.
     pub logo: Option<String>,
+}
+
+/// Input stays strict even when the database holds a newer choice.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, laravel::prelude::Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum Choice {
+    Page,
+    Site,
+    Send,
+    Nothing,
 }
 
 /// An answer that was checked, ready for its row.
@@ -115,7 +125,12 @@ impl Wish {
     /// Checks everything that the web server's file will hold. Each problem comes with its field.
     pub async fn check(self, server: &Server, dns: &dyn Resolver) -> laravel::Result<Result<Checked, Problem>> {
         let mut checked = Checked {
-            answer: self.answer,
+            answer: match self.answer {
+                Choice::Page => VisitorChoice::Page,
+                Choice::Site => VisitorChoice::Site,
+                Choice::Send => VisitorChoice::Send,
+                Choice::Nothing => VisitorChoice::Nothing,
+            },
             site_id: None,
             address: None,
             title: None,
@@ -123,8 +138,8 @@ impl Wish {
             logo: None,
         };
         let problem = match self.answer {
-            VisitorChoice::Nothing => None,
-            VisitorChoice::Site => match self.site {
+            Choice::Nothing => None,
+            Choice::Site => match self.site {
                 None => Some(("site", "Choose a site.".to_owned())),
                 Some(id) => {
                     let found = Site::for_work()
@@ -138,7 +153,7 @@ impl Wish {
                         .then(|| ("site", "Choose a site that is set up on this server.".to_owned()))
                 }
             },
-            VisitorChoice::Send => match visitors::parse_address(self.to.as_deref().unwrap_or_default()) {
+            Choice::Send => match visitors::parse_address(self.to.as_deref().unwrap_or_default()) {
                 Err(error) => Some(("to", format!("{error}."))),
                 Ok(to) => {
                     let circle = leads_back(server, &to, dns).await?;
@@ -146,7 +161,7 @@ impl Wish {
                     circle.map(|why| ("to", why))
                 }
             },
-            VisitorChoice::Page => {
+            Choice::Page => {
                 let (title, text) = (words(self.title), words(self.text));
                 if title.is_some() || text.is_some() || self.logo.is_some() {
                     match page(server, title, text, self.logo).await? {
@@ -285,7 +300,7 @@ pub async fn change(
         match wish.check(server, dns).await? {
             Ok(answer) => checked.push((question, answer)),
             Err((field, why)) => {
-                errors.add(format!("{}.{field}", question.engine().as_str()), why);
+                errors.add(format!("{}.{field}", question.engine()?.as_str()), why);
             }
         }
     }
@@ -348,13 +363,16 @@ async fn hand_over(
     checked: &[(VisitorQuestion, Checked)],
 ) -> laravel::Result<Given> {
     let before = VisitorAnswer::on(server.id).await?;
-    let mut wanted = all(&before);
+    let Some(mut wanted) = all(&before) else {
+        invalid!(visitors => VisitorAnswer::UPDATE);
+    };
     for (question, answer) in checked {
         let slot = match question {
             VisitorQuestion::Address => &mut wanted.address,
             VisitorQuestion::Domain => &mut wanted.domain,
+            VisitorQuestion::Unknown => invalid!(visitors => VisitorAnswer::UPDATE),
         };
-        *slot = Some(answer.engine());
+        *slot = Some(answer.engine()?);
     }
     let command = agent::visitors(&wanted)?;
     let connection = match remote.connect(server).await {
@@ -389,6 +407,7 @@ async fn hand_over(
 /// The server has every answer that waited.
 async fn arrived(server_id: u64) -> laravel::Result<()> {
     VisitorAnswer::query()
+        .filter(VisitorAnswer::known_names())
         .filter(VisitorAnswer::server_id.eq(server_id) & VisitorAnswer::applied_at.is_null())
         .update()
         .applied_at(laravel::now())
@@ -421,7 +440,7 @@ async fn put_back(
         }
         if !untouched {
             VisitorAnswer::query()
-                .filter(VisitorAnswer::server_id.eq(server_id))
+                .filter(VisitorAnswer::server_id.eq(server_id) & VisitorAnswer::known_names())
                 .update()
                 .applied_at(None::<Timestamp>)
                 .await?;
@@ -448,7 +467,10 @@ async fn send_waiting(connection: &Connection, server: &Server) -> laravel::Resu
     if answers.iter().all(|answer| answer.applied_at.is_some()) {
         return Ok(());
     }
-    commands::require(connection, &agent::visitors(&all(&answers))?).await?;
+    let Some(wanted) = all(&answers) else {
+        return Ok(());
+    };
+    commands::require(connection, &agent::visitors(&wanted)?).await?;
     arrived(server.id).await
 }
 
@@ -487,6 +509,9 @@ pub async fn replace(
     turn(server.id)?
         .block(3.minutes())
         .get(async || {
+            if VisitorAnswer::blocks_removal(site).await? {
+                return Err(laravel::Error::msg(VisitorAnswer::UPDATE));
+            }
             if let Some(answer) = answer {
                 db::transaction(async |_| {
                     let questions = VisitorAnswer::by_site(site.id).await?;
@@ -534,8 +559,9 @@ impl From<&VisitorAnswer> for Checked {
 }
 
 impl Checked {
-    fn engine(&self) -> Answer {
-        match (self.answer, self.site_id, &self.address) {
+    fn engine(&self) -> laravel::Result<Answer> {
+        Ok(match (self.answer, self.site_id, &self.address) {
+            (VisitorChoice::Unknown, ..) => return Err(laravel::Error::msg(VisitorAnswer::UPDATE)),
             (VisitorChoice::Site, Some(id), _) => Answer::Site { id },
             (VisitorChoice::Send, _, Some(to)) => Answer::Send { to: to.clone() },
             (VisitorChoice::Nothing, ..) => Answer::Nothing,
@@ -546,11 +572,15 @@ impl Checked {
                     logo: self.logo.as_ref().map(|(text, _)| text.clone()),
                 }),
             },
-        }
+        })
     }
 
     pub fn is_site(&self, site: &Site) -> bool {
         self.site_id == Some(site.id)
+    }
+
+    pub(crate) fn unknown(&self) -> bool {
+        self.answer == VisitorChoice::Unknown
     }
 
     async fn keep(
@@ -559,6 +589,9 @@ impl Checked {
         question: VisitorQuestion,
         applied_at: Option<Timestamp>,
     ) -> laravel::Result<()> {
+        if self.unknown() || question == VisitorQuestion::Unknown {
+            return Err(laravel::Error::msg(VisitorAnswer::UPDATE));
+        }
         let (logo, logo_version) = self.logo.clone().unzip();
         let logo = logo.map(|text| Base64::decode_vec(&text)).transpose()?;
         let row = VisitorAnswer::query()
@@ -566,6 +599,9 @@ impl Checked {
             .lock_for_update()
             .first()
             .await?;
+        if row.as_ref().is_some_and(|row| !row.known()) {
+            return Err(laravel::Error::msg(VisitorAnswer::UPDATE));
+        }
         // The lists of sites show which one answers, and ask only for the sites that changed.
         let touched = [row.as_ref().and_then(|row| row.site_id), self.site_id];
         match row {
@@ -623,7 +659,7 @@ async fn described(answers: &[(VisitorQuestion, Checked)]) -> laravel::Result<Va
             None => answer.address.clone(),
         };
         let own = answer.title.is_some();
-        meta[question.engine().as_str()] = json!({ "answer": answer.answer, "to": to, "own_page": own });
+        meta[question.engine()?.as_str()] = json!({ "answer": answer.answer, "to": to, "own_page": own });
     }
     Ok(meta)
 }

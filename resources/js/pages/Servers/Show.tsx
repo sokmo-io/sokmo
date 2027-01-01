@@ -12,6 +12,7 @@ import { FixDialog, type FixKind } from '@/components/server/FixDialog';
 import { HostKeyCard } from '@/components/server/HostKey';
 import { RemoveServer } from '@/components/server/RemoveServer';
 import { ServerHeader } from '@/components/server/ServerHeader';
+import { UnknownProgram } from '@/components/server/ServerPrograms';
 import { ServerSites } from '@/components/server/ServerSites';
 import { ServerTabPanel } from '@/components/server/ServerTabPanel';
 import { useOldPlaces } from '@/components/server/useOldPlaces';
@@ -19,6 +20,11 @@ import { useServerPolls } from '@/components/server/useServerPolls';
 import { setupChecklist, setupStop } from '@/lib/serverSetup';
 import { overviewAnswer } from '@/lib/serverState';
 import type { ServerShowPageProps } from '@/types/pages';
+
+function DatabaseNotice({ server, tab }: ServerShowPageProps) {
+    if (tab === 'databases' && server.status === 'ready') return null;
+    return <UnknownProgram program={server.programs?.find(({ state }) => state === 'unknown')} />;
+}
 
 function AgentSwitch({ server, tab }: ServerShowPageProps) {
     if (server.agent_phase !== 'unknown' || (server.status === 'ready' && tab === 'access')) return null;
@@ -91,6 +97,7 @@ function ServerPage(page: ServerShowPageProps) {
             <>
                 <ServerHeader page={page} answer={answer} onRestart={() => setFix('restart')} />
                 <AgentSwitch {...page} />
+                <DatabaseNotice {...page} />
                 {serverSites}
                 {failed && removal}
             </>
@@ -100,6 +107,7 @@ function ServerPage(page: ServerShowPageProps) {
         <>
             <ServerHeader page={page} answer={answer} onRestart={() => setFix('restart')} />
             <AgentSwitch {...page} />
+            <DatabaseNotice {...page} />
             {!pinned && !failed && <HostKeyCard server={server} mismatch={false} />}
             {waiting && <AuthorizeByHand server={server} setup={setup} items={items} canManage={canManage} />}
             {(server.status === 'provisioning' || failed) && (

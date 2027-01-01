@@ -18,6 +18,8 @@ use crate::services::remote::Remote;
 /// The card in the settings of a server that has sites.
 #[derive(Serialize)]
 pub struct ServerVisitors {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    refusal: Option<&'static str>,
     /// The agent version that the server still needs for this.
     #[serde(skip_serializing_if = "Option::is_none")]
     agent_needed: Option<String>,
@@ -98,6 +100,7 @@ impl ServerVisitors {
             })
         };
         Ok(Some(Self {
+            refusal: (!answers.iter().all(VisitorAnswer::known)).then_some(VisitorAnswer::UPDATE),
             agent_needed: (server.agent_version.is_some() && !server_visitors::supported(server))
                 .then(server_visitors::needed),
             address: view(VisitorQuestion::Address),

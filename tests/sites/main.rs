@@ -47,6 +47,7 @@ mod unknown_php;
 mod unknown_redis;
 mod unknown_runtime;
 mod unknown_sites;
+mod unknown_visitors;
 mod unseen_app_key;
 mod unsure_logins;
 mod what_changed;
