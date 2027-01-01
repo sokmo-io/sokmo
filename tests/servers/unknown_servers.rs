@@ -3,8 +3,8 @@ use app::actions::deployments::{Actor, SiteBusy, deploy, rollback};
 use app::actions::{after_restore, connect, database_answers, database_programs, health::Unchecked, metrics, recovery};
 use app::jobs::{CollectServerMetrics, InstallDatabase, ProvisionServer, RunDeployment, SetUpSite, SwitchServerAgent};
 use app::models::{
-    AccessToken, DatabaseMonitor, DeploymentStatus, HealthCheck, Project, Provider, Server, ServerDatabase, ServerRole,
-    ServerStatus, SetupStatus, Site, SiteStatus, Team, TokenScope, Trigger, WebServer,
+    AccessToken, DatabaseMonitor, DeploymentStatus, HealthCheck, Project, Provider, ProvisionStep, Server,
+    ServerDatabase, ServerRole, ServerStatus, SetupStatus, Site, SiteStatus, Team, TokenScope, Trigger, WebServer,
 };
 use app::notifications::Outage;
 use app::services::remote::Remote;
@@ -126,13 +126,32 @@ async fn metrics_continue_for_both_teams_and_old_jobs_do_nothing(app: Applicatio
         queue.assert_pushed_where::<CollectServerMetrics>(move |job| job.server.id == id);
     }
     let runner = FakeRemote::new().install(&app);
-    for server in [a, b, c] {
+    for server in [&a, &b, &c] {
         let saved = Server::find_or_fail(server.id).await?;
         assert!(FakeRemote::new().connect(&saved).await.is_err());
         assert!(FakeRemote::new().connect_for_poll(&saved).await.is_err());
-        app.job(CollectServerMetrics { server }).await.assert_succeeded();
+        app.job(CollectServerMetrics { server: server.clone() })
+            .await
+            .assert_succeeded();
     }
     assert!(runner.keys().is_empty());
+    for server in [&d, &other] {
+        let runner = FakeRemote::new().install(&app);
+        crate::server_metrics::healthy(&runner, &crate::server_metrics::disk(42, 29_000_000_000, None));
+        app.job(CollectServerMetrics { server: server.clone() })
+            .await
+            .assert_succeeded();
+        app.assert_database_has("server_metrics", json!({"server_id":server.id, "cpus":2}))
+            .await;
+    }
+    for row in [
+        json!({"id":a.id, "status":"hibernating"}),
+        json!({"id":b.id, "role":"relay"}),
+        json!({"id":c.id, "web_server":"future_web"}),
+        json!({"id":d.id, "provider":"future_cloud"}),
+    ] {
+        app.assert_database_has("servers", row).await;
+    }
     assert!(
         FakeRemote::new()
             .connect(&Server::find_or_fail(d.id).await?)
@@ -273,7 +292,16 @@ async fn an_unknown_server_keeps_its_unused_monitor_and_open_outage(_app: Applic
         last_failed_at: now,
     })
     .await?;
+    let other = Server::factory().recycle(&team).create().await?;
+    let unused = create!(DatabaseMonitor {
+        server_id: other.id,
+        kind: "mysql",
+        failing_since: now,
+        checked_at: now,
+    })
+    .await?;
     database_answers::ask_all(&FakeRemote::new()).await?;
+    assert!(DatabaseMonitor::find(unused.id).await?.is_none());
     assert_eq!(json!(monitor.fresh().await?), json!(monitor));
     assert_eq!(json!(outage.fresh().await?), json!(outage));
     Ok(())
@@ -425,6 +453,127 @@ async fn an_unknown_database_server_blocks_a_new_deploy(_app: Application) -> la
     let _queue = queue::fake();
     let start = deploy(&site, &releases[0], Trigger::Push, Actor::GitHub).await;
     assert!(start.is_err_and(|error| error.is::<SiteBusy>()));
+    Ok(())
+}
+
+#[laravel::test]
+async fn sites_and_the_team_open_with_every_kind_of_server(app: Application) -> laravel::Result<()> {
+    let (user, team) = owner().await?;
+    let servers = fleet(&team).await?;
+    let provider = &servers[3];
+    update!(Server::query().filter(Server::id.eq(provider.id)) {
+        host_key: "ssh-ed25519 AAAA"
+    })
+    .await?;
+    for server in &servers {
+        let site = Site::factory()
+            .recycle(&team)
+            .for_(Site::server, server)
+            .create()
+            .await?;
+        let now = laravel::now().timestamp();
+        create!(Outage {
+            team_id: team.id,
+            server_id: server.id,
+            started_at: now,
+            last_failed_at: now,
+        })
+        .await?;
+        let name = site.database_name();
+        create!(app::models::SiteDatabase {
+            site: &site,
+            name: &name,
+            username: &name
+        })
+        .await?;
+        let release = app::models::Release::factory()
+            .for_(app::models::Release::site, &site)
+            .create()
+            .await?;
+        let deploy = crate::support::deployed(&site, &release, DeploymentStatus::Succeeded).await?;
+        app.get(format!("/deployments/{}", deploy.public_id))
+            .acting_as(&user)
+            .await
+            .assert_ok();
+        app.get(format!("/sites/{}", site.public_id))
+            .acting_as(&user)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .equals("site.id", site.public_id);
+    }
+    for path in [
+        "/sites",
+        "/sites/create",
+        "/sites/protection",
+        "/servers/create",
+        "/servers/security",
+        "/settings/team",
+        "/backups",
+        "/notifications",
+        "/audit",
+    ] {
+        app.get(path).signed_in_as(&user).await.assert_ok();
+    }
+    for tab in [
+        "sites",
+        "databases",
+        "backups",
+        "access",
+        "security",
+        "updates",
+        "tuning",
+        "logs",
+        "settings",
+    ] {
+        app.get(format!("/servers/{}/{tab}", provider.public_id))
+            .acting_as(&user)
+            .await
+            .assert_ok();
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_new_provision_step_status_survives_recovery_of_the_running_step(app: Application) -> laravel::Result<()> {
+    let (user, team) = owner().await?;
+    let server = Server::factory()
+        .recycle(&team)
+        .provisioning(0)
+        .create()
+        .provision_started_at(laravel::now().timestamp())
+        .await?;
+    for (position, key) in [(1_i16, "connect"), (2, "packages")] {
+        create!(ProvisionStep {
+            server_id: server.id,
+            position,
+            key,
+            label: key,
+            command: key,
+            status: app::models::StepStatus::Running,
+        })
+        .await?;
+    }
+    let id = server.id.cast_signed();
+    db::query!("UPDATE provision_steps SET status = 'dreaming' WHERE server_id = {id} AND position = 1")
+        .update()
+        .await?;
+    app.get(format!("/servers/{}", server.public_id))
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("steps.0.status", "unknown");
+
+    app.travel((recovery::PROVISION_LOST_AFTER_MINUTES + 1).minutes());
+    assert_eq!(recovery::recover_lost_runs().await?.provisions, 1);
+    for (position, status) in [(1, "dreaming"), (2, "failed")] {
+        app.assert_database_has(
+            "provision_steps",
+            json!({"server_id":id, "position":position, "status":status}),
+        )
+        .await;
+    }
     Ok(())
 }
 

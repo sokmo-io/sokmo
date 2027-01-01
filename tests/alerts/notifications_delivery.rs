@@ -465,6 +465,16 @@ async fn a_newer_event_that_missed_the_queue_uses_its_own_severity_in_email(app:
     laravel::db::query!("UPDATE notification_deliveries SET event = 'from_a_newer_panel' WHERE id = {id}")
         .statement()
         .await?;
+    let mut other = message();
+    other.title = "blog.example.com is down".to_owned();
+    let neighbour = create!(Delivery {
+        team_id: channel.team_id,
+        channel: &channel,
+        event: EventType::SiteDown,
+        title: &other.title,
+        message: other.clone(),
+    })
+    .await?;
     app.travel(11.minutes());
     app::actions::recovery::recover_lost_runs().await?;
 
@@ -472,12 +482,16 @@ async fn a_newer_event_that_missed_the_queue_uses_its_own_severity_in_email(app:
         sent.subject() == delivery.title && sent.html().is_some_and(|html| html.contains("Problem,"))
     });
     assert_eq!(Delivery::find_or_fail(id).await?.status, DeliveryStatus::Sent);
+    app.assert_database_has("notification_deliveries", json!({"id":id,"event":"from_a_newer_panel"}))
+        .await;
+    assert_eq!(Delivery::find_or_fail(neighbour.id).await?.status, DeliveryStatus::Sent);
+    mail.assert_sent_times::<AlertEmail>(2);
     Ok(())
 }
 
 /// The panel went back to the version before, which does not know the event.
 #[laravel::test(app = with_mailer)]
-async fn an_owed_message_of_a_newer_panel_reaches_the_channels_that_chose_it(_app: Application) -> laravel::Result<()> {
+async fn an_owed_message_of_a_newer_panel_reaches_the_channels_that_chose_it(app: Application) -> laravel::Result<()> {
     let mail = mail::fake();
     let channel = email_channel().await?;
     let (id, team_id) = (channel.id, channel.team_id);
@@ -493,28 +507,51 @@ async fn an_owed_message_of_a_newer_panel_reaches_the_channels_that_chose_it(_ap
     laravel::db::query!(r#"UPDATE notification_channels SET events = '["from_a_newer_panel"]' WHERE id = {id}"#)
         .statement()
         .await?;
-    let notice = serde_json::json!({
-        "team_id": team_id,
-        "event": "from_a_newer_panel",
-        "also": "another_one",
-        "message": message(),
-    });
-    create!(OwedNotice {
-        team_id,
-        notice: Json(serde_json::from_value(notice)?),
-    })
-    .await?;
+    let owe = async || {
+        let notice = app::notifications::Notice {
+            team_id,
+            event: EventType::SiteDown,
+            also: None,
+            message: message(),
+        };
+        create!(OwedNotice {
+            team_id,
+            notice: Json(notice.into())
+        })
+        .await
+    };
+    let first = owe().await?.id.cast_signed();
+    let names = json!({"event":"from_a_newer_panel", "also":"another_one"}).to_string();
+    laravel::db::query!("UPDATE owed_notices SET notice = notice || {names}::jsonb WHERE id = {first}")
+        .update()
+        .await?;
+    owe().await?;
 
     app::actions::recovery::recover_lost_runs().await?;
 
-    mail.assert_sent_times::<AlertEmail>(1);
-    let deliveries = Delivery::query().get().await?;
-    let [delivery] = &deliveries[..] else {
-        panic!("one delivery, not {}", deliveries.len());
+    mail.assert_sent_times::<AlertEmail>(2);
+    let deliveries = Delivery::query().order_by(Delivery::id).get().await?;
+    let [delivery, neighbour] = &deliveries[..] else {
+        panic!("two deliveries, got {}", deliveries.len());
     };
     assert_ne!(delivery.channel_id, other.id);
     assert_eq!(delivery.status, DeliveryStatus::Sent);
     assert!(delivery.event.known().is_none());
+    assert_eq!(neighbour.channel_id, other.id);
+    assert_eq!(neighbour.event, EventType::SiteDown);
+    assert_eq!(neighbour.status, DeliveryStatus::Sent);
+    app.assert_database_has(
+        "notification_deliveries",
+        json!({
+            "channel_id": id, "event":"from_a_newer_panel", "status":"sent"
+        }),
+    )
+    .await;
+    let saved = laravel::db::query!("SELECT events FROM notification_channels WHERE id = {id}")
+        .scalar::<Json<serde_json::Value>>()
+        .await?
+        .unwrap();
+    assert_eq!(saved.0, json!(["from_a_newer_panel"]));
     assert_eq!(OwedNotice::query().count().await?, 0);
     Ok(())
 }

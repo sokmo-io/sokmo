@@ -374,6 +374,60 @@ async fn the_pages_say_that_a_setup_is_unknown(app: Application) -> laravel::Res
 }
 
 #[laravel::test]
+async fn the_other_pages_open_with_a_new_status_or_setup(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let server = super::site_setup_job::ready_server(&team, app::models::ServerRole::AppDatabase).await?;
+    for setup in [false, true] {
+        let site = Site::factory()
+            .recycle(&team)
+            .for_(Site::server, &server)
+            .create()
+            .runtime(app::models::Runtime::Php)
+            .php_version("8.4")
+            .await?;
+        let name = site.database_name();
+        create!(app::models::SiteDatabase {
+            site: &site,
+            name: &name,
+            username: &name
+        })
+        .await?;
+        let release = Release::factory().for_(Release::site, &site).create().await?;
+        let deploy = support::deployed(&site, &release, DeploymentStatus::Succeeded).await?;
+        let now = laravel::now().timestamp();
+        create!(app::notifications::Outage {
+            team_id: team.id,
+            site_id: site.id,
+            started_at: now,
+            last_failed_at: now,
+        })
+        .await?;
+        if setup {
+            new_setup(&site).await?;
+        } else {
+            new_status(&site).await?;
+        }
+        for url in [
+            format!("/deployments/{}", deploy.public_id),
+            format!("/sites/{}/php", site.public_id),
+            format!("/sites/{}/build", site.public_id),
+        ] {
+            app.get(url).acting_as(&user).await.assert_ok();
+        }
+    }
+    for url in ["/sites/create", "/backups", "/agents", "/notifications"] {
+        app.get(url).acting_as(&user).await.assert_ok();
+    }
+    for tab in ["sites", "databases", "backups", "tuning", "security", "settings"] {
+        app.get(format!("/servers/{}/{tab}", server.public_id))
+            .acting_as(&user)
+            .await
+            .assert_ok();
+    }
+    Ok(())
+}
+
+#[laravel::test]
 async fn an_assistant_reads_that_the_names_are_unknown(app: Application) -> laravel::Result<()> {
     let (user, team) = support::owner().await?;
     let (site, _) = support::site_with_releases(&team, 1).await?;

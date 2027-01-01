@@ -36,6 +36,39 @@ async fn page_for(team: &Team, sites: &[(&Site, &str, Option<&str>)]) -> laravel
     Ok(page)
 }
 
+#[laravel::test]
+async fn a_status_page_still_lists_sites_with_names_from_a_newer_panel(app: Application) -> laravel::Result<()> {
+    let (owner, team) = support::owner().await?;
+    let make = async || Site::factory().recycle(&team).create().await;
+    let (first, second, third) = (make().await?, make().await?, make().await?);
+    let saved = page_for(
+        &team,
+        &[(&first, "Shop", None), (&second, "Blog", None), (&third, "Docs", None)],
+    )
+    .await?;
+    let (status, setup, runtime) = (first.id.cast_signed(), second.id.cast_signed(), third.id.cast_signed());
+    db::query!("UPDATE sites SET status = 'dreaming' WHERE id = {status}")
+        .update()
+        .await?;
+    db::query!("UPDATE sites SET setup_status = 'dreaming' WHERE id = {setup}")
+        .update()
+        .await?;
+    db::query!("UPDATE sites SET runtime = 'future' WHERE id = {runtime}")
+        .update()
+        .await?;
+    let url = format!("/status-pages/{}", saved.public_id);
+    for path in ["/status-pages", "/status-pages/create", &url, &format!("{url}/edit")] {
+        app.get(path).acting_as(&owner).await.assert_ok();
+    }
+    incident(&third, "Delayed mail", 241, Some(240)).await?;
+    let public = page(&app, "/status/acme").await;
+    for name in ["Shop", "Blog", "Docs"] {
+        assert!(public.contains(name));
+    }
+    assert!(page(&app, "/status/acme/history").await.contains("Delayed mail"));
+    Ok(())
+}
+
 /// The sites answered every check in these days, counted back from today.
 async fn good_days(site: &Site, days: std::ops::Range<i64>) -> laravel::Result<()> {
     let (id, today) = (i64::try_from(site.id)?, laravel::now().date());
