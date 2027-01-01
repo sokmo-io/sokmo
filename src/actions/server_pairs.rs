@@ -153,7 +153,7 @@ pub(super) fn offered(key: &str, version: &str) -> laravel::Result<DatabaseKind>
 /// The setup of a database server always brings PostgreSQL, so another program shares the memory with it.
 fn has_room(kind: DatabaseKind, memory_mb: u64) -> bool {
     // A droplet shows a little less memory than its size says.
-    kind == DatabaseKind::Postgresql || database_fits(memory_mb * 95 / 100, kind, true, false)
+    kind == DatabaseKind::Postgresql || database_fits(memory_mb * 95 / 100, kind, true, false, false)
 }
 
 /// The smallest server it fits on, in MB.
@@ -226,7 +226,7 @@ pub(super) async fn too_small_for(server: &Server, memory_mb: u32) -> laravel::R
     let kind = ServerPair::of(server.id).await?.map(|pair| pair.program());
     Ok(kind
         .filter(|kind| *kind != DatabaseKind::Postgresql)
-        .filter(|kind| !database_fits(memory_mb.into(), *kind, true, false))
+        .filter(|kind| !database_fits(memory_mb.into(), *kind, true, false, false))
         .map(|kind| format!("{} This one has {memory_mb} MB.", too_small(kind))))
 }
 

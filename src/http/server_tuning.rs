@@ -3,7 +3,7 @@
 use laravel::str::Uuid;
 use laravel::time::{Dates, Timestamp, ToSpan};
 use serde::Serialize;
-use sokmo_engine::php::room::{PhpRoom, database_cache, postgres_connections, sites_memory_beside};
+use sokmo_engine::php::room::{PhpRoom, database_cache, panel_memory, postgres_connections, sites_memory_beside};
 
 use crate::actions::php_settings::total_memory;
 use crate::actions::site_redis;
@@ -76,6 +76,8 @@ pub struct RunSite {
 pub struct MemoryParts {
     pub total: u64,
     pub system: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub panel: Option<u64>,
     pub databases: u64,
     /// MySQL or MariaDB stands beside PostgreSQL.
     pub two: bool,
@@ -175,12 +177,14 @@ async fn sizes(server: &Server) -> laravel::Result<(Option<MemoryParts>, TunedVa
         .await?;
     // The rule counts for a site without a number of its own.
     let ruled = php_sites.iter().any(|site| site.chosen_php().processes.is_none());
-    let (_, sites) = sites_memory_beside(total, other);
+    let (_, sites) = sites_memory_beside(total, other, server.runs_panel);
     let system = SYSTEM.min(total.saturating_sub(sites));
+    let panel = panel_memory(server.runs_panel).min(total.saturating_sub(sites + system));
     let memory = postgres.then(|| MemoryParts {
         total,
         system,
-        databases: total.saturating_sub(sites + system),
+        panel: server.runs_panel.then_some(panel),
+        databases: total.saturating_sub(sites + system + panel),
         two: other.is_some(),
         sites,
     });
@@ -188,7 +192,7 @@ async fn sizes(server: &Server) -> laravel::Result<(Option<MemoryParts>, TunedVa
         database_memory: postgres.then(|| database_cache(total, other.is_some())),
         connections: postgres.then(|| postgres_connections(total)),
         php_processes: ruled.then(|| {
-            PhpRoom::beside_redis(total, other, redis)
+            PhpRoom::beside_redis(total, other, redis, server.runs_panel)
                 .pool(php_sites.len() as u64)
                 .processes
         }),

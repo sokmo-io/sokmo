@@ -271,3 +271,9 @@ it.each([1, 10, 400])('shows the unfamiliar site in a run of %i sites', (count) 
     sites.push({ name: 'shop', state: 'unknown', reason: null });
     expect(show({ run: run({ sites }) })).toContain('shopUnknown');
 });
+
+it('shows the panel separately from the database only on its own server', () => {
+    const memory = { total: 1963, system: 384, panel: 256, databases: 256, two: false, sites: 1067 };
+    expect(show({ memory })).toMatch(/Sokmo panel256\sMB/);
+    expect(show({})).not.toContain('Sokmo panel');
+});

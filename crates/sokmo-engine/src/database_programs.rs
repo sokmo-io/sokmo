@@ -193,7 +193,7 @@ pub struct DatabaseNeed {
 
 /// What Ubuntu and the sites always keep. A server without sites needs less.
 pub fn kept(sites: bool) -> u64 {
-    if sites { 600 } else { 384 }
+    crate::php::room::database_reserve(sites, false)
 }
 
 /// What a program gets from the agent on a server with this much memory. `two` is whether it shares the
@@ -257,9 +257,9 @@ mod tests {
     #[test]
     fn a_second_program_needs_a_server_of_two_gigabytes() {
         // What /proc/meminfo reports on servers of 1, 2, 4 and 8 GB.
-        assert!(!database_fits(957, Mysql, true, true));
-        assert!(database_fits(957, Mysql, false, true));
-        assert!(database_fits(1963, Mysql, true, true));
+        assert!(!database_fits(957, Mysql, true, true, false));
+        assert!(database_fits(957, Mysql, false, true, false));
+        assert!(database_fits(1963, Mysql, true, true, false));
         // Together they fit wherever the agent lets both in.
         for memory in [1963, 3915, 7937] {
             for sites in [true, false] {

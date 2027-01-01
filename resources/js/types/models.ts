@@ -930,8 +930,8 @@ export interface PhpValues {
     /** The functions that `block_commands` takes away. */
     commands: string[];
     more: PhpMore[];
-    /** In MB, and null until the server was read once. `kept`: for the system and its `database`. */
-    memory: { total: number; kept: number; database: boolean; redis?: boolean } | null;
+    /** In MiB, and null until the server was read once. `kept` includes the system, panel, database and Redis. */
+    memory: { total: number; kept: number; database: boolean; panel?: boolean; redis?: boolean } | null;
     /** The other sites on the server. */
     neighbours: number;
     /** Why nothing can change now. */

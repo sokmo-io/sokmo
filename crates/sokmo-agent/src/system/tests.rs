@@ -1219,7 +1219,7 @@ fn upgrades_registered_sites_without_restarting_apps_and_changes_nothing_twice()
     registry::check_files(&host, &site, &files, registry::Access::Registered(&record))?;
     assert!(!host.exists("/etc/cron.d/sokmo-app-1")?);
     assert!(host.timer.get() && host.pending.get());
-    assert_eq!(host.config(SLICE)?.unwrap(), Tuning::new(4096, 0).slice());
+    assert_eq!(host.config(SLICE)?.unwrap(), Tuning::new(4096, 0).slice(false));
     let global = host.config(CADDY)?.unwrap();
     for line in [
         "admin unix//run/caddy/admin.sock",
@@ -2673,10 +2673,12 @@ fn the_neighbours_of_mysql_make_room_for_it() -> Result<()> {
     assert!(ports()?.contains("tcp dport != { 53, 3306, 5432, 8101 } drop"));
     assert!(!ports()?.contains("33060"));
 
-    let alone = Tuning::new(3915, 80_000_000_000);
-    let beside = Tuning::new(3915, 80_000_000_000).beside(Some(DatabaseKind::Mysql));
-    assert!(alone.slice().contains("MemoryMax=2763M"), "{}", alone.slice());
-    assert!(beside.slice().contains("MemoryMax=2283M"), "{}", beside.slice());
+    let alone = Tuning::new(3915, 80_000_000_000).slice(false);
+    let beside = Tuning::new(3915, 80_000_000_000)
+        .beside(Some(DatabaseKind::Mysql))
+        .slice(false);
+    assert!(alone.contains("MemoryMax=2763M"), "{alone}");
+    assert!(beside.contains("MemoryMax=2283M"), "{beside}");
     Ok(())
 }
 

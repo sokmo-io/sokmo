@@ -1,6 +1,23 @@
 use super::*;
 
 #[test]
+fn the_sites_slice_leaves_panel_memory_only_when_its_unit_is_here() -> Result<()> {
+    let host = Machine {
+        memory: Some("MemTotal: 2010112 kB"),
+        ..Machine::default()
+    };
+    for (unit, high, max) in [(None, 1190, 1323), (Some("[Service]"), 960, 1067)] {
+        host.install("/etc/systemd/system/sokmo-web.service", unit)?;
+        limit_sites(&host)?;
+        assert_eq!(
+            host.config(SLICE)?.unwrap(),
+            format!("[Slice]\nMemoryHigh={high}M\nMemoryMax={max}M\n")
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_cut_after_a_php_site_came_or_went_leaves_word_to_share_the_memory() -> Result<()> {
     let host = Machine::default();
     host.php.set(true);
@@ -458,5 +475,14 @@ fn a_failed_reload_can_leave_php_using_the_broken_check() -> Result<()> {
     assert!(reloaded(&host));
     assert!(host.names_check() && !host.no_answer());
     assert!(!host.exists(&registry::unloaded(1))?);
+    Ok(())
+}
+
+#[test]
+fn panel_memory_changes_how_many_php_pools_stay_ready() -> Result<()> {
+    let host = two_sites()?;
+    host.install("/etc/systemd/system/sokmo-web.service", Some("[Service]"))?;
+    crate::change::share_memory(&host, None)?;
+    assert!(host.config(POOL)?.unwrap().contains("pm = ondemand"));
     Ok(())
 }

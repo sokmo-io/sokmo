@@ -396,6 +396,7 @@ const rank = (state: TuningRun['sites'][number]['state']) =>
 function Memory({ memory, plan }: { memory: NonNullable<TuningReport['memory']>; plan: boolean }) {
     const parts = [
         { key: 'system', size: memory.system, look: 'bg-line-strong', label: 'System, always kept' },
+        ...(memory.panel ? [{ key: 'panel', size: memory.panel, look: 'bg-cell-neutral', label: 'Sokmo panel' }] : []),
         {
             key: 'databases',
             size: memory.databases,

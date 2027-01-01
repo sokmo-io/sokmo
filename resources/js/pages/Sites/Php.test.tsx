@@ -434,3 +434,9 @@ it('tells people who may not change values only what happened', () => {
     expect(text()).toContain('1 request took too long, and PHP stopped it');
     expect(button('Set to')).toBeUndefined();
 });
+
+it('names the panel in the memory kept away from PHP', () => {
+    show({ memory: { total: 1963, kept: 896, database: true, panel: true } });
+    expect(text()).toContain('System, database, and Sokmo panel');
+    expect(text()).toMatch(/896\sMB, always kept/);
+});
