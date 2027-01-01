@@ -90,6 +90,8 @@ struct TwoFactor {
     #[serde(skip_serializing_if = "Option::is_none")]
     secret: Option<String>,
     recovery_codes_left: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recovery_version: Option<String>,
     /// The panel requires it of this user (an owner or admin) and it is not on yet, so the panel
     /// sends them here until it is.
     required: bool,
@@ -167,6 +169,7 @@ pub async fn show(
                 qr_svg,
                 secret,
                 recovery_codes_left: user.two_factor_recovery_codes.as_deref().map_or(0, Vec::len),
+                recovery_version: enabled.then(|| recovery_codes::version(&user)),
                 required,
                 next,
             },
@@ -246,6 +249,55 @@ pub async fn confirm(
     )?;
 
     trusted_devices::keep_this_session(&session, &user, redirect!(show))
+}
+
+pub mod recovery_codes {
+    use super::*;
+
+    #[laravel::input]
+    #[validate(authenticated)]
+    pub struct Replacement {
+        #[validate(required, max_length(64))]
+        recovery_version: String,
+    }
+
+    // Bind the page to the unused set without exposing a verifier for the last code.
+    pub(super) fn version(user: &User) -> String {
+        let mut version = Sha256::new().chain_update(trusted_devices::credentials_hash(user));
+        if let Some(hashes) = user.two_factor_recovery_codes.as_deref() {
+            for hash in hashes {
+                version.update(hash);
+            }
+        }
+        hex::encode(version.finalize())
+    }
+
+    pub async fn store(
+        Authenticated(user): Authenticated<User>,
+        Valid(input): Valid<Replacement>,
+    ) -> laravel::Result<Redirect> {
+        let codes = db::transaction(async |_| {
+            let mut user = user.lock_for_security().await?;
+            if !user.has_two_factor() {
+                invalid!(recovery_version => "There is no second factor. Turn on two-factor sign-in first.");
+            }
+            if input.recovery_version != version(&user) {
+                invalid!(recovery_version => "Your sign-in changed since this page was opened. Check it, then try again.");
+            }
+
+            let (codes, hashes) = two_factor::recovery_codes();
+            update!(user {
+                two_factor_recovery_codes: Some(hashes)
+            })
+            .await?;
+            AuditLog::user(&user, "two_factor.recovery_codes", "", "succeeded", None).await?;
+            Ok(codes)
+        })
+        .await?;
+        inertia::flash("recovery_codes", codes)?;
+        inertia::flash("success", "Your recovery codes have been replaced.")?;
+        Ok(redirect!(super::show))
+    }
 }
 
 /// Remove the authenticator app and revoke its old recovery codes.

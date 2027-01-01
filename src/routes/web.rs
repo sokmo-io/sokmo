@@ -96,6 +96,18 @@ fn github_routes(route: &mut Router) {
     route.get("/settings/github/installed", github_settings::installed);
 }
 
+fn sign_in_changes(route: &mut Router) {
+    // Each has its own count, so that one never stops the other halfway.
+    let few = |name| Throttle::per_minute(5).and(Limit::per_hour(20)).bucket(name);
+    route
+        .post("/settings/two-factor/recovery-codes", two_factor::recovery_codes::store)
+        .middleware(few("recovery-codes"));
+    route.middleware(few("passkey-management")).group(|route| {
+        route.post("/settings/security/passkeys", passkeys::store);
+        route.patch("/settings/security/passkeys/{passkey}", passkeys::update);
+    });
+}
+
 pub fn routes(route: &mut Router) {
     route.middleware(RedirectIfAuthenticated).group(|route| {
         route.post("/setup/link", owner_setup::links::store);
@@ -220,16 +232,7 @@ pub fn routes(route: &mut Router) {
             route
                 .post("/settings/security/passkeys/options", passkeys::create)
                 .middleware(Throttle::per_minute(5).bucket("passkey-registration"));
-            route
-                .middleware(
-                    Throttle::per_minute(5)
-                        .and(Limit::per_hour(20))
-                        .bucket("passkey-management"),
-                )
-                .group(|route| {
-                    route.post("/settings/security/passkeys", passkeys::store);
-                    route.patch("/settings/security/passkeys/{passkey}", passkeys::update);
-                });
+            sign_in_changes(route);
         });
 
         route.get("/", overview::show);

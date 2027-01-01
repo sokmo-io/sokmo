@@ -3,6 +3,16 @@
 A lost password, passkey or authenticator app does not close the panel. Whoever has root on the panel's server can make a
 link that opens one account again. No email is needed.
 
+## Get new recovery codes
+
+If you can still sign in, open **Settings → Security**. Under **Recovery codes**, choose **Get new codes**, then
+**Replace codes**. Confirm it’s you if asked. The old codes stop working immediately. Your passkeys and authenticator
+app keep working.
+
+Choose **Copy all codes** or **Download .txt** and save the eight new codes somewhere safe. Sokmo shows them once.
+Each code works once after your password. The page warns you when two or fewer remain. When none remain, only
+the authenticator app or passkey that you set up completes the sign-in.
+
 ## Open an account again
 
 1. Sign in to the panel's server with SSH and run this with the email of the account:
