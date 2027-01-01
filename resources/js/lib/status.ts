@@ -243,6 +243,7 @@ export function byWhom(trigger: DeploymentTrigger, actor: string): string {
 
 /** A systemd unit's state, from `systemctl is-active`. */
 export const processStatus: Record<string, StatusLook> = {
+    unknown: { label: 'Unknown', tone: 'neutral', icon: 'pending' },
     active: { label: 'Running', tone: 'ok', icon: 'badge-up' },
     running: { label: 'Running', tone: 'ok', icon: 'badge-up' },
     activating: { label: 'Starting', tone: 'info', icon: 'badge-deploying' },

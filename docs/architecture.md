@@ -640,6 +640,7 @@ made safe, so a new name there needs step 2 first.
 | Step, kind or state of a Redis change | Shows **Unknown** and leaves the change alone until `finished_at` is set, while other sites wait at most 2 hours after the job was sent | Done |
 | State of a PHP change or of the version it left behind | Keeps the version installed and the site busy until `finished_at` is set, while other sites wait at most 2 hours after a job was sent | Done |
 | State or either role of a main domain change | Shows **Unknown** and pauses changes and health checks for that site until the change ends or 45 minutes pass since its last update | Done |
+| Kind or status of a site's process | Shows **Unknown**. Leaves an unfamiliar kind alone. For a known kind, the next check or restart can replace an unfamiliar status | Done |
 | Status of a site | Shows it as unknown. The health check does not change it and sends no message. A deploy goes on and leaves it too | Done |
 | Setup status of a site | Busy. The site is not set up again. A deploy or a scheduled backup that waits stays queued. The weekly tests of other sites on its server wait no longer than a setup can take | Done |
 | Language of a site | Says the language is unknown. Work on the site waits. SSH keys still sync so that a person who left the team loses access | Done |

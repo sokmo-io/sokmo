@@ -495,6 +495,35 @@ it.each([
     expect(document.querySelector('a[href$="#host-key"]')?.getAttribute('href')).toBe(href);
 });
 
+it('shows unfamiliar process names and keeps Restart for the known worker', () => {
+    history.replaceState(null, '', '/sites/shop');
+    const daemons: SiteShowPageProps['daemons'] = [
+        { ...props.daemons[0], kind: 'unknown', unit_name: 'shop-extra.service', status: 'active' },
+        { ...props.daemons[0], status: 'unknown' },
+        {
+            ...props.daemons[0],
+            kind: 'scheduler',
+            unit_name: 'shop-scheduler.timer',
+            status: 'unknown',
+            stopped_at: '2026-09-01T10:00:00Z',
+        },
+    ];
+    const live = { ...props.site, release_id: 1 };
+    for (const roomy of [false, true]) {
+        vi.stubGlobal('matchMedia', () => ({ matches: roomy, addEventListener() {}, removeEventListener() {} }));
+        act(() => root.render(<Show {...props} tab="overview" site={live} can_deploy daemons={daemons} />));
+        const [extra, worker, timer] = document.querySelectorAll('[aria-labelledby="daemons-title"] > ul > li');
+        expect(extra.textContent).toContain('Unknown');
+        expect(extra.textContent).not.toContain('Running');
+        expect(extra.textContent).not.toContain('Restart');
+        expect(worker.textContent).toContain('Queue worker');
+        expect(worker.textContent).toContain('Unknown');
+        expect(worker.querySelector('[data-mark="waiting"]')).not.toBeNull();
+        if (roomy) expect(worker.textContent).toContain('Restart');
+        expect(timer.textContent).toContain('Not running');
+    }
+});
+
 it('shows a stopped scheduler with its last run and opens its log', () => {
     history.replaceState(null, '', '/sites/shop');
     mock.request.mockReturnValue(new Promise(() => {}));

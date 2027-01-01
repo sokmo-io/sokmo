@@ -496,6 +496,7 @@ fn journal_source(kind: DaemonKind) -> &'static str {
         DaemonKind::Web => "web",
         DaemonKind::Worker => "worker",
         DaemonKind::Scheduler => "scheduler",
+        DaemonKind::Unknown => "unknown",
     }
 }
 
@@ -515,6 +516,7 @@ pub fn journal_entries(
             DaemonKind::Web => site.web_unit(),
             DaemonKind::Worker => site.worker_units()[0].clone(),
             DaemonKind::Scheduler => site.scheduler_unit(),
+            DaemonKind::Unknown => String::new(),
         };
         // All workers have one tag, also those with a number that the site does not have any more.
         let workers: String = match kind {
@@ -523,7 +525,7 @@ pub fn journal_entries(
                 .iter()
                 .map(|unit| format!(" {}", quote(&format!("_SYSTEMD_UNIT={unit}"))))
                 .collect(),
-            DaemonKind::Web | DaemonKind::Scheduler => String::new(),
+            DaemonKind::Web | DaemonKind::Scheduler | DaemonKind::Unknown => String::new(),
         };
         let cursor = since
             .map(|s| format!(" --after-cursor {}", quote(s)))
@@ -590,6 +592,7 @@ fn units(site: &SiteTarget, kind: DaemonKind) -> laravel::Result<Vec<String>> {
     match kind {
         DaemonKind::Web => Ok(vec![site.web_unit()]),
         DaemonKind::Worker => Ok(site.worker_units()),
+        DaemonKind::Unknown => Err(laravel::abort(422)),
         DaemonKind::Scheduler => Err(laravel::Error::msg(
             "The systemd timer runs the scheduler every minute. It picks up the current release automatically.",
         )),

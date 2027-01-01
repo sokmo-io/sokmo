@@ -33,6 +33,8 @@ pub enum DaemonKind {
     Web,
     Worker,
     Scheduler,
+    #[serde(other)]
+    Unknown,
 }
 
 /// What `systemctl is-active` last reported for the unit...
@@ -42,6 +44,8 @@ pub enum DaemonStatus {
     Active,
     Inactive,
     Failed,
+    #[serde(other)]
+    Unknown,
 }
 
 impl DaemonKind {
@@ -55,6 +59,7 @@ impl DaemonKind {
             Self::Web => format!("{slug}-web.service"),
             Self::Worker => format!("{slug}-worker@.service"),
             Self::Scheduler => format!("{slug}-scheduler.timer"),
+            Self::Unknown => String::new(),
         }
     }
 
@@ -64,6 +69,7 @@ impl DaemonKind {
             Self::Web => format!("{slug}-web"),
             Self::Worker => format!("{slug}-worker"),
             Self::Scheduler => format!("{slug}-scheduler"),
+            Self::Unknown => String::new(),
         }
     }
 }
