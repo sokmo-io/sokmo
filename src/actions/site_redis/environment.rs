@@ -29,7 +29,7 @@ async fn locked(change: &SiteRedisChange) -> laravel::Result<Option<(Site, SiteR
     let Some(site) = Site::query().lock_for_update().find(change.site_id).await? else {
         return Ok(None);
     };
-    let row = SiteRedisChange::open()
+    let row = SiteRedisChange::known_open()
         .filter(SiteRedisChange::id.eq(change.id) & SiteRedisChange::step.eq(change.step))
         .lock_for_update()
         .first()
@@ -151,7 +151,7 @@ pub(super) fn before(site: &Site, change: &SiteRedisChange) -> laravel::Result<S
 
 /// Begins the way back: from here on, also a new worker only puts the old lines back.
 pub(super) async fn turn_back(change: &SiteRedisChange, reason: &str) -> laravel::Result<()> {
-    let mine = SiteRedisChange::open()
+    let mine = SiteRedisChange::known_open()
         .filter(SiteRedisChange::id.eq(change.id) & SiteRedisChange::step.eq(RedisStep::Environment));
     update!(mine {
         step: RedisStep::Undo,
@@ -164,7 +164,7 @@ pub(super) async fn turn_back(change: &SiteRedisChange, reason: &str) -> laravel
 
 /// The site has left Redis, so the server may remove it now.
 pub(super) async fn go_to_server(change: &SiteRedisChange) -> laravel::Result<()> {
-    let mine = SiteRedisChange::open()
+    let mine = SiteRedisChange::known_open()
         .filter(SiteRedisChange::id.eq(change.id) & SiteRedisChange::step.eq(RedisStep::Environment));
     update!(mine {
         step: RedisStep::Server,

@@ -1,5 +1,5 @@
 use laravel::crypt::Encrypted;
-use laravel::db::{Builder, Json};
+use laravel::db::{Builder, Condition, Json};
 use laravel::model::{BelongsTo, model};
 use laravel::prelude::*;
 use laravel::str::Uuid;
@@ -54,6 +54,8 @@ pub enum RedisChangeKind {
     /// The cache, the queue or the sessions move.
     Move,
     Remove,
+    #[serde(other)]
+    Unknown,
 }
 
 /// Where a change is. The step is saved before its work begins, so another worker can do it again.
@@ -68,6 +70,8 @@ pub enum RedisStep {
     Environment,
     /// It did not work with them, so the old ones go back.
     Undo,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
@@ -77,6 +81,8 @@ pub enum RedisChangeState {
     Running,
     Done,
     Failed,
+    #[serde(other)]
+    Unknown,
 }
 
 /// Why something that was there gets another value, or why Sokmo sets a key that nobody asked for.
@@ -170,6 +176,47 @@ pub struct SiteRedisChange {
 impl SiteRedisChange {
     pub fn open() -> Builder<Self> {
         Self::query().filter(Self::finished_at.is_null())
+    }
+
+    fn known_names() -> Condition {
+        let kinds = RedisChangeKind::VARIANTS
+            .iter()
+            .copied()
+            .filter(|kind| *kind != RedisChangeKind::Unknown);
+        let steps = RedisStep::VARIANTS
+            .iter()
+            .copied()
+            .filter(|step| *step != RedisStep::Unknown);
+        let states = RedisChangeState::VARIANTS
+            .iter()
+            .copied()
+            .filter(|state| *state != RedisChangeState::Unknown);
+        Self::kind.is_in(kinds) & Self::step.is_in(steps) & Self::state.is_in(states)
+    }
+
+    pub(crate) fn known() -> Builder<Self> {
+        Self::query().filter(Self::known_names())
+    }
+
+    pub(crate) fn known_open() -> Builder<Self> {
+        Self::open().filter(Self::known_names())
+    }
+
+    /// Only a sent job can keep other sites waiting for a change that this panel cannot finish.
+    fn holds_server() -> Condition {
+        let since = laravel::now().minus(2.hours()).timestamp();
+        Self::known_names() | (Self::sent_at.is_not_null() & Self::sent_at.gt(since))
+    }
+
+    pub(crate) fn holding_server() -> Builder<Self> {
+        Self::open().filter(Self::step.ne(RedisStep::Setup) & Self::holds_server())
+    }
+
+    /// Work queued behind one of these changes waits for its site and gives up its turn on the server.
+    pub(crate) fn deferred_sites() -> laravel::db::Builder {
+        Self::open()
+            .filter(Self::step.ne(RedisStep::Setup) & !Self::holds_server())
+            .select_column(Self::site_id)
     }
 
     pub async fn latest(site_id: u64) -> laravel::Result<Option<Self>> {

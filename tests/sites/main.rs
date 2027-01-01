@@ -40,6 +40,7 @@ mod site_setup_job;
 mod site_sources;
 mod sites_domains_and_workers;
 mod unknown_passwords;
+mod unknown_redis;
 mod unknown_runtime;
 mod unknown_sites;
 mod unseen_app_key;

@@ -18,8 +18,8 @@ use super::{backup_plans, backups, recovery, restore_leftovers, restores};
 use crate::jobs::MoveRestore;
 use crate::models::{
     ActorType, AuditLog, Backup, BackupEvery, BackupPlan, BackupRestore, BackupStatus, Deployment, DeploymentStatus,
-    ProgramState, RestorePurpose, RestoreStatus, Server, ServerDatabase, SetupStatus, Site, SiteBuild, StopCause, User,
-    newest_of,
+    ProgramState, RestorePurpose, RestoreStatus, Server, ServerDatabase, SetupStatus, Site, SiteBuild, SiteRedisChange,
+    StopCause, User, newest_of,
 };
 use crate::notifications::{FailedBackups, notify, restore_tests_failed, restore_tests_passed};
 use crate::services::jobs;
@@ -177,7 +177,7 @@ async fn for_first_copies(server_id: Option<u64>, id: Option<u64>) -> laravel::R
 }
 
 /// A test on a site with an unfinished unfamiliar restore cannot take a turn or keep other sites waiting. Neither can
-/// one that has not begun behind an unfamiliar build.
+/// one that has not begun behind an unfamiliar build or Redis change.
 async fn next_test(server_id: u64) -> laravel::Result<Option<(i64, bool)>> {
     let tests = for_first_copies(Some(server_id), None).await?;
     if tests.is_empty() {
@@ -189,6 +189,7 @@ async fn next_test(server_id: u64) -> laravel::Result<Option<(i64, bool)>> {
         .select_column(BackupRestore::site_id);
     restores::for_work()
         .filter(BackupRestore::site_id.is_not_in(held))
+        .filter(not_waiting_for_redis())
         .filter(BackupRestore::job_id.is_not_null() | BackupRestore::site_id.is_not_in(SiteBuild::abandoned_sites()))
         .filter(db::raw!("backup_restores.id = ANY({ids}::bigint[])"))
         .filter(BackupRestore::finished_at.is_null())
@@ -396,6 +397,13 @@ pub(super) fn never_started(restore: &BackupRestore) -> Why {
         .into()
 }
 
+/// A restore waiting for a newer panel to finish a Redis change cannot take another site's turn.
+fn not_waiting_for_redis() -> db::Condition {
+    BackupRestore::job_id.is_not_null()
+        | BackupRestore::site_id.is_null()
+        | BackupRestore::site_id.is_not_in(SiteRedisChange::deferred_sites())
+}
+
 /// Whether something on this server goes before a test: a restore that a person asked for, a backup
 /// whose time has come, a deploy, a change or removal of a PHP version, the installation of a database
 /// program, or a site that is being set up.
@@ -410,6 +418,7 @@ pub(super) async fn in_the_way(server_id: u64, test: &BackupRestore) -> laravel:
     let waiting = restores::for_work()
         .filter(BackupRestore::server_id.eq(server_id) & BackupRestore::finished_at.is_null())
         .filter(BackupRestore::purpose.eq(RestorePurpose::Keep))
+        .filter(not_waiting_for_redis())
         .filter(db::raw!(
             "status NOT IN ('ready', 'live', 'recovered')
              AND NOT (status IN ('removing', 'discarding') AND job_id IS NULL AND waits_for_agent)
@@ -450,8 +459,8 @@ pub(super) async fn in_the_way(server_id: u64, test: &BackupRestore) -> laravel:
                 | Deployment::claimed_at.is_not_null()
                 | Deployment::claim_id.is_not_null()
                 | db::raw!("deployments.site_id = {site}::bigint")
-                | Deployment::site_id.is_in(startable)
-                | db::exists(build),
+                | ((Deployment::site_id.is_in(startable) | db::exists(build))
+                    & Deployment::site_id.is_not_in(SiteRedisChange::deferred_sites())),
         )
         .filter(
             db::raw!("deployments.site_id = {site}::bigint")
@@ -465,16 +474,32 @@ pub(super) async fn in_the_way(server_id: u64, test: &BackupRestore) -> laravel:
         ) OR EXISTS (
             SELECT FROM site_php_changes WHERE site_id = sites.id
                 AND (state IN ('queued', 'running') OR leftover IN ('queued', 'removing'))
-        ) OR EXISTS (
-            SELECT FROM site_redis_changes
-                WHERE site_id = sites.id AND finished_at IS NULL AND step <> 'setup'
         ))"
     );
     Site::for_work()
         .filter(Site::server_id.eq(server_id) | Site::database_server_id.eq(server_id))
-        .filter(db::exists(deploy) | other_work)
+        .filter(
+            db::exists(deploy)
+                | other_work
+                | Site::id.is_in(SiteRedisChange::holding_server().select_column(SiteRedisChange::site_id)),
+        )
         .exists()
         .await
+}
+
+pub(super) async fn make_way_for_restore(
+    remote: &dyn Remote,
+    server_id: u64,
+    restore: &BackupRestore,
+) -> laravel::Result<()> {
+    if BackupRestore::query()
+        .filter(BackupRestore::id.eq(restore.id) & not_waiting_for_redis())
+        .exists()
+        .await?
+    {
+        make_way(remote, &[server_id]).await?;
+    }
+    Ok(())
 }
 
 /// Stops the tests on these servers for something that goes first. They wait, and run again. One that cannot be
