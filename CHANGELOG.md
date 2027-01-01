@@ -10,6 +10,9 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 **The deploy log no longer warns about a domain behind Cloudflare.** The line that another server can answer appears only
 when the records surely lead somewhere else ([#1350](https://github.com/sokmo-io/sokmo/issues/1350)).
 
+**A connection that breaks no longer fails a deploy.** Sokmo tries to download that part of the release again, up to
+three times ([#1343](https://github.com/sokmo-io/sokmo/issues/1343)).
+
 **New recovery codes without a new authenticator app.** Settings → Security has **Get new codes**. The old codes stop
 working at once, and the new ones are shown once to copy or download
 ([#1346](https://github.com/sokmo-io/sokmo/issues/1346)).
