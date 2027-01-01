@@ -114,7 +114,7 @@ pub fn full(
         .iter()
         .filter(|site| site.runtime == Runtime::Php && !site.removing())
         .count() as u64;
-    let room = PhpRoom::beside_redis(memory, other, redis).sites;
+    let room = PhpRoom::beside_redis(memory, other, redis, server.runs_panel).sites;
     (sites >= room).then(|| {
         format!(
             "{} has {}, and its memory holds about {room}. One more can slow all of them down. Choose another server, or \

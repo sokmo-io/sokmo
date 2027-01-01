@@ -18,6 +18,7 @@ use sokmo_engine::restore::Space;
 use crate::SYSTEMCTL;
 use crate::host::{self, Host, System};
 use crate::php::{self, Php};
+use crate::registry;
 use crate::remote_db::{self, query};
 use crate::system::start_again::{DATABASE_LIMIT, DATABASE_PAUSES, STOP_CLEARS_TRIES, clear_tries};
 use crate::system::{self, Tuning, change_unit, install_files, mysql_config, role};
@@ -258,7 +259,8 @@ fn refuse(host: &impl Host, program: &Program, wanted: &Installed, space: &mut O
             Tuning::memory(host)?,
             program.kind,
             role.needs("postgresql"),
-            role.has_sites()
+            role.has_sites(),
+            registry::panel_unit(host)?.is_some()
         ),
         JobProblem::ServerTooSmall
     );
@@ -596,6 +598,7 @@ fn settings(host: &impl Host, program: &Program) -> Result<mysql_config::Setting
         Tuning::memory(host)?,
         role.needs("postgresql"),
         role.has_sites(),
+        registry::panel_unit(host)?.is_some(),
     ))
 }
 

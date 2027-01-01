@@ -24,6 +24,7 @@ function layersOf(site: string, { memory, neighbours }: PhpValues, use: PhpUse):
             label: formatList([
                 'System',
                 ...(memory!.database ? ['database'] : []),
+                ...(memory!.panel ? ['Sokmo panel'] : []),
                 ...(memory!.redis ? ['Redis'] : []),
             ]),
             note: `${megabytes(memory!.kept)}, always kept`,

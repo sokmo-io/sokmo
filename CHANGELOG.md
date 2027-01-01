@@ -10,6 +10,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 **A restart of the server lets the panel finish first.** With sites on the same server, the panel's workers end their
 work before SSH, the web server, the databases and the sites stop ([#493](https://github.com/sokmo-io/sokmo/issues/493)).
 
+**Sites leave room for the panel.** When both run on one server, Sokmo keeps 256 MiB for the panel when it
+works out how many PHP sites fit and whether another database program can run there
+([#493](https://github.com/sokmo-io/sokmo/issues/493)).
+
 **The site page still opens after an update goes back.** A process kind or status the older version does not know
 shows as **Unknown** ([#1280](https://github.com/sokmo-io/sokmo/issues/1280)).
 
@@ -2886,6 +2890,7 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 
 ### 0.23.0 — not published
 
+- On a server that also runs the panel, the sites leave 256 MiB for it ([#493](https://github.com/sokmo-io/sokmo/issues/493)).
 - On the server of the panel itself, the agent no longer restarts PostgreSQL on its own, also before the first site is
   there. New settings that need a restart wait for the one that a person starts
   ([#493](https://github.com/sokmo-io/sokmo/issues/493)).

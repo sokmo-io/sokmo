@@ -7,8 +7,9 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde::Serialize;
 use sokmo_engine::database::{DatabaseKind, DatabaseProgram};
-use sokmo_engine::database_programs::{DatabaseNeed, kept, need};
+use sokmo_engine::database_programs::{DatabaseNeed, need};
 use sokmo_engine::php::iso;
+use sokmo_engine::php::room::database_reserve;
 
 use crate::actions::database_answers;
 use crate::actions::database_programs::{self, Bound, OFFERED, Offer, Refusals};
@@ -176,7 +177,8 @@ impl ServerMemory {
             .map(mib)
             .zip(databases)
             .map(|(used, databases)| used.saturating_sub(databases));
-        let kept = kept(sites).max(others.unwrap_or_default()).min(total);
+        let minimum = database_reserve(sites, server.runs_panel);
+        let kept = minimum.max(others.unwrap_or_default()).min(total);
         let panel = report
             .iter()
             .find(|program| program.kind == DatabaseKind::Postgresql)

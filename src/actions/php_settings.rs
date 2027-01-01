@@ -207,9 +207,10 @@ struct Limits {
 #[derive(Serialize)]
 struct Memory {
     total: u64,
-    /// For the system, for the database when the server has one, and for every Redis.
+    /// For the system, the panel, the database and every Redis.
     kept: u64,
     database: bool,
+    panel: bool,
     redis: bool,
 }
 
@@ -245,7 +246,8 @@ impl PhpValues {
         if let Some(used) = &mut used {
             used.changed(change);
         }
-        let pool = memory.map(|total| PhpRoom::beside_redis(total, other, redis).pool(php_neighbours + 1));
+        let panel = site.server.runs_panel;
+        let pool = memory.map(|total| PhpRoom::beside_redis(total, other, redis, panel).pool(php_neighbours + 1));
         let chosen = site.chosen_php();
         Ok(Some(Self {
             chosen,
@@ -271,8 +273,9 @@ impl PhpValues {
             more: &MORE,
             memory: memory.map(|total| Memory {
                 total,
-                kept: total.min(total.saturating_sub(sites_memory_beside(total, other).1) + redis),
+                kept: total.min(total.saturating_sub(sites_memory_beside(total, other, panel).1) + redis),
                 database: site.server.role != ServerRole::App,
+                panel,
                 redis: redis > 0,
             }),
             neighbours,

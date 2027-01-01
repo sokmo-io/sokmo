@@ -717,7 +717,7 @@ pub fn render(host: &impl Host, site: &SiteTarget) -> Result<SiteFiles> {
         Some(_) => {
             let others = php_sites(host, Some(site.id))?;
             let (other, redis) = (crate::database::other(host)?, crate::redis::kept_free(host)?);
-            let room = PhpRoom::beside_redis(Tuning::memory(host)?, other, redis);
+            let room = PhpRoom::beside_redis(Tuning::memory(host)?, other, redis, panel_unit(host)?.is_some());
             Some(room.pool(others + 1))
         }
         None => None,

@@ -2,9 +2,9 @@
 
 use crate::support::{self, SignsIn as _};
 use app::actions::server_removal;
-use app::models::Server;
+use app::models::{Runtime, Server, ServerMetric, Site, SiteDatabase};
 use laravel::db;
-use laravel::model::update;
+use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 
 #[laravel::test]
@@ -79,5 +79,62 @@ async fn deleting_the_panel_server_directly_returns_the_same_refusal(_app: Appli
     let server = Server::factory().create().runs_panel(true).await?;
     let error = server.delete().await.unwrap_err();
     assert!(error.to_string().contains("cannot be removed."), "{error}");
+    Ok(())
+}
+
+#[laravel::test]
+async fn tuning_and_php_keep_the_same_memory_for_the_panel(app: Application) -> laravel::Result<()> {
+    let (owner, team) = support::owner().await?;
+    let server = Server::factory()
+        .recycle(&team)
+        .create()
+        .runs_panel(true)
+        .host_key(Some("ssh-ed25519 AAAAexample".to_owned()))
+        .ssh_user("sokmo")
+        .agent_version(Some("0.23.0".to_owned()))
+        .await?;
+    create!(ServerMetric {
+        server_id: server.id,
+        captured_at: laravel::now(),
+        mem_total_bytes: Some(1963 * 1024 * 1024),
+    })
+    .await?;
+    let site = Site::factory()
+        .recycle(&team)
+        .recycle(&server)
+        .create()
+        .runtime(Runtime::Php)
+        .php_version(Some("8.5".to_owned()))
+        .await?;
+
+    create!(SiteDatabase {
+        site: &site,
+        name: "shop",
+        username: "shop"
+    })
+    .await?;
+    app.get(format!("/servers/{}/databases", server.public_id))
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .equals("database_programs.memory.kept", 856)
+        .equals("database_programs.memory.panel", json!(null));
+    app.get(format!("/servers/{}/tuning", server.public_id))
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .equals(
+            "tuning.memory",
+            json!({
+                "total": 1963, "system": 384, "panel": 256, "databases": 256, "two": false, "sites": 1067
+            }),
+        )
+        .equals("tuning.values.database_memory", 256);
+    app.get(format!("/sites/{}/php", site.public_id))
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .equals("php_values.memory.kept", 896)
+        .equals("php_values.memory.panel", true);
     Ok(())
 }

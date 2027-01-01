@@ -1595,7 +1595,7 @@ fn the_first_data_is_never_removed_through_a_link() {
 #[test]
 fn the_settings_follow_the_memory_and_the_neighbours() {
     let row = |memory, postgres, sites| {
-        let text = mysql_config::Settings::new(DatabaseKind::Mysql, memory, postgres, sites).text();
+        let text = mysql_config::Settings::new(DatabaseKind::Mysql, memory, postgres, sites, false).text();
         let value = |name: &str| {
             let line = text
                 .lines()
@@ -3087,5 +3087,17 @@ fn damaged_neighbour_does_not_hide_other_database_sizes() -> Result<()> {
     let text = sites::local_sizes(&server)?;
     assert!(text.contains("2.arrival") && text.contains("site_2|4096"));
     assert_eq!(server.called("'site_2'"), 1);
+    Ok(())
+}
+
+#[test]
+fn mysql_leaves_panel_memory_beside_postgresql() -> Result<()> {
+    let server = beside_postgresql(&MYSQL);
+    Host::install(&server, "/etc/systemd/system/sokmo-web.service", Some("[Service]"))?;
+    server.memory.set(1463);
+    assert_eq!(reason(server.install("9.7")), JobProblem::ServerTooSmall);
+    server.memory.set(3915);
+    let text = settings(&server, &MYSQL)?.text();
+    assert!(text.contains("max_connections = 150\n"), "{text}");
     Ok(())
 }

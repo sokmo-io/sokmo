@@ -33,11 +33,11 @@ pub struct Settings {
 }
 
 impl Settings {
-    pub fn new(program: DatabaseKind, memory: u64, postgres: bool, sites: bool) -> Self {
+    pub fn new(program: DatabaseKind, memory: u64, postgres: bool, sites: bool, panel: bool) -> Self {
         let shared = database_cache(memory, postgres);
         let (cache, connections) = if sites {
             // Every process of PHP can hold one, and so can each worker and scheduler.
-            let room = PhpRoom::beside(memory, Some(program));
+            let room = PhpRoom::beside(memory, Some(program), panel);
             let php = room.ready * u64::from(room.pool(1).processes);
             (shared, php + 50)
         } else {

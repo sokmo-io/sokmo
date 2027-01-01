@@ -234,7 +234,7 @@ fn refuses(server: &Server, kind: DatabaseKind, token: Option<&ConnectToken>, me
     // Without a reading the server itself looks once more.
     let memory = memory?;
     let postgres = !server.programs_with(None).is_empty();
-    let fits = database_fits(memory, kind, postgres, server.role.can_create_site());
+    let fits = database_fits(memory, kind, postgres, server.role.can_create_site(), server.runs_panel);
     (!fits).then(|| {
         let (beside, least) = if postgres { (" beside PostgreSQL", 2) } else { ("", 1) };
         format!(

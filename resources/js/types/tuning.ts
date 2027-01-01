@@ -51,7 +51,7 @@ export interface TuningReport {
     problem: string | null;
     postgres: boolean;
     /** In MiB. */
-    memory: { total: number; system: number; databases: number; two: boolean; sites: number } | null;
+    memory: { total: number; system: number; panel?: number; databases: number; two: boolean; sites: number } | null;
     /** A value that nobody knows is null. */
     values: {
         database_memory: number | null;

@@ -773,7 +773,7 @@ fn limit_sites(host: &impl Host) -> Result<()> {
     host.check_directory("/etc/systemd/system")?;
     let slice = Tuning::new(Tuning::memory(host)?, 0)
         .beside(crate::database::there(host)?)
-        .slice();
+        .slice(registry::panel_unit(host)?.is_some());
     change_unit(host, SLICE, &slice)
 }
 

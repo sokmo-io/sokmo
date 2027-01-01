@@ -71,8 +71,8 @@ impl Tuning {
         }
     }
 
-    pub fn slice(&self) -> String {
-        let (high, max) = sites_memory_beside(self.ram, self.other);
+    pub fn slice(&self, panel: bool) -> String {
+        let (high, max) = sites_memory_beside(self.ram, self.other, panel);
         format!("[Slice]\nMemoryHigh={high}M\nMemoryMax={max}M\n")
     }
 
@@ -201,7 +201,7 @@ mod tests {
                 (buffers, ram / 2, work, ram / 16, connections, swap)
             );
             assert_eq!(
-                t.slice(),
+                t.slice(false),
                 format!("[Slice]\nMemoryHigh={}M\nMemoryMax={max}M\n", max * 9 / 10)
             );
             assert_eq!(t.wal, if ram >= 4096 { 2 } else { 1 });
@@ -210,6 +210,6 @@ mod tests {
         assert_eq!(Tuning::new(65536, 0).maintenance, 1024);
         assert_eq!(Tuning::new(3900, 0).connections, 150);
         assert_eq!(Tuning::new(3000, 0).swap, 2048);
-        assert!(Tuning::new(512, 0).slice().contains("MemoryMax=256M"));
+        assert!(Tuning::new(512, 0).slice(false).contains("MemoryMax=256M"));
     }
 }
