@@ -638,7 +638,8 @@ made safe, so a new name there needs step 2 first.
 | Direction or state of a tuning, or the state of one of its sites | Leaves the whole run alone and keeps the next tuning of that server waiting until `finished_at` is set | Done |
 | State, network or problem of a server pair | Shows **Unknown** and closes any unused firewall opening from the test, but does not test the pair or suggest it for a new site | Done |
 | Step, kind or state of a Redis change | Shows **Unknown** and leaves the change alone until `finished_at` is set, while other sites wait at most 2 hours after the job was sent | Done |
-| Step, kind or state of a change of PHP or a domain | Busy until it has ended | Open |
+| State of a PHP change or of the version it left behind | Keeps the version installed and the site busy until `finished_at` is set, while other sites wait at most 2 hours after a job was sent | Done |
+| State or either role of a main domain change | Shows **Unknown** and pauses changes and health checks for that site until the change ends or 45 minutes pass since its last update | Done |
 | Status of a site | Shows it as unknown. The health check does not change it and sends no message. A deploy goes on and leaves it too | Done |
 | Setup status of a site | Busy. The site is not set up again. A deploy or a scheduled backup that waits stays queued. The weekly tests of other sites on its server wait no longer than a setup can take | Done |
 | Language of a site | Says the language is unknown. Work on the site waits. SSH keys still sync so that a person who left the team loses access | Done |

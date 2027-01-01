@@ -49,7 +49,9 @@ wait_for() { # <seconds> <command…>
 # The site: an app that prints every line it gets.
 
 spec() {
-    printf '{"id":1,"user":"acme","database":"acme_db","owner":"owner-1","slug":"shop","domain":"shop.internal","aliases":[],"www_redirect":false,"port":8101,"binary_name":"app","workers":1,"queues":[]}'
+    local web=''
+    if grep -qs nginx /var/lib/sokmo/web_server.json; then web=',"web_server":"nginx"'; fi
+    printf '{"id":1,"user":"acme","database":"acme_db","owner":"owner-1","slug":"shop","domain":"shop.internal","aliases":[],"www_redirect":false,"port":8101,"binary_name":"app","workers":1,"queues":[]%s}' "$web"
 }
 as_site() { (cd / && umask 027 && exec runuser -u acme -- "$@"); }
 make_site() {
@@ -57,7 +59,7 @@ make_site() {
         echo "This server has sites. Use one you can throw away, or run clean first." >&2
         exit 1
     fi
-    spec | "$agent" site apply >/dev/null 2>&1
+    spec | "$agent" site apply >"$work/site.log" 2>&1 || { cat "$work/site.log"; exit 1; }
     as_site mkdir -p "$base/releases/one" "$base/shared"
     as_site mkfifo "$base/shared/lines"
     as_site tee "$base/releases/one/app" >/dev/null <<APP

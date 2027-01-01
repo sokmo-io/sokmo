@@ -115,7 +115,7 @@ async fn setup_can_finish_without_starting_an_unfamiliar_change(app: Application
     Ok(())
 }
 
-async fn build(site: &Site) -> laravel::Result<SiteBuild> {
+pub(super) async fn build(site: &Site) -> laravel::Result<SiteBuild> {
     let release = Release::factory().for_(Release::site, site).create().await?;
     let deployment = support::deployed(site, &release, DeploymentStatus::Queued).await?;
     create!(SiteBuild {
@@ -204,7 +204,7 @@ async fn the_history_keeps_what_an_earlier_change_wrote(app: Application) -> lar
     Ok(())
 }
 
-async fn waiting_work(site: &Site) -> laravel::Result<u64> {
+pub(super) async fn waiting_work(site: &Site) -> laravel::Result<u64> {
     use app::models::{Backup, BackupKind, BackupRestore, BackupStatus, RestoreStatus};
 
     build(site).await?;

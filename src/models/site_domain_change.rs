@@ -1,3 +1,4 @@
+use laravel::db::Condition;
 use laravel::model::{BelongsTo, model};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
@@ -13,6 +14,12 @@ pub enum DomainRole {
     Serve,
     /// Sends visitors to the main domain.
     Redirect,
+    #[serde(other)]
+    Unknown,
+}
+
+impl DomainRole {
+    pub const CHOICES: [Self; 2] = [Self::Serve, Self::Redirect];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
@@ -23,6 +30,12 @@ pub enum DomainChangeState {
     Done,
     /// The site stayed on, or went back to, its old main domain.
     Failed,
+    #[serde(other)]
+    Unknown,
+}
+
+impl DomainChangeState {
+    pub(crate) const ENDED: [Self; 2] = [Self::Done, Self::Failed];
 }
 
 /// One change of a site's main domain.
@@ -70,14 +83,36 @@ impl SiteDomainChange {
         laravel::now().minus(Self::LOST_AFTER_MINUTES.minutes()).timestamp()
     }
 
+    pub(crate) fn readable(&self) -> bool {
+        self.state != DomainChangeState::Unknown
+            && self.old_role != DomainRole::Unknown
+            && self.new_role != DomainRole::Unknown
+    }
+
+    pub(crate) fn known_names() -> Condition {
+        let states = DomainChangeState::VARIANTS
+            .iter()
+            .copied()
+            .filter(|state| *state != DomainChangeState::Unknown);
+        Self::state.is_in(states)
+            & Self::old_role.is_in(DomainRole::CHOICES)
+            & Self::new_role.is_in(DomainRole::CHOICES)
+    }
+
+    pub(crate) fn pauses_checks() -> Condition {
+        let running = Self::known_names() & Self::state.eq(DomainChangeState::Running);
+        let open = Self::state.is_not_in(DomainChangeState::ENDED) & Self::updated_at.gt(Self::lost_before());
+        running | (!Self::known_names() & open)
+    }
+
     pub fn unfinished(&self) -> bool {
-        matches!(self.state, DomainChangeState::Queued | DomainChangeState::Running)
-            && self.updated_at > Self::lost_before()
+        !DomainChangeState::ENDED.contains(&self.state) && self.updated_at > Self::lost_before()
     }
 
     /// Whether the site can go back with one click.
     pub fn can_undo(&self, site: &Site) -> bool {
         self.state == DomainChangeState::Done
+            && self.readable()
             && !self.undo
             && site.domain == self.to_domain
             && (site.aliases.contains(&self.from_domain) || site.redirects.contains(&self.from_domain))

@@ -234,11 +234,13 @@ impl SitePhp {
         // The last line of the log, while the site is still down. Later it can have another reason.
         let note = change
             .as_ref()
+            .filter(|change| change.readable())
             .filter(|change| change.state == PhpChangeState::Done && site.status == SiteStatus::Down)
             .filter(|change| change.finished_at.is_some_and(|at| at.plus(1.days()).is_future()))
             .and_then(|change| change.log.last().filter(|line| line.tone == LineTone::Bad))
             .map(|line| line.text.clone());
-        let change = change.filter(|change| change.state != PhpChangeState::Done);
+        let change = change
+            .filter(|change| change.unknown_open() || (change.readable() && change.state != PhpChangeState::Done));
         let leftover = match &change {
             Some(change) => php_leftovers::shown(site.server_id, change).await?,
             None => None,
@@ -281,10 +283,14 @@ impl SitePhp {
                     again: change.again().iter().map(called).collect(),
                     longer: change.longer().iter().map(called).collect(),
                 }),
+                state: if change.unknown_open() {
+                    PhpChangeState::Unknown
+                } else {
+                    change.state
+                },
                 from: change.from_version,
                 to: change.to_version,
                 settings: change.to_settings.is_some(),
-                state: change.state,
                 log: change.log.0,
                 error: change.error,
                 started_at: change.created_at,

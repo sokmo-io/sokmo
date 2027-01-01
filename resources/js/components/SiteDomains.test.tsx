@@ -71,6 +71,16 @@ it('tells how the change of the main domain goes, and offers to take it back', (
     expect(card({ ...plain, change: done }, false, moved)).not.toContain('Undo');
 });
 
+it('keeps the current domain and waits when the change is unknown', () => {
+    const html = card({ ...plain, change: { ...change, state: 'unknown' } });
+    expect(html).toContain('Unknown');
+    expect(html).toContain('Update Sokmo to see how the domain change went.');
+    expect(html).toContain(site.domain);
+    expect(html).not.toContain('Changing the main domain');
+    expect(html).not.toContain('Undo');
+    expect(html).toMatch(/<button[^>]*disabled[^>]*>[^]*?Add domain/);
+});
+
 it('lets the old domain show the site when browsers remember that it was the target', () => {
     const www = 'www.shop.example.com';
     const twin = { ...site, www_redirect: true, www_redirect_from: www };

@@ -65,7 +65,7 @@ PHP
 # Works in the trial of a change and fails live. Only the trial has this folder.
 breaks_live_on_85() {
     ask_on_the_web
-    sed -i "2i if (PHP_VERSION_ID >= 80500 \&\& ! file_exists('/run/acme-trial')) { http_response_code(500); exit; }" public/index.php
+    sed -i "2i if (PHP_VERSION_ID >= 80500 \&\& ! file_exists('/run/acme_trial')) { http_response_code(500); exit; }" public/index.php
 }
 
 # The protections. Each of these is broken once below, to see it fail.
@@ -195,7 +195,7 @@ purge() {
 }
 
 all() {
-    local id answer version folder before
+    local id answer version place before
     if compgen -G "$registry/*.json" >/dev/null; then
         echo "This server has sites. Use one you can throw away." >&2
         exit 1
@@ -251,14 +251,14 @@ all() {
     echo "== The folder decides"
     as 1 ln -sfn /home/acme/acme/current /home/acme/short
     as 1 mkdir -p /home/acme/blog/current /home/acme/acme/odd "/home/acme/acme/a b"
-    for folder in /home/acme/acme /home/acme/acme/current /home/acme/acme/current/public \
+    for place in /home/acme/acme /home/acme/acme/current /home/acme/acme/current/public \
         /home/acme/acme/releases/aaaaaaa/vendor/bin /home/acme/acme/shared /home/acme/short "/home/acme/acme/a b"; do
-        same "8.5 in $folder" "$(php_in acme "$folder")" 8.5
+        same "8.5 in $place" "$(php_in acme "$place")" 8.5
     done
     same "8.4 in the other site of the same user" "$(php_in acme /home/acme/news/current)" 8.4
     same "8.4 in blog" "$(php_in blog /home/blog/blog/current)" 8.4
-    for folder in /home/acme / /tmp /home; do
-        same "the server's 8.3 in $folder" "$(php_in acme "$folder")" 8.3
+    for place in /home/acme / /tmp /home; do
+        same "the server's 8.3 in $place" "$(php_in acme "$place")" 8.3
     done
     same "and in a site without PHP" "$(php_in site9 /home/site9/site9)" 8.3
     check "and in a folder that only has the name of a site" own_folder_only
@@ -395,9 +395,9 @@ all() {
     check "8.3 is chosen" "$agent" php terminal 8.3 </dev/null
 
     echo "== What it costs"
-    for folder in / /home/acme/acme/current; do
-        answer=$(extra "$folder")
-        echo "       $answer microseconds more in $folder"
+    for place in / /home/acme/acme/current; do
+        answer=$(extra "$place")
+        echo "       $answer microseconds more in $place"
         check "less than 5 ms" test "$answer" -lt 5000
     done
 

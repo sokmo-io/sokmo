@@ -827,7 +827,7 @@ export interface SitePhp {
             /** Xdebug and PCOV, when they only get more time. */
             longer?: string[];
         };
-        state: 'queued' | 'running' | 'failed';
+        state: 'queued' | 'running' | 'failed' | 'unknown';
         log: OutputLine[];
         error: string | null;
         started_at: Timestamp;
@@ -1314,7 +1314,7 @@ export interface SiteDomains {
     change?: {
         from: string;
         to: string;
-        state: 'queued' | 'running' | 'done' | 'failed';
+        state: 'queued' | 'running' | 'done' | 'failed' | 'unknown';
         undo: boolean;
         can_undo: boolean;
         app_url: boolean;

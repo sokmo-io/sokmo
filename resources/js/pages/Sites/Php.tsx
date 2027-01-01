@@ -13,7 +13,7 @@ import { MemoryBar, MemoryPicture, ServerMemory } from '@/components/php/ServerM
 import { LimitNews, UsedLegend, UsedWell, UsedWords } from '@/components/php/Used';
 import { Segmented } from '@/components/Segmented';
 import { StatusPill } from '@/components/Badge';
-import { ChangePhp, phpMoves, PhpNews, phpWorks } from '@/components/SitePhp';
+import { ChangePhp, phpMoves, PhpNews, phpWorks, unknownPhpChange } from '@/components/SitePhp';
 import { Skeleton } from '@/components/Skeleton';
 import { StatusMark } from '@/components/StatusLed';
 import { Time } from '@/components/Time';
@@ -62,13 +62,15 @@ export function PhpPanel({
 }) {
     const [versions, setVersions] = useState(false);
     const moving = phpMoves(php);
+    const unknown = unknownPhpChange(php);
+    const locked = phpWorks(php) || unknown;
     const moved = useRef(php.change);
     useEffect(() => {
         const last = moved.current;
         moved.current = php.change;
-        if (!last || moving || php.change?.state === 'failed' || last.state === 'failed') return;
+        if (!last || php.change || last.state === 'failed' || last.state === 'unknown') return;
         notify('success', done(site.name, last, php.version));
-    }, [moving, php.change, php.version, site.name]);
+    }, [php.change, php.version, site.name]);
     const own = php.choices.find((choice) => choice.version === php.version);
     const ended = php.state === 'ended';
     return (
@@ -85,7 +87,7 @@ export function PhpPanel({
                         {ended
                             ? 'gets no security fixes any more. Change to a newer version.'
                             : `gets ${php.state === 'security_only' ? 'security fixes only' : 'fixes'}${own ? `, until ${formatMonth(own.until).replace(' ', '\u00A0')}` : ''}.`}
-                        {!ended && (
+                        {!ended && !unknown && (
                             <span className="max-sm:hidden">
                                 {' '}
                                 The web part, workers, scheduler and terminal all run it.
@@ -101,7 +103,7 @@ export function PhpPanel({
                         icon="refresh"
                         className="ml-auto"
                         aria-haspopup="dialog"
-                        disabled={phpWorks(php)}
+                        disabled={locked}
                         onClick={() => setVersions(true)}
                     >
                         Change version
@@ -119,7 +121,7 @@ export function PhpPanel({
                 <Values
                     site={site}
                     values={values}
-                    locked={!canManage || Boolean(values.problem) || phpWorks(php)}
+                    locked={!canManage || Boolean(values.problem) || locked}
                     moving={phpWorks(php)}
                     onDirty={onDirty}
                 >
@@ -130,7 +132,7 @@ export function PhpPanel({
                             all={extensions}
                             neighbours={values.neighbours}
                             changing={moving ? php.change?.extensions : undefined}
-                            locked={!canManage || Boolean(extensions.problem) || phpWorks(php)}
+                            locked={!canManage || Boolean(extensions.problem) || locked}
                         />
                     )}
                 </Values>

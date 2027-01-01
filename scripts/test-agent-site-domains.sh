@@ -17,6 +17,8 @@
 #   test-agent-site-domains.sh all                       every check with Caddy's own certificates, 2 minutes
 #   test-agent-site-domains.sh all <old> <new> <other>   the same with public certificates: three names whose
 #                                                        DNS leads to this server; <new> is not below <old>
+#   test-agent-site-domains.sh full                      a change while the disk has room for 0 to 64 blocks: all of
+#                                                        it happens or nothing does, about a minute
 #   test-agent-site-domains.sh clean                     remove what the checks made
 set -Eeuo pipefail
 
@@ -217,6 +219,63 @@ clean() {
     rm -rf "$work"
 }
 
+state() { # every file of the site that the agent writes
+    sha256sum /var/lib/sokmo/sites/1.json /etc/caddy/sites/shop.caddy /etc/systemd/system/shop-* 2>/dev/null
+}
+fill() { # <blocks of 4 KiB that stay free>
+    local free
+    if (($1)); then dd if=/dev/zero of=/var/tmp/sokmo-domains-spare bs=4096 count="$1" status=none; sync; fi
+    free=$(stat -f -c %f /)
+    until fallocate -l $((free * 4096)) /var/tmp/sokmo-domains-fill 2>/dev/null; do free=$((free - 2048)); done
+    dd if=/dev/zero of=/var/tmp/sokmo-domains-fill-2 bs=4096 status=none 2>/dev/null || true
+    sync
+    rm -f /var/tmp/sokmo-domains-spare
+    sync
+}
+room() { rm -f /var/tmp/sokmo-domains-fill /var/tmp/sokmo-domains-fill-2 /var/tmp/sokmo-domains-spare; sync; }
+full() {
+    local blocks before after answer free worked=0 stayed=0
+    if compgen -G '/var/lib/sokmo/sites/*.json' >/dev/null; then
+        echo "This server has sites. Use one you can throw away." >&2
+        exit 1
+    fi
+    trap 'room; clean' EXIT
+    mkdir -p "$work"; chmod 755 "$work"
+    make_site
+    check "the site answers on $old" wait_for 120 up "$old"
+    # Once, so that Caddy has both certificates and the later changes need none.
+    apply "$old" '[]' "$(names "$new")" >/dev/null
+    check "$new gets its certificate" wait_for 120 answers "$new"
+    for blocks in 0 1 2 3 4 5 6 8 10 12 16 24 32 64; do
+        before=$(state)
+        fill "$blocks"
+        answer=0
+        spec "$new" '[]' "$(names "$old")" | timeout 100 "$agent" site apply >/run/sokmo-domains.log 2>&1 || answer=$?
+        free=$(stat -f -c %f /)
+        room
+        after=$(state)
+        echo "       $blocks blocks: exit $answer, $free free afterwards, $(tail -c 220 /run/sokmo-domains.log | tr '\n' ' ')"
+        if ((answer)); then
+            stayed=$((stayed + 1))
+            same "$blocks: every file is as before" "$after" "$before"
+            check "$blocks: $old still answers" wait_for 20 up "$old"
+            same "$blocks: and $new still leads there" "$(goes_to "$new")" "301 https://$old/a/b?c=1&d=2"
+            same "$blocks: no unfinished file is left" "$(find /var/lib/sokmo/sites /etc/caddy /etc/systemd/system -newer "$work/spec" \( -name '*.new' -o -name '*.tmp' -o -name '*.old' -o -name '.*' \) -type f)" ''
+        else
+            worked=$((worked + 1))
+            check "$blocks: $new is the main domain" wait_for 20 answers "$new"
+            apply "$old" '[]' "$(names "$new")" >/dev/null
+            check "$blocks: and back" wait_for 20 up "$old"
+        fi
+    done
+    echo "       $stayed stayed as before, $worked worked."
+    check "some failed for want of room" test "$stayed" -gt 0
+    apply "$new" '[]' "$(names "$old")" >/dev/null
+    check "with room the change works" wait_for 20 answers "$new"
+    if ((failures)); then echo "$failures checks failed."; exit 1; fi
+    echo "Every check passed."
+}
+
 all() {
     local before lost refused window pid
     if compgen -G '/var/lib/sokmo/sites/*.json' >/dev/null; then
@@ -293,6 +352,7 @@ all() {
 
 case ${1:-} in
 all) all ;;
+full) full ;;
 clean) clean ;;
 *)
     sed -n '/^#   test-agent/s/^# *//p' "$0" >&2

@@ -132,6 +132,7 @@ pub(super) async fn missing_messages(mut missing: HashSet<Message>) -> laravel::
 /// The page calls these failed already, so they may not happen later.
 async fn late_domain_changes() -> laravel::Result<()> {
     let late = SiteDomainChange::query()
+        .filter(SiteDomainChange::known_names())
         .filter(SiteDomainChange::site_id.is_in(Server::site_ids()))
         .filter(SiteDomainChange::state.eq(DomainChangeState::Queued))
         .filter(SiteDomainChange::updated_at.le(SiteDomainChange::lost_before()))
@@ -350,6 +351,7 @@ async fn lost_setups() -> laravel::Result<usize> {
             })
             .await?;
             update!(SiteDomainChange::query()
+                .filter(SiteDomainChange::known_names())
                 .filter(SiteDomainChange::site_id.eq(site.id))
                 .filter(SiteDomainChange::state.eq(DomainChangeState::Running)) {
                 state: DomainChangeState::Failed,

@@ -173,14 +173,14 @@ async fn site_changes(closed: &mut Closed) -> laravel::Result<()> {
     update!(ServerTuningSite::query().filter(ServerTuningSite::to_tell.eq(true)) { to_tell: false }).await?;
 
     let ended = update!(SiteDomainChange::query()
-        .filter(SiteDomainChange::state.is_in([DomainChangeState::Queued, DomainChangeState::Running])) {
+        .filter(SiteDomainChange::state.is_not_in(DomainChangeState::ENDED)) {
         state: DomainChangeState::Failed,
         error: Some(WENT_BACK),
     })
     .await?;
     closed.push(("domain changes", ended));
 
-    let ended = update!(SitePhpChange::query().filter(SitePhpChange::state.is_in(PhpChangeState::MOVING)) {
+    let ended = update!(SitePhpChange::query().filter(SitePhpChange::busy()) {
         state: PhpChangeState::Failed,
         error: Some(WENT_BACK),
         job_id: None::<Uuid>,
@@ -193,7 +193,15 @@ async fn site_changes(closed: &mut Closed) -> laravel::Result<()> {
         removal_job_id: None::<Uuid>,
     })
     .await?;
-    closed.push(("PHP changes", ended + kept));
+    // A newer removal has no finish time. Forget its job without offering the version for removal.
+    let sent = SitePhpChange::removal_job_id.is_not_null() | SitePhpChange::removal_sent_at.is_not_null();
+    let unknown = update!(SitePhpChange::query().filter(!SitePhpChange::known_leftover() & sent) {
+        removal_job_id: None::<Uuid>,
+        removal_sent_at: None::<Timestamp>,
+        removal_error: Some(WENT_BACK),
+    })
+    .await?;
+    closed.push(("PHP changes", ended + kept + unknown));
 
     site_redis::note_all().await?;
     let ended = update!(SiteRedisChange::open() {

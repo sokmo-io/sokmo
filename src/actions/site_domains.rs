@@ -75,10 +75,16 @@ impl Domains {
     }
 
     pub fn set(&mut self, name: &str, role: DomainRole) {
-        self.remove(name);
         match role {
-            DomainRole::Serve => self.aliases.push(name.to_owned()),
-            DomainRole::Redirect => self.redirects.push(name.to_owned()),
+            DomainRole::Serve => {
+                self.remove(name);
+                self.aliases.push(name.to_owned());
+            }
+            DomainRole::Redirect => {
+                self.remove(name);
+                self.redirects.push(name.to_owned());
+            }
+            DomainRole::Unknown => {}
         }
     }
 
@@ -93,6 +99,9 @@ impl Domains {
 
     /// `www` follows the main domain by itself, so its old name is written down before it would vanish.
     pub fn make_main(&mut self, name: &str, old_role: DomainRole) {
+        if old_role == DomainRole::Unknown {
+            return;
+        }
         if let Some(www) = self.www() {
             self.set(&www, DomainRole::Redirect);
         }
@@ -166,6 +175,9 @@ pub(crate) async fn other_work(server: &Server, site: &Site) -> laravel::Result<
 
 /// Adds a name, or gives one of the site's names another role.
 pub async fn set(user: &User, site: &Site, name: &str, role: DomainRole) -> laravel::Result<Site> {
+    if role == DomainRole::Unknown {
+        invalid!(role => "Unknown domain role. Choose how this domain should work.");
+    }
     boxed_transaction(async || {
         let (server, mut site) = lock(site).await?;
         let mut domains = Domains::of(&site);
@@ -250,6 +262,9 @@ pub async fn make_main(
     choice: &MainDomain<'_>,
     seen: &DomainCheck,
 ) -> laravel::Result<SiteDomainChange> {
+    if choice.old_role == DomainRole::Unknown {
+        invalid!(old_role => "Unknown domain role. Choose how the old domain should work.");
+    }
     let to = choice.domain;
     if let Some(reason) = seen.not_ready() {
         invalid!(domain => reason);
