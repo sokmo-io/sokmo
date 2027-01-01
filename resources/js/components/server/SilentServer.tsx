@@ -79,6 +79,15 @@ const advice: Record<ConnectionProblem, (server: ServerDetail, manage: boolean) 
 };
 
 function adviceFor(server: ServerDetail, manage: boolean): Advice {
+    if (server.runs_panel && (!server.host_key_fingerprint || refusesSokmo(server))) {
+        return {
+            what:
+                server.connection_problem === 'key_refused'
+                    ? 'This server refuses the panel’s sign-in.'
+                    : 'Sokmo could not verify this server’s identity.',
+            step: 'Check the panel installation on this server.',
+        };
+    }
     if (!server.host_key_fingerprint) {
         return {
             what: 'Sokmo trusts no host key of this server, so it does not sign in.',

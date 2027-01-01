@@ -165,3 +165,20 @@ it('hides for this person and comes back from Help', () => {
     press('Show it');
     expect(put).toHaveBeenLastCalledWith('/first-run', { hidden: false }, expect.anything());
 });
+
+it('offers the choice of where sites run only when the server step leads to the first site', () => {
+    act(() => root.render(<FirstRunChecklist run={runAt('server', { server: { href: '/sites/create' } })} />));
+    const link = current()[0].querySelector('a')!;
+    expect(link.getAttribute('href')).toBe('/sites/create');
+    expect(link.textContent).toContain('Choose where sites run');
+    expect(text()).not.toContain('Add a server');
+    act(() => root.render(<FirstRunChecklist run={runAt('server')} />));
+    expect(current()[0].querySelector('a')!.textContent).toContain('Add a server');
+});
+
+it('does not ask for a server again while the panel prepares its own machine', () => {
+    const server = { runs_panel: true, state: 'running', name: 'web', href: '/servers/one' } as const;
+    act(() => root.render(<FirstRunChecklist run={runAt('github', { server })} />));
+    expect(text()).not.toMatch(/Add a server|a few minutes/);
+    expect(text()).toContain('Watch the setup');
+});

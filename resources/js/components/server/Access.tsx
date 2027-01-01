@@ -58,10 +58,14 @@ function PanelAccess({ server, canManage }: { server: ServerDetail; canManage: b
                     </Banner>
                 ) : server.ssh_user === 'sokmo' && !server.public_key ? (
                     <>
-                        <p>
-                            Sokmo connects as <InlineCode>sokmo</InlineCode>. SSH uses keys only. Your server controls
-                            root access.
-                        </p>
+                        {server.runs_panel ? (
+                            <p>The panel runs here and has its own key. Your ways to sign in stay as you set them.</p>
+                        ) : (
+                            <p>
+                                Sokmo connects as <InlineCode>sokmo</InlineCode>. SSH uses keys only. Your server
+                                controls root access.
+                            </p>
+                        )}
                         {server.agent_repair ? (
                             <div className="flex w-full min-w-0 flex-col gap-3">
                                 <Banner tone="warning" role="status" title={server.agent_repair.title}>

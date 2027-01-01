@@ -14,6 +14,7 @@ use crate::actions::database_programs::{NewProgram, Refusals, guest_refusals};
 use crate::actions::site_redis::Offer;
 use crate::actions::{build_memory, php_versions, server_builds, server_composers};
 use crate::http::handlers::site_builds::BuildComposer;
+use crate::http::handlers::{local_server, servers::setup};
 use crate::http::resources::METRICS_FRESH_SECONDS;
 use crate::http::server_programs::DatabaseHost;
 use crate::models::{
@@ -36,7 +37,16 @@ struct SharingSite {
 }
 
 #[derive(Serialize)]
+struct LocalSetup {
+    steps: Vec<setup::ProvisionStepRow>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[derive(Serialize)]
 struct ServerOption {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    local_setup: Option<LocalSetup>,
     databases: DatabaseHost,
     #[serde(skip_serializing_if = "Refusals::is_empty")]
     guest_refusals: Refusals,
@@ -135,6 +145,12 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
         .with(Server::sites.query(|sites| sites.order_by(Site::domain)))
         .get()
         .await?;
+    let empty = team_servers.is_empty();
+    let only_server = team_servers
+        .iter()
+        .filter(|server| server.role.can_create_site())
+        .count()
+        == 1;
     let mut choices = Choices::load(user.current_team_id, &mut team_servers, now).await?;
     for server in team_servers {
         let databases = choices.databases.remove(&server.id).unwrap_or_default();
@@ -148,22 +164,30 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
             }
             continue;
         }
-        servers.push(choices.app_server(&server, databases, taken_names));
+        let mut option = choices.app_server(&server, databases, taken_names);
+        if only_server && server.runs_panel && server.known_status() != ServerStatus::Ready {
+            option.local_setup = Some(LocalSetup {
+                steps: setup::steps(&server, false).await?,
+                error: server.provision_error,
+            });
+        }
+        servers.push(option);
     }
 
     head::merge(Head::new().title("New site"));
 
     let github_connected = GitHubApp::connected(user.current_team_id).await?;
-    Ok(inertia::render(
-        "Sites/Create",
-        props! {
-            servers, has_database_servers, database_servers, github_connected, site_names,
-            php => php_versions::choices(),
-            new_programs => NewProgram::all(),
-            reserved_slugs => crate::support::site_name::RESERVED,
-            reserved_names => sokmo_engine::target::reserved_names()
-        },
-    ))
+    let mut props = props! {
+        servers, has_database_servers, database_servers, github_connected, site_names,
+        php => php_versions::choices(),
+        new_programs => NewProgram::all(),
+        reserved_slugs => crate::support::site_name::RESERVED,
+        reserved_names => sokmo_engine::target::reserved_names()
+    };
+    if empty {
+        local_server::add_choice(&mut props, &user).await?;
+    }
+    Ok(inertia::render("Sites/Create", props))
 }
 
 struct Choices {
@@ -249,6 +273,7 @@ impl Choices {
             offer.php_full = php_full(offer.kept_with_this());
         }
         ServerOption {
+            local_setup: None,
             composer: build_problem
                 .is_none()
                 .then(|| BuildComposer::of(composer, self.newest_composer.as_deref())),

@@ -1,6 +1,8 @@
 import { useState } from 'react';
 
 import { Banner } from '@/components/FormAlert';
+import { PreparingServer } from '@/components/LocalServer';
+import { PageHeader } from '@/components/PageHeader';
 import { sshCommand } from '@/components/Ident';
 import { AuthorizeByHand } from '@/components/server-setup/AuthorizeByHand';
 import { SetupProgress } from '@/components/server-setup/SetupProgress';
@@ -33,11 +35,39 @@ function AgentSwitch({ server, tab }: ServerShowPageProps) {
  * the one thing to do on top, and the steps as a timeline.
  */
 export default function ServersShow(page: ServerShowPageProps) {
+    useOldPlaces(page.server.id, page.tab ?? null);
+    if (page.server.runs_panel && page.server.status !== 'ready' && page.server.status !== 'unknown') {
+        return <PanelSetup {...page} />;
+    }
+    return <ServerPage {...page} />;
+}
+
+function PanelSetup(page: ServerShowPageProps) {
+    const { server, steps = [], sites } = page;
+    useServerPolls(page, false);
+    return (
+        <>
+            <PageHeader
+                icon="server"
+                crumbs={[{ label: 'Servers', href: '/servers' }, { label: server.name }]}
+                title={server.name}
+            />
+            <PreparingServer
+                id={server.id}
+                steps={steps}
+                failed={server.status === 'failed'}
+                error={server.provision_error}
+            />
+            {sites.length > 0 && <ServerSites server={server} sites={sites} />}
+        </>
+    );
+}
+
+function ServerPage(page: ServerShowPageProps) {
     const { server, steps = [], sites, databases = [], can_manage: canManage } = page;
     /** The server-side fix whose command dialog is open. */
     const [fix, setFix] = useState<FixKind | null>(null);
     const setup = useServerSetup(server, canManage);
-    useOldPlaces(server.id, page.tab ?? null);
     useServerPolls(page, setup.screen === 'droplet');
 
     const waiting = server.status === 'waiting';

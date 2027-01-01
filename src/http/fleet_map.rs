@@ -147,6 +147,8 @@ pub enum Trouble {
         server_id: Uuid,
         server_name: String,
         step: i16,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        runs_panel: bool,
     },
     /// The database programs of a server that take no connections.
     Database {
@@ -678,6 +680,7 @@ fn failed_servers(hosts: &[Host]) -> Vec<Trouble> {
         server_id: host.server.public_id,
         server_name: host.server.name.clone(),
         step: host.server.provision_step,
+        runs_panel: host.server.runs_panel,
     }));
     lines
 }

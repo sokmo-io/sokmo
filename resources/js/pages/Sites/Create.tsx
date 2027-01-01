@@ -1,3 +1,5 @@
+import type { ComponentProps } from 'react';
+
 import { ActionBar } from '@/components/ActionBar';
 import { NewSiteBuild } from '@/components/build/NewSiteBuild';
 import { Button } from '@/components/Button';
@@ -8,6 +10,8 @@ import { FoundCard } from '@/components/new-site/FoundCard';
 import { NewSiteAside } from '@/components/new-site/NewSiteAside';
 import { RedisFields } from '@/components/new-site/RedisFields';
 import { useNewSite, type NewSite } from '@/components/new-site/useNewSite';
+import { PreparingServer, WhereSitesRun } from '@/components/LocalServer';
+import { useLivePoll } from '@/hooks/useLivePoll';
 import { PageHeader } from '@/components/PageHeader';
 import type { SiteCreatePageProps } from '@/types/pages';
 
@@ -77,8 +81,37 @@ function NewSiteForm({ site, page }: { site: NewSite; page: SiteCreatePageProps 
     );
 }
 
-export default function SitesCreate(page: SiteCreatePageProps) {
+function SiteDetails(page: SiteCreatePageProps) {
     const site = useNewSite(page);
+    if (!page.github_connected) return <NoGitHub site={site} />;
+    if (!site.form.data.repository) return <ChooseRepository site={site} />;
+    return <NewSiteForm site={site} page={page} />;
+}
+
+function PreparingSiteServer(props: ComponentProps<typeof PreparingServer>) {
+    const parts = ['servers', 'github_connected', 'fleet', 'first_run'];
+    useLivePoll(!props.failed, 2000, parts);
+    // Somebody else can try again.
+    useLivePoll(props.failed, 10_000, parts, 'pause');
+    return <PreparingServer {...props} />;
+}
+
+function StartSite(page: SiteCreatePageProps) {
+    const only = page.servers.length === 1 ? page.servers[0] : undefined;
+    if (!page.servers.length) {
+        return page.local_server ? (
+            <WhereSitesRun server={page.local_server} />
+        ) : (
+            <NoServer onlyDatabases={Boolean(page.has_database_servers)} />
+        );
+    }
+    if (only?.local_setup) {
+        return <PreparingSiteServer id={only.id} failed={only.status === 'failed'} {...only.local_setup} />;
+    }
+    return <SiteDetails {...page} />;
+}
+
+export default function SitesCreate(page: SiteCreatePageProps) {
     return (
         <>
             <PageHeader
@@ -86,15 +119,7 @@ export default function SitesCreate(page: SiteCreatePageProps) {
                 crumbs={[{ label: 'Sites', href: '/sites' }, { label: 'New site' }]}
                 title="Create a site"
             />
-            {!page.servers.length ? (
-                <NoServer onlyDatabases={Boolean(page.has_database_servers)} />
-            ) : !page.github_connected ? (
-                <NoGitHub site={site} />
-            ) : !site.form.data.repository ? (
-                <ChooseRepository site={site} />
-            ) : (
-                <NewSiteForm site={site} page={page} />
-            )}
+            <StartSite {...page} />
         </>
     );
 }

@@ -26,7 +26,7 @@ import { Icon } from '@/components/Icon';
 import { RoleChip } from '@/components/ServerRole';
 import { countSites, listedLook, listedLooks, listedOf } from '@/lib/serverState';
 import { cellLabel, cellTone, siteCellState, siteRank, siteSegments } from '@/lib/siteState';
-import { lookFor, provisionLabels, runtimeLabel, siteStatus, tidyNote, type Tone } from '@/lib/status';
+import { lookFor, runtimeLabel, setupLabels, siteStatus, tidyNote, type Tone } from '@/lib/status';
 import type { PublicId, ServerSummary, SiteUnit } from '@/types/models';
 import type { Project } from '@/types/shared';
 
@@ -370,7 +370,8 @@ export function ServerCard({
     const own = [...server.sites].sort(
         (a, b) => siteRank(a) - siteRank(b) || a.name.localeCompare(b.name) || a.domain.localeCompare(b.domain),
     );
-    const total = provisionLabels.length;
+    const labels = setupLabels(server);
+    const total = labels.length;
     const done = Math.min(Math.max(server.provision_step, 0), total);
     const readings = [server.cpu_percent, server.mem_used_percent, server.disk_used_percent];
     const allMeasured = readings.every((v) => typeof v === 'number');
@@ -381,7 +382,7 @@ export function ServerCard({
     const provider = providerName(server.provider);
     const place = placeOf(server.provider, server.region);
     const size = formatServerSize(server.size_label);
-    const step = provisionLabels[Math.min(done, total - 1)];
+    const step = labels[Math.min(done, total - 1)];
     const bad = failed || Boolean(server.unreachable_since);
     const onPage = few && !bad;
 
@@ -705,7 +706,7 @@ export function ServerNote({ server }: { server: ServerSummary }) {
         );
     }
     if (server.status === 'failed' || server.status === 'provisioning') {
-        const total = provisionLabels.length;
+        const total = setupLabels(server).length;
         const step = Math.min(Math.max(server.provision_step, 0) + 1, total);
         return (
             <span className="num text-[11.5px] text-fg-muted">

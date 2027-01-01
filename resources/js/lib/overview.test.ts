@@ -54,6 +54,12 @@ describe('a line of "Needs a look"', () => {
         status_code: 500,
     } as const;
 
+    it('counts the steps of the server that is set up', () => {
+        const failed = { kind: 'setup_failed', server_id: 'w1', server_name: 'web-1', step: 1 } as const;
+        expect(line(failed).detail).toBe('Step 2 of 8: Install packages');
+        expect(line({ ...failed, runs_panel: true }).detail).toBe('Step 2 of 3: Install the agent');
+    });
+
     it('says only what the last check proves', () => {
         expect(line(site)).toMatchObject({ title: 'shop is down', detail: 'It answers with error 500' });
         expect(line({ ...site, status_code: 0 }).detail).toBe('It does not answer');

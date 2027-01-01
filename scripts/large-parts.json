@@ -161,7 +161,7 @@
         "resources/js/lib/commandTokens.ts > commandTokens": 30,
         "resources/js/lib/env.ts > readEnv": 25,
         "resources/js/lib/findings.ts > findings": 40,
-        "resources/js/lib/firstRun.ts > stepCopy": 35,
+        "resources/js/lib/firstRun.ts > stepCopy": 30,
         "resources/js/lib/newSiteDatabase.ts > databaseFor": 35,
         "resources/js/lib/projectMap.ts > saysOf": 25,
         "resources/js/lib/security.ts > saySecurity": 25,

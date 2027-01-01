@@ -27,6 +27,13 @@ export function RemoveServer({
     /** Hosted for sites on other servers. */
     databases: number;
 }) {
+    if (server.runs_panel) {
+        return (
+            <Card as="section">
+                <CardHeader title="Remove from Sokmo" icon={Trash} under="The panel runs here." />
+            </Card>
+        );
+    }
     const gone = Boolean(server.unreachable_since);
     return (
         <Card as="section" aria-labelledby="remove-server" className="border-danger-line/60">

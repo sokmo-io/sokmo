@@ -103,7 +103,7 @@ pub async fn store(
 
     inertia::flash("started", format!("Setting up {name}. This page shows each step."))?;
 
-    if input.stay {
+    if input.stay || server.runs_panel {
         return Ok(Redirect::back());
     }
     Ok(redirect!(servers::show, id))
