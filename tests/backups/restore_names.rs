@@ -42,6 +42,14 @@ async fn an_unfamiliar_restore_leaves_the_others_in_both_teams_running(app: Appl
     db::query!("UPDATE backup_restores SET status = 'new_status', site_id = NULL WHERE id = {id}")
         .update()
         .await?;
+    let purpose = queued(&site(&team).await?).await?;
+    let cause = queued(&site(&team).await?).await?;
+    db::query!("UPDATE backup_restores SET purpose = 'new_purpose' WHERE id = {purpose}")
+        .update()
+        .await?;
+    db::query!("UPDATE backup_restores SET stopping = 'new_cause' WHERE id = {cause}")
+        .update()
+        .await?;
     let same_team = queued(&site(&team).await?).await?;
     let other_team = queued(&site(&other).await?).await?;
 
@@ -51,11 +59,44 @@ async fn an_unfamiliar_restore_leaves_the_others_in_both_teams_running(app: Appl
     for expected in [same_team, other_team] {
         queue.assert_pushed_where::<MoveRestore>(move |job| job.restore_id == expected);
     }
+    let runner = FakeRemote::new().install(&app);
+    for restore_id in [u64::try_from(id)?, purpose, cause] {
+        app.job(MoveRestore { restore_id }).await.assert_succeeded();
+    }
+    assert!(runner.keys().is_empty());
+    for row in [
+        json!({"id":purpose, "purpose":"new_purpose", "status":"queued", "finished_at":null}),
+        json!({"id":cause, "stopping":"new_cause", "status":"queued", "finished_at":null}),
+    ] {
+        app.assert_database_has("backup_restores", row).await;
+    }
     app.assert_database_has(
         "backup_restores",
         json!({"id": id, "status": "new_status", "finished_at": null}),
     )
     .await;
+    Ok(())
+}
+
+#[laravel::test(app = s3::local_storage)]
+async fn the_next_restore_reaches_the_server_beside_unfamiliar_rows(app: Application) -> laravel::Result<()> {
+    let restores = Box::pin(crate::restores::Restores::new(app)).await?;
+    let world = &restores.world;
+    let odd = queued(&site(&world.team).await?).await?;
+    db::query!("UPDATE backup_restores SET status = 'new_status' WHERE id = {odd}")
+        .update()
+        .await?;
+    let wanted = restores.requested().await?;
+    Box::pin(app::console::move_restores_along()).await?;
+    Box::pin(restores.sent()).await?;
+    assert!(BackupRestore::find_or_fail(wanted.id).await?.job_id.is_some());
+    world
+        .app
+        .assert_database_has(
+            "backup_restores",
+            json!({"id":odd, "status":"new_status", "job_id":null}),
+        )
+        .await;
     Ok(())
 }
 
@@ -262,6 +303,7 @@ async fn both_backup_pages_open_with_an_unfamiliar_first_test(app: Application) 
             .assert_inertia()
             .equals("sites.0.id", shop.public_id)
             .missing("sites.0.first");
+        crate::backup_names::coverage_pages(&app, &user, &shop).await?;
     }
     app.get(format!("/sites/{}/backups", shop.public_id))
         .acting_as(&user)

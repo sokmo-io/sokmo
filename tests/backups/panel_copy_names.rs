@@ -115,7 +115,7 @@ async fn an_unfamiliar_copy_stays_and_is_no_good_one(app: Application) -> larave
 async fn a_new_storage_gets_its_copy_once_the_unfamiliar_one_is_over(app: Application) -> laravel::Result<()> {
     app.travel_to("2026-12-22T12:00:00Z".parse::<laravel::time::Timestamp>()?);
     let world = world_with(app, &[]).await?;
-    unfamiliar(&world).await?;
+    let id = unfamiliar(&world).await?;
     let other = s3::connection(&world.team, &world.s3.endpoint).await?;
     let choose = world.app.put("/backups/panel").acting_as(&world.owner);
     let chosen = choose.json(json!({ "storage": other.public_id })).await;
@@ -129,6 +129,10 @@ async fn a_new_storage_gets_its_copy_once_the_unfamiliar_one_is_over(app: Applic
         .first_or_fail()
         .await?;
     assert_eq!(copy.storage_connection_id, Some(other.id));
+    world
+        .app
+        .assert_database_has("panel_copies", json!({"id":id,"status":"new_status"}))
+        .await;
     assert!(PanelCopyPlan::current().await?.unwrap().next_run_at > laravel::now().timestamp());
     let page = world
         .app

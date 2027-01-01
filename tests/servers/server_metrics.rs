@@ -21,7 +21,7 @@ const GB: i64 = 1_000_000_000;
 
 /// What `disk.sh` prints for a 50 GB `/` that is `root_percent` full with `root_free` bytes free,
 /// and `/home` on the same file system unless `home` gives its own percent and free bytes.
-fn disk(root_percent: i16, root_free: i64, home: Option<(i16, i64)>) -> String {
+pub(super) fn disk(root_percent: i16, root_free: i64, home: Option<(i16, i64)>) -> String {
     let (home_percent, home_free, same) = match home {
         Some((percent, free)) => (percent, free, 0),
         None => (root_percent, root_free, 1),
@@ -55,7 +55,7 @@ fn answer(runner: &FakeRunner, key: &str, stdout: &str) {
     runner.on_key(key, response);
 }
 
-fn healthy(runner: &FakeRunner, disk_output: &str) {
+pub(super) fn healthy(runner: &FakeRunner, disk_output: &str) {
     answer(runner, "health.disk", disk_output);
     answer(runner, "health.memory", MEMORY);
     answer(runner, "health.reboot_required", REBOOT);

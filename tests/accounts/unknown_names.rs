@@ -102,6 +102,16 @@ async fn the_team_page_opens_and_nobody_changes_an_unfamiliar_role(app: Applicat
     let invite = app.post("/settings/team/invitations").signed_in_as(&owner).json(again);
     invite.await.assert_invalid(&["email"]);
     assert!(TeamInvitation::open(&TeamInvitation::digest("link")).await?.is_none());
+    let other = app::actions::team_invitations::invite(&owner, team.id, "viewer@example.com", TeamRole::Viewer).await?;
+    let open = async |invite: &TeamInvitation| {
+        let response = app
+            .get("/invitation")
+            .with_session(json!({"team_invitation":invite.token_hash}))
+            .await;
+        json!(response.assert_ok().assert_inertia().page().props)
+    };
+    assert_eq!(open(&invitation).await["invitation"], json!(null));
+    assert_eq!(open(&other.invitation).await["invitation"]["role"], "viewer");
     app.assert_database_has("team_user", json!({"user_id": person.id, "role": "new_role"}))
         .await;
     app.assert_database_has("team_invitations", json!({"id": invitation.id, "role": "new_role"}))
@@ -363,5 +373,48 @@ async fn an_app_gets_no_code_for_an_unfamiliar_scope(app: Application) -> larave
         .assert_redirect_contains("error=invalid_scope")
         .assert_redirect_contains("state=mark");
     app.assert_database_empty("oauth_codes").await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn provisioning_still_finds_the_owner_beside_an_unfamiliar_role(app: Application) -> laravel::Result<()> {
+    use sokmo_engine::FakeResponse;
+
+    let (owner, team) = support::owner().await?;
+    let person = joins(&team, TeamRole::Owner).await?;
+    unknown_role(&person, &team).await?;
+    let server = Server::factory().recycle(&team).provisioning(3).create().await?;
+    let fingerprint = app::services::ssh_keys::fingerprint(KEY).unwrap();
+    create!(SshKey {
+        user_id: owner.id,
+        name: "Personal",
+        public_key: KEY,
+        fingerprint: &fingerprint,
+    })
+    .await?;
+    let runner = support::FakeRemote::new().install(&app);
+    runner.on_key(
+        "provision.connect",
+        FakeResponse::ok()
+            .stdout(format!("sokmo:root-key {fingerprint}"))
+            .stdout(format!("sokmo:signed-in {fingerprint}")),
+    );
+    runner.on_key(
+        "agent.version",
+        FakeResponse::ok().stdout("sokmo-agent 0.7.1 protocol 1 configured"),
+    );
+
+    app.job(app::jobs::ProvisionServer::new(server.clone()))
+        .await
+        .assert_succeeded();
+    assert_eq!(
+        Server::find_or_fail(server.id).await?.status,
+        app::models::ServerStatus::Ready
+    );
+    app.assert_database_has(
+        "team_user",
+        json!({"team_id": team.id, "user_id": person.id, "role": "new_role"}),
+    )
+    .await;
     Ok(())
 }

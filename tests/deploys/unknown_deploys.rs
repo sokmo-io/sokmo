@@ -7,7 +7,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use app::actions::deployments::{self, Actor, SiteBusy};
 use app::actions::{recovery, retention, server_builds};
 use app::jobs::{BuildSite, RunDeployment};
-use app::models::{AccessToken, AuditLog, BuildState, Deployment, Server, Site, SiteBuild, Team, TokenScope, Trigger};
+use app::models::{
+    AccessToken, AuditLog, BuildState, Deployment, DeploymentStatus, Project, Server, Site, SiteBuild, Team,
+    TokenScope, Trigger,
+};
 use app::notifications::Delivery;
 use app::services::jobs::Next;
 use laravel::testing::prelude::*;
@@ -139,6 +142,32 @@ async fn the_panel_never_ends_repeats_or_reports_it(app: Application) -> laravel
 }
 
 #[laravel::test]
+async fn a_deploy_with_a_new_trigger_runs_beside_an_unfamiliar_deploy(app: Application) -> laravel::Result<()> {
+    let (site, releases, deployment, _) = support::queued_deploy(&app).await?;
+    let team = Team::find_or_fail(site.team_id).await?;
+    let (_, busy) = from_a_newer_panel(&team).await?;
+    let id = deployment.id.cast_signed();
+    db::query!("UPDATE deployments SET trigger = 'by_a_star' WHERE id = {id}")
+        .update()
+        .await?;
+    let runner = support::FakeRemote::new().install(&app);
+    support::switch_from(&runner, &releases[0].sha);
+    let _queue = queue::fake();
+    app.job(RunDeployment {
+        deployment: Deployment::find_or_fail(deployment.id).await?,
+    })
+    .await
+    .assert_succeeded();
+    app.assert_database_has(
+        "deployments",
+        json!({"id":id, "trigger":"by_a_star", "status":"succeeded"}),
+    )
+    .await;
+    assert_eq!(saved(&busy).await?.0, "dreaming");
+    Ok(())
+}
+
+#[laravel::test]
 async fn the_history_keeps_it(_app: Application) -> laravel::Result<()> {
     let (_, team) = support::owner().await?;
     let (site, deployment) = from_a_newer_panel(&team).await?;
@@ -187,9 +216,16 @@ async fn the_pages_open_and_say_what_is_certain(app: Application) -> laravel::Re
     let shown = open(format!("/sites/{}", site.public_id)).await;
     assert_eq!(shown["deployments"][0]["status"], "unknown");
     assert_eq!(shown["deployments"][0]["finished_at"], json!(null));
+    let history = open(format!("/sites/{}/deployments", site.public_id)).await;
+    assert_eq!(history["deployments"][0]["id"], id);
+    let project = Project::find_or_fail(site.project_id).await?;
+    let overview = open(format!("/projects/{}", project.public_id)).await;
+    assert_eq!(overview["deployments"][0]["id"], id);
+    assert_eq!(overview["deployments"][0]["status"], "unknown");
     assert_eq!(open("/sites".into()).await["sites"][0]["status"], "deploying");
     let shown = open(format!("/servers/{}", server.public_id)).await;
     assert_eq!(shown["contents"]["latest_deploy"]["status"], "unknown");
+    open(format!("/servers/{}/sites", server.public_id)).await;
     for url in ["/", "/projects", "/servers"] {
         open(url.into()).await;
     }
@@ -205,6 +241,42 @@ async fn the_pages_open_and_say_what_is_certain(app: Application) -> laravel::Re
     let page = open(format!("/deployments/{}", deployment.public_id)).await;
     assert_eq!(page["deployment"]["status"], "unknown");
     assert_ne!(open("/sites".into()).await["sites"][0]["status"], "deploying");
+    Ok(())
+}
+
+#[laravel::test]
+async fn recovery_ends_the_lost_deploys_and_keeps_the_new_names(app: Application) -> laravel::Result<()> {
+    let (_, team) = support::owner().await?;
+    let (_, busy) = from_a_newer_panel(&team).await?;
+    let (_, lost) = from_a_newer_panel(&team).await?;
+    // A trigger or a step can be unfamiliar even when the deploy itself is understood.
+    let id = lost.id.cast_signed();
+    db::query!("UPDATE deployments SET status = 'queued' WHERE id = {id}")
+        .update()
+        .await?;
+    let (site, releases) = support::site_with_releases(&team, 2).await?;
+    let _queue = queue::fake();
+    let neighbour = deployments::deploy(&site, &releases[0], Trigger::Push, Actor::GitHub).await?;
+
+    app.travel((recovery::DEPLOY_LOST_AFTER_MINUTES + 1).minutes());
+    assert_eq!(recovery::recover_lost_runs().await?.deployments, 2);
+    assert_eq!(
+        Deployment::find_or_fail(neighbour.id).await?.status,
+        DeploymentStatus::Failed
+    );
+    assert!(saved(&neighbour).await?.2.iter().any(|step| step == "skipped"));
+    for (run, expected) in [(&busy, "dreaming"), (&lost, "failed")] {
+        app.assert_database_has(
+            "deployments",
+            json!({"id":run.id, "trigger":"by_a_star", "status":expected}),
+        )
+        .await;
+        app.assert_database_has(
+            "deployment_steps",
+            json!({"deployment_id":run.id, "position":1, "status":"dreaming"}),
+        )
+        .await;
+    }
     Ok(())
 }
 

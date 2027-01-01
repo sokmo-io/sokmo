@@ -35,11 +35,13 @@ async fn newer(site: &Site) -> laravel::Result<()> {
 }
 
 #[laravel::test]
-async fn health_checks(_app: Application) -> laravel::Result<()> {
+async fn health_checks(app: Application) -> laravel::Result<()> {
     let (future, known) = neighbours().await?;
     newer(&future).await?;
     health::check_all(&FakeHealthChecker::always(200)).await?;
     assert_eq!(HealthCheck::query().pluck(HealthCheck::site_id).await?, [known.id]);
+    app.assert_database_has("sites", json!({"id":future.id,"runtime":"future"}))
+        .await;
     Ok(())
 }
 
@@ -606,6 +608,9 @@ async fn pages_keep_both_sites_and_saving_keeps_the_language(app: Application) -
         }
     }
     let diary = page("/audit").await;
+    for tab in ["databases", "backups", "tuning", "security", "settings"] {
+        page(&format!("{server_url}/{tab}")).await;
+    }
     let search = app.get("/search").acting_as(&owner).await.assert_ok().json();
     for site in [&known, &read] {
         assert!(
@@ -623,6 +628,55 @@ async fn pages_keep_both_sites_and_saving_keeps_the_language(app: Application) -
                 .any(|row| row["name"] == site.name && row["runtime"] == json!(site.runtime))
         );
     }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_new_language_opens_on_the_other_tabs_and_in_the_project(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let (site, releases) = support::site_with_releases(&team, 1).await?;
+    let deploy = support::deployed(&site, &releases[0], DeploymentStatus::Succeeded).await?;
+    let project = app::models::Project::find_or_fail(site.project_id).await?;
+    newer(&site).await?;
+    let now = laravel::now().timestamp();
+    create!(app::notifications::Outage {
+        team_id: team.id,
+        site_id: site.id,
+        started_at: now,
+        last_failed_at: now,
+    })
+    .await?;
+    for tab in [
+        "deployments",
+        "logs",
+        "environment",
+        "database",
+        "queue",
+        "php",
+        "redis",
+        "protection",
+        "build",
+    ] {
+        app.get(format!("/sites/{}/{tab}", site.public_id))
+            .acting_as(&user)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .equals("site.runtime", "unknown")
+            .equals("can_manage", false);
+    }
+    for url in [
+        "/projects",
+        &format!("/projects/{}", project.public_id),
+        "/sites/protection",
+        &format!("/deployments/{}", deploy.public_id),
+        "/agents",
+        "/notifications",
+    ] {
+        app.get(url).acting_as(&user).await.assert_ok();
+    }
+    app.assert_database_has("sites", json!({"id":site.id,"runtime":"future"}))
+        .await;
     Ok(())
 }
 

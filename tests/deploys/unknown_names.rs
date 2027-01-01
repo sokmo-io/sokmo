@@ -6,7 +6,9 @@ use laravel::model::update;
 use laravel::queue;
 use laravel::testing::prelude::*;
 
-use crate::server_builds::{FIRST, SECOND, deliver, deploy_of, props, push, queued, shop, team};
+use crate::server_builds::{
+    FIRST, SECOND, code, deliver, deploy_of, github, props, push, queued, server_that_builds, shop, team,
+};
 
 const TEXT: &str = "The new release needs more file handles than the server gives.";
 
@@ -78,6 +80,11 @@ async fn a_push_after_an_unknown_reason_is_still_built(app: Application) -> lara
     let newest = crate::server_builds::build_of(&site).await?;
     assert_ne!(newest.id, build.id);
     assert_eq!(crate::server_builds::sha_of(&newest).await?, SECOND);
+    let (hub, http) = github(&app);
+    code(&http);
+    let remote = server_that_builds();
+    app::actions::server_builds::advance(&remote, &hub, newest.id).await?;
+    assert_eq!(SiteBuild::find_or_fail(newest.id).await?.state, BuildState::Running);
     assert_eq!(saved_reason(&build).await?, "file_handles");
     Ok(())
 }

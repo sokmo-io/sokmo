@@ -326,7 +326,7 @@ async fn pruning_keeps_messages_that_wait(app: Application) -> laravel::Result<(
 }
 
 #[laravel::test]
-async fn a_held_event_from_a_newer_panel_is_released_and_pruned(_app: Application) -> laravel::Result<()> {
+async fn a_held_event_from_a_newer_panel_is_released_and_pruned(app: Application) -> laravel::Result<()> {
     let (_, team) = support::owner().await?;
     let http = slack();
     let pager = channel(&team, vec![EventType::SiteDown]).await?;
@@ -343,10 +343,23 @@ async fn a_held_event_from_a_newer_panel_is_released_and_pruned(_app: Applicatio
     laravel::db::query!("UPDATE notification_deliveries SET event = 'from_a_newer_panel' WHERE id = {id}")
         .statement()
         .await?;
+    let other = channel(&team, vec![EventType::DeployFailed]).await?;
+    let neighbour = create!(Delivery {
+        team_id: team.id,
+        channel: &other,
+        event: EventType::DeployFailed,
+        title: "Deploy failed",
+        message: notice(&team, EventType::DeployFailed, Severity::Danger, "Deploy failed").message,
+        status: DeliveryStatus::Held,
+    })
+    .await?;
 
     release_held().await?;
-    http.assert_sent_count(1);
+    http.assert_sent_count(2);
     assert_eq!(Delivery::find_or_fail(id).await?.status, DeliveryStatus::Sent);
+    assert_eq!(Delivery::find_or_fail(neighbour.id).await?.status, DeliveryStatus::Sent);
+    app.assert_database_has("notification_deliveries", json!({"id":id,"event":"from_a_newer_panel"}))
+        .await;
     for _ in 0..100 {
         notify(notice(&team, EventType::SiteDown, Severity::Danger, "shop is down")).await?;
     }

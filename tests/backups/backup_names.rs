@@ -100,6 +100,36 @@ async fn the_loop_leaves_unfamiliar_jobs_alone_and_starts_both_teams(app: Applic
     Ok(())
 }
 
+#[laravel::test(app = s3::local_storage)]
+async fn old_backup_jobs_leave_new_names_and_the_next_backup_finishes(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    let kind = queued(&site(&world.team).await?).await?;
+    let status = queued(&site(&world.team).await?).await?;
+    db::query!("UPDATE backups SET kind = 'new_kind' WHERE id = {kind}")
+        .update()
+        .await?;
+    db::query!("UPDATE backups SET status = 'new_status' WHERE id = {status}")
+        .update()
+        .await?;
+    let runner = FakeRemote::new().install(&world.app);
+    for backup_id in [kind, status] {
+        world.app.job(StartBackup { backup_id }).await.assert_succeeded();
+        world.app.job(FollowBackup { backup_id }).await.assert_succeeded();
+    }
+    assert!(runner.keys().is_empty());
+    let (done, _) = Box::pin(world.finished()).await?;
+    assert_eq!(done.site_id, Some(world.site.id));
+    world
+        .app
+        .assert_database_has("backups", json!({"id":kind,"kind":"new_kind","status":"queued"}))
+        .await;
+    world
+        .app
+        .assert_database_has("backups", json!({"id":status,"status":"new_status"}))
+        .await;
+    Ok(())
+}
+
 #[laravel::test]
 async fn a_scheduled_backup_waits_for_the_version_that_knows_the_setup(_app: Application) -> laravel::Result<()> {
     let queue = queue::fake();
@@ -212,6 +242,25 @@ async fn the_schedule_cannot_take_over_or_stop_an_unfamiliar_kind(app: Applicati
     Ok(())
 }
 
+pub(super) async fn coverage_pages(app: &Application, user: &app::models::User, site: &Site) -> laravel::Result<()> {
+    let project = app::models::Project::find_or_fail(site.project_id).await?;
+    let mut host = site.server().first_or_fail().await?;
+    update!(host {
+        host_key: "ssh-ed25519 AAAA"
+    })
+    .await?;
+    for url in [
+        "/",
+        &format!("/projects/{}", project.public_id),
+        &format!("/servers/{}", host.public_id),
+        &format!("/servers/{}/backups", host.public_id),
+        &format!("/servers/{}/security", host.public_id),
+    ] {
+        app.get(url).acting_as(user).await.assert_ok();
+    }
+    Ok(())
+}
+
 #[laravel::test(app = s3::local_storage)]
 async fn the_pages_never_count_an_unfamiliar_backup_as_good(app: Application) -> laravel::Result<()> {
     let world = world(app).await?;
@@ -225,6 +274,7 @@ async fn the_pages_never_count_an_unfamiliar_backup_as_good(app: Application) ->
         db::query!("UPDATE backups SET kind = {kind}, status = {status}, first = true, restore_tested_at = finished_at WHERE id = {id}")
             .update()
             .await?;
+        coverage_pages(&world.app, &world.owner, &world.site).await?;
         world
             .app
             .get(format!("/sites/{}/backups", world.site.public_id))
