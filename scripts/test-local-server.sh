@@ -136,6 +136,7 @@ install_release_for_test() (
     rm "$staging/ops/local-server.sh"
     install_release_for_test older caddy
     [[ ! -e $status ]]
+    grep -Fxq 'disable --now sokmo-local-server.socket sokmo-local-server-boot.service' "$work/calls"
     cp ops/local-server.sh "$staging/ops/"
     install_release_for_test first nginx
     check_status ready nginx 192.0.2.7 2048 '' '' ''
@@ -215,6 +216,7 @@ except BlockingIOError:
         port=2222
         if [[ -e $ROOT/socket ]]; then port=2202; fi
         [[ " $* " == *" -p $port "* ]] || exit 1
+        echo "# 127.0.0.1:$port SSH-2.0-OpenSSH_10.2p1"
         echo "[127.0.0.1]:$port $(cat "$ROOT/host")" ;;
     runuser)
         [[ $* == '-u sokmo -- sudo -n /usr/sbin/sokmo-agent version' && -f $ROOT/works ]] || exit 1
@@ -240,6 +242,7 @@ echo "restrict $SOKMO_AGENT_KEY" >"$base/key"
 if [[ -e $base/cut ]]; then kill -KILL "$PPID"; exit 1; fi
 if [[ -e $base/old ]]; then
     echo 'private output' >&2
+    echo '[err] 08-agent: line 9: "private output" exited with 1' >&2
     echo '[err] This server needs sokmo-agent 0.23.0 or later. Try again later.' >&2
     exit 3
 fi

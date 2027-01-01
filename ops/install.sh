@@ -1678,10 +1678,13 @@ EOF
         systemctl enable sokmo-local-server.socket sokmo-local-server-boot.service >/dev/null
         systemctl restart sokmo-local-server.socket
         bash "$new/local-server.sh" initialize "$web_server"
-    elif [[ -f $local_dir/status.json && $(update_dir=$local_dir status_field state) == ready ]]; then
-        # A release without the service can no longer accept requests.
-        rm -f "$local_dir/status.json"
-        sync "$local_dir"
+    elif [[ -f /etc/systemd/system/sokmo-local-server.socket ]]; then
+        # This release cannot do it. The scripts of its units are gone.
+        systemctl disable --now sokmo-local-server.socket sokmo-local-server-boot.service >/dev/null
+        if [[ $(update_dir=$local_dir status_field state) == ready ]]; then
+            rm -f "$local_dir/status.json"
+            sync "$local_dir"
+        fi
     fi
     ok "The panel can install newer releases"
 }

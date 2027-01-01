@@ -149,8 +149,10 @@ ssh_answers() {
     [[ $host_key =~ ^ssh-ed25519\ [A-Za-z0-9+/]{68}$ ]] || return 1
     while read -r port; do
         [[ $port =~ ^[1-9][0-9]{0,4}$ && $port -le 65535 ]] || continue
-        scan=$(ssh-keyscan -T 2 -t ed25519 -p "$port" 127.0.0.1 2>/dev/null) || continue
-        [[ ${scan#* } != "$host_key" ]] || return 0
+        # OpenSSH 10 prints its comment line here too.
+        scan=$(ssh-keyscan -T 2 -t ed25519 -p "$port" 127.0.0.1 2>/dev/null |
+            awk '$2 == "ssh-ed25519" { print $2, $3 }') || continue
+        [[ $scan != "$host_key" ]] || return 0
     done < <(ssh_ports)
     return 1
 }
@@ -172,18 +174,13 @@ failed_step() {
     exit 1
 }
 
-# No package output or command lines in the panel's log. Keep only known diagnostics.
+# The panel's log gets the sentences of the steps for people, no command lines and no output of packages.
 provision() {
     local step=$1
     shift
     echo "Running $step" >>"$log"
     if ! env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root "$@" bash "$steps/$step.sh" 9>&- 2>&1 |
-        awk -v min="$minimum" '
-            $0 == "[err] This server needs sokmo-agent " min " or later. Try again later." ||
-            $0 == "[err] Cannot read https://apt.sokmo.io." ||
-            $0 == "[err] Cannot install nftables and sokmo-agent." ||
-            $0 == "[err] sokmo-agent could not apply the required security settings." {print}
-        ' 9>&- | tail -n 10 9>&- >>"$log"; then
+        awk '/^\[err\] / && !/: line [0-9]+: / { print substr($0, 1, 300) }' 9>&- | tail -n 10 9>&- >>"$log"; then
         failed_step "$step" provision "$step failed. Check the server and try again."
     fi
 }
