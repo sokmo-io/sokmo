@@ -178,14 +178,18 @@ pub async fn provision_finished(server: &Server, outcome: &ProvisionOutcome) {
         ProvisionOutcome::Failed { position, step, reason } => (
             EventType::ProvisionFailed,
             format!("The setup of {name} failed"),
-            format!(
-                "Step {position} ({}) stopped: {}. Fix it, then press Retry on its page. The setup goes on at that step.",
-                role.steps(web)
-                    .into_iter()
-                    .find(|(key, _)| key == step)
-                    .map_or(*step, |(_, label)| label),
-                truncate(reason.trim(), 300),
-            ),
+            if server.runs_panel {
+                truncate(reason.trim(), 300)
+            } else {
+                format!(
+                    "Step {position} ({}) stopped: {}. Fix it, then press Retry on its page. The setup goes on at that step.",
+                    role.steps(web)
+                        .into_iter()
+                        .find(|(key, _)| key == step)
+                        .map_or(*step, |(_, label)| label),
+                    truncate(reason.trim(), 300),
+                )
+            },
             Severity::Danger,
         ),
     };

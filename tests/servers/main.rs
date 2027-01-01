@@ -10,6 +10,7 @@ mod droplets;
 mod found_programs;
 mod install_command;
 mod kept_removal;
+mod local_server;
 mod own_pairs;
 mod panel_server;
 mod php_tunnels;

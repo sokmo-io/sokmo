@@ -19,7 +19,7 @@ use crate::http::handlers::{
     two_factor_challenges,
 };
 use crate::http::handlers::{
-    incident_notes, incidents, status_page_domain_checks, status_page_publications, status_pages,
+    incident_notes, incidents, local_server, status_page_domain_checks, status_page_publications, status_pages,
 };
 use crate::http::handlers::{notification_channel_tests, notification_channels, notification_settings};
 use crate::http::handlers::{outage_reactions, panel_copies, panel_heartbeats, restore_tests, restores};
@@ -259,6 +259,7 @@ pub fn routes(route: &mut Router) {
         route.get("/servers", servers::index);
         route.get("/servers/create", servers::create);
         route.get("/servers/create/digitalocean", droplets::create);
+        route.post("/servers/local", local_server::store);
         route.post("/servers/connect", connections::store);
         route.post("/servers/{server}/connect", connections::update);
         route.post("/servers/{server}/connect/confirm", connections::confirmations::store);

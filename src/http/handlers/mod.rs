@@ -23,6 +23,7 @@ pub mod github_webhooks;
 pub mod incident_notes;
 pub mod incidents;
 pub mod invitations;
+pub mod local_server;
 pub mod machine;
 pub mod mcp;
 pub mod notification_channel_tests;

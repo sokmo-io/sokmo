@@ -329,7 +329,11 @@ impl app::services::remote::Remote for FakeRemote {
         _timeout: Option<std::time::Duration>,
     ) -> laravel::Result<app::services::remote::Connection> {
         self.connections.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let asked = (server.ip_address.to_string(), server.ssh_port, server.host_key.clone());
+        let asked = (
+            server.ssh_address().to_string(),
+            server.ssh_port,
+            server.host_key.clone(),
+        );
         self.asked.lock().unwrap().push(asked);
         if self.custom_runner.is_some() {
             assert!(!laravel::db::in_transaction()?, "SSH connection inside a transaction");
@@ -346,7 +350,7 @@ impl app::services::remote::Remote for FakeRemote {
 
         app::services::remote::private_key(server)?;
         let target = sokmo_engine::ServerTarget {
-            host: server.ip_address.to_string(),
+            host: server.ssh_address().to_string(),
             port: server.ssh_port as u16,
             user: server.ssh_user.clone(),
             key_path: "/tmp/sokmo-fake-key".into(),

@@ -50,6 +50,7 @@ pub mod incidents;
 pub mod invitation_codes;
 pub mod kept_databases;
 pub mod kept_packages;
+pub mod local_server;
 pub mod log_channels;
 pub mod log_sources;
 pub mod metric_alerts;

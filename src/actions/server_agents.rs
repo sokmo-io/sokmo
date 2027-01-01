@@ -39,22 +39,8 @@ async fn sites_at_rest(server: &Server) -> laravel::Result<Vec<Site>> {
 
 pub async fn enroll(remote: &dyn Remote, server: &mut Server) -> laravel::Result<()> {
     server.check_agent_phase()?;
-    if server.ssh_user == agent::USER {
-        let (connection, _) = verify(remote, server).await?;
-        if server.agent_phase == Some(AgentPhase::Verified) {
-            let status = require(&connection, &agent::retirement()).await?;
-            let key = bootstrap_key(server)?;
-            let blob = key
-                .split_whitespace()
-                .nth(1)
-                .ok_or_else(|| laravel::Error::msg("Invalid bootstrap key."))?;
-            match status.last_line() {
-                "pending" => retire(remote, server).await?,
-                line if line == format!("retired {blob}") => {}
-                _ => return Err(laravel::Error::msg("Could not confirm bootstrap key retirement.")),
-            }
-        }
-        return Ok(());
+    if server.runs_panel || server.on_agent() {
+        return confirm_agent(remote, server).await;
     }
     bootstrap_key(server)?;
     let sites = sites_at_rest(server).await?;
@@ -136,6 +122,32 @@ pub async fn enroll(remote: &dyn Remote, server: &mut Server) -> laravel::Result
     })
     .await?;
     retire(remote, server).await
+}
+
+async fn confirm_agent(remote: &dyn Remote, server: &mut Server) -> laravel::Result<()> {
+    if server.runs_panel {
+        let (_, (major, minor, patch)) = verify(remote, &candidate(server)).await?;
+        return update!(server {
+            ssh_user: agent::USER,
+            agent_version: Some(format!("{major}.{minor}.{patch}")),
+        })
+        .await;
+    }
+    let (connection, _) = verify(remote, server).await?;
+    if server.agent_phase == Some(AgentPhase::Verified) {
+        let status = require(&connection, &agent::retirement()).await?;
+        let key = bootstrap_key(server)?;
+        let blob = key
+            .split_whitespace()
+            .nth(1)
+            .ok_or_else(|| laravel::Error::msg("Invalid bootstrap key."))?;
+        match status.last_line() {
+            "pending" => retire(remote, server).await?,
+            line if line == format!("retired {blob}") => {}
+            _ => return Err(laravel::Error::msg("Could not confirm bootstrap key retirement.")),
+        }
+    }
+    Ok(())
 }
 
 fn candidate(server: &Server) -> Server {

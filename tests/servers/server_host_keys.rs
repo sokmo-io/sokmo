@@ -393,9 +393,14 @@ echo "[$7]:$6 $(cat "$(dirname "$0")/host_key")"
 }
 
 #[laravel::test]
-async fn after_a_restore_another_machine_on_loopback_gets_no_command(_app: Application) -> laravel::Result<()> {
+async fn after_a_restore_another_machine_on_loopback_gets_no_command(app: Application) -> laravel::Result<()> {
     let (_, team) = support::owner().await?;
     let pin = host_key();
+    let local = tempfile::tempdir_in(".")?;
+    std::fs::write(local.path().join("host.pub"), &pin)?;
+    app.swap(app::services::local_server::LocalServer::in_directory(
+        local.path().to_owned(),
+    ));
     let mut server = pinned(&team, &pin).await?;
     update!(server {
         runs_panel: true,

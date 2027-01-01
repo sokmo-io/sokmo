@@ -372,6 +372,17 @@ async fn protection() -> laravel::Result<u64> {
 }
 
 async fn servers(closed: &mut Closed) -> laravel::Result<()> {
+    // Without its keys: one of them may be damaged.
+    let own = db::query!("SELECT host_key FROM servers WHERE runs_panel FOR UPDATE");
+    let own: Vec<(Option<String>,)> = own.select_as().await?;
+    if let [(saved,)] = own.as_slice() {
+        let local = laravel::resolve::<crate::services::local_server::LocalServer>().await?;
+        if saved.is_none() || local.host_key().await != *saved {
+            db::query!("UPDATE servers SET runs_panel = false WHERE runs_panel")
+                .update()
+                .await?;
+        }
+    }
     let steps = db::query!(
         "UPDATE provision_steps SET output = output || {WENT_BACK} || E'\n', status = 'failed' WHERE status = 'running'
             AND server_id IN (SELECT id FROM servers WHERE status IN ('waiting', 'provisioning', 'ready', 'failed')
