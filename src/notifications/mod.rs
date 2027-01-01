@@ -9,6 +9,7 @@
 //! [`rules`] says what a channel wants to hear and when. A message that has to wait for the end of
 //! its quiet hours is kept as a held delivery and leaves with [`release_held`].
 
+mod certificate;
 mod channel;
 mod config;
 mod delivery;
@@ -31,6 +32,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::support::writes::once;
 
+pub(crate) use certificate::certificate_notice;
 pub use channel::{Channel, ChannelEvents, ChannelKind, ChannelPolicy, ChannelSecrets, ChannelSettings, EventName};
 pub use config::NotificationSettings;
 pub(crate) use delivery::retry_unqueued;
@@ -108,6 +110,8 @@ pub enum EventType {
     RedisFull,
     /// A new version of the panel closes a security problem that this one has.
     PanelSecurity,
+    /// A certificate is close to its end, or has been renewed.
+    CertificateEndsSoon,
     /// A message sent from the Notifications page to check a channel. Nothing subscribes to it.
     Test,
     // These three follow from a channel's own settings, so nothing subscribes to them either.
@@ -120,7 +124,7 @@ pub enum EventType {
 
 impl EventType {
     /// The events a channel may subscribe to, in the order the Notifications page lists them.
-    pub const SUBSCRIBABLE: [EventType; 28] = [
+    pub const SUBSCRIBABLE: [EventType; 29] = [
         Self::SiteDown,
         Self::SiteRecovered,
         Self::SchedulerStopped,
@@ -149,6 +153,7 @@ impl EventType {
         Self::SiteProtection,
         Self::RedisFull,
         Self::PanelSecurity,
+        Self::CertificateEndsSoon,
     ];
 
     pub fn label(self) -> &'static str {
@@ -183,6 +188,7 @@ impl EventType {
             Self::RestoreTestFailed => "Restore test failed",
             Self::SiteProtection => "Protection of a site",
             Self::RedisFull => "Redis nearly full",
+            Self::CertificateEndsSoon => "Certificate ends soon",
             Self::PanelSecurity => "Security update for Sokmo",
             Self::Test => "Test message",
             Self::StillDown => "Still down",
@@ -227,6 +233,7 @@ impl EventType {
             Self::RestoreTestFailed => "The weekly test could not restore a backup, or it can restore it again.",
             Self::SiteProtection => "Protection refuses far more than usual, or its watch period is over.",
             Self::RedisFull => "The Redis of a site is 80% full, or has room again.",
+            Self::CertificateEndsSoon => "A site’s certificate has a week or less left, or it has been renewed.",
             Self::PanelSecurity => {
                 "A new version fixes a security problem in yours. Only the team of the panel's owner is told."
             }

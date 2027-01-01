@@ -281,7 +281,7 @@ pub async fn look(connection: &Connection, server: &Server, all: bool) -> larave
             .ok_or_else(|| laravel::Error::msg("The server’s answer about its security was not readable."))
     };
     let done = match asked.await {
-        Ok(facts) => Box::pin(keep(server, Some((facts, certificates)))).await,
+        Ok(facts) => Box::pin(keep(server, Some((facts, certificates.then_some(now))))).await,
         Err(error) => Err(error),
     };
     update!(ServerSecurity::query().filter(ServerSecurity::server_id.eq(server.id)) {
@@ -318,18 +318,19 @@ pub async fn judge_again(server: &Server) -> laravel::Result<()> {
     keep(server, None).await
 }
 
-/// Lets the rules look at a new answer, or at the last one again.
-async fn keep(server: &Server, answer: Option<(SecurityFacts, bool)>) -> laravel::Result<()> {
-    let now = laravel::now().timestamp();
+/// Lets the rules look at a new answer, or at the last one again. The time beside an answer says when the
+/// certificates were asked for, if they were.
+async fn keep(server: &Server, answer: Option<(SecurityFacts, Option<Timestamp>)>) -> laravel::Result<()> {
+    let now = super::claims::time();
     let needs = Box::pin(needs(server, true)).await?;
-    db::transaction(async |_| {
+    let certificates = db::transaction(async |_| {
         let Some(mut row) = ServerSecurity::query()
             .filter(ServerSecurity::server_id.eq(server.id))
             .lock_for_update()
             .first()
             .await?
         else {
-            return Ok(());
+            return Ok(None);
         };
         let mut memory: Memory = serde_json::from_value(row.memory.0.clone()).unwrap_or_default();
         let old: Option<SecurityFacts> = row
@@ -337,18 +338,20 @@ async fn keep(server: &Server, answer: Option<(SecurityFacts, bool)>) -> laravel
             .as_ref()
             .and_then(|facts| serde_json::from_value(facts.0.clone()).ok());
         let (facts, looked_at, certificates_at) = match answer.clone() {
-            Some((mut facts, certificates)) => {
+            Some((mut facts, asked)) => {
                 on_our_clock(&mut facts, now.as_second());
-                if !certificates {
+                // Two looks can overlap, and the one that asked first can answer last.
+                let is_newest = asked.is_some_and(|asked| row.certificates_at.is_none_or(|at| at <= asked));
+                if !is_newest {
                     facts.certificates = old.and_then(|old| old.certificates);
                 }
                 memory.see_keys(&facts, now.as_second());
-                let read = certificates && facts.certificates.is_some();
+                let read = is_newest && facts.certificates.is_some();
                 (facts, Some(now), if read { Some(now) } else { row.certificates_at })
             }
             None => match old {
                 Some(facts) => (facts, row.looked_at, row.certificates_at),
-                None => return Ok(()),
+                None => return Ok(None),
             },
         };
         let checks = judged(&facts, &mut needs.clone(), &mut memory, now.as_second());
@@ -361,9 +364,17 @@ async fn keep(server: &Server, answer: Option<(SecurityFacts, bool)>) -> laravel
             certificates_at,
         })
         .await?;
-        Ok(())
+        Ok(facts
+            .certificates
+            .filter(|_| answer.is_some() && certificates_at == Some(now)))
     })
-    .await
+    .await?;
+    if let Some(readings) = certificates
+        && let Err(error) = Box::pin(super::certificate_alerts::check(server, now, &readings)).await
+    {
+        tracing::warn!(%error, server_id = server.id, "could not check certificate alerts");
+    }
+    Ok(())
 }
 
 fn judged(facts: &SecurityFacts, needs: &mut Needs, memory: &mut Memory, now: i64) -> Vec<Checked> {

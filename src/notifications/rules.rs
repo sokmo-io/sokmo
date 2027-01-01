@@ -47,7 +47,8 @@ impl MinSeverity {
             | EventType::MemoryRecovered
             | EventType::DiskRecovered
             | EventType::SchedulerStopped
-            | EventType::RedisFull => Self::Warning,
+            | EventType::RedisFull
+            | EventType::CertificateEndsSoon => Self::Warning,
             _ => Self::from(severity),
         }
     }
@@ -62,7 +63,8 @@ impl MinSeverity {
             | EventType::MemoryRecovered
             | EventType::DiskRecovered
             | EventType::SchedulerStopped
-            | EventType::RedisFull => Self::Warning,
+            | EventType::RedisFull
+            | EventType::CertificateEndsSoon => Self::Warning,
             _ => Self::Danger,
         }
     }
@@ -212,6 +214,17 @@ fn next_at(at: Time, now: &ZonedDateTime) -> laravel::Result<Timestamp> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn certificate_ends_soon_reaches_warning_channels_both_ways() {
+        let event = EventType::SUBSCRIBABLE
+            .into_iter()
+            .find(|event| event.label() == "Certificate ends soon")
+            .expect("the team can choose Certificate ends soon");
+        assert!(event.is_default());
+        assert_eq!(MinSeverity::highest_of(event), MinSeverity::Warning);
+        assert_eq!(MinSeverity::of(event, Severity::Success), MinSeverity::Warning);
+    }
 
     fn quiet(from: &str, until: &str, zone_name: &str, now: &str) -> bool {
         let now: Timestamp = now.parse().unwrap();

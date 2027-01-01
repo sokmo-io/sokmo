@@ -477,3 +477,25 @@ async fn a_restore_and_a_deploy_never_wait_for_each_other(app: Application) -> l
     );
     Ok(())
 }
+
+#[laravel::test(app = app_that_loses_answers)]
+async fn two_certificate_checks_and_a_lost_commit_tell_once(app: Application) -> laravel::Result<()> {
+    use super::certificate_alerts::{answer, certificate, sent, shop, subscribe};
+    use app::jobs::LookAtSecurity;
+
+    let proxy = ready(&app).await;
+    let _queue = queue::fake();
+    let (server, site) = shop(&app).await?;
+    subscribe(&site).await?;
+    let job = || LookAtSecurity { server_id: server.id };
+    proxy.lose_answer_of("INSERT INTO certificate_alerts", "ON CONFLICT");
+    for (days, total) in [(7, 1), (90, 2)] {
+        answer(&app, json!([certificate(&site, &site.domain, days)]));
+        let (first, second) = tokio::join!(app.job(job()), app.job(job()));
+        first.assert_succeeded();
+        second.assert_succeeded();
+        proxy.assert_lost();
+        assert_eq!(sent(&site).await?.len(), total);
+    }
+    Ok(())
+}

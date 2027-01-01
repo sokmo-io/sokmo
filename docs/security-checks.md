@@ -45,7 +45,9 @@ looks at once. **Servers → Security** shows all servers together.
 | Error pages show no secrets | `APP_DEBUG` of a Laravel site is on, in `.env` or in the settings that Laravel keeps ready | [Laravel](https://laravel.com/docs/13.x/deployment#debug-mode), [OWASP, Laravel](https://cheatsheetseries.owasp.org/cheatsheets/Laravel_Cheat_Sheet.html) |
 | Every site has HTTPS with a good certificate | A name has no certificate, browsers do not accept it, or less than a fifth of its time is left: a new one should be there by then | [OWASP, TLS](https://cheatsheetseries.owasp.org/cheatsheets/Transport_Layer_Security_Cheat_Sheet.html), [Let's Encrypt](https://letsencrypt.org/docs/integration-guide/) |
 
-Certificates are read once a day and with **Check now**.
+Sokmo reads certificates once a day, at each hourly check while the certificate check needs attention, and with
+**Check now**. The agent asks Caddy or Nginx for each domain’s certificate on the server itself.
+The [Certificate ends soon](notifications.md#certificate-ends-soon) warning waits until at most seven days remain.
 
 ### Data
 

@@ -3,6 +3,7 @@
 #[path = "../support/mod.rs"]
 mod support;
 
+mod certificate_alerts;
 mod chart_props;
 mod demo;
 mod favicons;
