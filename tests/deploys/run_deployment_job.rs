@@ -1574,6 +1574,8 @@ async fn a_deploy_whose_app_answered_names_the_domain_as_the_reason(app: Applica
         (&own_proxy, vec![Some(vec![old_server])], Some(502), None),
     ] {
         let told = format!("{arrival:?} {says:?} {public:?}");
+        // Nothing is wrong with a record of Cloudflare or of the team's own proxy.
+        let warns = *arrival == direct && says[0].as_ref().is_some_and(|found| found.contains(&old_server));
         let health = match public {
             Some(status) => FakeHealthChecker::always(status),
             None => FakeHealthChecker::new([FakeHealth::Error("dns error: no record found".into())]),
@@ -1611,6 +1613,12 @@ async fn a_deploy_whose_app_answered_names_the_domain_as_the_reason(app: Applica
 
         let deployment = Deployment::find_or_fail(deployment.id).await?;
         assert_eq!(deployment.status, DeploymentStatus::Failed, "{told}");
+        let health = &steps(&deployment).await?[6].output;
+        assert_eq!(
+            health.contains("so another server can answer there"),
+            warns,
+            "{told}: {health}"
+        );
         let findings = json!(deployment.findings);
         assert_eq!(findings.as_array().map(Vec::len), Some(1), "{told}: {findings}");
         let message = findings[0]["message"].as_str().unwrap();

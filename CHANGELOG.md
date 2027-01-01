@@ -7,6 +7,9 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**The deploy log no longer warns about a domain behind Cloudflare.** The line that another server can answer appears only
+when the records surely lead somewhere else ([#1350](https://github.com/sokmo-io/sokmo/issues/1350)).
+
 **A connection that breaks no longer fails a deploy.** Sokmo tries to download that part of the release again, up to
 three times ([#1343](https://github.com/sokmo-io/sokmo/issues/1343)).
 
