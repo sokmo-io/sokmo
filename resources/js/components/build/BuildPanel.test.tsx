@@ -384,6 +384,9 @@ it('shows an unknown build place without selecting or offering it', async () => 
     expect(radio('github').checked).toBe(false);
     expect(radio('server').checked).toBe(false);
     expect(radio('unknown')).toBeNull();
+    // Nothing stands at the side, so no room is kept for it.
+    expect(text()).not.toContain('After each push');
+    expect(document.querySelector('[class*="_340px"]')).toBeNull();
     act(() => radio('github').click());
     expect(dialog()).toContain('Unknown');
 });

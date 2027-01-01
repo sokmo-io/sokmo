@@ -85,6 +85,7 @@ function Loaded({
     onDirty: (dirty: boolean) => void;
 }) {
     const here = build.builds_on === 'server';
+    const known = build.builds_on !== 'unknown';
     const server = site.server_name ?? 'the server';
     const [asked, setAsked] = useState<BuildsOn>();
     const [asks, setAsks] = useState(false);
@@ -135,7 +136,7 @@ function Loaded({
             )}
             {/* Beside a field that has its own words, they are not said again. */}
             <FormAlert messages={[errors.build, errors.memory_mib]} />
-            <div className="grid grid-cols-1 gap-3.5 xl:grid-cols-[minmax(0,1fr)_340px]">
+            <div className={cn('grid grid-cols-1 gap-3.5', known && 'xl:grid-cols-[minmax(0,1fr)_340px]')}>
                 <div className="flex min-w-0 flex-col gap-3.5">
                     <BuildPlace
                         site={site}
@@ -153,21 +154,23 @@ function Loaded({
                         draft={draft}
                         onChange={(commands) => setDraft({ ...draft, commands: { ...draft.commands, ...commands } })}
                         errors={errors}
-                        locked={locked || build.builds_on === 'unknown'}
+                        locked={locked || !known}
                     />
                 </div>
-                <div className="flex min-w-0 flex-col gap-3.5">
-                    {build.builds_on !== 'unknown' && <BuildWay site={site} build={build} />}
-                    {here && (
-                        <BuildMemory
-                            build={build}
-                            server={server}
-                            value={draft.memory}
-                            onChange={(memory) => setDraft({ ...draft, memory })}
-                            locked={locked}
-                        />
-                    )}
-                </div>
+                {known && (
+                    <div className="flex min-w-0 flex-col gap-3.5">
+                        <BuildWay site={site} build={build} />
+                        {here && (
+                            <BuildMemory
+                                build={build}
+                                server={server}
+                                value={draft.memory}
+                                onChange={(memory) => setDraft({ ...draft, memory })}
+                                locked={locked}
+                            />
+                        )}
+                    </div>
+                )}
             </div>
             {here && build.frontend && (
                 <BuildFrontend
