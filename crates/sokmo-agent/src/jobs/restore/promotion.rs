@@ -1,4 +1,4 @@
-use sokmo_engine::database::{login_names_sql, login_rights_sql};
+use sokmo_engine::database::login_names_sql;
 
 use super::*;
 
@@ -77,25 +77,8 @@ SET LOCAL lock_timeout = '10s';
             Source::missing_guard(self.database, login),
         );
 
-        // Somebody can hold a lock in the copy, and the rights below would wait for it.
-        let close = format!(
-            "SELECT count(pg_terminate_backend(a.pid)) FROM pg_stat_activity a JOIN pg_database d ON d.oid = a.datid
- WHERE d.oid = {oid} AND {target};"
-        );
-        query(self.host, "postgres", &close)?;
-
-        // PostgreSQL cannot rename the connected database. Commit the local rights first,
-        // keeping CONNECT out of that commit even if the rename never runs.
         let people = login_names_sql(name, owner).map_err(anyhow::Error::msg)?;
-        let rights = login_rights_sql(name, owner).map_err(anyhow::Error::msg)?;
-        let prepare = format!(
-            r"{guard}{rights}SELECT format('REVOKE CONNECT ON DATABASE %I FROM %I', current_database(), person)
- FROM unnest({people}) person \gexec
-COMMIT;
-\echo prepared
-"
-        );
-        let answer = query(self.host, copy, &prepare)?;
+        let answer = self.prepare_live(copy, oid, Some(&guard))?;
         if answer.trim() != "prepared" {
             return Ok(answer);
         }
@@ -116,9 +99,7 @@ COMMIT;
 "#,
             self.id
         );
-        let mut closer = self.close_while_named(copy, oid, None)?;
-        let answer = query(self.host, "postgres", &sql);
-        closer.wait()?;
-        answer
+        let closer = self.close_while_named(copy, oid, None)?;
+        self.rename_while_closing(closer, &sql)
     }
 }

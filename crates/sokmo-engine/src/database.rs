@@ -401,54 +401,96 @@ ALTER ROLE "{login}" SET idle_session_timeout = '1h';
 /// Gives every login of the site its rights in the current database: on what is there, and on what
 /// the site's role makes later, in every schema. A restored copy comes without them.
 pub fn login_rights_sql(site: &str, owner: &str) -> Result<String, &'static str> {
+    rights_sql(site, owner, LoginAccess::Write, CONNECT)
+}
+
+/// Prepare live objects while the copy is still closed to personal logins.
+pub fn live_objects_sql(site: &str, owner: &str) -> Result<String, &'static str> {
+    rights_sql(site, owner, LoginAccess::Write, "")
+}
+
+/// Open only after all writes, including grants on future objects, have gone.
+pub fn copy_rights_sql(site: &str, owner: &str) -> Result<String, &'static str> {
+    rights_sql(site, owner, LoginAccess::Read, CONNECT)
+}
+
+const CONNECT: &str = "EXECUTE format('GRANT CONNECT ON DATABASE %I TO %s', current_database(), everyone);";
+
+// Ownership can change without taking a person's grants away. REVOKE can also just warn.
+const WRITES: &str = "SELECT n.nspname, c.relname, c.relkind
+    FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S') AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+    AND EXISTS (SELECT FROM unnest(people) person WHERE CASE WHEN c.relkind = 'S'
+      THEN has_sequence_privilege(person, c.oid, 'USAGE, UPDATE')
+      ELSE has_table_privilege(person, c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE, TRIGGER')
+        OR has_any_column_privilege(person, c.oid, 'INSERT, UPDATE') END)";
+
+fn rights_sql(site: &str, owner: &str, limit: LoginAccess, connect: &str) -> Result<String, &'static str> {
     valid_login(site, owner, None)?;
     let logins = marked(site, owner, None);
+    let revoke = match limit {
+        LoginAccess::Write => String::new(),
+        LoginAccess::Read => format!(
+            r"IF writers IS NOT NULL THEN
+    EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I REVOKE INSERT, UPDATE, DELETE ON TABLES FROM %s',
+      '{site}', writers);
+    EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I REVOKE USAGE ON SEQUENCES FROM %s', '{site}', writers);
+    FOR item IN {WRITES} AND c.relowner = site AND c.relpersistence <> 't'
+    LOOP
+      EXECUTE format('REVOKE %s %I.%I FROM %s', CASE WHEN item.relkind = 'S' THEN 'USAGE ON SEQUENCE'
+        ELSE 'INSERT, UPDATE, DELETE ON TABLE' END, item.nspname, item.relname, writers);
+    END LOOP;
+  END IF;
+  IF EXISTS ({WRITES})
+    OR EXISTS (SELECT FROM unnest(people) person WHERE has_database_privilege(person, current_database(), 'CREATE, TEMP')
+      OR EXISTS (SELECT FROM pg_namespace n WHERE has_schema_privilege(person, n.oid, 'CREATE'))) THEN
+    RAISE EXCEPTION 'Write access remains. Check the grants of the personal logins.';
+  END IF;
+  writers := NULL;"
+        ),
+    };
     Ok(format!(
         r#"DO $sokmo$
 DECLARE
   site oid := (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = '{site}');
-  readers text;
+  people oid[];
   writers text;
   everyone text;
   item record;
 BEGIN
   PERFORM pg_catalog.set_config('search_path', 'pg_catalog', true);
-  SELECT string_agg(quote_ident(r.rolname), ', '),
-    string_agg(quote_ident(r.rolname), ', ') FILTER (WHERE shobj_description(r.oid, 'pg_authid') NOT LIKE '%:write'),
+  SELECT array_agg(r.oid), string_agg(quote_ident(r.rolname), ', '),
     string_agg(quote_ident(r.rolname), ', ') FILTER (WHERE shobj_description(r.oid, 'pg_authid') LIKE '%:write')
-    INTO everyone, readers, writers FROM pg_roles r WHERE {logins};
+    INTO people, everyone, writers FROM pg_roles r WHERE r.rolcanlogin AND {logins};
   IF everyone IS NULL THEN
     RETURN;
   END IF;
-  EXECUTE format('GRANT CONNECT ON DATABASE %I TO %s', current_database(), everyone);
+  {revoke}
   EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I GRANT USAGE ON SCHEMAS TO %s', '{site}', everyone);
   FOR item IN SELECT nspname AS name FROM pg_namespace
     WHERE nspowner IN (site, 'pg_database_owner'::regrole) AND nspname NOT LIKE 'pg\_%'
   LOOP
     EXECUTE format('GRANT USAGE ON SCHEMA %I TO %s', item.name, everyone);
   END LOOP;
-  FOR item IN SELECT * FROM (VALUES
-    ('SELECT', 'SELECT', readers),
-    ('SELECT, INSERT, UPDATE, DELETE', 'SELECT, USAGE', writers)) AS given (tables, sequences, logins)
-    WHERE logins IS NOT NULL
-  LOOP
-    EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I GRANT %s ON TABLES TO %s', '{site}', item.tables, item.logins);
-    EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I GRANT %s ON SEQUENCES TO %s',
-      '{site}', item.sequences, item.logins);
-  END LOOP;
+  EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I GRANT SELECT ON TABLES TO %s', '{site}', everyone);
+  EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I GRANT SELECT ON SEQUENCES TO %s', '{site}', everyone);
+  IF writers IS NOT NULL THEN
+    EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I GRANT INSERT, UPDATE, DELETE ON TABLES TO %s',
+      '{site}', writers);
+    EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I GRANT USAGE ON SEQUENCES TO %s', '{site}', writers);
+  END IF;
   FOR item IN SELECT n.nspname AS schema, c.relname AS name, c.relkind = 'S' AS sequence
     FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
     WHERE c.relowner = site AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S') AND c.relpersistence <> 't'
   LOOP
-    IF readers IS NOT NULL THEN
-      EXECUTE format('GRANT SELECT ON %s %I.%I TO %s',
-        CASE WHEN item.sequence THEN 'SEQUENCE' ELSE 'TABLE' END, item.schema, item.name, readers);
-    END IF;
+    EXECUTE format('GRANT SELECT ON %s %I.%I TO %s',
+      CASE WHEN item.sequence THEN 'SEQUENCE' ELSE 'TABLE' END, item.schema, item.name, everyone);
     IF writers IS NOT NULL THEN
-      EXECUTE format('GRANT %s %I.%I TO %s', CASE WHEN item.sequence THEN 'SELECT, USAGE ON SEQUENCE'
-        ELSE 'SELECT, INSERT, UPDATE, DELETE ON TABLE' END, item.schema, item.name, writers);
+      EXECUTE format('GRANT %s %I.%I TO %s', CASE WHEN item.sequence THEN 'USAGE ON SEQUENCE'
+        ELSE 'INSERT, UPDATE, DELETE ON TABLE' END, item.schema, item.name, writers);
     END IF;
   END LOOP;
+  {connect}
 END
 $sokmo$;
 "#

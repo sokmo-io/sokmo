@@ -48,6 +48,7 @@ impl Host for Server {
         }
         let sql = std::str::from_utf8(input)?;
         self.sql.borrow_mut().push_str(sql);
+        ensure!(!sql.contains("sokmo.preview=on"), "copy is busy");
         for (part, answer) in [
             ("count(*) FILTER", self.live),
             ("SELECT coalesce((SELECT oid FROM pg_roles", self.login),
@@ -391,4 +392,22 @@ fn the_unfinished_copy_leaves_personal_logins_for_the_switch() {
     assert_eq!(server.restore(PROGRAM).problem, None);
     let sql = server.sql.borrow();
     assert!(!sql.contains("ALTER DEFAULT PRIVILEGES") && !sql.contains("GRANT CONNECT"));
+}
+
+#[test]
+fn a_kept_restore_publishes_its_name_before_looking_up_readers_and_survives_a_busy_copy() {
+    let server = Server {
+        live: "1|1",
+        ..Server::default()
+    };
+    assert_eq!(server.restore(PROGRAM).problem, None);
+    let sql = server.sql.borrow();
+    let (_, rename) = sql.split_once("RENAME TO").unwrap();
+    let (publish, open) = rename.split_once("COMMIT;").unwrap();
+    assert!(publish.contains("sokmo.preview") && !publish.contains("GRANT CONNECT"));
+    let (prepare, connect) = open.split_once("GRANT CONNECT").unwrap();
+    assert!(prepare.contains("statement_timeout") && prepare.contains("lock_timeout"));
+    assert!(prepare.contains("BEGIN;") && prepare.contains("pg_roles"));
+    assert!(prepare.contains("REVOKE INSERT") && prepare.contains("GRANT SELECT"));
+    assert!(connect.contains("COMMIT;"));
 }

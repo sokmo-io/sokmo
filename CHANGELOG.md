@@ -2910,6 +2910,13 @@ is older than the version it needs and records each update in the Diary.
 
 Each published version is also a [release on GitHub](https://github.com/sokmo-io/sokmo/releases).
 
+### 0.24.0 — not published
+
+- Personal logins can read a restored PostgreSQL database before the switch. Writers can change data only in the live
+  database, with their rights ready as soon as the names change. A copy that cannot open for reading no longer blocks
+  a restore, a switch or a new login. Extra write rights keep the old database closed to personal logins and
+  remain available when you go back ([#1305](https://github.com/sokmo-io/sokmo/issues/1305)).
+
 ### 0.23.0 — 2027-01-01
 
 - On a server that also runs the panel, the sites leave 256 MiB for it ([#493](https://github.com/sokmo-io/sokmo/issues/493)).

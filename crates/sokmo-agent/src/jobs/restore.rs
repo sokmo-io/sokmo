@@ -28,6 +28,7 @@ use crate::host::Host;
 use crate::logins;
 use crate::remote_db::{query, query_for, random, safely, signed_in};
 
+mod access;
 mod create;
 mod locale;
 mod promotion;
@@ -370,14 +371,22 @@ impl<H: Host> Restore<'_, H> {
         let Some(keep_as) = keep_as else {
             return clean(self.host, self.id, Cleanup::Work);
         };
+        let access = match source {
+            Source::Live => format!(r#"ALTER DATABASE "{keep_as}" SET sokmo.preview = 'on';"#),
+            Source::Backup { .. } => String::new(),
+        };
         let sql = format!(
             "BEGIN;\n{}ALTER DATABASE \"{name}\" RENAME TO \"{keep_as}\";\n\
-             COMMENT ON DATABASE \"{keep_as}\" IS '{}';\nDROP ROLE \"{name}\";\nCOMMIT;\n",
+             COMMENT ON DATABASE \"{keep_as}\" IS '{}';\nDROP ROLE \"{name}\";\n{access}COMMIT;\n",
             source.guard(self.database),
             self.mark()
         );
         let answer = query(self.host, "postgres", &sql)?;
-        source.check(&answer)
+        source.check(&answer)?;
+        if matches!(source, Source::Live) {
+            logins::preview(self.host, self.database, keep_as);
+        }
+        Ok(())
     }
 
     fn mark(&self) -> String {
@@ -410,17 +419,23 @@ impl<H: Host> Restore<'_, H> {
         let Ok(oids) = self.switch_oids(copy) else {
             return Ok(Some(JobProblem::SwitchFailed));
         };
+        let ready = self
+            .prepare_live(copy, oids.copy, None)
+            .is_ok_and(|answer| answer.trim() == "prepared");
+        let switched = ready && self.rename(copy, keep_as, &oids)?;
+        logins::preview(self.host, self.database, if switched { keep_as } else { copy });
+        Ok((!switched).then_some(JobProblem::SwitchFailed))
+    }
+
+    fn rename(&self, copy: &str, keep_as: &str, oids: &SwitchOids) -> Result<bool> {
         let live = &self.database.name;
-        // Before the switch, so that being cut off cannot leave people outside.
-        if logins::admit(self.host, self.database, copy).is_err() {
-            return Ok(Some(JobProblem::SwitchFailed));
-        }
+        let gate = self.switch_access(keep_as)?;
         let sql = format!(
             "{}BEGIN;\n{}\nSET LOCAL lock_timeout = '10s';\n\
              ALTER DATABASE \"{live}\" RENAME TO \"{keep_as}\";\n\
              ALTER DATABASE \"{copy}\" RENAME TO \"{live}\";\n\
              COMMENT ON DATABASE \"{keep_as}\" IS '{}';\n\
-             COMMENT ON DATABASE \"{live}\" IS NULL;\nCOMMIT;\n",
+             COMMENT ON DATABASE \"{live}\" IS NULL;\n{gate}COMMIT;\n",
             named(self.id),
             settings_sql(live, copy),
             self.mark(),
@@ -428,15 +443,15 @@ impl<H: Host> Restore<'_, H> {
         for _ in 0..SWITCH_TRIES {
             // A rename locks the name and then waits 5 seconds for the last connection to end. New
             // ones wait behind that lock, so what closes the old ones must run beside it.
-            let mut closer = self.close_connections(&oids)?;
-            let result = query(self.host, "postgres", &sql);
-            closer.wait()?;
+            let Ok(closer) = self.close_connections(oids) else {
+                return Ok(false);
+            };
             // PostgreSQL can have done it although the answer was lost.
-            if result.is_ok() || switch_happened(self.host, self.id, Cleanup::Unit)? {
-                return Ok(None);
+            if self.rename_while_closing(closer, &sql).is_ok() || switch_happened(self.host, self.id, Cleanup::Unit)? {
+                return Ok(true);
             }
         }
-        Ok(Some(JobProblem::SwitchFailed))
+        Ok(false)
     }
 
     fn switch_oids(&self, copy: &str) -> Result<SwitchOids> {

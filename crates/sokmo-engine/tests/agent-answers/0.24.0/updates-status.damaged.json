@@ -1,0 +1,18 @@
+{
+"now":1798820841,
+"reboot_plan":"none",
+"sources":[],
+"waiting":null,
+"old_files":[
+{
+"kind":"php_site",
+"site":1,
+"unit":null,
+"php":true},
+{
+"kind":"php_site",
+"site":3,
+"unit":null,
+"php":true}],
+"record_errors":[
+"Cannot read the record for site 2 in /var/lib/sokmo/sites/2.json: this agent cannot read what is in it. Check this file on the server."]}

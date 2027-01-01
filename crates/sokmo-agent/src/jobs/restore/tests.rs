@@ -340,10 +340,28 @@ struct Losing {
 }
 
 impl Host for Losing {
-    fn run(&self, _: &str, _: &[&str], input: &[u8], _: &[i32]) -> Result<String> {
+    fn run(&self, _: &str, args: &[&str], input: &[u8], _: &[i32]) -> Result<String> {
         let sql = String::from_utf8_lossy(input);
         ensure!(!self.down, "PostgreSQL is down");
+        if sql.contains("REVOKE INSERT, UPDATE, DELETE") {
+            assert!(sql.contains("REVOKE USAGE ON SEQUENCES") && sql.contains("GRANT CONNECT"));
+            self.heard.borrow_mut().push("read");
+        } else if sql.contains("GRANT INSERT, UPDATE, DELETE") {
+            assert!(!sql.contains("GRANT CONNECT"));
+            let (close, rights) = sql.split_once("pg_terminate_backend").unwrap();
+            assert!(close.contains("REVOKE CONNECT") && close.contains("COMMIT;"));
+            assert!(rights.contains("GRANT INSERT"));
+            self.heard.borrow_mut().push("rights");
+            assert_eq!(
+                args.last().copied(),
+                Some(safely("shop_restored_20261223_040506").as_str())
+            );
+            return Ok("prepared".into());
+        }
         if sql.contains(" RENAME TO ") {
+            let gate = sql.split_once("RENAME TO").unwrap().1.split_once("COMMIT;").unwrap().0;
+            assert!(gate.contains("REVOKE CONNECT ON DATABASE") && gate.contains("GRANT CONNECT ON DATABASE"));
+            assert!(gate.contains("sokmo:owner-1:login:"));
             self.heard.borrow_mut().push("switch");
             anyhow::bail!("server closed the connection unexpectedly");
         } else if sql.starts_with("SELECT live.oid, copy.oid") {
@@ -403,7 +421,10 @@ fn a_switch_whose_answer_is_lost_is_not_tried_again_before_postgresql_says_what_
         assert_eq!(restore.switch(&copies[0], &copies[1]).ok(), result);
         let mut expected = heard;
         if !down {
-            expected.insert(0, "oids");
+            expected.splice(0..0, ["oids", "rights"]);
+            if result.is_some() {
+                expected.push("read");
+            }
         }
         assert_eq!(*host.heard.borrow(), expected);
     }
@@ -746,7 +767,8 @@ fn a_restored_database_has_the_encoding_of_the_one_it_replaces() {
 #[test]
 #[ignore = "needs a local PostgreSQL"]
 fn a_backup_becomes_a_second_database_and_a_switch_can_be_undone() {
-    let fixture = Fixture::new("trip");
+    let cluster = OldCluster::new();
+    let fixture = Fixture::on(cluster.port, "trip", "");
     let live = fixture.database.name.clone();
     // Its rights are in the dump, which is restored without any.
     let login = format!("{live}_report");
@@ -767,7 +789,8 @@ fn a_backup_becomes_a_second_database_and_a_switch_can_be_undone() {
     assert_eq!(people(), serde_json::json!([login]));
     let report = |database: &str| {
         let output = Command::new(format!("{}/psql", fixture.host.bin))
-            .args(["-XAtq", "-h", "127.0.0.1", "-U", &login, "-d", database])
+            .args(fixture.host.reach())
+            .args(["-XAtq", "-U", &login, "-d", database])
             .args(["-c", "SELECT count(*) FROM users"])
             .env("PGPASSWORD", &new.password)
             .output()
@@ -777,15 +800,17 @@ fn a_backup_becomes_a_second_database_and_a_switch_can_be_undone() {
     let copy = restore_for_switch(&fixture);
     let before = copy_name(&live, Copy::Before, NAMES[1]);
 
-    assert_eq!((report(&live), report(&copy)), ("20001".into(), String::new()));
+    assert_eq!((report(&live), report(&copy)), ("20001".into(), "20000".into()));
 
     // An app that connects again the moment it is cut off.
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let app = {
         let (stop, bin, live) = (stop.clone(), fixture.host.bin.clone(), live.clone());
+        let reach = fixture.host.reach();
         std::thread::spawn(move || {
             while !stop.load(std::sync::atomic::Ordering::Relaxed) {
                 let _ = Command::new(format!("{bin}/psql"))
+                    .args(&reach)
                     .args(["-XAtqd", &live, "-c", "SELECT pg_sleep(30)"])
                     .stderr(Stdio::null())
                     .status();
@@ -801,6 +826,7 @@ fn a_backup_becomes_a_second_database_and_a_switch_can_be_undone() {
         ("20000".into(), "20001".into())
     );
     assert_eq!(report(&live), "20000");
+    assert_eq!(report(&before), "20001");
     // Settings of the database move with the name.
     let settings = format!("SET SESSION AUTHORIZATION \"{live}\"; SHOW timezone; SHOW search_path;");
     assert_eq!(
@@ -825,6 +851,7 @@ fn a_backup_becomes_a_second_database_and_a_switch_can_be_undone() {
         ("20001".into(), "20000".into())
     );
     assert_eq!(report(&live), "20001");
+    assert_eq!(report(&copy), "20000");
     logins::remove(&fixture.host, &fixture.database, None).unwrap();
     assert_eq!(people(), serde_json::json!([]));
     let roles = format!("SELECT count(*) FROM pg_roles WHERE rolname = '{login}';");
@@ -1242,7 +1269,8 @@ fn names_of_the_site_do_not_stand_in_for_those_of_postgresql() {
     };
     logins::add(&fixture.host, &fixture.database, &new).unwrap();
     quiet("a new login");
-    logins::admit(&fixture.host, &fixture.database, &live).unwrap();
+    let rights = sokmo_engine::database::live_objects_sql(&live, &fixture.database.owner).unwrap();
+    query(&fixture.host, &live, &rights).unwrap();
     quiet("rights in a copy");
     logins::remove(&fixture.host, &fixture.database, None).unwrap();
     quiet("a login that goes");
@@ -1992,4 +2020,5 @@ fn restore_problems_recheck_a_failed_read_or_empty_size_once() {
 }
 
 mod missing;
+mod preview;
 mod promotion;
