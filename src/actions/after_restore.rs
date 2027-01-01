@@ -173,7 +173,7 @@ async fn site_changes(closed: &mut Closed) -> laravel::Result<()> {
     update!(ServerTuningSite::query().filter(ServerTuningSite::to_tell.eq(true)) { to_tell: false }).await?;
 
     let ended = update!(SiteDomainChange::query()
-        .filter(SiteDomainChange::state.is_in([DomainChangeState::Queued, DomainChangeState::Running])) {
+        .filter(SiteDomainChange::state.is_not_in(DomainChangeState::ENDED)) {
         state: DomainChangeState::Failed,
         error: Some(WENT_BACK),
     })

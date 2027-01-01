@@ -39,6 +39,7 @@ mod site_services;
 mod site_setup_job;
 mod site_sources;
 mod sites_domains_and_workers;
+mod unknown_domains;
 mod unknown_passwords;
 mod unknown_php;
 mod unknown_redis;

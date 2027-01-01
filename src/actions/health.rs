@@ -14,8 +14,7 @@ use tokio::sync::Mutex;
 use crate::actions::domain_way::{Told, Way};
 use crate::actions::incidents;
 use crate::models::{
-    ANSWER_DAYS, Deployment, DomainChangeState, HealthCheck, OUT_OF_REACH, PULSE_LENGTH, Server, Site,
-    SiteDomainChange, SiteStatus,
+    ANSWER_DAYS, Deployment, HealthCheck, OUT_OF_REACH, PULSE_LENGTH, Server, Site, SiteDomainChange, SiteStatus,
 };
 use crate::notifications;
 use crate::services::dns;
@@ -93,7 +92,7 @@ impl Round {
 async fn ask_all(health: &dyn HealthChecker, round: Round) -> laravel::Result<Vec<(Site, Checked, Option<Told>)>> {
     // Between its old and its new main domain a site has no address to judge it by.
     let moving = SiteDomainChange::query()
-        .filter(SiteDomainChange::state.eq(DomainChangeState::Running))
+        .filter(SiteDomainChange::pauses_checks())
         .select_column(SiteDomainChange::site_id);
     let sites = Server::work_sites()
         .filter(Site::known_runtime())
@@ -190,14 +189,14 @@ impl Unchecked {
              ) d ON true
              WHERE s.team_id = {team_id} AND s.status IN ('up', 'down') AND s.current_release_id IS NOT NULL
                 AND (c.checked_at < {silent} OR c.checked_at IS NULL AND d.finished_at < {silent})
-                AND NOT COALESCE(d.active OR d.finished_at >= {silent}, false)
-                AND NOT EXISTS (
-                    SELECT 1 FROM site_domain_changes
-                    WHERE site_id = s.id AND (state = 'running' OR updated_at >= {silent})
-                )) AS unchecked"
+                AND NOT COALESCE(d.active OR d.finished_at >= {silent}, false)) AS unchecked"
         );
+        let moving = SiteDomainChange::query()
+            .filter(db::raw!("site_id = unchecked.id"))
+            .filter(SiteDomainChange::pauses_checks() | SiteDomainChange::updated_at.ge(silent));
         let sites: Vec<(i64, Option<Timestamp>, Option<Timestamp>)> = db::table(unchecked)
             .select(["id", "checked_at", "since"])
+            .filter(!db::exists(moving))
             .filter(db::col("server_id").is_in(Server::known_ids()))
             .get()
             .await?;

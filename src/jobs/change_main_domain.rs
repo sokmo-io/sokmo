@@ -92,7 +92,7 @@ impl ChangeMainDomain {
                 .lock_for_update()
                 .find_or_fail(change.id)
                 .await?;
-            if !server.known() || change.state != DomainChangeState::Queued {
+            if !server.known() || !change.readable() || change.state != DomainChangeState::Queued {
                 return Ok(Claim::Gone);
             }
             if !change.unfinished() {
@@ -133,7 +133,7 @@ impl ChangeMainDomain {
             let Some(mut change) = SiteDomainChange::query().lock_for_update().find(self.change_id).await? else {
                 return Ok(());
             };
-            if change.state != DomainChangeState::Queued {
+            if !change.readable() || change.state != DomainChangeState::Queued {
                 return Ok(());
             }
             let Some(site) = Site::for_job(change.site_id).await? else {
@@ -156,7 +156,7 @@ impl ChangeMainDomain {
                 .lock_for_update()
                 .find_or_fail(change.id)
                 .await?;
-            if !matches!(change.state, DomainChangeState::Running) {
+            if !change.readable() || change.state != DomainChangeState::Running {
                 return Ok(());
             }
             let (setup_status, setup_error) = match &outcome {

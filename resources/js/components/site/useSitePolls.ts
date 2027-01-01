@@ -2,6 +2,7 @@ import { router } from '@inertiajs/react';
 import { useEffect, useRef } from 'react';
 
 import { passwordMoves } from '@/components/database/NewPassword';
+import { domainMoves } from '@/components/SiteDomains';
 import { phpWorks } from '@/components/SitePhp';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { useOnDemand } from '@/hooks/useOnDemand';
@@ -45,14 +46,13 @@ function buildChanged(page: SiteShowPageProps, news: DeployNews) {
 /** Whether something changes the site now, so the page asks every few seconds. */
 function isWorking(page: SiteShowPageProps, state: Readiness) {
     const { site, domains, php, database_login_change, redis_change } = page;
-    const movingDomain = domains?.change?.state === 'queued' || domains?.change?.state === 'running';
     return (
         Boolean(site.removing) ||
         state.deploying ||
         state.setupBusy ||
         Boolean(site.setup_waiting) ||
         state.environmentPending ||
-        movingDomain ||
+        domainMoves(domains?.change) ||
         phpWorks(php) ||
         passwordMoves(database_login_change) ||
         (isOpen(redis_change) && redis_change?.step !== 'setup')

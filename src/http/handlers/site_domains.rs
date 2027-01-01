@@ -40,9 +40,13 @@ pub struct SiteDomains {
 
 impl SiteDomains {
     pub async fn load(site: &Site) -> laravel::Result<Self> {
-        let change = SiteDomainChange::latest(site.id).await?.map(|change| LastChange {
+        let last = SiteDomainChange::latest(site.id)
+            .await?
+            .filter(|change| change.readable() || change.unfinished());
+        let change = last.map(|change| LastChange {
             can_undo: change.can_undo(site),
             state: match change.state {
+                _ if !change.readable() => DomainChangeState::Unknown,
                 DomainChangeState::Queued | DomainChangeState::Running if !change.unfinished() => {
                     DomainChangeState::Failed
                 }
@@ -51,6 +55,7 @@ impl SiteDomains {
             undo: change.undo,
             app_url: change.app_url,
             error: match change.state {
+                _ if !change.readable() => None,
                 DomainChangeState::Queued if !change.unfinished() => Some(SiteDomainChange::TOO_LATE.to_owned()),
                 _ => change.error,
             },
@@ -109,6 +114,7 @@ pub struct NewDomain {
             .message("Enter a domain without https:// or a path, like shop.example.com.")
     )]
     pub domain: String,
+    #[validate(not_one_of([DomainRole::Unknown]))]
     pub role: DomainRole,
 }
 
@@ -128,6 +134,7 @@ pub async fn store(
 #[laravel::input]
 #[validate(authorize(SitePolicy::update, route))]
 pub struct DomainUse {
+    #[validate(not_one_of([DomainRole::Unknown]))]
     pub role: DomainRole,
 }
 
@@ -146,6 +153,7 @@ pub async fn update(
         match input.role {
             DomainRole::Serve => format!("{name} shows the site."),
             DomainRole::Redirect => format!("{name} redirects to {}.", site.domain),
+            DomainRole::Unknown => return Err(laravel::abort(422)),
         },
     )?;
     Ok(redirect!(super::sites::show, &site, "settings"))

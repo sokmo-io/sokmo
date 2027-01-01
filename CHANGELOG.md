@@ -7,6 +7,9 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**Site Settings still opens after an update goes back.** An unfamiliar main domain change shows as **Unknown**
+and holds up only that site for at most 45 minutes ([#1280](https://github.com/sokmo-io/sokmo/issues/1280)).
+
 **The pages of a PHP site still open after an update goes back.** A PHP change the older version cannot read shows as
 **Unknown**. Sokmo keeps the version installed, and other sites wait at most two hours after the job was sent
 ([#1280](https://github.com/sokmo-io/sokmo/issues/1280)).

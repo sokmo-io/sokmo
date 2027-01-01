@@ -1314,7 +1314,7 @@ export interface SiteDomains {
     change?: {
         from: string;
         to: string;
-        state: 'queued' | 'running' | 'done' | 'failed';
+        state: 'queued' | 'running' | 'done' | 'failed' | 'unknown';
         undo: boolean;
         can_undo: boolean;
         app_url: boolean;

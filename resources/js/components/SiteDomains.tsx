@@ -16,6 +16,7 @@ import { Menu, type MenuItem } from '@/components/Menu';
 import { SheetActions, SettingRow } from '@/components/PhoneRows';
 import { MAX_ALIASES, wwwCounterpart } from '@/components/SiteSettingsFields';
 import { RecordsToAdd } from '@/components/SiteSource';
+import { StateLine } from '@/components/StateLine';
 import { StatusMark } from '@/components/StatusLed';
 import { GuideLink } from '@/components/GuideLink';
 import { Time } from '@/components/Time';
@@ -169,6 +170,20 @@ export function domainLook(
     }
 }
 
+export function domainMoves(change: SiteDomains['change']) {
+    return change?.state === 'queued' || change?.state === 'running' || change?.state === 'unknown';
+}
+
+function DomainProgress({ change }: { change: NonNullable<SiteDomains['change']> }) {
+    if (change.state === 'unknown')
+        return <StateLine tone="neutral" title="Unknown" text="Update Sokmo to see how the domain change went." />;
+    return (
+        <Banner title={`Changing the main domain to ${change.to}`} role="status">
+            {change.from} stays the main domain until {change.to} answers.
+        </Banner>
+    );
+}
+
 /** Every domain of a site: which one is the main one, what the others do, whether each works, and how visitors arrive. */
 export function SiteDomainsCard({
     site,
@@ -197,7 +212,7 @@ export function SiteDomainsCard({
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string>();
     const change = domains?.change;
-    const moving = change?.state === 'queued' || change?.state === 'running';
+    const moving = domainMoves(change);
     const now = useNow(60_000);
     const justFailed =
         change?.state === 'failed' && change.from === site.domain && now - Date.parse(change.at) < FAILED_FOR;
@@ -307,11 +322,7 @@ export function SiteDomainsCard({
                 {news && (
                     <div className="flex flex-col gap-3 px-4 py-3">
                         <FormAlert messages={[error]} />
-                        {moving && change && (
-                            <Banner title={`Changing the main domain to ${change.to}`} role="status">
-                                {change.from} stays the main domain until {change.to} answers.
-                            </Banner>
-                        )}
+                        {moving && change && <DomainProgress change={change} />}
                         {justFailed && change && (
                             <Banner tone="danger" title={`${change.to} did not become the main domain`}>
                                 {change.error}
