@@ -3,7 +3,6 @@
 
 use laravel::db::{self, Json};
 use laravel::model::{create, update};
-use laravel::prelude::*;
 use laravel::str::Uuid;
 use laravel::validation::invalid;
 use serde::Serialize;
@@ -30,10 +29,12 @@ pub struct Leftover {
 
 /// `None` when nothing was left, and while a site uses it.
 pub async fn shown(server_id: u64, change: &SitePhpChange) -> laravel::Result<Option<Leftover>> {
-    let Some(state) = change.leftover else {
+    let Some(state) = change.leftover.filter(|_| change.readable()) else {
         return Ok(None);
     };
-    if PhpLeftover::OPEN.contains(&state) && used(server_id, &change.to_version).await? {
+    if PhpLeftover::OPEN.contains(&state)
+        && (used(server_id, &change.to_version).await? || protected(server_id, &change.to_version).await?)
+    {
         return Ok(None);
     }
     Ok(Some(Leftover {
@@ -42,37 +43,33 @@ pub async fn shown(server_id: u64, change: &SitePhpChange) -> laravel::Result<Op
     }))
 }
 
+const PROTECTED: &str = "A PHP change may need this version. Update Sokmo and try again.";
+
+async fn protected(server_id: u64, version: &str) -> laravel::Result<bool> {
+    SitePhpChange::on_server(server_id)
+        .filter(SitePhpChange::to_version.eq(version) & SitePhpChange::protects_version())
+        .exists()
+        .await
+}
+
 /// Whether a site of the server runs the version or is on its way to it.
 async fn used(server_id: u64, version: &str) -> laravel::Result<bool> {
-    let server = i64::try_from(server_id)?;
-    let (found,): (bool,) = db::query!(
-        "SELECT EXISTS (
-            SELECT FROM sites WHERE server_id = {server} AND (php_version = {version} OR EXISTS (
-                SELECT FROM site_php_changes
-                WHERE site_id = sites.id AND to_version = {version} AND state IN ('queued', 'running')
-            ))
-        )"
-    )
-    .select_one_as()
-    .await?
-    .or_abort(500)?;
-    Ok(found)
+    let changes = SitePhpChange::query()
+        .filter(SitePhpChange::site_id.eq(Site::id) & SitePhpChange::to_version.eq(version))
+        .filter(SitePhpChange::busy());
+    Site::query()
+        .filter(Site::server_id.eq(server_id) & (Site::php_version.eq(version) | db::exists(changes)))
+        .exists()
+        .await
 }
 
 /// Whether an earlier try that failed left the version on the server.
 pub(super) async fn left(server_id: u64, version: PhpVersion) -> laravel::Result<bool> {
-    let server = i64::try_from(server_id)?;
-    let version = version.as_str();
-    let (found,): (bool,) = db::query!(
-        "SELECT EXISTS (
-            SELECT FROM site_php_changes JOIN sites ON sites.id = site_id
-            WHERE server_id = {server} AND to_version = {version} AND leftover IN ('offered', 'kept')
-        )"
-    )
-    .select_one_as()
-    .await?
-    .or_abort(500)?;
-    Ok(found)
+    SitePhpChange::on_server(server_id)
+        .filter(SitePhpChange::known_names() & SitePhpChange::to_version.eq(version.as_str()))
+        .filter(SitePhpChange::leftover.is_in(PhpLeftover::OPEN))
+        .exists()
+        .await
 }
 
 /// Queues the removal. The server looks once more whether something uses the version.
@@ -90,6 +87,7 @@ pub async fn remove(user: &User, site: &Site) -> laravel::Result<()> {
             .lock_for_update()
             .first()
             .await?;
+        let latest = latest.filter(SitePhpChange::readable);
         // A second press.
         if latest.as_ref().is_some_and(SitePhpChange::removing) {
             return Ok(None);
@@ -99,6 +97,9 @@ pub async fn remove(user: &User, site: &Site) -> laravel::Result<()> {
             invalid!(leftover => "There is no PHP version left to remove.");
         };
         let version = change.to_version.clone();
+        if protected(server.id, &version).await? {
+            invalid!(leftover => PROTECTED);
+        }
         if used(server.id, &version).await? {
             invalid!(leftover => format!("A site on {} uses PHP {version} now, so it stays.", server.name));
         }
@@ -143,17 +144,10 @@ pub async fn remove(user: &User, site: &Site) -> laravel::Result<()> {
 
 /// The server runs one job at a time.
 pub(super) async fn changing_on(server_id: u64) -> laravel::Result<bool> {
-    let server = i64::try_from(server_id)?;
-    let (found,): (bool,) = db::query!(
-        "SELECT EXISTS (
-            SELECT FROM site_php_changes JOIN sites ON sites.id = site_id
-            WHERE server_id = {server} AND state IN ('queued', 'running')
-        )"
-    )
-    .select_one_as()
-    .await?
-    .or_abort(500)?;
-    Ok(found)
+    SitePhpChange::on_server(server_id)
+        .filter(SitePhpChange::holding_server())
+        .exists()
+        .await
 }
 
 /// Sends the removal to the server, or asks how it is going.
@@ -163,6 +157,12 @@ pub(super) async fn advance(remote: &dyn Remote, change: SitePhpChange) -> larav
     };
     let server = Server::find_or_fail(site.server_id).await?;
     let Some(job) = change.removal_job_id else {
+        if protected(server.id, &change.to_version).await? {
+            return over(change.id, Some(PROTECTED.into())).await;
+        }
+        if SitePhpChange::waiting_on(server.id).await? {
+            return Ok(Next::Later);
+        }
         return match Box::pin(send(remote, &change, &site, &server)).await {
             Ok(next) => Ok(next),
             Err(reason) => over(change.id, Some(reason)).await,
@@ -210,7 +210,7 @@ pub(super) async fn advance(remote: &dyn Remote, change: SitePhpChange) -> larav
 }
 
 fn running(change: &SitePhpChange) -> db::Builder<SitePhpChange> {
-    SitePhpChange::query()
+    SitePhpChange::known()
         .filter(SitePhpChange::id.eq(change.id) & SitePhpChange::leftover.eq(Some(PhpLeftover::Removing)))
 }
 
@@ -232,7 +232,7 @@ async fn send(remote: &dyn Remote, change: &SitePhpChange, site: &Site, server: 
     Box::pin(restore_tests::make_way_for(remote, site)).await;
     // Saved before it is sent, as for a change.
     let job: Uuid = laravel::str::uuid7();
-    let waiting = SitePhpChange::query().filter(
+    let waiting = SitePhpChange::known().filter(
         SitePhpChange::id.eq(id)
             & SitePhpChange::leftover.eq(Some(PhpLeftover::Queued))
             & SitePhpChange::removal_job_id.is_null(),
@@ -246,7 +246,7 @@ async fn send(remote: &dyn Remote, change: &SitePhpChange, site: &Site, server: 
     .map_err(unexpected)?;
     if !won(
         saved,
-        SitePhpChange::query().filter(SitePhpChange::id.eq(id) & SitePhpChange::removal_job_id.eq(job)),
+        SitePhpChange::known().filter(SitePhpChange::id.eq(id) & SitePhpChange::removal_job_id.eq(job)),
     )
     .await
     .map_err(unexpected)?
@@ -272,7 +272,7 @@ async fn over(id: u64, reason: Option<String>) -> laravel::Result<Next> {
         let known = SitePhpChange::find_or_fail(id).await?;
         let site = Site::query().lock_for_update().find_or_fail(known.site_id).await?;
         let mut change = SitePhpChange::query().lock_for_update().find_or_fail(id).await?;
-        if !change.removing() {
+        if !change.readable() || !change.removing() {
             return Ok(());
         }
         let server = Server::find_or_fail(site.server_id).await?;
@@ -290,7 +290,7 @@ async fn over(id: u64, reason: Option<String>) -> laravel::Result<Next> {
                     .filter(Site::server_id.eq(server.id))
                     .pluck(Site::id)
                     .await?;
-                let others = SitePhpChange::query().filter(
+                let others = SitePhpChange::known().filter(
                     SitePhpChange::site_id.is_in(sites)
                         & SitePhpChange::to_version.eq(&version)
                         & SitePhpChange::leftover.is_in(PhpLeftover::OPEN),

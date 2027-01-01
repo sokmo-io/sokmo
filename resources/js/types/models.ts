@@ -827,7 +827,7 @@ export interface SitePhp {
             /** Xdebug and PCOV, when they only get more time. */
             longer?: string[];
         };
-        state: 'queued' | 'running' | 'failed';
+        state: 'queued' | 'running' | 'failed' | 'unknown';
         log: OutputLine[];
         error: string | null;
         started_at: Timestamp;

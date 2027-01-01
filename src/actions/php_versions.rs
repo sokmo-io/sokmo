@@ -494,17 +494,10 @@ fn explain_retry(job: &JobStatus, change: &SitePhpChange, answered: &str) -> Str
 
 /// Whether a version is being removed from the server, which runs one job at a time.
 pub async fn removing(server_id: u64) -> laravel::Result<bool> {
-    let server = i64::try_from(server_id)?;
-    let (found,): (bool,) = db::query!(
-        "SELECT EXISTS (
-            SELECT FROM site_php_changes JOIN sites ON sites.id = site_id
-            WHERE server_id = {server} AND leftover IN ('queued', 'removing')
-        )"
-    )
-    .select_one_as()
-    .await?
-    .or_abort(500)?;
-    Ok(found)
+    SitePhpChange::on_server(server_id)
+        .filter(SitePhpChange::removal_in_progress())
+        .exists()
+        .await
 }
 
 /// Why nothing can start on the server now.
@@ -720,6 +713,12 @@ async fn possible(
     if site.setup_status != SetupStatus::Ok {
         return Ok(Err("Finish the setup of this site first.".into()));
     }
+    if SitePhpChange::waiting_on(server.id).await? {
+        return Ok(Err(format!(
+            "{} is busy with a PHP change. Try again later.",
+            server.name
+        )));
+    }
     Ok(match at_work(server, site).await? {
         Some(reason) => Err(reason),
         None => Ok((from, to)),
@@ -735,11 +734,9 @@ pub(super) async fn dispatch(change_id: u64) {
 
 /// Every minute: goes on with the changes that a worker left.
 pub async fn move_along() -> laravel::Result<()> {
-    let removals = SitePhpChange::leftover.is_in(PhpLeftover::MOVING);
-    let open = SitePhpChange::query()
+    let open = SitePhpChange::known_open()
         .filter(SitePhpChange::site_id.is_in(Server::site_ids()))
         .filter(SitePhpChange::site_id.is_in(Site::work_ids()))
-        .filter(SitePhpChange::state.is_in(PhpChangeState::MOVING) | removals)
         .pluck(SitePhpChange::id)
         .await?;
     for change_id in open {
@@ -750,7 +747,7 @@ pub async fn move_along() -> laravel::Result<()> {
 
 /// Sends the change to the server, or asks how it is going.
 pub async fn advance(remote: &dyn Remote, id: u64) -> laravel::Result<Next> {
-    let Some(change) = SitePhpChange::query()
+    let Some(change) = SitePhpChange::known_open()
         .filter(SitePhpChange::site_id.is_in(Server::site_ids()))
         .filter(SitePhpChange::site_id.is_in(Site::work_ids()))
         .find(id)
@@ -761,15 +758,15 @@ pub async fn advance(remote: &dyn Remote, id: u64) -> laravel::Result<Next> {
     if change.removing() {
         return Box::pin(php_leftovers::advance(remote, change)).await;
     }
-    if !change.moving() {
-        return Ok(Next::Over);
-    }
     let Some(site) = Site::for_job(change.site_id).await? else {
         return Ok(Next::Over);
     };
     let server = Server::find_or_fail(site.server_id).await?;
     if change.job_id.is_some() {
         return Box::pin(follow(remote, change, &site, &server)).await;
+    }
+    if SitePhpChange::waiting_on(server.id).await? {
+        return Ok(Next::Later);
     }
     match Box::pin(send(remote, &change, &site, server)).await {
         Ok(next) => Ok(next),
@@ -836,7 +833,7 @@ async fn send(remote: &dyn Remote, change: &SitePhpChange, site: &Site, mut serv
     };
     // Saved before it is sent: after a lost connection, the ID is how the panel finds the job.
     let job: Uuid = laravel::str::uuid7();
-    let waiting = SitePhpChange::query().filter(
+    let waiting = SitePhpChange::known().filter(
         SitePhpChange::id.eq(id) & SitePhpChange::state.eq(PhpChangeState::Queued) & SitePhpChange::job_id.is_null(),
     );
     let saved = update!(waiting {
@@ -849,7 +846,7 @@ async fn send(remote: &dyn Remote, change: &SitePhpChange, site: &Site, mut serv
     .map_err(unexpected)?;
     if !won(
         saved,
-        SitePhpChange::query().filter(SitePhpChange::id.eq(id) & SitePhpChange::job_id.eq(job)),
+        SitePhpChange::known().filter(SitePhpChange::id.eq(id) & SitePhpChange::job_id.eq(job)),
     )
     .await
     .map_err(unexpected)?
@@ -909,7 +906,7 @@ async fn wait_for_deploy(change: &SitePhpChange, server: &Server) -> Result<(), 
     if since.is_none() {
         log.push(step(words));
     }
-    let sent = SitePhpChange::query()
+    let sent = SitePhpChange::known()
         .filter(SitePhpChange::id.eq(change.id) & SitePhpChange::state.eq(PhpChangeState::Running));
     update!(sent {
         state: PhpChangeState::Queued,
@@ -1121,7 +1118,7 @@ pub(super) fn silent_since(server: &Server, note: Option<&str>, changed: Timesta
 }
 
 fn running(change: &SitePhpChange) -> db::Builder<SitePhpChange> {
-    SitePhpChange::query().filter(SitePhpChange::id.eq(change.id) & SitePhpChange::state.eq(PhpChangeState::Running))
+    SitePhpChange::known().filter(SitePhpChange::id.eq(change.id) & SitePhpChange::state.eq(PhpChangeState::Running))
 }
 
 /// What a step looks like in the output.
@@ -1289,7 +1286,7 @@ pub(super) struct AskedJobs {
 /// The changes of these sites that failed after a time.
 pub(super) async fn given_up(sites: Vec<u64>, after: Timestamp) -> laravel::Result<Vec<SitePhpChange>> {
     let failed = SitePhpChange::state.eq(PhpChangeState::Failed) & SitePhpChange::finished_at.gt(after);
-    let changes = SitePhpChange::query().filter(SitePhpChange::site_id.is_in(sites) & failed);
+    let changes = SitePhpChange::known().filter(SitePhpChange::site_id.is_in(sites) & failed);
     changes.get().await
 }
 
@@ -1392,7 +1389,7 @@ pub(super) async fn correct(
 
 /// Whether a change of the site runs, or ran since the server was asked. It knows better than that answer.
 pub(super) async fn known_better(site_id: u64, asked_at: Timestamp) -> laravel::Result<bool> {
-    let newer = SitePhpChange::state.is_in(PhpChangeState::MOVING) | SitePhpChange::updated_at.ge(asked_at);
+    let newer = SitePhpChange::busy() | SitePhpChange::updated_at.ge(asked_at);
     SitePhpChange::query()
         .filter(SitePhpChange::site_id.eq(site_id) & newer)
         .exists()
@@ -1413,7 +1410,7 @@ pub(super) async fn settle_ended(
         all &= db::transaction(async |_| {
             let mut site = Site::query().lock_for_update().find_or_fail(change.site_id).await?;
             let change = SitePhpChange::query().lock_for_update().find_or_fail(change.id).await?;
-            if change.state != PhpChangeState::Failed {
+            if !change.readable() || change.state != PhpChangeState::Failed {
                 return Ok(true);
             }
             let worked = jobs.finished.contains_key(&change.id);
@@ -1474,7 +1471,7 @@ pub(super) async fn worked_after_all(site: &Site, status: &PhpStatus, jobs: &Ask
     let given_up = |change: &SitePhpChange| {
         change.state == PhpChangeState::Failed && !jobs.open.contains(&change.id) && reached(change, site, status)
     };
-    match latest.filter(given_up) {
+    match latest.filter(SitePhpChange::readable).filter(given_up) {
         Some(change) => settle_worked(site, change, jobs).await,
         None => Ok(()),
     }
@@ -1546,7 +1543,7 @@ async fn settle(id: u64, end: End) -> laravel::Result<()> {
         let known = SitePhpChange::find_or_fail(id).await?;
         let mut site = Site::query().lock_for_update().find_or_fail(known.site_id).await?;
         let mut change = SitePhpChange::query().lock_for_update().find_or_fail(id).await?;
-        if !change.moving() {
+        if !change.readable() || !change.moving() {
             return Ok(());
         }
         let mut log = change.log.0.clone();

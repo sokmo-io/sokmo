@@ -12,6 +12,7 @@ import { PartMark } from '@/components/icons/Chips';
 import { OutputLines } from '@/components/OutputLines';
 import { StatusPill } from '@/components/Badge';
 import { useLookup } from '@/components/SiteSource';
+import { StateLine } from '@/components/StateLine';
 import { VersionList } from '@/components/VersionList';
 import { useNow } from '@/hooks/useNow';
 import { cn } from '@/lib/cn';
@@ -33,6 +34,10 @@ function phpRemoves(php: SitePhp | null | undefined): boolean {
 /** Whether the server works on a PHP version for this site. */
 export function phpWorks(php: SitePhp | null | undefined): boolean {
     return phpMoves(php) || phpRemoves(php);
+}
+
+export function unknownPhpChange(php?: SitePhp | null) {
+    return php?.change?.state === 'unknown' && !php.change.finished_at;
 }
 
 type Changed = NonNullable<NonNullable<SitePhp['change']>['extensions']>;
@@ -61,6 +66,8 @@ export function PhpNews({ php, site, canManage }: { php: SitePhp; site: SiteDeta
     useEffect(() => {
         if (moving) progress.current?.scrollIntoView({ block: 'nearest' });
     }, [moving]);
+    if (unknownPhpChange(php))
+        return <StateLine tone="neutral" title="Unknown" text="Update Sokmo to see how the PHP change went." />;
     const removes = phpRemoves(php);
     const recent = now - Date.parse(change?.finished_at ?? change?.started_at ?? '') < FAILED_FOR;
     const failed = change?.state === 'failed' && (recent || removes);
