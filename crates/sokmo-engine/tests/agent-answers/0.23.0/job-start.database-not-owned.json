@@ -1,0 +1,12 @@
+{
+"answer":"job",
+"id":"01a3185c-5000-7000-8000-000000000001",
+"kind":"restore_database",
+"state":"failed",
+"step":"starting",
+"started_at":1800000000,
+"updated_at":1800000000,
+"finished_at":1800000000,
+"bytes":0,
+"postgres":null,
+"problem":"database_not_owned"}
