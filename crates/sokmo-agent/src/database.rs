@@ -900,15 +900,13 @@ fn postgres_status(host: &impl Host, memory: u64) -> Result<DatabaseProgram> {
     })
 }
 
-// The installer puts the panel beside PostgreSQL. A partial count would understate its use.
+// The installer puts the panel beside PostgreSQL, in the usual slice. Files only: a slow systemd may not
+// hold up the answer about the databases. A partial count would understate its use.
 fn panel_memory(host: &impl Host) -> Option<u64> {
-    if !host.exists("/etc/systemd/system/sokmo-web.service").ok()? {
-        return None;
-    }
     ["sokmo-web", "sokmo-worker", "sokmo-maintenance", "sokmo-background"]
         .into_iter()
         .try_fold(0_u64, |sum, name| {
-            sum.checked_add(held(host, &format!("{name}.service"))?)
+            sum.checked_add(held_in(host, &format!("/system.slice/{name}.service"))?)
         })
 }
 
@@ -926,6 +924,10 @@ fn held(host: &impl Host, unit: &str) -> Option<u64> {
     if !group.starts_with("/system.slice/") || group.contains("..") {
         return None;
     }
+    held_in(host, group)
+}
+
+fn held_in(host: &impl Host, group: &str) -> Option<u64> {
     let stat = host.config(&format!("/sys/fs/cgroup{group}/memory.stat")).ok()??;
     let part = |name: &str| {
         stat.lines()

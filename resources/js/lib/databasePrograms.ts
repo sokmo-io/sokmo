@@ -55,7 +55,8 @@ export function memoryLayers(memory: ServerMemory): { layers: MemoryLayer[]; fre
     const redis = memory.redis ?? 0;
     const panel = memory.panel ?? 0;
     const panelShown = panel ? Math.max(1, shown(panel)) : 0;
-    const keptAmount = gigabytes(((shown(memory.kept) - panelShown) / 10) * 1024);
+    // What is left of the rounded numbers, and never nothing for something.
+    const keptAmount = gigabytes(((shown(memory.kept) - panelShown) / 10) * 1024 || memory.kept - panel);
     const taken = programs.reduce((sum, { most }) => sum + shown(most), shown(memory.kept) + shown(redis));
     const free = ((shown(memory.total) - taken) / 10) * 1024;
     return {

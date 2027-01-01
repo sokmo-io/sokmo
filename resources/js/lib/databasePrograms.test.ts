@@ -81,4 +81,6 @@ it('shows the panel once inside the same reserve, only with a reading', () => {
 it('splits the displayed reserve without changing the rounded total', () => {
     const { layers } = memoryLayers({ ...memory, kept: 620, panel: 154 });
     expect(layers.slice(0, 2).map(({ note }) => plain(note))).toEqual(['0.4 GB, always kept', '0.2 GB now']);
+    const small = memoryLayers({ ...memory, kept: 660, panel: 570 }).layers;
+    expect(small.slice(0, 2).map(({ note }) => plain(note))).toEqual(['0.1 GB, always kept', '0.6 GB now']);
 });

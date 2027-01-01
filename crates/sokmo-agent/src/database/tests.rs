@@ -1773,16 +1773,28 @@ fn the_status_counts_only_the_four_panel_services_and_needs_every_reading() -> R
     assert!(answer(&server)?[0].get("panel_memory_bytes").is_none());
 
     let stat = |unit: &str| format!("/sys/fs/cgroup/system.slice/sokmo-{unit}.service/memory.stat");
-    for unit in ["web", "worker", "maintenance", "background", "agent"] {
-        put(&format!("/etc/systemd/system/sokmo-{unit}.service"), "");
-        put(&stat(unit), "anon 20000000\nfile 9000000\nshmem 1000\n");
+    for (unit, megabytes) in [
+        ("web", 5),
+        ("worker", 11),
+        ("maintenance", 23),
+        ("background", 41),
+        ("agent", 47),
+    ] {
+        put(
+            &stat(unit),
+            &format!("anon {megabytes}000000\nfile 9000000\nshmem 1000\n"),
+        );
     }
+    server.calls.take();
     let reports = answer(&server)?;
     assert_eq!(reports[0]["panel_memory_bytes"], 80_004_000);
     assert!(reports[1].get("panel_memory_bytes").is_none());
     keep("database-status.panel", &told(&server)?);
+    assert!(!server.calls.take().iter().any(|call| call.contains("sokmo-web")));
     put(&stat("maintenance"), "anon 10\n");
-    assert!(answer(&server)?[0].get("panel_memory_bytes").is_none());
+    let mut without = reports;
+    without[0].as_object_mut().unwrap().remove("panel_memory_bytes");
+    assert_eq!(answer(&server)?, without);
     Ok(())
 }
 
