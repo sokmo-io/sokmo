@@ -399,6 +399,13 @@ weekly_test() { # needs the storage that works. It sets $before and $id
         job) tells "a killed test" interrupted restoring_data ;;
         # Nothing can be removed while PostgreSQL is away, so the job ends without an answer of its own.
         crash) tells "a test without its $victim" interrupted restoring_data ;;
+        # The same when PostgreSQL needs longer to start than the job waits.
+        postgres)
+            case $(ended "$id" 300 | field problem) in
+            interrupted) tells "a test over a restart of PostgreSQL" interrupted restoring_data ;;
+            *) tells "a test over a restart of PostgreSQL" restore_failed restoring_data ;;
+            esac
+            ;;
         # Looks like a backup that PostgreSQL refuses, so the panel tests such a one twice.
         *) tells "a test without its $victim" restore_failed restoring_data ;;
         esac
