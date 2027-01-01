@@ -29,6 +29,7 @@ pub async fn remove(
     confirmation: Option<&str>,
     logins: Option<&[LoginElsewhere]>,
 ) -> laravel::Result<usize> {
+    server.ensure_removable()?;
     let missing = if server.unreachable_since().is_some() && confirmation == Some(&server.name) {
         // Before any other server is asked about the databases of its sites.
         if server.sites().filter(!Site::known_runtime()).exists().await? {
@@ -58,6 +59,7 @@ pub async fn remove(
             .find(|locked| locked.id == server.id)
             .or_abort(404)?
             .clone();
+        server.ensure_removable()?;
         if !server.known() { invalid!(server => Server::UNKNOWN); }
         let sites = Site::query()
             .filter(Site::server_id.eq(server.id) | Site::database_server_id.eq(server.id))

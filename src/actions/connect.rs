@@ -1,6 +1,6 @@
 use super::droplets::{self, Reporter};
 use super::found_programs::{self, FoundProgram};
-use super::sokmo_before::OldAgent;
+use super::sokmo_before::{OldAgent, the_same_machine};
 use super::{server_addresses, server_names, server_pairs};
 use crate::config::sokmo::Sokmo;
 use crate::models::{
@@ -921,7 +921,7 @@ pub(crate) async fn record(
     if host_changed {
         failures.push("The SSH host key changed. Verify the server before getting a new command.".to_owned());
     }
-    let twice = the_same_machine(&report, &server).await?;
+    let twice = the_same_machine(&report.host_key, report.before.as_ref(), &server).await?;
     let mut in_the_way = found_programs::in_the_way(
         report.programs.as_deref().unwrap_or_default(),
         server.role,
@@ -1066,35 +1066,6 @@ pub(crate) async fn record(
         reply["message"] = json!(message);
     }
     Ok(reply)
-}
-
-/// Why this machine cannot be another server of the team: it is one already. Another team is not looked at,
-/// because anybody can read the host key of a server and report it.
-async fn the_same_machine(report: &Report, server: &Server) -> laravel::Result<Option<String>> {
-    let Some(fingerprint) = ssh_keys::fingerprint(&report.host_key) else {
-        return Ok(None);
-    };
-    let name = known_as(server, &fingerprint).await?;
-    if name.is_none()
-        && let Some(old) = &report.before
-    {
-        return old.still_here(server).await;
-    }
-    Ok(name.map(|name| format!("This machine is in Sokmo already, as {name}. Run the command on another server.")))
-}
-
-/// The name of another server of the team with this host key.
-pub(crate) async fn known_as(server: &Server, fingerprint: &str) -> laravel::Result<Option<String>> {
-    // Two commands can run on one machine at the same time.
-    laravel::db::query!("SELECT pg_advisory_xact_lock(hashtextextended({fingerprint}, 472))")
-        .statement()
-        .await?;
-    Server::query()
-        .filter(Server::team_id.eq(server.team_id) & Server::id.ne(server.id))
-        .filter(Server::host_key_fingerprint.eq(fingerprint))
-        .order_by(Server::id)
-        .value(Server::name)
-        .await
 }
 
 #[cfg(test)]

@@ -4,7 +4,7 @@ use laravel::prelude::*;
 use laravel::validation::invalid;
 use serde_json::json;
 
-use crate::actions::connect;
+use crate::actions::sokmo_before;
 use crate::http::handlers::servers;
 use crate::models::{AuditLog, Server, ServerPolicy, User};
 use crate::services::{
@@ -49,7 +49,10 @@ pub async fn store(
         {
             invalid!(fingerprint => "The server changed. Reload before verifying its key.");
         }
-        if let Some(name) = connect::known_as(&current, &input.fingerprint).await? {
+        if sokmo_before::runs_the_panel(&current, &input.fingerprint).await? {
+            invalid!(fingerprint => format!("{} Enter the address of another server.", sokmo_before::PANEL_MACHINE));
+        }
+        if let Some(name) = sokmo_before::known_as(&current, &input.fingerprint).await? {
             invalid!(fingerprint => format!("This machine is in Sokmo already, as {name}. Enter the address of another server."));
         }
         // Such an error speaks of the key before. Any other one stays true: nobody signed in to read the key.

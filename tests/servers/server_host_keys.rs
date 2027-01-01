@@ -334,3 +334,170 @@ async fn only_polling_shortens_the_ssh_handshake(_app: Application) -> laravel::
     assert_eq!(read_lines(&ssh.dir.path().join("timeouts")), ["3", "10"]);
     Ok(())
 }
+
+#[laravel::test]
+async fn only_ssh_uses_loopback_on_the_panel_server(_app: Application) -> laravel::Result<()> {
+    let (_, team) = support::owner().await?;
+    let key = host_key();
+    let ssh = FakeSsh::new(&key);
+    let remote = ssh.remote();
+    let mut server = pinned(&team, &key).await?;
+    let address = "203.0.113.7".parse::<std::net::IpAddr>()?;
+    let agent = ssh_keys::generate("sokmo@test")?;
+    update!(server {
+        ip_address: address,
+        ssh_user: "sokmo",
+        ssh_port: 2222,
+        agent_private_key: &agent.private_key
+    })
+    .await?;
+    assert_eq!(remote.connect(&server).await?.target.host, "203.0.113.7");
+    update!(server { runs_panel: true }).await?;
+    assert!(server.public_addresses().reached_by(&[address]));
+    assert!(!server.public_addresses().reached_by(&["127.0.0.1".parse()?]));
+    let connection = remote.connect(&server).await?;
+    let target = &connection.target;
+    assert_eq!(target.host, "127.0.0.1");
+    assert_eq!(target.port, 2222);
+    assert_eq!(target.user, "sokmo");
+    assert!(std::fs::read_to_string(&target.key_path)?.trim() == agent.private_key.trim());
+    assert_eq!(
+        app::services::remote::known_hosts_line(target, &key),
+        format!("[127.0.0.1]:2222 {key}\n")
+    );
+    assert!(commands::capture(&*connection.runner, &uptime()).await?.succeeded);
+    assert_eq!(ssh.modes(), ["yes"]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_panel_scans_its_own_ssh_port_on_loopback(_app: Application) -> laravel::Result<()> {
+    let key = host_key();
+    let ssh = FakeSsh::new(&key);
+    write_program(
+        ssh.dir.path().join("ssh-keyscan"),
+        r#"#!/bin/sh
+[ "$6 $7" = "2222 127.0.0.1" ] || exit 1
+echo "[$7]:$6 $(cat "$(dirname "$0")/host_key")"
+"#,
+    )?;
+    let server = Server::factory()
+        .create()
+        .ip_address("203.0.113.7".parse::<std::net::IpAddr>()?)
+        .ssh_port(2222)
+        .runs_panel(true)
+        .await?;
+    assert_eq!(ssh.remote().scan_host_key(&server).await, Some(key));
+    assert!(ssh.modes().is_empty());
+    Ok(())
+}
+
+#[laravel::test]
+async fn after_a_restore_another_machine_on_loopback_gets_no_command(_app: Application) -> laravel::Result<()> {
+    let (_, team) = support::owner().await?;
+    let pin = host_key();
+    let mut server = pinned(&team, &pin).await?;
+    update!(server {
+        runs_panel: true,
+        ip_address: "203.0.113.7".parse::<std::net::IpAddr>()?
+    })
+    .await?;
+    app::actions::after_restore::close_unfinished().await?;
+    let restored = Server::find_or_fail(server.id).await?;
+    let ssh = FakeSsh::new(&host_key());
+    let connection = ssh.remote().connect_for_poll(&restored).await?;
+    let error = commands::capture(&*connection.runner, &uptime())
+        .await
+        .err()
+        .or_abort(500)?;
+    assert!(commands::never_ran(&error));
+    assert!(matches!(
+        error.downcast_ref(),
+        Some(sokmo_engine::RunnerError::HostKeyMismatch { host }) if host == "127.0.0.1"
+    ));
+    let stream = connection.runner.follow(&uptime()).await?;
+    assert!(matches!(
+        stream.wait().await,
+        Err(sokmo_engine::RunnerError::HostKeyMismatch { host }) if host == "127.0.0.1"
+    ));
+    assert_eq!(ssh.modes(), ["yes", "yes"]);
+    assert_eq!(Server::find_or_fail(server.id).await?.host_key, Some(pin));
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_changed_key_on_loopback_is_attributed_to_the_database_server(_app: Application) -> laravel::Result<()> {
+    use app::models::{ServerRole, Site};
+
+    let (_, team) = support::owner().await?;
+    let mut web = pinned(&team, &host_key()).await?;
+    update!(web {
+        ip_address: "203.0.113.6".parse::<std::net::IpAddr>()?
+    })
+    .await?;
+    let mut database = pinned(&team, &host_key()).await?;
+    update!(database {
+        name: "data-1",
+        role: ServerRole::Database,
+        runs_panel: true,
+        ip_address: "203.0.113.7".parse::<std::net::IpAddr>()?
+    })
+    .await?;
+    let mut site = Site::factory().recycle(&team).recycle(&web).create().await?;
+    let name = site.database_name();
+    update!(site {
+        database: "server",
+        database_server_id: database.id,
+        database_network: "public",
+        environment: format!("DATABASE_URL=postgres://{name}:example@203.0.113.7:5432/{name}\n")
+    })
+    .await?;
+    let ssh = FakeSsh::new(&host_key());
+    let remote = ssh.remote();
+    let connection = remote.connect(&web).await?;
+    let error = app::actions::databases::refresh_public(&remote, &mut web, &connection, &mut site)
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .starts_with("Could not connect to data-1. SECURITY: the SSH host key of 127.0.0.1"),
+        "{error}"
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_key_of_the_panel_machine_is_not_trusted_for_another_server(app: Application) -> laravel::Result<()> {
+    let (_, owners) = support::owner().await?;
+    let (stranger, team) = support::owner().await?;
+    let key = host_key();
+    let ssh = FakeSsh::new(&key);
+    app.swap_as(Arc::new(ssh.remote()) as Arc<dyn Remote>);
+    let mut panel = pinned(&owners, &key).await?;
+    update!(panel {
+        host_key_fingerprint: ssh_keys::fingerprint(&key)
+    })
+    .await?;
+    let mut server = Server::factory().recycle(&team).create().await?;
+    update!(server {
+        host_key: None::<String>
+    })
+    .await?;
+    for (runs_panel, trusted) in [(true, false), (false, true)] {
+        update!(panel { runs_panel }).await?;
+        let answer = app
+            .post(format!("/servers/{}/host-key", server.public_id))
+            .acting_as(&stranger)
+            .json(json!({ "fingerprint": ssh_keys::fingerprint(&key) }))
+            .await;
+        if !trusted {
+            answer.assert_invalid_messages(&[(
+                "fingerprint",
+                "This machine runs the Sokmo panel. Enter the address of another server.",
+            )]);
+        }
+        assert_eq!(Server::find_or_fail(server.id).await?.host_key.is_some(), trusted);
+    }
+    Ok(())
+}

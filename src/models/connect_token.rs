@@ -90,7 +90,7 @@ impl ConnectToken {
     pub fn unused_drafts() -> Builder<Self> {
         let draft = Server::query()
             .filter(Server::id.eq(Self::server_id) & Server::team_id.eq(Self::team_id))
-            .filter(Server::with_status(ServerStatus::Waiting))
+            .filter(Server::with_status(ServerStatus::Waiting) & Server::runs_panel.eq(false))
             .filter(Server::ip_address.eq(IpAddr::V4(Ipv4Addr::UNSPECIFIED)) & Server::size_label.eq(""))
             .filter(
                 Server::host_key.is_null()
