@@ -288,6 +288,23 @@ mod tests {
     }
 
     #[test]
+    fn panel_memory_survives_the_report_and_is_unknown_with_an_older_agent() {
+        let mut entry = serde_json::json!({"kind": "postgresql", "version": "18.1", "running": true});
+        for bytes in [Some(109_051_904), None] {
+            if let Some(bytes) = bytes {
+                entry["panel_memory_bytes"] = bytes.into();
+            } else {
+                entry.as_object_mut().unwrap().remove("panel_memory_bytes");
+            }
+            let answer = serde_json::json!([entry]);
+            let report = parse_status(&answer.to_string()).unwrap();
+            let saved = serde_json::to_value(report).unwrap();
+            assert_eq!(saved[0]["kind"], "postgresql");
+            assert_eq!(saved[0].get("panel_memory_bytes"), entry.get("panel_memory_bytes"));
+        }
+    }
+
+    #[test]
     fn a_program_from_the_future_does_not_hide_the_others() {
         let text = r#"[{"kind":"mysql","version":"9.7.4","running":true,"memory_bytes":233832448,
             "memory_limit_bytes":null,"connections":3,"max_connections":60},{"kind":"other","version":"1"}]"#;

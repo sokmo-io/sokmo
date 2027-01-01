@@ -10,6 +10,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 **A connection that breaks no longer fails a deploy.** Sokmo tries to download that part of the release again, up to
 three times ([#1343](https://github.com/sokmo-io/sokmo/issues/1343)).
 
+**The Memory card names the part of the panel.** When the panel and the sites share a server, the Databases tab shows
+what Sokmo's own panel uses, beside the databases and the sites. Needs agent 0.22.0
+([#493](https://github.com/sokmo-io/sokmo/issues/493)).
+
 **Sokmo tells you before a certificate ends.** Certificates renew by themselves. When one has a week or less left,
 the new alert "Certificate ends soon" says which domain, until when, and what to check. A second message comes when it
 is good again. Channels that hear "Site down" get it by themselves
@@ -2842,6 +2846,8 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 
 ### 0.22.0 — not published
 
+- `database status` also says how much memory the panel uses when it runs on the same server
+  ([#493](https://github.com/sokmo-io/sokmo/issues/493)).
 - A PostgreSQL backup can be restored and switched to when the live database is gone. The agent keeps a proof of that
   switch, so an answer that got lost can be read again ([#1302](https://github.com/sokmo-io/sokmo/issues/1302)).
 - A PostgreSQL restore now says when the database owner or the mark on the login does not match the site

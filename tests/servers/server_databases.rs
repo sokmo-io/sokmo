@@ -7,7 +7,7 @@ use app::actions::{agent_updates, database_programs, server_removal};
 use app::jobs::{InstallDatabase, ServerUpkeep};
 use app::models::{
     AuditLog, ConnectToken, Membership, ProgramState, Runtime, Server, ServerDatabase, ServerDatabaseReport,
-    ServerMetric, ServerRole, Site, Team, TeamRole, User,
+    ServerMetric, ServerRole, Site, SiteDatabase, Team, TeamRole, User,
 };
 use app::services::jobs::Next;
 use app::services::remote::Remote;
@@ -100,6 +100,43 @@ async fn the_one() -> laravel::Result<ServerDatabase> {
 
 fn address(server: &Server) -> String {
     format!("/servers/{}/databases", server.public_id)
+}
+
+#[laravel::test]
+async fn panel_memory_is_part_of_the_same_reserve_until_the_reading_expires(app: Application) -> laravel::Result<()> {
+    let (owner, team) = support::owner().await?;
+    let server = server(&team, ServerRole::AppDatabase, 4 * GIB).await?;
+    // Without a database the server has no such page.
+    let site = Site::factory()
+        .recycle(&team)
+        .for_(Site::server, &server)
+        .create()
+        .await?;
+    create!(SiteDatabase {
+        site: &site,
+        name: "shop",
+        username: "shop"
+    })
+    .await?;
+    let remote = support::FakeRemote::new();
+    let report = json!([{
+        "kind": "postgresql", "version": "18.1", "running": true,
+        "memory_bytes": 94_371_840, "panel_memory_bytes": 109_051_904
+    }]);
+    remote
+        .runner
+        .on_key("database.status", FakeResponse::ok().stdout(report.to_string()));
+    database_programs::refresh(&remote.connect(&server).await?, &server).await?;
+    let page = app.get(address(&server)).acting_as(&owner).await;
+    page.assert_inertia()
+        .equals("database_programs.memory.kept", 934)
+        .equals("database_programs.memory.panel", 104);
+
+    app.travel(31.minutes());
+    let page = app.get(address(&server)).acting_as(&owner).await;
+    page.assert_inertia()
+        .equals("database_programs.memory.panel", json!(null));
+    Ok(())
 }
 
 #[laravel::test]

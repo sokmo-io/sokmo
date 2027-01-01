@@ -105,6 +105,16 @@ it('says nothing about a server with PostgreSQL alone', () => {
     expect(strip({ offers }).innerHTML).toBe('');
 });
 
+it('names the panel on its own server even with PostgreSQL alone', () => {
+    const [own, other] = memory.programs;
+    const text = strip({ memory: { ...memory, panel: 104, programs: [own], offered: [other] } }).textContent;
+    expect(text).toContain('Sokmo panel');
+    // What could be added takes nothing yet.
+    expect(text).not.toContain('MySQL');
+    expect(text).toContain('Ubuntu and sites');
+    expect(strip({ programs: [postgres, mysql] }).textContent).not.toContain('Sokmo panel');
+});
+
 it('shows both programs beside each other, and words where a bar would be empty', () => {
     const text = strip({ programs: [postgres, mysql] }).textContent;
     expect(text).toContain('PostgreSQL 18.1');

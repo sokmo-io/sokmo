@@ -58,7 +58,7 @@ const almostFull = ({ running, connections, max_connections: most }: Program) =>
 
 const nameOf = ({ kind, release, version }: Program) => `${partName(kind)} ${release ?? version}`;
 
-/** What the server has beside its PostgreSQL, over the list of databases. With PostgreSQL alone there is nothing to say. */
+/** What the server has beside its PostgreSQL, over the list of databases. The panel can share the server too. */
 export function ServerPrograms({ page, onAdd }: { page: ServerShowPageProps; onAdd: (kind: DatabaseKind) => void }) {
     const known = page.database_programs;
     useLivePoll(known?.installation?.state === 'installing', 2000, ['database_programs', 'server', 'lists']);
@@ -146,7 +146,7 @@ function Known({
                     <OutputLines lines={running.log} live />
                 </Card>
             )}
-            {second &&
+            {(second || !!memory?.panel) &&
                 (roomy ? (
                     <section
                         aria-label="Database programs"
@@ -185,12 +185,12 @@ function Known({
 const memoryOf = (program: Program, memory: Memory | null) =>
     memory?.programs.find(({ kind }) => kind === program.kind) ?? null;
 
-/** A program that is stopped uses nothing, whatever the last reading said. */
+/** What is here now. A program that is stopped uses nothing, whatever the last reading said. */
 function whileRunning({ memory, programs }: Programs): Memory | null {
     const stopped = programs.filter(({ running }) => running === false).map(({ kind }) => kind);
     return (
         memory && {
-            ...memory,
+            ...memoryWith(memory, null),
             programs: memory.programs.map((its) => (stopped.includes(its.kind) ? { ...its, now: null } : its)),
         }
     );

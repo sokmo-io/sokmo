@@ -11,6 +11,7 @@ import type { ServerMemory } from '@/types/models';
 /** PostgreSQL is grey and what came beside it green, so the new one stands out. */
 const looks: Record<MemoryLayer['key'], { all: string; now?: string }> = {
     kept: { all: 'php-kept ring-1 ring-inset ring-line-strong/60' },
+    panel: { all: 'bg-cell-info' },
     postgresql: { all: 'bg-cell-neutral/45', now: 'bg-cell-neutral' },
     mysql: { all: 'bg-cell-quiet', now: 'bg-cell-ok' },
     mariadb: { all: 'bg-cell-quiet', now: 'bg-cell-ok' },
@@ -20,7 +21,7 @@ const looks: Record<MemoryLayer['key'], { all: string; now?: string }> = {
 
 /** Where a person chooses a database, the chosen one is the green one. */
 const lookOf = (key: MemoryLayer['key'], chosen?: string | null) =>
-    chosen === undefined || key === 'kept' || key === 'free' || key === 'redis'
+    chosen === undefined || key === 'kept' || key === 'free' || key === 'redis' || key === 'panel'
         ? looks[key]
         : looks[key === chosen ? 'mysql' : 'postgresql'];
 
@@ -157,7 +158,9 @@ export function MemoryStrip({
                                   <span className="flex-1 text-[13px] leading-5 font-medium text-fg">
                                       {layer.label}
                                   </span>
-                                  {layer.key === 'kept' ? gigabytes(layer.mb) : `at most ${gigabytes(layer.mb)}`}
+                                  {layer.key === 'panel'
+                                      ? layer.note
+                                      : (layer.amount ?? `at most ${gigabytes(layer.mb)}`)}
                               </li>
                           ))
                     : layers.map((layer) => (
@@ -166,7 +169,7 @@ export function MemoryStrip({
                               className="nums flex items-center gap-1.5 whitespace-nowrap text-fg-muted"
                           >
                               <Swatch layer={layer} chosen={chosen} />
-                              {layer.label} <span className="text-fg">{gigabytes(layer.mb)}</span>
+                              {layer.label} <span className="text-fg">{layer.amount ?? gigabytes(layer.mb)}</span>
                           </li>
                       ))}
             </ul>

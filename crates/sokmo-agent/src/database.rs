@@ -841,6 +841,7 @@ fn other_status(host: &impl Host, installed: &Installed, memory: u64) -> Result<
         version: version.unwrap_or_else(|| installed.version.clone()),
         running,
         memory_bytes: if running { held(host, program.unit) } else { None },
+        panel_memory_bytes: None,
         memory_limit_bytes: number(0).map(|cache| match number(2).filter(|_| mariadb) {
             // Until its next start it keeps the one it has, whatever the other cache is now.
             Some(aria) => cache + most(0, installed.kind, memory) - temporary_cache(0) * MIB + aria,
@@ -890,12 +891,23 @@ fn postgres_status(host: &impl Host, memory: u64) -> Result<DatabaseProgram> {
         } else {
             None
         },
+        panel_memory_bytes: panel_memory(host),
         version: version.unwrap_or(major),
         running,
         memory_limit_bytes: number(0).map(|cache| most(cache, DatabaseKind::Postgresql, memory)),
         connections: number(2).and_then(|open| u32::try_from(open).ok()),
         max_connections: number(1).and_then(|most| u32::try_from(most).ok()),
     })
+}
+
+// The installer puts the panel beside PostgreSQL, in the usual slice. Files only: a slow systemd may not
+// hold up the answer about the databases. A partial count would understate its use.
+fn panel_memory(host: &impl Host) -> Option<u64> {
+    ["sokmo-web", "sokmo-worker", "sokmo-maintenance", "sokmo-background"]
+        .into_iter()
+        .try_fold(0_u64, |sum, name| {
+            sum.checked_add(held_in(host, &format!("/system.slice/{name}.service"))?)
+        })
 }
 
 /// What a program takes with a full cache and many connections.
@@ -912,6 +924,10 @@ fn held(host: &impl Host, unit: &str) -> Option<u64> {
     if !group.starts_with("/system.slice/") || group.contains("..") {
         return None;
     }
+    held_in(host, group)
+}
+
+fn held_in(host: &impl Host, group: &str) -> Option<u64> {
     let stat = host.config(&format!("/sys/fs/cgroup{group}/memory.stat")).ok()??;
     let part = |name: &str| {
         stat.lines()

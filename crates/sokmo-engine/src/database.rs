@@ -142,6 +142,9 @@ pub struct DatabaseProgram {
     pub running: bool,
     /// What its processes hold in memory.
     pub memory_bytes: Option<u64>,
+    /// The panel services on this server, sent once with PostgreSQL from agent 0.22.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel_memory_bytes: Option<u64>,
     /// The most that Sokmo's settings let it take.
     pub memory_limit_bytes: Option<u64>,
     /// Connections that are open now.
