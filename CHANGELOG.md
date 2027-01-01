@@ -2871,7 +2871,7 @@ is older than the version it needs and records each update in the Diary.
 
 Each published version is also a [release on GitHub](https://github.com/sokmo-io/sokmo/releases).
 
-### 0.22.0 — not published
+### 0.22.0 — 2027-01-01
 
 - `database status` also says how much memory the panel uses when it runs on the same server
   ([#493](https://github.com/sokmo-io/sokmo/issues/493)).
@@ -2942,7 +2942,6 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
   and the agent can still check who owns each name and port. Reports name the files to check.
   A missed site counts as unchecked after an update or restart
   ([#701](https://github.com/sokmo-io/sokmo/issues/701)).
-
 - The agent starts up to four site checks at once for a minute after updates or 90 seconds after a
   restart. Each site gets two seconds to answer. A later step remembers earlier stops. Regular checks
   can fill in missing results for an hour after the change
