@@ -38,7 +38,7 @@ pub struct PackagesUsed {
 
 /// One for each kind that the agent said something about. Before the end of a build it can still change.
 pub fn used(state: BuildState, packages: Option<&BuildPackages>) -> Vec<PackagesUsed> {
-    let Some(packages) = packages.filter(|_| !BuildState::OPEN.contains(&state)) else {
+    let Some(packages) = packages.filter(|_| BuildState::ENDED.contains(&state)) else {
         return Vec::new();
     };
     [("php", packages.php), ("frontend", packages.frontend)]
@@ -65,7 +65,7 @@ pub async fn can_do_without(
         .packages
         .as_deref()
         .is_some_and(|packages| [packages.php, packages.frontend].contains(&Some(Packages::Kept)));
-    if !used || build.is_open() || !builds_here(site) || deployment.site_id != site.id {
+    if !used || !BuildState::ENDED.contains(&build.state) || !builds_here(site) || deployment.site_id != site.id {
         return Ok(false);
     }
     // An old commit does not take the place of the live one, only because its build is the last one.

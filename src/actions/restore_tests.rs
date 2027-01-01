@@ -176,7 +176,8 @@ async fn for_first_copies(server_id: Option<u64>, id: Option<u64>) -> laravel::R
     .await
 }
 
-/// A test on a site with an unfinished unfamiliar restore cannot take a turn or keep other sites waiting.
+/// A test on a site with an unfinished unfamiliar restore cannot take a turn or keep other sites waiting. Neither can
+/// one that has not begun behind an unfamiliar build.
 async fn next_test(server_id: u64) -> laravel::Result<Option<(i64, bool)>> {
     let tests = for_first_copies(Some(server_id), None).await?;
     if tests.is_empty() {
@@ -188,6 +189,7 @@ async fn next_test(server_id: u64) -> laravel::Result<Option<(i64, bool)>> {
         .select_column(BackupRestore::site_id);
     restores::for_work()
         .filter(BackupRestore::site_id.is_not_in(held))
+        .filter(BackupRestore::job_id.is_not_null() | BackupRestore::site_id.is_not_in(SiteBuild::abandoned_sites()))
         .filter(db::raw!("backup_restores.id = ANY({ids}::bigint[])"))
         .filter(BackupRestore::finished_at.is_null())
         .order_by(BackupRestore::id)
@@ -450,6 +452,10 @@ pub(super) async fn in_the_way(server_id: u64, test: &BackupRestore) -> laravel:
                 | db::raw!("deployments.site_id = {site}::bigint")
                 | Deployment::site_id.is_in(startable)
                 | db::exists(build),
+        )
+        .filter(
+            db::raw!("deployments.site_id = {site}::bigint")
+                | Deployment::id.is_not_in(SiteBuild::abandoned().select_column(SiteBuild::deployment_id)),
         );
     // A setup with an unknown status may never end here, and the other sites do not wait for it that long.
     let setups_since = restores::ago(recovery::SETUP_LOST_AFTER_MINUTES.minutes());

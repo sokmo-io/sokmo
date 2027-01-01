@@ -81,6 +81,7 @@ const deliveryLook: Record<DeliveryStatus, { label: string; tone: Tone }> = {
     failed: { label: 'Failed', tone: 'bad' },
     held: { label: 'Waits: quiet hours', tone: 'neutral' },
     grouped: { label: 'Grouped into one', tone: 'neutral' },
+    unknown: { label: 'Unknown', tone: 'neutral' },
 };
 
 /** Messages no channel subscribes to: they follow from its settings or a button. */
@@ -631,7 +632,7 @@ function ChannelCard({
         </Dialog>
     );
     if (!roomy) {
-        const look = last && (deliveryLook[last.status] ?? deliveryLook.pending);
+        const look = last && (deliveryLook[last.status] ?? deliveryLook.unknown);
         return (
             <li>
                 <PhoneRow
@@ -742,7 +743,7 @@ function DeliveryLine({
     label: (event: string) => string;
     prefix: string;
 }) {
-    const look = deliveryLook[delivery.status] ?? deliveryLook.pending;
+    const look = deliveryLook[delivery.status] ?? deliveryLook.unknown;
     return (
         <>
             <p className="flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[11px] text-fg-subtle">
@@ -1274,7 +1275,7 @@ function Deliveries({ deliveries, label }: { deliveries: NotificationDelivery[];
             ) : !roomy ? (
                 <PhoneList rows={shown} noun="message">
                     {(delivery) => {
-                        const look = deliveryLook[delivery.status] ?? deliveryLook.pending;
+                        const look = deliveryLook[delivery.status] ?? deliveryLook.unknown;
                         return (
                             <li key={delivery.id}>
                                 <PhoneRow
@@ -1292,7 +1293,7 @@ function Deliveries({ deliveries, label }: { deliveries: NotificationDelivery[];
             ) : (
                 <ul className="flex flex-col px-2 pb-2">
                     {shown.map((delivery) => {
-                        const look = deliveryLook[delivery.status] ?? deliveryLook.pending;
+                        const look = deliveryLook[delivery.status] ?? deliveryLook.unknown;
                         const when = delivery.sent_at ?? delivery.created_at;
                         return (
                             <li
@@ -1354,7 +1355,7 @@ function DeliverySheet({
     label: (event: string) => string;
     onClose: () => void;
 }) {
-    const look = delivery && (deliveryLook[delivery.status] ?? deliveryLook.pending);
+    const look = delivery && (deliveryLook[delivery.status] ?? deliveryLook.unknown);
     return (
         <Dialog open={delivery !== null} onClose={onClose} title={delivery?.title} closeButton>
             {delivery && look && (

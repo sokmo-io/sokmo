@@ -438,6 +438,7 @@ function Leftovers({ leftovers }: { leftovers: Leftover[] }) {
         old_agent: `Update sokmo-agent on ${server} to 0.17.0 or later. Then Sokmo removes ${many ? 'them' : 'it'} by itself.`,
         working: `PostgreSQL on ${server} still works on ${many ? 'them' : 'it'}. Sokmo asks again by itself.`,
         unproven: `Nothing on ${server} proves that ${it} came from this site, so ${it} ${many ? 'stay' : 'stays'} there. The next restore or test may clear ${many ? 'them' : 'it'}.`,
+        unknown: 'The reason is unknown. Update Sokmo to check again.',
         silent: `Sokmo does not know whether ${it} ${many ? 'are' : 'is'} still on ${server}, and keeps asking.`,
     };
     const reasons = [...new Set(leftovers.map(({ reason }) => reason ?? 'silent'))];

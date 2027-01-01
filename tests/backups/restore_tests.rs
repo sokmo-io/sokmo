@@ -14,7 +14,7 @@ use app::console::move_restores_along;
 use app::jobs::MoveRestore;
 use app::models::{
     Backup, BackupPlan, BackupRestore, BuildState, Deployment, DeploymentStatus, PhpChangeState, ProgramState, Release,
-    RestorePurpose, RestoreStatus, Runtime, Server, ServerDatabase, SetupStatus, Site, SiteBuild, SitePhpChange,
+    RestorePurpose, RestoreStatus, Runtime, Server, ServerDatabase, SetupStatus, Site, SiteBuild, SitePhpChange, Team,
     TeamRole, Trigger, User,
 };
 use app::notifications::{Channel, ChannelKind, ChannelSecrets, Delivery, EventType};
@@ -590,6 +590,57 @@ async fn a_deploy_that_waits_for_an_unfamiliar_setup_does_not_hold_up_another_si
         .await?;
 
     Box::pin(it.due()).await?;
+    Box::pin(it.sent()).await?;
+    Ok(())
+}
+
+/// A deploy whose build was sent just now, and has a state that only a newer version knows.
+pub(super) async fn unfamiliar_build(team: &Team, site: &Site) -> laravel::Result<()> {
+    let release = Release::factory().for_(Release::site, site).create().await?;
+    let deployment = create!(Deployment {
+        team: team,
+        site: site,
+        release: &release,
+        trigger: Trigger::Manual,
+        actor: "Mei Tan",
+        status: DeploymentStatus::Running,
+    })
+    .await?;
+    let build = create!(app::models::SiteBuild {
+        deployment: &deployment,
+        site: site,
+        server_id: site.server_id,
+        memory_mib: 1024,
+        sent_at: Some(laravel::now().timestamp()),
+    })
+    .await?;
+    let id = build.id.cast_signed();
+    db::query!("UPDATE site_builds SET state = 'dreaming' WHERE id = {id}")
+        .update()
+        .await?;
+    Ok(())
+}
+
+/// Nobody here learns when that build ends. The agent stops one long before the two hours are over.
+#[laravel::test(app = local_storage)]
+async fn an_unfamiliar_build_holds_up_another_sites_weekly_test_only_for_a_while(
+    app: Application,
+) -> laravel::Result<()> {
+    let it = Box::pin(Tests::new(app)).await?;
+    let mut other = site(&it.world.team).await?;
+    update!(other {
+        server_id: it.world.site.server_id
+    })
+    .await?;
+    Box::pin(it.due()).await?;
+    unfamiliar_build(&it.world.team, &other).await?;
+    // Its own scheduled backup waits for that deploy too.
+    super::backup_names::scheduled(&other).await?;
+
+    let test = Box::pin(it.advance(&server(AGENT))).await?;
+    assert_eq!(test.status, RestoreStatus::Queued);
+    assert!(test.claimed_at.is_none());
+    it.world.app.travel(2.hours());
     Box::pin(it.sent()).await?;
     Ok(())
 }

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::mysql::main_version;
 
-use crate::models::{BackupRestore, Server, Site, StorageConnection, Team, TeamRole, User, team_access};
+use crate::models::{BackupRestore, Server, Site, SiteBuild, StorageConnection, Team, TeamRole, User, team_access};
 
 /// The team's age key. Servers get the public half. The private half opens every backup of the
 /// team, so the panel keeps it encrypted and the owner keeps a copy.
@@ -156,6 +156,9 @@ pub enum BackupTrigger {
     #[default]
     Manual,
     Schedule,
+    /// Only a newer panel knows why it was made. It is a backup like any other.
+    #[serde(other)]
+    Unknown,
 }
 
 /// What a second try has to know about the first one, whose entry can be gone from the list.
@@ -248,14 +251,16 @@ impl Backup {
         Self::query().filter(Self::site_id.eq(site_id) & Self::unknown_work())
     }
 
-    /// One that waits for unknown work or an unknown setup on its own site cannot start, so it has no turn before
-    /// others.
+    /// One that waits for unknown work, an unknown setup or an unknown build on its own site cannot start, so it has
+    /// no turn before others.
     pub(crate) fn not_held() -> Condition {
         let held = Self::query()
             .filter(Self::unknown_work() & Self::site_id.is_not_null())
             .select_column(Self::site_id);
         let setups = Site::unfamiliar_setup().select_column(Site::id);
-        Self::site_id.is_null() | (Self::site_id.is_not_in(held) & Self::site_id.is_not_in(setups))
+        let waits =
+            Self::site_id.is_in(held) | Self::site_id.is_in(setups) | Self::site_id.is_in(SiteBuild::abandoned_sites());
+        Self::site_id.is_null() | !waits
     }
 
     pub(crate) fn busy_on(site: &Site) -> Builder<Self> {

@@ -49,15 +49,20 @@ pub async fn of_site(site: &Site) -> laravel::Result<Vec<RestoreLeftover>> {
         .await
 }
 
-/// What a site in a language that only a newer version knows left behind is for that version.
-fn of_readable_sites() -> db::Condition {
-    RestoreLeftover::site_id.is_null() | RestoreLeftover::site_id.is_in(Site::work_ids())
+/// Leave an unfamiliar reason or site for the newer panel.
+fn readable() -> db::Condition {
+    let reasons = LeftoverReason::VARIANTS
+        .iter()
+        .copied()
+        .filter(|reason| *reason != LeftoverReason::Unknown);
+    (RestoreLeftover::reason.is_null() | RestoreLeftover::reason.is_in(reasons))
+        & (RestoreLeftover::site_id.is_null() | RestoreLeftover::site_id.is_in(Site::work_ids()))
 }
 
 /// Every minute: sends the servers what is due.
 pub async fn move_along() -> laravel::Result<()> {
     let mut servers = RestoreLeftover::query()
-        .filter(RestoreLeftover::server_id.is_in(Server::known_ids()) & of_readable_sites())
+        .filter(RestoreLeftover::server_id.is_in(Server::known_ids()) & readable())
         .filter(RestoreLeftover::next_try_at.le(laravel::now().timestamp()))
         .pluck(RestoreLeftover::server_id)
         .await?;
@@ -72,7 +77,7 @@ pub async fn move_along() -> laravel::Result<()> {
 /// Asks one server about what is due there.
 pub async fn clear(remote: &dyn Remote, server_id: u64) -> laravel::Result<()> {
     let due = RestoreLeftover::query()
-        .filter(RestoreLeftover::server_id.eq(server_id) & of_readable_sites())
+        .filter(RestoreLeftover::server_id.eq(server_id) & readable())
         .filter(RestoreLeftover::next_try_at.le(laravel::now().timestamp()))
         .order_by(RestoreLeftover::id)
         .get()

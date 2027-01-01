@@ -30,6 +30,7 @@ mod server_build_order;
 mod server_builds;
 mod site_deployments;
 mod try_release;
+mod unknown_builds;
 mod unknown_deploys;
 mod unknown_names;
 mod unknown_runtime;

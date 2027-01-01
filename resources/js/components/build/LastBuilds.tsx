@@ -17,6 +17,7 @@ const said: Record<LastBuild['state'], string> = {
     built: 'finished',
     failed: 'failed',
     stopped: 'was stopped',
+    unknown: 'Unknown',
 };
 
 /** Up to ten builds in time, the newest on the right. Each one opens its deploy. */
@@ -121,7 +122,11 @@ function Bar({
                 </>
             ) : (
                 <span className="grid place-items-center pb-2">
-                    <StatusMark tone={state === 'failed' ? 'bad' : state === 'stopped' ? 'neutral' : 'info'} />
+                    <StatusMark
+                        tone={
+                            state === 'failed' ? 'bad' : state === 'running' || state === 'waiting' ? 'info' : 'neutral'
+                        }
+                    />
                 </span>
             )}
         </span>

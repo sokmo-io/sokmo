@@ -559,18 +559,14 @@ pub async fn waits_for(build: &SiteBuild) -> laravel::Result<Option<SiteBuild>> 
     if build.state != BuildState::Waiting {
         return Ok(None);
     }
-    let runs = SiteBuild::query()
-        .filter(SiteBuild::server_id.eq(build.server_id) & SiteBuild::state.eq(BuildState::Running))
-        .filter(SiteBuild::id.ne(build.id));
-    match runs.first().await? {
-        Some(runs) => Ok(Some(runs)),
-        None => {
-            in_line(build.server_id)
-                .filter(SiteBuild::id.lt(build.id))
-                .first()
-                .await
-        }
+    let runs = SiteBuild::running_on(build.server_id).filter(SiteBuild::id.ne(build.id));
+    if let Some(runs) = runs.first().await? {
+        return Ok(Some(runs));
     }
+    in_line(build.server_id)
+        .filter(SiteBuild::id.lt(build.id))
+        .first()
+        .await
 }
 
 async fn its_turn(build: &SiteBuild) -> laravel::Result<bool> {
@@ -1285,7 +1281,7 @@ async fn close(id: u64, of: Of, end: End) -> laravel::Result<Option<Ended>> {
             Of::Release(release_id) => build.job_id.is_none() && deployment.release_id == release_id,
             Of::Job(job) => build.job_id == Some(job),
         };
-        if !build.is_open() || !the_same {
+        if !BuildState::OPEN.contains(&build.state) || !the_same {
             return Ok(None);
         }
         let now = laravel::now().timestamp();
@@ -1458,6 +1454,9 @@ pub async fn stop(remote: &dyn Remote, user: &User, deployment: &Deployment) -> 
         let Some(build) = SiteBuild::of(deployment.id).await?.filter(SiteBuild::is_open) else {
             break;
         };
+        if build.state == BuildState::Unknown {
+            return Ok(Err("The build status is unknown. Update Sokmo to stop it.".into()));
+        }
         let Some(site) = Site::for_job(build.site_id).await? else {
             return Ok(Err(
                 "Sokmo cannot read this site's language. Update Sokmo before stopping the build.".into(),
@@ -1570,7 +1569,7 @@ pub(crate) async fn clear_for_removal(connection: &Connection, site: &Site) -> l
         let Some(build) = open.first().await? else {
             break;
         };
-        if look == LOOKS {
+        if look == LOOKS || build.state == BuildState::Unknown {
             return Err(laravel::Error::msg("The build of this site did not end."));
         }
         stop_there(connection, &build, "Sokmo").await?;

@@ -1073,7 +1073,7 @@ async fn end(id: u64, status: BackupStatus, reason: Option<&str>) -> laravel::Re
             Box::pin(backup_plans::make_room_for_first(site, &backup)).await?;
         }
         // Every night's good news would hide what people did.
-        if backup.trigger == BackupTrigger::Manual || (status == BackupStatus::Failed && given_up) {
+        if backup.trigger != BackupTrigger::Schedule || (status == BackupStatus::Failed && given_up) {
             record_end(&backup).await?;
         }
         Ok(true)
@@ -1123,7 +1123,11 @@ async fn run_again(site: &Site, ended: &Backup) -> laravel::Result<Option<String
         actor: &ended.actor,
         status: BackupStatus::Queued,
         public_key: &ended.public_key,
-        trigger: ended.trigger,
+        // A name that only a newer panel knows is not saved again.
+        trigger: match ended.trigger {
+            BackupTrigger::Unknown => BackupTrigger::Manual,
+            known => known,
+        },
         first: ended.first,
         attempt: ended.attempt + i16::from(second_try),
         first_try: if second_try {
@@ -1430,7 +1434,7 @@ async fn move_one(
     } else if backup.site_id.is_none() || backup.server_id.is_none() {
         let reason = "The site or its server was removed before the backup started.";
         Box::pin(finish(resolver, backup_id, BackupStatus::Stopped, Some(reason))).await?;
-    } else if backup.trigger == BackupTrigger::Manual
+    } else if backup.trigger != BackupTrigger::Schedule
         && backup.created_at <= now.minus(GIVE_UP_HOURS.hours()).timestamp()
     {
         let reason = "It could not start for a day. Check the server, its deploys and its other backups.";

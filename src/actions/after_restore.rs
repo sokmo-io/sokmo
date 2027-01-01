@@ -216,7 +216,7 @@ async fn deploys(closed: &mut Closed) -> laravel::Result<()> {
         free_mib: None,
         said: None,
     };
-    update!(SiteBuild::query().filter(SiteBuild::state.is_in(BuildState::OPEN)) {
+    update!(SiteBuild::known_open() {
         state: BuildState::Failed,
         problem: Some(Json(trouble)),
         job_id: None::<Uuid>,

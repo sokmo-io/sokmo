@@ -15,7 +15,7 @@ use laravel::time::Timestamp;
 
 const HOOK: &str = "https://hooks.slack.com/services/T0/B0/pager";
 
-async fn channel(team: &Team, name: &str) -> laravel::Result<Channel> {
+pub(super) async fn channel(team: &Team, name: &str) -> laravel::Result<Channel> {
     let secrets = ChannelSecrets::Slack { url: HOOK.into() };
     create!(Channel {
         team_id: team.id,
@@ -55,7 +55,7 @@ fn message() -> Message {
     }
 }
 
-async fn waiting(channel: &Channel, status: DeliveryStatus) -> laravel::Result<Delivery> {
+pub(super) async fn waiting(channel: &Channel, status: DeliveryStatus) -> laravel::Result<Delivery> {
     create!(Delivery {
         team_id: channel.team_id,
         channel,

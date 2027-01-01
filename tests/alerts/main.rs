@@ -18,3 +18,4 @@ mod status_page_domains;
 mod status_page_looks;
 mod status_pages;
 mod unknown_channels;
+mod unknown_deliveries;

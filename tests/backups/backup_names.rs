@@ -24,6 +24,12 @@ fn a_new_status_has_a_neutral_name_for_history() {
     assert_eq!(json!(status), "unknown");
 }
 
+#[test]
+fn a_new_trigger_has_a_neutral_name_for_history() {
+    let trigger: BackupTrigger = serde_json::from_value(json!("before_a_change")).unwrap();
+    assert_eq!(json!(trigger), "unknown");
+}
+
 pub(super) async fn queued(site: &Site) -> laravel::Result<u64> {
     insert(site, BackupStatus::Queued).await
 }
@@ -126,6 +132,61 @@ async fn old_backup_jobs_leave_new_names_and_the_next_backup_finishes(app: Appli
     world
         .app
         .assert_database_has("backups", json!({"id":status,"status":"new_status"}))
+        .await;
+    Ok(())
+}
+
+/// Who or what asked for it changes nothing about the backup itself.
+#[laravel::test(app = s3::local_storage)]
+async fn a_backup_with_a_new_trigger_runs_like_any_other(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    let mut first = world.request().await?;
+    update!(first {
+        stopping: Some(app::models::StopCause::Deploy)
+    })
+    .await?;
+    let id = first.id.cast_signed();
+    db::query!("UPDATE backups SET trigger = 'before_a_change' WHERE id = {id}")
+        .update()
+        .await?;
+    // A deploy put it off. The next one does not get a name that this version cannot read.
+    world.start(&Backup::find_or_fail(first.id).await?).await?;
+    let again = world.latest().await?;
+    assert_eq!(
+        (again.status, again.trigger),
+        (BackupStatus::Queued, BackupTrigger::Manual)
+    );
+    world
+        .app
+        .assert_database_has(
+            "backups",
+            json!({"id":id,"trigger":"before_a_change","status":"stopped"}),
+        )
+        .await;
+
+    let next = again.id.cast_signed();
+    db::query!("UPDATE backups SET trigger = 'before_a_change' WHERE id = {next}")
+        .update()
+        .await?;
+    world.app.travel(25.hours());
+    let queue = queue::fake();
+    backups::move_along(&Resolver::default()).await?;
+    queue.assert_not_pushed::<StartBackup>();
+    let page = format!("/sites/{}/backups", world.site.public_id);
+    world
+        .app
+        .get(page)
+        .acting_as(&world.owner)
+        .await
+        .assert_inertia()
+        .equals("backups.rows.0.status", "failed")
+        .equals("backups.rows.0.trigger", "unknown");
+    world
+        .app
+        .assert_database_has(
+            "backups",
+            json!({"id":next,"trigger":"before_a_change","status":"failed"}),
+        )
         .await;
     Ok(())
 }

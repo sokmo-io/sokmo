@@ -29,8 +29,10 @@ pub struct FailedBuild {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
 #[serde(rename_all = "snake_case")]
 pub enum BuildFailure {
-    Failed,
     TimedOut,
     /// GitHub could not start it, such as for a workflow file with a mistake in it.
     NotStarted,
+    /// Even when only a newer panel knows why, the build failed.
+    #[serde(other)]
+    Failed,
 }
