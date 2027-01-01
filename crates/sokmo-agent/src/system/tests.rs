@@ -876,6 +876,9 @@ impl Host for Machine {
                     }
                     // The databases that know a login.
                     _ if sql.contains("pg_shdepend") => "shop\nshop_before_20261223_040506",
+                    _ if sql.starts_with("SELECT d.datname") && sql.contains("sokmo.preview=on") => {
+                        bail!("The list of kept copies is unavailable")
+                    }
                     _ if sql.contains(":login:") => "",
                     _ if sql.contains("'job', CASE WHEN") => self.copies.get(),
                     // What there was before the removal of a database, and what is left after it.

@@ -12,6 +12,7 @@ struct Server {
     proof: Cell<Option<&'static str>>,
     answer: &'static str,
     changes: Cell<usize>,
+    opened: Cell<bool>,
 }
 
 impl Default for Server {
@@ -23,6 +24,7 @@ impl Default for Server {
             proof: Cell::default(),
             answer: "",
             changes: Cell::default(),
+            opened: Cell::default(),
         }
     }
 }
@@ -38,6 +40,10 @@ impl Host for Server {
             self.changes.set(self.changes.get() + 1);
             return Ok(String::new());
         }
+        if sql.contains("sokmo.preview=on") {
+            self.opened.set(true);
+            return Ok(String::new());
+        }
         if sql.starts_with("SELECT live.oid, copy.oid") {
             return Ok("16384|16385".into());
         }
@@ -46,11 +52,17 @@ impl Host for Server {
             return Ok(if self.copy { "16385" } else { "" }.into());
         }
         if sql.contains("REVOKE CONNECT ON DATABASE") {
-            let (guard, grants) = sql.split_once("ALTER DEFAULT PRIVILEGES").unwrap();
-            assert!(guard.contains("d.datdba = 42") && guard.contains("d.oid = 16385"));
-            assert!(guard.contains(&crate::copies::marked("owner-1")) && guard.contains("FOR SHARE"));
-            let (_, outside) = grants.split_once("REVOKE CONNECT ON DATABASE").unwrap();
-            assert!(outside.contains("COMMIT;") && !sql.contains("RENAME TO"));
+            assert!(sql.contains("GRANT INSERT"), "a writer needs rights before the rename");
+            let (guard, close) = sql.split_once("REVOKE CONNECT ON DATABASE").unwrap();
+            let (outside, grants) = close.split_once("pg_terminate_backend").unwrap();
+            assert!(outside.contains("COMMIT;") && grants.contains("GRANT INSERT"));
+            assert!(!sql.contains("RENAME TO") && !sql.contains("GRANT CONNECT"));
+            if sql.contains("AS ours") {
+                assert!(guard.contains("d.datdba = 42") && guard.contains("d.oid = 16385"));
+                assert!(guard.contains(&crate::copies::marked("owner-1")) && guard.contains("FOR SHARE"));
+                assert!(grants.contains("pid <> pg_backend_pid()"));
+            }
+            ensure!(self.answer != "grant failed", "grant failed");
             return Ok("prepared".into());
         }
         if sql.contains("RENAME TO") {
@@ -99,11 +111,6 @@ impl Host for Server {
             }
             .into());
         }
-        if sql.starts_with("SELECT count(pg_terminate_backend") {
-            assert!(sql.contains("d.oid = 16385") && sql.contains(COPY) && sql.contains("d.datdba = 42"));
-            assert!(sql.contains(&crate::copies::marked("owner-1")));
-            return Ok("0".into());
-        }
         if sql.starts_with("SELECT pg_terminate_backend") {
             return Ok("0".into());
         }
@@ -123,9 +130,6 @@ impl Host for Server {
             return Ok(u8::from(self.copy && sql.contains(COPY)).to_string());
         }
         assert!(!sql.contains("BEGIN;"), "the switch must have only one transaction");
-        if sql.contains("GRANT CONNECT") {
-            return Ok(String::new());
-        }
         anyhow::bail!("unexpected query {sql}")
     }
 }
@@ -200,6 +204,24 @@ fn a_cut_before_commit_leaves_the_switch_for_another_try() {
     host.answer = "";
     assert_eq!(host.promote(RESTORE_ID), None);
     assert_eq!(host.proof.get(), Some(RESTORE_ID));
+}
+
+#[test]
+fn a_failed_object_grant_reopens_the_copy_without_attempting_a_rename() {
+    let host = Server {
+        answer: "grant failed",
+        ..Server::default()
+    };
+    let restore = Restore {
+        host: &host,
+        programs: Programs::of("18"),
+        version: 18,
+        id: OTHER_JOB,
+        database: &shop(),
+    };
+    assert_eq!(restore.switch(COPY, BEFORE).unwrap(), Some(JobProblem::SwitchFailed));
+    assert_eq!(host.changes.get(), 0);
+    assert!(host.opened.get());
 }
 
 #[test]
@@ -279,7 +301,7 @@ fn no_previous_database_can_be_taken_back_or_removed() {
     keep_problem(problem);
 }
 
-fn dropped(fixture: &Fixture) -> (String, String) {
+pub(super) fn dropped(fixture: &Fixture) -> (String, String) {
     let live = &fixture.database.name;
     let copy = copy_name(live, Copy::Restored, NAMES[0]);
     let (object, key) = seal(&fixture.dump());
@@ -388,6 +410,11 @@ fn a_copy_restored_while_live_gives_current_logins_their_rights_on_promotion() {
     for login in [&reader, &writer] {
         let connect = format!("SELECT has_database_privilege('{login}', '{copy}', 'CONNECT');");
         assert_eq!(fixture.sql("postgres", &connect), "f");
+        let write = format!(
+            "SELECT has_table_privilege('{login}', 'users', 'INSERT, UPDATE, DELETE'),
+                             has_sequence_privilege('{login}', 'users_id_seq', 'USAGE');"
+        );
+        assert_eq!(fixture.sql(&copy, &write), if login == &writer { "t|t" } else { "f|f" });
     }
     let mut restore = fixture.restore();
     restore.id = RESTORE_ID;
@@ -583,6 +610,9 @@ fn a_database_that_appears_after_the_check_keeps_its_name() {
     let (copy, before) = dropped(&fixture);
     interrupt(&fixture, Interruption::Appear, &copy, &before);
     let live = &fixture.database.name;
+    let later = fixture.person("report", sokmo_engine::database::LoginAccess::Write);
+    assert!(fixture.as_person(&copy, &later, "SELECT 1;").is_err());
+    logins::remove(&fixture.host, &fixture.database, None).unwrap();
     assert_eq!(fixture.left(), [live.clone(), copy.clone()]);
     assert_eq!(fixture.sql(live, "SELECT to_regclass('public.users') IS NULL;"), "t");
     assert_eq!(fixture.count(&copy), "20000");

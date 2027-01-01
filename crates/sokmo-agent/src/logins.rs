@@ -1,15 +1,19 @@
 //! Logins for people and tools in a site's database. The mark in a role's comment says whose it is, and
 //! nothing without that mark is touched.
 
+use std::os::unix::net::UnixDatagram;
+use std::time::{Duration, Instant};
+
 use anyhow::{Result, bail, ensure};
 use sokmo_engine::agent::{DatabaseIdentity, DatabaseLoginName, NewDatabaseLogin};
 use sokmo_engine::database::{
-    DatabaseKind, add_login_sql, close_logins_sql, drop_logins_sql, login_rights_sql, release_logins_sql,
+    DatabaseKind, add_login_sql, close_logins_sql, copy_rights_sql, drop_logins_sql, release_logins_sql,
 };
+use sokmo_engine::restore::is_copy_name;
 
 use crate::host::Host;
 use crate::registry::Record;
-use crate::remote_db::{UNLOGGED, query};
+use crate::remote_db::{UNLOGGED, query, query_for};
 
 /// Before anything asks PostgreSQL about a site that is not there.
 pub fn supported(site: &DatabaseIdentity) -> Result<()> {
@@ -48,10 +52,30 @@ pub fn execute(host: &impl Host, site: &DatabaseIdentity, records: &[Record], ve
 }
 
 pub fn add(host: &impl Host, site: &DatabaseIdentity, login: &NewDatabaseLogin) -> Result<()> {
+    let started = Instant::now();
     let sql = add_login_sql(&site.name, &site.owner, &login.name, login.access, &login.password)
         .map_err(anyhow::Error::msg)?;
     query(host, &site.name, &format!("{UNLOGGED}{sql}"))?;
+    refresh_copies(host, site, started);
     Ok(())
+}
+
+fn refresh_copies(host: &impl Host, site: &DatabaseIdentity, started: Instant) {
+    let out_of_time = || started.elapsed() >= Duration::from_secs(20);
+    if out_of_time() {
+        return;
+    }
+    let copies = format!("SELECT d.datname {} AND {PREVIEW};", copies(site));
+    let Ok(names) = query_for(host, "5", "postgres", &copies) else {
+        preview_warning();
+        return;
+    };
+    for copy in names.lines() {
+        if out_of_time() {
+            break;
+        }
+        preview(host, site, copy);
+    }
 }
 
 /// Removes one login of the site, or all of them. Each database that knows a login must forget it
@@ -76,9 +100,76 @@ pub fn remove(host: &impl Host, site: &DatabaseIdentity, login: Option<&str>) ->
     Ok(())
 }
 
-/// Lets the site's logins into a copy that is about to become its database.
-pub fn admit(host: &impl Host, site: &DatabaseIdentity, database: &str) -> Result<()> {
-    let sql = login_rights_sql(&site.name, &site.owner).map_err(anyhow::Error::msg)?;
-    query(host, database, &format!("SET lock_timeout = '10s';\n{sql}"))?;
-    Ok(())
+/// Only a kept restore with a live source gets this setting. A missing database can reappear later.
+const PREVIEW: &str = "EXISTS (SELECT FROM pg_db_role_setting s WHERE s.setdatabase = d.oid
+    AND s.setrole = 0 AND 'sokmo.preview=on' = ANY(s.setconfig))";
+
+fn copies(site: &DatabaseIdentity) -> String {
+    let DatabaseIdentity { name, owner, .. } = site;
+    format!(
+        "FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba
+         WHERE r.rolname = '{name}' AND shobj_description(r.oid, 'pg_authid') = 'sokmo:{owner}' AND {}",
+        crate::copies::marked(owner)
+    )
+}
+
+pub fn copy_guard(site: &DatabaseIdentity, condition: &str) -> String {
+    format!(
+        "BEGIN;
+DO $check$ BEGIN
+  IF NOT EXISTS (SELECT {} AND d.datname = current_database() AND {condition} FOR UPDATE OF d) THEN
+    RAISE EXCEPTION 'The copy changed. Check the database owner and retry.';
+  END IF;
+END $check$;",
+        copies(site)
+    )
+}
+
+/// A kept copy is optional. Only the last statement inside the transaction admits people.
+pub fn preview(host: &impl Host, site: &DatabaseIdentity, copy: &str) {
+    let open = || -> Result<()> {
+        ensure!(is_copy_name(copy, &site.name), "Unexpected copy name");
+        let rights = copy_rights_sql(&site.name, &site.owner).map_err(anyhow::Error::msg)?;
+        let sql = format!(
+            r#"SET statement_timeout = '5s';
+SET lock_timeout = '500ms';
+{}
+SET LOCAL ROLE "{}";
+{rights}COMMIT;"#,
+            copy_guard(site, PREVIEW),
+            site.name
+        );
+        query_for(host, "7", copy, &sql)?;
+        Ok(())
+    };
+    if open().is_err() {
+        preview_warning();
+    }
+}
+
+// Job units discard stderr. Never send PostgreSQL output or customer names to the journal.
+fn preview_warning() {
+    let message =
+        b"<12>sokmo-agent: Could not open a kept database for reading. Check PostgreSQL locks, owners and grants.";
+    if let Ok(socket) = UnixDatagram::unbound()
+        && socket.set_nonblocking(true).is_ok()
+    {
+        let _ = socket.send_to(message, "/dev/log");
+    }
+}
+
+#[test]
+fn a_slow_login_leaves_copies_for_the_next_command() {
+    struct NoQueries;
+    impl Host for NoQueries {
+        fn run(&self, _: &str, _: &[&str], _: &[u8], _: &[i32]) -> Result<String> {
+            panic!("the command has no time left for copies");
+        }
+    }
+    let site = DatabaseIdentity {
+        name: "shop".into(),
+        owner: "owner-1".into(),
+        kind: Default::default(),
+    };
+    refresh_copies(&NoQueries, &site, Instant::now() - Duration::from_secs(20));
 }
