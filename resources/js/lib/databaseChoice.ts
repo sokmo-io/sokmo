@@ -25,12 +25,12 @@ export interface AppDatabaseWish {
 
 /**
  * What fits the app best. SQLite in `.env.example` is only what every new Laravel app starts with. When the
- * app does not say, prefer a running program until the first memory reading.
+ * app does not say, prefer the panel's PostgreSQL or, before the first memory reading, a running program.
  */
 export function suggestedDatabase(
     project: Project | null | undefined,
     runtime: Runtime | null,
-    beforeReading: DatabaseCard[] = [],
+    preferred: DatabaseCard[] = [],
 ): AppDatabaseWish {
     const kind = runtime === 'php' ? 'mysql' : 'postgresql';
     const usual = runtime === 'php' ? 'Most Laravel apps on PHP use MySQL' : '';
@@ -41,7 +41,7 @@ export function suggestedDatabase(
     }
     if (value === 'sqlite' && certainty === 'found') return { ...says, kind: 'sqlite', reason: 'Your app uses it' };
     if (value && value !== 'sqlite') return { ...says, kind, reason: `Sokmo has no ${databaseNames[value]}` };
-    const ready = beforeReading.filter((card) => card.state === 'ready' && !card.refusal);
+    const ready = preferred.filter((card) => card.state === 'ready' && !card.refusal);
     const running = ready.find((card) => card.kind === kind) ?? ready[0];
     if (running) {
         return {

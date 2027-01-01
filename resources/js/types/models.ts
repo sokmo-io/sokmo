@@ -532,6 +532,7 @@ export interface SharedUser {
 }
 
 export interface ServerOption {
+    runs_panel?: boolean;
     local_setup?: { steps: ProvisionStep[]; error?: string };
     databases?: DatabaseHost;
     /** Why a site here cannot have its database in a program of another server. */

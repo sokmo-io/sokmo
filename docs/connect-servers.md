@@ -11,6 +11,7 @@ create a new one.
 With just this server, stay on **Preparing this server**. Sokmo checks the server, installs its agent and signs in.
 If a step fails, follow the advice and press **Retry**. When the server is ready the page moves on to GitHub by itself.
 With one server for sites, the form uses it as soon as it is ready. You cannot remove the server that runs the panel.
+If your app names no database, Sokmo suggests PostgreSQL because it already runs here, and you can choose another.
 
 ## On other servers
 

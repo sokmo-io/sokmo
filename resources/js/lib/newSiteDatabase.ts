@@ -29,7 +29,9 @@ function databaseOptions({ data, project, runtime, server }: Facts, keeper: Fact
     // Without a database, another server is only the first of several, so what it has says nothing yet.
     const guessed = data.database === 'none' && keeper !== server;
     const unread = !guessed && !keeper?.databases?.memory;
-    const wish = suggestedDatabase(project, runtime, unread ? cards : []);
+    const panel = keeper === server && server?.runs_panel;
+    const preferred = panel ? cards.filter((card) => card.kind === 'postgresql') : unread ? cards : [];
+    const wish = suggestedDatabase(project, runtime, preferred);
     return { cards, wish };
 }
 

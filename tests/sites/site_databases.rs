@@ -134,6 +134,23 @@ async fn install(added: &ServerDatabase, end: FakeResponse) -> laravel::Result<(
 }
 
 #[laravel::test]
+async fn the_new_site_form_marks_only_the_panel_server_and_its_postgresql(app: Application) -> laravel::Result<()> {
+    let (owner, team) = support::owner().await?;
+    let mut panel = server(&team, "alpha", ServerRole::AppDatabase, 2 * GIB).await?;
+    update!(panel { runs_panel: true }).await?;
+    server(&team, "beta", ServerRole::AppDatabase, 2 * GIB).await?;
+    app.get("/sites/create")
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .equals("servers.0.runs_panel", true)
+        .equals("servers.0.databases.programs.0.kind", "postgresql")
+        .equals("servers.0.databases.programs.0.state", "ready")
+        .missing("servers.1.runs_panel");
+    Ok(())
+}
+
+#[laravel::test]
 async fn mysql_is_installed_before_the_setup_of_the_site(app: Application) -> laravel::Result<()> {
     let queue = queue::fake();
     let (owner, team) = support::owner().await?;

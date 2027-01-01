@@ -45,6 +45,8 @@ struct LocalSetup {
 
 #[derive(Serialize)]
 struct ServerOption {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    runs_panel: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     local_setup: Option<LocalSetup>,
     databases: DatabaseHost,
@@ -273,6 +275,7 @@ impl Choices {
             offer.php_full = php_full(offer.kept_with_this());
         }
         ServerOption {
+            runs_panel: server.runs_panel,
             local_setup: None,
             composer: build_problem
                 .is_none()
