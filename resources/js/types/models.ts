@@ -417,8 +417,10 @@ export interface ServerProgram {
 /** What stands in the memory of a server, in MB. The rest is free. */
 export interface ServerMemory {
     total: number;
-    /** Ubuntu, and the sites when the server has them. */
+    /** Ubuntu, sites and the panel together. */
     kept: number;
+    /** The part of kept used by the panel, when measured. */
+    panel?: number | null;
     sites: boolean;
     programs: ProgramMemory[];
     /** What each program that can be added would take. One server gets one of them. */

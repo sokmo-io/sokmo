@@ -52,8 +52,10 @@ struct Program {
 #[derive(Serialize)]
 pub struct ServerMemory {
     total: u64,
-    /// Ubuntu, and the sites when the server has them.
+    /// Ubuntu, sites and the panel together.
     kept: u64,
+    /// The part of kept used by the panel, when measured.
+    panel: Option<u64>,
     sites: bool,
     programs: Vec<ProgramMemory>,
     /// What each program that can be added would take. One server gets one of them.
@@ -174,9 +176,17 @@ impl ServerMemory {
             .map(mib)
             .zip(databases)
             .map(|(used, databases)| used.saturating_sub(databases));
+        let kept = kept(sites).max(others.unwrap_or_default()).min(total);
+        let panel = report
+            .iter()
+            .find(|program| program.kind == DatabaseKind::Postgresql)
+            .and_then(|program| program.panel_memory_bytes)
+            .map(|bytes| bytes / MIB)
+            .filter(|&mb| mb > 0 && mb <= kept);
         Self {
             total,
-            kept: kept(sites).max(others.unwrap_or_default()).min(total),
+            kept,
+            panel,
             sites,
             offered: offered
                 .map(|kind| {
