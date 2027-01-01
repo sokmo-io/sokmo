@@ -221,6 +221,7 @@ export function ServerLinks({ servers }: { servers: OldServer[] }) {
 /** Moves a server from root to the agent, which backups need. */
 export function AgentButton({ server }: { server: OldServer }) {
     const [starting, setStarting] = useState(false);
+    if (server.agent_phase === 'unknown') return <span>Agent switch · Unknown. Update Sokmo to continue.</span>;
     return (
         <Button
             size="sm"

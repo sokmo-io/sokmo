@@ -610,6 +610,7 @@ export function ServerFoot({ server, className }: { server: ServerSummary; class
             )}
             {/* A restart of the server restarts its programs too. */}
             {!(server.reboot_required && server.updates === 'old_files') && <ServerUpdatesNote note={server.updates} />}
+            {server.agent_phase === 'unknown' && <span className="text-attention-fg">Agent switch · Unknown</span>}
             {server.agent_version && (
                 <span
                     className={cn(server.agent_needs_attention && 'text-attention-fg')}
@@ -695,6 +696,7 @@ export function useServerGroups(servers: RackServer[], byProject = true): Server
 /** More about the state of a server, in a few words. */
 export function ServerNote({ server }: { server: ServerSummary }) {
     const warn = 'text-[11.5px] text-attention-fg';
+    if (server.agent_phase === 'unknown') return <span className={warn}>Agent switch · Unknown</span>;
     if (server.unreachable_since) {
         return (
             <span className="text-[11.5px] text-fg-muted" title={server.metrics_error}>
@@ -779,7 +781,7 @@ export function PhoneServer({
     const measures = server.status === 'ready' && !server.unreachable_since;
     const listed = listedOf(server);
     // Beside its levels a server has room for its sites and what is wrong with them. The rest is a mark.
-    const noted = listed === 'alerts' || listed === 'look';
+    const noted = listed === 'alerts' || listed === 'look' || (measures && server.agent_phase === 'unknown');
     const waits = server.reboot_required
         ? 'Needs a restart'
         : server.agent_needs_attention

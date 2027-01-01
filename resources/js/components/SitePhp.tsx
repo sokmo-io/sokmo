@@ -121,7 +121,7 @@ export function PhpNews({ php, site, canManage }: { php: SitePhp; site: SiteDeta
                     The next build on the server uses PHP {version}. Press Deploy now to make it.
                 </Banner>
             )}
-            {built && !moving && site.builds_on !== 'server' && (
+            {built && !moving && site.builds_on === 'github' && (
                 <Banner tone="warning" title={`Your build still uses PHP ${built}`}>
                     <p>
                         Put this line in the build workflow in your repository, so that Composer chooses packages for

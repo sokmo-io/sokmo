@@ -14,6 +14,11 @@ work before SSH, the web server, the databases and the sites stop ([#493](https:
 works out how many PHP sites fit and whether another database program can run there
 ([#493](https://github.com/sokmo-io/sokmo/issues/493)).
 
+**Server and site pages still open after an update goes back.** A step of the agent switch or a place to build that
+the older version does not know shows as **Unknown**. New pushes wait until you choose where to build. Builds that
+were sent and deploys that wait go on. An unknown agent switch holds up work for at most 185 minutes, and a first
+setup that stopped there can be removed ([#1280](https://github.com/sokmo-io/sokmo/issues/1280)).
+
 **The site page still opens after an update goes back.** A process kind or status the older version does not know
 shows as **Unknown** ([#1280](https://github.com/sokmo-io/sokmo/issues/1280)).
 

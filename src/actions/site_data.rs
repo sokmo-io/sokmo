@@ -311,7 +311,7 @@ pub async fn run_command(site: &Site, command: AppCommand) -> laravel::Result<Co
                 || site.current_release_id.is_none()
                 || site.status == SiteStatus::Deploying
                 || site.server.known_status() != ServerStatus::Ready
-                || site.server.switching_agent
+                || site.server.switch_holds_work()
                 || site.removing()
                 || site.environment_pending_at.is_some()
                 || site.setup_status.is_busy()

@@ -502,7 +502,7 @@ pub async fn removing(server_id: u64) -> laravel::Result<bool> {
 
 /// Why nothing can start on the server now.
 pub(super) fn away(server: &Server) -> Option<String> {
-    if server.known_status() != ServerStatus::Ready || server.switching_agent {
+    if server.known_status() != ServerStatus::Ready || server.switch_holds_work() {
         return Some(format!("Wait until {} is ready.", server.name));
     }
     let silent = server.unreachable_since().is_some();

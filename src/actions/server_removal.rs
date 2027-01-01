@@ -83,7 +83,7 @@ pub async fn remove(
             invalid!(server => "Sokmo is asking DigitalOcean for this droplet right now. Wait until the page shows how that ended, then remove it.");
         }
         // No step runs before the first one, between two of them, and while an old server moves to the agent.
-        let setting_up = server.maintenance_claimed
+        let setting_up = server.maintenance_claimed && (!server.switching_agent || server.switch_holds_work())
             || ProvisionStep::query()
                 .filter(ProvisionStep::server_id.eq(server.id) & ProvisionStep::status.eq(StepStatus::Running))
                 .exists()
@@ -186,7 +186,7 @@ async fn check_unreachable(server: &Server, sites: &[Site], confirmation: Option
         ));
     }
     check_name(server, confirmation)?;
-    if server.switching_agent || super::sites::busy(sites).await? {
+    if server.switch_holds_work() || super::sites::busy(sites).await? {
         invalid!(server => "Sokmo is still working on this server or its sites. Wait for that to finish, then remove it.");
     }
     Ok(())

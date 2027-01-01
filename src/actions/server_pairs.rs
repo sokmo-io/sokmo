@@ -384,7 +384,7 @@ pub async fn advance(remote: &dyn Remote, id: u64) -> laravel::Result<Option<Spa
     }
     if [&app, &database]
         .iter()
-        .any(|server| server.known_status() != ServerStatus::Ready || server.switching_agent)
+        .any(|server| server.known_status() != ServerStatus::Ready || server.switch_holds_work())
     {
         return Ok(None);
     }

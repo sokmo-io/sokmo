@@ -70,6 +70,8 @@ pub struct ServerCard {
     /// before the first check.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_version: Option<String>,
+    #[serde(skip_serializing_if = "crate::models::AgentPhase::known")]
+    pub agent_phase: Option<crate::models::AgentPhase>,
     /// The agent is out of date or its settings are not applied (the server page says why).
     pub agent_needs_attention: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -202,6 +204,7 @@ impl ServerCard {
             cpus: fresh.and_then(|metric| metric.cpus),
             reboot_required: fresh.and_then(|metric| metric.reboot_required),
             metrics_at: fresh.map(|metric| metric.captured_at),
+            agent_phase: server.agent_phase,
             agent_version: (server.ssh_user == sokmo_engine::agent::USER)
                 .then(|| server.agent_version.clone())
                 .flatten(),

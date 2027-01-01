@@ -547,3 +547,17 @@ async fn failed_builds_skip_an_unknown_runtime(app: Application) -> laravel::Res
     assert_eq!(noted(&future).await?, None);
     Ok(())
 }
+
+#[laravel::test]
+async fn an_accepted_failure_is_recorded_when_the_build_place_becomes_unknown(app: Application) -> laravel::Result<()> {
+    let (_, _, site) = site().await?;
+    let accepted = job(&site, 12, 1);
+    let id = site.id.cast_signed();
+    laravel::db::query!("UPDATE sites SET builds_on = 'cloud' WHERE id = {id}")
+        .update()
+        .await?;
+    workflow_on_github(&app, 200, BUILD_WORKFLOW);
+    app.job(accepted).await.assert_succeeded();
+    assert_eq!(noted(&site).await?, Some((12, 1)));
+    Ok(())
+}

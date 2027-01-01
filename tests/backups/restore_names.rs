@@ -1,7 +1,10 @@
 use crate::support::{FakeRemote, backups::site, owner, s3};
 use app::actions::{backup_plans, backups, restore_tests, restores};
 use app::jobs::MoveRestore;
-use app::models::{Backup, BackupEvery, BackupKind, BackupPlan, BackupRestore, BackupStatus, RestoreStatus, Site};
+use app::models::{
+    Backup, BackupEvery, BackupKind, BackupPlan, BackupRestore, BackupStatus, DeploymentStatus, Release, RestoreStatus,
+    Site, SiteBuild,
+};
 use app::services::public_http::Resolver;
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
@@ -444,5 +447,45 @@ async fn unknown_runtime_weekly_test(_app: Application) -> laravel::Result<()> {
     restores::advance(&remote, &Resolver::default(), test.cast_unsigned()).await?;
     assert_eq!(remote.connections.load(std::sync::atomic::Ordering::Relaxed), 1);
     assert_eq!(BackupRestore::find_or_fail(first).await?.status, RestoreStatus::Queued);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_build_waiting_for_its_place_lets_another_site_test_its_backup(_app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = owner().await?;
+    let other = site(&team).await?;
+    let mut known = site(&team).await?;
+    update!(known {
+        server_id: other.server_id
+    })
+    .await?;
+    let release = Release::factory().for_(Release::site, &other).create().await?;
+    let deploy = crate::support::deployed(&other, &release, DeploymentStatus::Queued).await?;
+    let build = create!(SiteBuild {
+        deployment_id: deploy.id,
+        site_id: other.id,
+        server_id: other.server_id,
+        memory_mib: 600,
+    })
+    .await?;
+    let (_, copy) = scheduled_copy(&known).await?;
+    let test = queued(&known).await?.cast_signed();
+    db::query!("UPDATE backup_restores SET purpose = 'weekly_test', backup_id = {copy} WHERE id = {test}")
+        .update()
+        .await?;
+    let remote = FakeRemote::new().refusing("offline");
+    let resolver = Resolver::default();
+    restores::advance(&remote, &resolver, test.cast_unsigned()).await?;
+    assert_eq!(remote.connections.load(std::sync::atomic::Ordering::Relaxed), 0);
+
+    let id = other.id.cast_signed();
+    db::query!("UPDATE sites SET builds_on = 'cloud' WHERE id = {id}")
+        .update()
+        .await?;
+    super::backup_names::scheduled(&other).await?;
+    restores::advance(&remote, &resolver, test.cast_unsigned()).await?;
+    assert_eq!(remote.connections.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert!(SiteBuild::find_or_fail(build.id).await?.is_open());
     Ok(())
 }

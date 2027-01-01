@@ -18,6 +18,14 @@ pub enum BuildsOn {
     Github,
     /// Its own server. Only for Laravel PHP.
     Server,
+    #[serde(other)]
+    Unknown,
+}
+
+impl BuildsOn {
+    pub(crate) const CHOICES: [Self; 2] = [Self::Github, Self::Server];
+    pub(crate) const UNKNOWN: &str =
+        "Sokmo does not know where to build this site. Update Sokmo or choose a build location in Build.";
 }
 
 /// What somebody wrote in the place of Sokmo's own commands. Nothing means the suggestion.
@@ -187,9 +195,10 @@ impl SiteBuild {
             .filter(Self::state.eq(BuildState::Running) | sent)
     }
 
-    /// Those that only a newer panel knows, and that no longer keep anything but their own site waiting.
+    /// Builds that wait for a newer panel without keeping other sites waiting.
     pub(crate) fn abandoned() -> Builder<Self> {
-        Self::query().filter(Self::unfamiliar() & (Self::sent_at.is_null() | Self::sent_at.le(Self::held_since())))
+        let expired = Self::unfamiliar() & (Self::sent_at.is_null() | Self::sent_at.le(Self::held_since()));
+        Self::query().filter(expired | (Self::state.eq(BuildState::Waiting) & !Self::can_advance()))
     }
 
     /// The sites that wait for one of them.
@@ -213,11 +222,16 @@ impl SiteBuild {
     }
 
     pub(crate) fn waiting_pushes() -> Builder<Site> {
-        Server::work_sites().filter(Site::next_push.is_not_null())
+        Server::work_sites().filter(Site::next_push.is_not_null() & Site::known_build())
     }
 
-    pub(crate) fn on_known_servers() -> Builder<Self> {
-        Self::known_open().filter(Self::server_id.is_in(Server::known_ids()))
+    /// A sent build has its own job. Only a new one needs a known build place.
+    fn can_advance() -> Condition {
+        Self::job_id.is_not_null() | Self::site_id.is_in(Site::build_ids())
+    }
+
+    pub(crate) fn for_worker() -> Builder<Self> {
+        Self::known_open().filter(Self::server_id.is_in(Server::known_ids()) & Self::can_advance())
     }
 
     pub async fn of(deployment_id: u64) -> laravel::Result<Option<Self>> {

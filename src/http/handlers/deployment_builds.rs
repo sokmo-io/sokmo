@@ -17,8 +17,8 @@ use crate::actions::server_builds::{self, Help, SiteChanged};
 use crate::actions::{build_frontends, build_settings, kept_packages};
 use crate::http::handlers::deployments;
 use crate::models::{
-    BuildState, BuildTrouble, Deployment, DeploymentPolicy, Release, Server, Site, SiteBuild, SitePolicy, Trigger,
-    TroubleCode, User,
+    BuildState, BuildTrouble, BuildsOn, Deployment, DeploymentPolicy, Release, Server, Site, SiteBuild, SitePolicy,
+    Trigger, TroubleCode, User,
 };
 use crate::services::remote::Remote;
 
@@ -42,6 +42,9 @@ pub async fn store(
     let site = Site::find_or_fail(deployment.site_id).await?;
     if input.memory_mib.is_some() || input.extension.is_some() {
         user.authorize(SitePolicy::update, &site).await?;
+    }
+    if site.builds_on == BuildsOn::Unknown {
+        invalid!(build => BuildsOn::UNKNOWN);
     }
     let build = SiteBuild::of(deployment.id).await?;
     if input.fresh == Some(true) {

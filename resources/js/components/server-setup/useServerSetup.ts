@@ -14,7 +14,8 @@ export function useServerSetup(server: ServerDetail, canManage: boolean) {
     // The install command by hand, for a droplet that did not connect on its own.
     const [byHand, setByHand] = useState(() => Boolean(commandFor(server.id)));
     const { connection } = server;
-    const waiting = server.status === 'waiting';
+    const unknownPhase = server.agent_phase === 'unknown';
+    const waiting = server.status === 'waiting' && !unknownPhase;
     useSignInWatch(server.id, waiting && Boolean(server.waits_for_sign_in) && canManage);
 
     const [awaitingReport, setAwaitingReport] = useState(() => waiting && !connection?.reported);
@@ -58,7 +59,8 @@ export function useServerSetup(server: ServerDetail, canManage: boolean) {
     }
 
     return {
-        screen: setupScreen(server, byHand),
+        screen: unknownPhase ? null : setupScreen(server, byHand),
+        blocked: server.status === 'unknown' || (unknownPhase && server.status !== 'ready'),
         starting,
         messages: [startError, pageErrors?.server],
         /** The checks appear one after the other when the first report arrives. */

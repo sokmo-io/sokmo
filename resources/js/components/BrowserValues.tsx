@@ -80,14 +80,16 @@ const workflowsOnGitHub = (repository: string, branch: string) =>
     `https://github.com/${repository}/tree/${branch.split('/').map(encodeURIComponent).join('/')}/.github/workflows`;
 
 /** Who writes the values into the JavaScript: this server, GitHub, or a person who pushes the built files. */
-type Builder = 'here' | 'github' | 'person';
+type Builder = 'here' | 'github' | 'person' | 'unknown';
 
 function builderOf(site: SiteDetail): Builder {
+    if (site.builds_on === 'unknown') return 'unknown';
     if (site.builds_frontend) return 'here';
     return site.builds_on === 'server' ? 'person' : 'github';
 }
 
 const leaveOut: Record<Builder, (them: string) => string> = {
+    unknown: () => 'Update Sokmo to see where this site is built.',
     here: () => 'Deploy again.',
     github: (them) => `Take ${them} out of the build file and deploy again.`,
     person: (them) => `Build the JavaScript without ${them} and deploy again.`,
@@ -102,6 +104,7 @@ interface Changed {
 
 function WhatToDo({ builder, changed, kept, removed }: Changed & { builder: Builder }) {
     const one = changed.length === 1;
+    if (builder === 'unknown') return <p>Update Sokmo to see where this site is built.</p>;
     if (builder === 'here')
         return (
             <p className="prose-width">

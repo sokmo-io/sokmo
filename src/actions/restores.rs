@@ -972,7 +972,7 @@ async fn claim(id: u64) -> laravel::Result<Claim> {
         }
         let switches = RestoreStatus::SWITCHES.contains(&restore.status);
         let in_the_way = server.known_status() != ServerStatus::Ready
-            || server.switching_agent
+            || server.switch_holds_work()
             || site.removing()
             || site.setup_status.is_busy()
             || site_changes::running(site.id).await?

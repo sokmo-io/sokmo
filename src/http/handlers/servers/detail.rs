@@ -139,6 +139,8 @@ pub(super) struct ServerDetail {
     #[serde(skip_serializing_if = "Option::is_none")]
     provision_error: Option<String>,
     ssh_user: String,
+    #[serde(skip_serializing_if = "crate::models::AgentPhase::known")]
+    agent_phase: Option<crate::models::AgentPhase>,
     switching_agent: bool,
     agent_error: Option<String>,
     /// The sokmo-agent version the server last reported.
@@ -243,6 +245,7 @@ impl ServerDetail {
             access_proven: connecting.access_proven,
             provision_error: server.provision_error,
             ssh_user: server.ssh_user,
+            agent_phase: server.agent_phase,
             switching_agent: server.switching_agent,
             agent_too_new,
             agent_error: server.agent_error,

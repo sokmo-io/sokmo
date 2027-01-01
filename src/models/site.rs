@@ -543,6 +543,18 @@ impl Site {
         Self::runtime.is_in(Runtime::KNOWN)
     }
 
+    pub(crate) fn known_build() -> db::Condition {
+        Self::known_runtime() & Self::builds_on.is_in(BuildsOn::CHOICES)
+    }
+
+    pub(crate) fn for_build() -> Builder<Self> {
+        Self::query().filter(Self::known_build())
+    }
+
+    pub(crate) fn build_ids() -> db::Builder {
+        Self::for_build().select_column(Self::id)
+    }
+
     pub(crate) fn for_work() -> Builder<Self> {
         Self::query().filter(Self::known_runtime())
     }

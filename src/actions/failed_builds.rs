@@ -29,7 +29,7 @@ pub struct FailedRun {
 
 /// Queues a check of the run for each site of the team that deploys from its branch, and returns how many.
 pub async fn check(team_id: u64, run: &FailedRun) -> laravel::Result<usize> {
-    let sites = Site::for_work()
+    let sites = Site::for_build()
         .filter(Site::team_id.eq(team_id) & Site::branch.eq(&run.branch))
         .get()
         .await?;

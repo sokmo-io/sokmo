@@ -426,6 +426,7 @@ async fn start_after_command(user: &User, server: Server) -> laravel::Result<()>
 
 pub async fn start(mut server: Server, console_access: bool) -> laravel::Result<()> {
     server.ensure_known()?;
+    server.check_agent_phase()?;
     // The last gate: whoever starts it, nothing is changed under a program that runs there.
     if server.needs_an_answer() {
         return Err(laravel::abort(409));

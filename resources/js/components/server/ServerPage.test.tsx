@@ -1037,3 +1037,21 @@ it('leads a manager to the command that puts a refused key back', () => {
     expect(repair.querySelector('button')?.textContent).toContain('Copy command');
     expect(page('access', 1, { server: refused }).querySelector('[aria-labelledby="key-repair-title"]')).toBeNull();
 });
+
+it('allows removal but no retry after setup failed at an unknown agent step', () => {
+    const host: ServerDetail = { ...server, status: 'failed', agent_phase: 'unknown' };
+    const shown = page('overview', 0, { server: host, tab: null });
+    expect(shown.querySelector<HTMLButtonElement>('[aria-labelledby="remove-server"] button')?.disabled).toBe(false);
+    expect(shown.textContent).not.toContain('Retry');
+    expect(page('overview', 0, { server: host, can_manage: false }).textContent).not.toContain('Remove server');
+});
+
+it('leaves an unknown agent switch to the newer panel', () => {
+    for (const count of [1, 10, 400]) {
+        const host: ServerDetail = { ...server, ssh_user: 'root', agent_phase: 'unknown' };
+        const text = page('access', count, { server: host }).textContent;
+        expect(text).toContain('Unknown');
+        expect(text).toContain('Update Sokmo');
+        expect(text).not.toContain('Switch to the Sokmo agent');
+    }
+});

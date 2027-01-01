@@ -35,6 +35,7 @@ mod setup_restart;
 mod sokmo_before;
 mod ssh_access;
 mod tuning;
+mod unknown_agent_phase;
 mod unknown_pairs;
 mod unknown_servers;
 mod unknown_tunings;

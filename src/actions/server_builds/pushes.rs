@@ -25,13 +25,13 @@ pub struct Push {
     pub pushed_at: i64,
 }
 
-/// Leaves the commit on every site that builds this branch on its server, and returns those sites. A message
+/// Leaves the commit on every site that may build this branch on its server, and returns those sites. A message
 /// that an earlier push sent does not take the place of a later one.
 pub async fn take_push(push: &Push) -> laravel::Result<Vec<u64>> {
     db::transaction(async |_| {
         let sites = Site::for_work()
             .filter(Site::team_id.eq(push.team_id) & Site::branch.eq(&push.branch))
-            .filter(Site::builds_on.eq(BuildsOn::Server) & Site::removing_at.is_null())
+            .filter(Site::builds_on.ne(BuildsOn::Github) & Site::removing_at.is_null())
             .order_by(Site::id)
             .lock_for_update()
             .get()
@@ -148,7 +148,7 @@ pub(super) async fn ask_branch(site: &Site) -> laravel::Result<()> {
         }
     };
     let ended = db::transaction(async |_| {
-        let mut now = Site::for_work().lock_for_update().find_or_fail(site.id).await?;
+        let mut now = Site::for_build().lock_for_update().find_or_fail(site.id).await?;
         // Something else came while GitHub answered.
         if (&now.next_push, now.pushed_at, &now.branch) != (&site.next_push, site.pushed_at, &site.branch) {
             return Ok(None);
@@ -208,10 +208,6 @@ pub(super) async fn ask_branch(site: &Site) -> laravel::Result<()> {
         Box::pin(tell(ended)).await;
     }
     Ok(())
-}
-
-pub(super) fn waiting() -> db::Builder<Site> {
-    SiteBuild::waiting_pushes().filter(Site::known_runtime())
 }
 
 pub(super) async fn waiting_push(site_id: u64) -> laravel::Result<Option<(Deployment, SiteBuild)>> {

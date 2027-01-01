@@ -101,7 +101,7 @@ impl ChangeMainDomain {
             if site.domain != change.from_domain || Domains::of(&site).role(&change.to_domain).is_none() {
                 return Ok(Claim::Refused("The domains of this site changed in the meantime."));
             }
-            if server.switching_agent
+            if server.switch_holds_work()
                 || server.known_status() != ServerStatus::Ready
                 || site.setup_status != SetupStatus::Ok
                 || sites::busy(std::slice::from_ref(&site)).await?

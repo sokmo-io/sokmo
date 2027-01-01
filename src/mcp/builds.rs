@@ -25,15 +25,17 @@ pub(super) const fn builds_on(on: On) -> BuildsOn {
     }
 }
 
-pub(super) const fn told(on: BuildsOn) -> On {
+pub(super) fn told(on: BuildsOn) -> Result<On> {
     match on {
-        BuildsOn::Github => On::Github,
-        BuildsOn::Server => On::Server,
+        BuildsOn::Github => Ok(On::Github),
+        BuildsOn::Server => Ok(On::Server),
+        BuildsOn::Unknown => Err(sokmo_mcp::PanelError::Conflict(BuildsOn::UNKNOWN.into())),
     }
 }
 
 /// The site has its server.
 pub(super) async fn of(site: &Site) -> Result<Build> {
+    let builds_on = told(site.builds_on)?;
     let own = site
         .build_commands
         .as_ref()
@@ -51,7 +53,7 @@ pub(super) async fn of(site: &Site) -> Result<Build> {
     let memory = Memory::of(site.server_id).await.map_err(internal)?;
     let refusal = build_settings::refusal(&site.server, site.runtime, found.is_some());
     Ok(Build {
-        builds_on: told(site.builds_on),
+        builds_on,
         server_needs: refusal
             .or_else(|| found.and_then(|found| build_memory::too_small(&site.server, memory, found.library))),
         memory_mib: memory.limit(site.build_memory_mib, found.is_some()),

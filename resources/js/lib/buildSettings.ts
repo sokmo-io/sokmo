@@ -84,6 +84,7 @@ const ends: Partial<Record<LastBuild['state'], string>> = {
 /** What the page says first. `bad`: the last build has a problem. */
 export function buildSummary(build: SiteBuild, server: string): { text: string; bad: boolean; open: string | null } {
     const last = build.last[0];
+    if (build.builds_on === 'unknown') return { text: 'Where it is built · Unknown', bad: true, open: null };
     if (build.builds_on === 'github')
         return { text: 'GitHub Actions builds each push, and Sokmo puts the result live.', bad: false, open: null };
     if (!last) return { text: `The next push is the first one that ${server} builds.`, bad: false, open: null };

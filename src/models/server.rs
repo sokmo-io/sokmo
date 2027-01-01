@@ -589,6 +589,14 @@ pub enum AgentPhase {
     KeyStored,
     Bootstrapped,
     Verified,
+    #[serde(other)]
+    Unknown,
+}
+
+impl AgentPhase {
+    pub(crate) fn known(phase: &Option<Self>) -> bool {
+        *phase != Some(Self::Unknown)
+    }
 }
 
 impl Server {
@@ -630,8 +638,35 @@ impl Server {
         (i64::from(protocol) > i64::from(sokmo_engine::agent::PROTOCOL)).then(|| newer_note(&self.name))
     }
 
+    pub(crate) fn knows_agent_phase(&self) -> bool {
+        AgentPhase::known(&self.agent_phase)
+    }
+
+    /// Recovery cannot clear an unfamiliar switch. Its worker still has the same deadline.
+    pub(crate) fn switch_holds_work(&self) -> bool {
+        let limit = crate::actions::recovery::PROVISION_LOST_AFTER_MINUTES;
+        self.switching_agent
+            && (self.status == ServerStatus::Provisioning
+                || self.knows_agent_phase()
+                || self
+                    .agent_switch_started_at
+                    .is_none_or(|at| at >= laravel::now().minus(limit.minutes()).timestamp()))
+    }
+
+    pub(crate) fn switch_holds_maintenance(&self) -> bool {
+        self.switch_holds_work() || (self.agent_phase.is_some() && self.knows_agent_phase())
+    }
+
+    pub(crate) fn check_agent_phase(&self) -> laravel::Result<()> {
+        if !self.knows_agent_phase() {
+            laravel::validation::invalid!(server => "The agent switch is at an unknown step. Update Sokmo to continue.");
+        }
+        Ok(())
+    }
+
     pub fn can_switch_agent(&self) -> bool {
-        self.known_status() == ServerStatus::Ready
+        self.knows_agent_phase()
+            && self.known_status() == ServerStatus::Ready
             && (self.ssh_user == "root" || self.agent_phase == Some(AgentPhase::Verified))
     }
 }

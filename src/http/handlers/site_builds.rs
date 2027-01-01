@@ -25,6 +25,7 @@ use crate::models::{
 #[laravel::input]
 #[validate(authorize(SitePolicy::update, route))]
 pub struct NewBuildSettings {
+    #[validate(one_of([BuildsOn::Github, BuildsOn::Server]))]
     pub builds_on: Option<BuildsOn>,
     #[validate(between(400, 4096))]
     pub memory_mib: Sometimes<Option<u32>>,
@@ -77,8 +78,13 @@ pub async fn update(
     };
     let site = Box::pin(build_settings::save(&user, &site, changes)).await?;
     let message = match site.builds_on {
+        BuildsOn::Unknown => invalid!(build => BuildsOn::UNKNOWN),
         now if now == before => "Saved. The next build uses it.",
+        BuildsOn::Server if waited => "The server builds the waiting push now.",
         BuildsOn::Server => "The next push builds on the server of this site.",
+        BuildsOn::Github if waited && before == BuildsOn::Unknown => {
+            "GitHub Actions builds the waiting push now. If it does not go live, press Deploy now."
+        }
         // GitHub's message about it can have come already, and was left out.
         BuildsOn::Github if waited => {
             "GitHub Actions builds this site now. If the push that waited for the server does not go live, press \

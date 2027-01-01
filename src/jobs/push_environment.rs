@@ -271,7 +271,7 @@ async fn apply(
         .first_or_fail()
         .await
         .map_err(|_| "Could not load the site's server.")?;
-    if server.switching_agent {
+    if server.switch_holds_work() {
         return Err("Wait for the agent switch to finish and retry.".into());
     }
     let connection = remote
