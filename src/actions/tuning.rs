@@ -64,7 +64,14 @@ pub enum Way {
     Socket,
 }
 
-impl TuningDirection {
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Direction {
+    Use,
+    Back,
+}
+
+impl Direction {
     fn from(self) -> Way {
         match self {
             Self::Use => Way::Network,
@@ -405,6 +412,7 @@ pub async fn start(
         let (mut sites, others) = match direction {
             TuningDirection::Use => (plan.certain, Vec::new()),
             TuningDirection::Back => (plan.back, plan.changed_since),
+            TuningDirection::Unknown => invalid!(direction => "Unknown direction. Choose Use the plan or Go back."),
         };
         sites.retain(|site| shown.is_none_or(|ids| ids.contains(&site.public_id)));
         let mut left = plan.stay;
@@ -464,7 +472,7 @@ async fn dispatch(tuning_id: u64) {
 /// Every minute: takes up what a worker left, tries a server again that was away, and tells what could not
 /// be told.
 pub async fn move_along() -> laravel::Result<()> {
-    let untold = ServerTuningSite::query()
+    let untold = ServerTuningSite::in_known_runs()
         .filter(ServerTuningSite::to_tell.eq(true))
         .filter(ServerTuningSite::site_id.is_null() | ServerTuningSite::site_id.is_in(Site::work_ids()))
         .pluck(ServerTuningSite::id)
@@ -472,7 +480,7 @@ pub async fn move_along() -> laravel::Result<()> {
     for id in untold {
         Box::pin(tell(id)).await;
     }
-    for run in ServerTuning::open()
+    for run in ServerTuning::known_open()
         .filter(ServerTuning::server_id.is_in(Server::known_ids()))
         .get()
         .await?
@@ -516,7 +524,7 @@ fn due(run: &ServerTuning) -> bool {
 /// The alert about a site that is not as it was before. It never touches the site again.
 async fn tell(id: u64) {
     let told = db::transaction(async |_| {
-        let row = ServerTuningSite::query().lock_for_update().find(id).await?;
+        let row = ServerTuningSite::in_known_runs().lock_for_update().find(id).await?;
         let Some(mut row) = row.filter(|row| row.to_tell) else {
             return Ok(());
         };
@@ -549,7 +557,7 @@ async fn tell(id: u64) {
 struct Run {
     id: u64,
     claim_id: Uuid,
-    direction: TuningDirection,
+    direction: Direction,
     server: Server,
 }
 
@@ -604,19 +612,24 @@ pub async fn advance(
 }
 
 fn mine(id: u64, claim_id: Uuid) -> Builder<ServerTuning> {
-    ServerTuning::open().filter(ServerTuning::id.eq(id) & ServerTuning::claim_id.eq(claim_id))
+    ServerTuning::known_open().filter(ServerTuning::id.eq(id) & ServerTuning::claim_id.eq(claim_id))
 }
 
 async fn claim(id: u64) -> laravel::Result<Option<Run>> {
     let claim_id = laravel::str::uuid();
     db::transaction(async |_| {
-        let run = ServerTuning::query()
+        let run = ServerTuning::known_open()
             .filter(ServerTuning::server_id.is_in(Server::known_ids()))
             .lock_for_update()
             .find(id)
             .await?;
-        let Some(mut run) = run.filter(|run| run.finished_at.is_none() && due(run)) else {
+        let Some(mut run) = run.filter(due) else {
             return Ok(None);
+        };
+        let direction = match run.direction {
+            TuningDirection::Use => Direction::Use,
+            TuningDirection::Back => Direction::Back,
+            TuningDirection::Unknown => return Ok(None),
         };
         update!(run {
             claim_id: Some(claim_id),
@@ -626,7 +639,7 @@ async fn claim(id: u64) -> laravel::Result<Option<Run>> {
         Ok(Some(Run {
             id,
             claim_id,
-            direction: run.direction,
+            direction,
             server: Server::find_or_fail(run.server_id).await?,
         }))
     })
@@ -682,7 +695,7 @@ impl Run {
     /// Looks at the next site again, and takes the lock of its environment if it is still certain.
     async fn take(&self) -> laravel::Result<Turn> {
         db::transaction(async |_| {
-            let rows = ServerTuningSite::query()
+            let rows = ServerTuningSite::in_known_runs()
                 .filter(ServerTuningSite::tuning_id.eq(self.id))
                 .filter(ServerTuningSite::finished_at.is_null())
                 .order_by(ServerTuningSite::id)
@@ -773,7 +786,7 @@ impl Run {
 
     /// Ends the run, in the transaction of the caller, who has its lock.
     async fn finish(&self, state: TuningState, error: Option<String>) -> laravel::Result<()> {
-        update!(ServerTuningSite::query()
+        update!(ServerTuningSite::in_known_runs()
             .filter(ServerTuningSite::tuning_id.eq(self.id) & ServerTuningSite::finished_at.is_null()) {
             state: TunedState::Untouched,
             finished_at: laravel::now(),

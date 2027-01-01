@@ -211,7 +211,7 @@ async fn dispatch(change_id: u64) {
 /// Every minute: takes up what a worker left, tries again to put an old password back, and tells what
 /// could not be told.
 pub async fn move_along() -> laravel::Result<()> {
-    let untold = SitePasswordChange::query()
+    let untold = SitePasswordChange::known()
         .filter(SitePasswordChange::site_id.is_in(Site::work_ids()))
         .filter(SitePasswordChange::to_tell.eq(true))
         .pluck(SitePasswordChange::id)
@@ -243,7 +243,7 @@ pub fn repair(change: &SitePasswordChange) -> Option<String> {
 /// trouble with the alert does not touch the app again.
 async fn tell(change_id: u64) {
     let told = db::transaction(async |_| {
-        let change = SitePasswordChange::query().lock_for_update().find(change_id).await?;
+        let change = SitePasswordChange::known().lock_for_update().find(change_id).await?;
         let Some(mut change) = change.filter(|change| change.to_tell) else {
             return Ok(());
         };
@@ -337,11 +337,12 @@ pub async fn advance(remote: &dyn Remote, options: &DeployOptions, change_id: u6
 }
 
 fn mine(change_id: u64, claim_id: Uuid) -> Builder<SitePasswordChange> {
-    SitePasswordChange::open().filter(SitePasswordChange::id.eq(change_id) & SitePasswordChange::claim_id.eq(claim_id))
+    SitePasswordChange::known_open()
+        .filter(SitePasswordChange::id.eq(change_id) & SitePasswordChange::claim_id.eq(claim_id))
 }
 
 fn on_known_servers() -> Builder<SitePasswordChange> {
-    SitePasswordChange::open()
+    SitePasswordChange::known_open()
         .filter(SitePasswordChange::site_id.is_in(Server::site_ids()))
         .filter(SitePasswordChange::site_id.is_in(Site::work_ids()))
         .filter(SitePasswordChange::site_id.is_in(Server::database_site_ids()))
@@ -356,7 +357,7 @@ async fn claim(change_id: u64) -> laravel::Result<Option<Run>> {
         let Some(mut site) = Site::for_work().lock_for_update().find(change.site_id).await? else {
             return Ok(None);
         };
-        let Some(mut change) = SitePasswordChange::query().lock_for_update().find(change_id).await? else {
+        let Some(mut change) = SitePasswordChange::known().lock_for_update().find(change_id).await? else {
             return Ok(None);
         };
         if change.finished_at.is_some() || !due(&change) {

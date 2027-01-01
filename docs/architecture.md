@@ -634,7 +634,9 @@ made safe, so a new name there needs step 2 first.
 | Trigger of a backup | Goes on. It is a backup like any other, and its page names who made it | Done |
 | Backup of a restore whose status, purpose or stop cause is unknown | Stays until `finished_at` is set | Done |
 | Status, purpose or stop cause in the restore loop and weekly tests | Leaves the row alone. The site waits until `finished_at` is set. The server waits up to 13 hours for a sent job or 90 seconds after the last claim. Backups shows only the restores it can read | Done |
-| Step, kind or state of a change of Redis, a password, PHP, a domain, a server's settings or a pair | Busy until it has ended | Open |
+| State of a database password change | Leaves it alone and keeps the next password change of that site waiting until `finished_at` is set | Done |
+| Direction or state of a tuning, or the state of one of its sites | Leaves the whole run alone and keeps the next tuning of that server waiting until `finished_at` is set | Done |
+| Step, kind or state of a change of Redis, PHP, a domain or a pair | Busy until it has ended | Open |
 | Status of a site | Shows it as unknown. The health check does not change it and sends no message. A deploy goes on and leaves it too | Done |
 | Setup status of a site | Busy. The site is not set up again. A deploy or a scheduled backup that waits stays queued. The weekly tests of other sites on its server wait no longer than a setup can take | Done |
 | Language of a site | Says the language is unknown. Work on the site waits. SSH keys still sync so that a person who left the team loses access | Done |

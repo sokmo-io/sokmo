@@ -18,6 +18,8 @@ pub enum PasswordChangeState {
     Done,
     /// The app has its old password.
     Kept,
+    #[serde(other)]
+    Unknown,
 }
 
 /// One new password for the login that an app uses for its database. Until it is `Done`, the site's
@@ -82,6 +84,18 @@ impl SitePasswordChange {
             .order_by(Self::id.desc())
             .first()
             .await
+    }
+
+    pub(crate) fn known() -> Builder<Self> {
+        let states = PasswordChangeState::VARIANTS
+            .iter()
+            .copied()
+            .filter(|state| *state != PasswordChangeState::Unknown);
+        Self::query().filter(Self::state.is_in(states))
+    }
+
+    pub(crate) fn known_open() -> Builder<Self> {
+        Self::known().filter(Self::finished_at.is_null())
     }
 
     pub fn open() -> Builder<Self> {

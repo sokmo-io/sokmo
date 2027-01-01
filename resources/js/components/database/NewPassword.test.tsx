@@ -16,6 +16,7 @@ const site = siteDetail({ runtime: 'php' });
 const change = (state: PasswordChange['state'], more: Partial<PasswordChange> = {}): PasswordChange => ({
     id: 1,
     state,
+    unfinished: state !== 'done' && state !== 'kept',
     error: null,
     waiting: false,
     retry_queued: false,
@@ -128,4 +129,14 @@ it('knows when the page has to ask again', () => {
     expect((['queued', 'running', 'undoing'] as const).every((state) => passwordMoves(change(state)))).toBe(true);
     expect((['done', 'kept'] as const).some((state) => passwordMoves(change(state)))).toBe(false);
     expect(passwordMoves(null)).toBe(false);
+});
+
+it('shows an unknown change and waits only while it is unfinished', () => {
+    show(change('unknown', { unfinished: true }));
+    expect(text()).toContain('Unknown');
+    expect(button('New password')).toBeUndefined();
+    expect(button('Try again')).toBeUndefined();
+    show(change('unknown', { unfinished: false }));
+    expect(text()).toContain('Unknown');
+    expect(button('New password')).toBeDefined();
 });

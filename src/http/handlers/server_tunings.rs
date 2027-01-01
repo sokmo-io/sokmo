@@ -8,6 +8,7 @@ use crate::models::{Server, ServerPolicy, TuningDirection, User};
 #[laravel::input]
 #[validate(authorize(ServerPolicy::provision, route))]
 pub struct NewTuning {
+    #[validate(one_of([TuningDirection::Use, TuningDirection::Back]))]
     pub direction: TuningDirection,
     /// The ones that the page showed for it. No other site changes.
     #[validate(max_items(5000))]
@@ -21,9 +22,10 @@ pub async fn store(
     Valid(input): Valid<NewTuning>,
 ) -> laravel::Result<Redirect> {
     Box::pin(tuning::start(&user, &server, input.direction, Some(&input.sites))).await?;
-    let said = match input.direction {
-        TuningDirection::Use => "Sokmo changes one site after the other.",
-        TuningDirection::Back => "Sokmo brings the old addresses back.",
+    let said = if input.direction == TuningDirection::Use {
+        "Sokmo changes one site after the other."
+    } else {
+        "Sokmo brings the old addresses back."
     };
     inertia::flash("success", said)?;
     Ok(redirect!(super::servers::show, &server, "tuning"))

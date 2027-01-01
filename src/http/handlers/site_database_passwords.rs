@@ -14,6 +14,7 @@ pub struct PasswordChange {
     pub repair: bool,
     pub waiting: bool,
     pub retry_queued: bool,
+    pub unfinished: bool,
     pub at: Timestamp,
 }
 
@@ -38,6 +39,7 @@ impl PasswordChange {
                 && !change.holds_site
                 && change.seen_at.is_none(),
             repair: repair.is_some(),
+            unfinished: change.finished_at.is_none(),
             at: change.finished_at.unwrap_or(change.created_at),
             error: repair.or(change.error),
         }))
