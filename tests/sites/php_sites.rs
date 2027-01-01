@@ -42,7 +42,7 @@ async fn on_agent(server_id: u64, version: &str) -> laravel::Result<Server> {
 }
 
 /// A site that serves, on PHP 8.4.
-async fn live(team: &Team, agent: &str) -> laravel::Result<Site> {
+pub(super) async fn live(team: &Team, agent: &str) -> laravel::Result<Site> {
     let (mut site, _) = support::site_with_releases(team, 1).await?;
     on_agent(site.server_id, agent).await?;
     update!(site {
@@ -424,7 +424,7 @@ async fn a_php_site_without_a_database_keeps_its_state_in_files(_app: Applicatio
     Ok(())
 }
 
-async fn ask(app: &Application, user: &User, site: &Site, version: &str) -> laravel::testing::TestResponse {
+pub(super) async fn ask(app: &Application, user: &User, site: &Site, version: &str) -> laravel::testing::TestResponse {
     app.put(format!("/sites/{}/php-version", site.public_id))
         .acting_as(user)
         .from(&format!("/sites/{}", site.public_id))
@@ -827,7 +827,7 @@ async fn the_server_says_which_values_it_has_when_the_job_was_cut_off(app: Appli
     Ok(())
 }
 
-async fn step(change: &SitePhpChange, runner: &FakeRunner) -> laravel::Result<(SitePhpChange, bool)> {
+pub(super) async fn step(change: &SitePhpChange, runner: &FakeRunner) -> laravel::Result<(SitePhpChange, bool)> {
     let remote = support::backups::remote(runner);
     let again = Box::pin(php_versions::advance(&remote, change.id)).await?;
     Ok((SitePhpChange::find_or_fail(change.id).await?, again != Next::Over))
@@ -991,7 +991,7 @@ async fn failed(
     Ok(change)
 }
 
-async fn remove(app: &Application, user: &User, site: &Site) -> laravel::testing::TestResponse {
+pub(super) async fn remove(app: &Application, user: &User, site: &Site) -> laravel::testing::TestResponse {
     app.delete(format!("/sites/{}/php-leftover", site.public_id))
         .acting_as(user)
         .from(&format!("/sites/{}/settings", site.public_id))
@@ -2131,7 +2131,7 @@ async fn the_panel_follows_what_the_server_has(app: Application) -> laravel::Res
 }
 
 /// What the server says in a regular look, five minutes after the last one.
-async fn look(app: &Application, site: &Site, versions: Value, settings: Value) {
+pub(super) async fn look(app: &Application, site: &Site, versions: Value, settings: Value) {
     app.travel(5.minutes());
     let runner = support::FakeRemote::new().install(app);
     runner.on_key(

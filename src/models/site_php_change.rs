@@ -1,4 +1,4 @@
-use laravel::db::Json;
+use laravel::db::{Builder, Condition, Json};
 use laravel::model::{BelongsTo, model};
 use laravel::prelude::*;
 use laravel::str::Uuid;
@@ -62,6 +62,8 @@ pub enum PhpChangeState {
     Done,
     /// The site stayed on, or went back to, its old version.
     Failed,
+    #[serde(other)]
+    Unknown,
 }
 
 impl PhpChangeState {
@@ -79,6 +81,8 @@ pub enum PhpLeftover {
     Removed,
     /// The removal did not work, and can be tried again.
     Kept,
+    #[serde(other)]
+    Unknown,
 }
 
 impl PhpLeftover {
@@ -105,6 +109,98 @@ impl PhpLine {
 }
 
 impl SitePhpChange {
+    pub(crate) fn readable(&self) -> bool {
+        self.state != PhpChangeState::Unknown && self.leftover != Some(PhpLeftover::Unknown)
+    }
+
+    pub(crate) fn unknown_open(&self) -> bool {
+        !self.readable() && self.finished_at.is_none()
+    }
+
+    pub(crate) fn known_leftover() -> Condition {
+        let names = PhpLeftover::VARIANTS
+            .iter()
+            .copied()
+            .filter(|name| *name != PhpLeftover::Unknown);
+        Self::leftover.is_null() | Self::leftover.is_in(names)
+    }
+
+    pub(crate) fn known_names() -> Condition {
+        let states = PhpChangeState::VARIANTS
+            .iter()
+            .copied()
+            .filter(|state| *state != PhpChangeState::Unknown);
+        Self::state.is_in(states) & Self::known_leftover()
+    }
+
+    pub(crate) fn known() -> Builder<Self> {
+        Self::query().filter(Self::known_names())
+    }
+
+    fn work() -> Condition {
+        let moving = Self::state.is_in(PhpChangeState::MOVING) | Self::leftover.is_in(PhpLeftover::MOVING);
+        Self::known_names() & moving
+    }
+
+    pub(crate) fn known_open() -> Builder<Self> {
+        Self::query().filter(Self::work())
+    }
+
+    fn unfamiliar() -> Condition {
+        !Self::known_names() & Self::finished_at.is_null()
+    }
+
+    pub(crate) fn busy() -> Condition {
+        (Self::known_names() & Self::state.is_in(PhpChangeState::MOVING)) | Self::unfamiliar()
+    }
+
+    pub(crate) fn on_server(server_id: u64) -> Builder<Self> {
+        let sites = Site::query()
+            .filter(Site::server_id.eq(server_id))
+            .select_column(Site::id);
+        Self::query().filter(Self::site_id.is_in(sites))
+    }
+
+    /// The site may need this version long after the server is free.
+    pub(crate) fn protects_version() -> Condition {
+        Self::unfamiliar() | !Self::known_leftover()
+    }
+
+    /// A removal has a job of its own, even after the original change ended.
+    fn recently_sent() -> Condition {
+        let since = Self::held_since();
+        let change = Self::finished_at.is_null() & Self::sent_at.is_not_null() & Self::sent_at.gt(since);
+        !Self::known_names() & (change | Self::recent_removal())
+    }
+
+    fn held_since() -> Timestamp {
+        laravel::now().minus(2.hours()).timestamp()
+    }
+
+    fn recent_removal() -> Condition {
+        let open = !Self::known_leftover() | Self::leftover.is_in(PhpLeftover::MOVING);
+        open & Self::removal_sent_at.is_not_null() & Self::removal_sent_at.gt(Self::held_since())
+    }
+
+    pub(crate) fn removal_in_progress() -> Condition {
+        let moving = Self::leftover.is_in(PhpLeftover::MOVING);
+        (Self::known_names() & moving) | Self::recent_removal()
+    }
+
+    pub(crate) fn holding_server() -> Condition {
+        Self::work() | Self::recently_sent()
+    }
+
+    pub(crate) async fn waiting_on(server_id: u64) -> laravel::Result<bool> {
+        Self::on_server(server_id).filter(Self::recently_sent()).exists().await
+    }
+
+    pub(crate) fn deferred_sites() -> laravel::db::Builder {
+        Self::query()
+            .filter(Self::unfamiliar() & !Self::recently_sent())
+            .select_column(Self::site_id)
+    }
+
     pub async fn latest(site_id: u64) -> laravel::Result<Option<Self>> {
         Self::query()
             .filter(Self::site_id.eq(site_id))

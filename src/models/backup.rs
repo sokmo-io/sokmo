@@ -10,7 +10,8 @@ use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::mysql::main_version;
 
 use crate::models::{
-    BackupRestore, Server, Site, SiteBuild, SiteRedisChange, StorageConnection, Team, TeamRole, User, team_access,
+    BackupRestore, Server, Site, SiteBuild, SitePhpChange, SiteRedisChange, StorageConnection, Team, TeamRole, User,
+    team_access,
 };
 
 /// The team's age key. Servers get the public half. The private half opens every backup of the
@@ -253,7 +254,7 @@ impl Backup {
         Self::query().filter(Self::site_id.eq(site_id) & Self::unknown_work())
     }
 
-    /// One that waits for unknown work, an unknown setup, build or Redis change on its own site cannot start, so it has
+    /// One that waits for unknown work, an unknown setup, build, Redis or PHP change on its own site cannot start, so it has
     /// no turn before others.
     pub(crate) fn not_held() -> Condition {
         let held = Self::query()
@@ -263,7 +264,8 @@ impl Backup {
         let waits = Self::site_id.is_in(held)
             | Self::site_id.is_in(setups)
             | Self::site_id.is_in(SiteBuild::abandoned_sites())
-            | Self::site_id.is_in(SiteRedisChange::deferred_sites());
+            | Self::site_id.is_in(SiteRedisChange::deferred_sites())
+            | Self::site_id.is_in(SitePhpChange::deferred_sites());
         Self::site_id.is_null() | !waits
     }
 

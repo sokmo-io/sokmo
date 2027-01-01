@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**The pages of a PHP site still open after an update goes back.** A PHP change the older version cannot read shows as
+**Unknown**. Sokmo keeps the version installed, and other sites wait at most two hours after the job was sent
+([#1280](https://github.com/sokmo-io/sokmo/issues/1280)).
+
 **Redis still opens after an update goes back.** A change the older version cannot read shows as **Unknown**.
 Builds and weekly restore tests of other sites wait at most two hours after the job was sent
 ([#1280](https://github.com/sokmo-io/sokmo/issues/1280)).

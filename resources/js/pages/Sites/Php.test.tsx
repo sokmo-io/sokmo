@@ -87,6 +87,29 @@ const button = (name: string) =>
     );
 const press = (name: string) => act(() => button(name)!.click());
 
+it('keeps an unfamiliar change locked without claiming it worked or offering removal', () => {
+    const change = {
+        from: '8.4',
+        to: '8.5',
+        state: 'unknown',
+        settings: false,
+        log: [],
+        error: null,
+        started_at: '2026-12-24T09:00:00Z',
+        finished_at: null,
+        leftover: { state: 'offered', error: null },
+    } satisfies NonNullable<SitePhp['change']>;
+    show({}, true, { ...php, change });
+    expect(text()).toContain('Unknown');
+    expect(button('Change version')?.disabled).toBe(true);
+    expect(text()).not.toContain('all run it');
+    expect(button('Remove PHP')).toBeUndefined();
+    show();
+    expect(text()).not.toContain('Unknown');
+    expect(button('Change version')?.disabled).toBe(false);
+    expect(getToasts()).toHaveLength(0);
+});
+
 it('reports the last PHP change when another one started between polls', () => {
     const change = {
         from: '8.4',
