@@ -53,6 +53,69 @@ fn changes(host: &Machine) -> Vec<String> {
         .collect()
 }
 
+fn with_panel() -> Result<Machine> {
+    let host = Machine::default();
+    host.install("/etc/systemd/system/sokmo-web.service", Some("SERVER_PORT=8000"))?;
+    host.install(CADDY, Some(OLD_CADDY))?;
+    Ok(host)
+}
+
+#[test]
+fn the_panel_keeps_postgresql_running_before_the_first_site() -> Result<()> {
+    let host = with_panel()?;
+    configure_server(&host, ProvisionRole::AppDatabase, Ok((host.records()?, Some(8000))));
+    assert!(tuning_errors(&host).is_empty(), "{:?}", tuning_errors(&host));
+    assert!(host.config(PG)?.unwrap().contains("shared_buffers = "));
+    assert_eq!(changes(&host), ["/usr/bin/pg_ctlcluster 18 main reload"]);
+    assert!(pending(&host)?);
+    Ok(())
+}
+
+#[test]
+fn a_stopped_panel_keeps_a_pending_postgresql_restart_for_the_owner() -> Result<()> {
+    let host = with_panel()?;
+    host.install("/var/lib/sokmo/role.json", Some("\"database\""))?;
+    host.unused.set(Some(true));
+    postgres_config::configure(&host, &Tuning::detect(&host)?)?;
+    host.calls.take();
+    configure_server(&host, ProvisionRole::Database, Ok((vec![], None)));
+    assert!(tuning_errors(&host).is_empty(), "{:?}", tuning_errors(&host));
+    assert!(changes(&host).is_empty());
+    assert!(pending(&host)?);
+    Ok(())
+}
+
+#[test]
+fn adding_mysql_beside_the_panel_only_reloads_postgresql() -> Result<()> {
+    let host = with_panel()?;
+    postgres_config::configure(&host, &Tuning::detect(&host)?)?;
+    let before = host.config(PG)?.unwrap();
+    host.pending.set(false);
+    host.calls.take();
+    host.save("/var/lib/sokmo/database.json", br#"{"kind":"mysql","version":"9.7"}"#)?;
+    share_with_databases(&host)?;
+    assert_ne!(host.config(PG)?.unwrap(), before);
+    assert_eq!(changes(&host), ["/usr/bin/pg_ctlcluster 18 main reload"]);
+    assert!(pending(&host)?);
+    Ok(())
+}
+
+#[test]
+fn the_panel_leaves_unchanged_postgresql_settings_alone() -> Result<()> {
+    let host = with_panel()?;
+    postgres_config::configure(&host, &Tuning::detect(&host)?)?;
+    for waiting in [false, true] {
+        host.pending.set(waiting);
+        host.calls.take();
+        configure_server(&host, ProvisionRole::AppDatabase, Ok((host.records()?, Some(8000))));
+        assert!(tuning_errors(&host).is_empty(), "{:?}", tuning_errors(&host));
+        assert!(!host.calls.borrow().contains(&format!("write {PG}")));
+        assert!(changes(&host).is_empty());
+        assert_eq!(pending(&host)?, waiting);
+    }
+    Ok(())
+}
+
 #[test]
 fn a_private_site_keeps_its_address_at_the_next_start() -> Result<()> {
     let host = server()?;

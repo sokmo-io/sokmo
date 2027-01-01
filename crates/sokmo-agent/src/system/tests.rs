@@ -5,6 +5,7 @@ use std::{
 
 use sokmo_engine::database::DatabaseKind;
 
+use super::ssh::{SSH_KEYS_ONLY, SSH_POLICY, SSHD_CONF, SSHD_CONF_PATH};
 use super::*;
 
 /// An apt-get that fails like the real one while the lists are locked.
@@ -227,6 +228,7 @@ struct Machine {
     override_preload: Cell<bool>,
     invalid_peer: Cell<bool>,
     deny_root_keys: Cell<bool>,
+    agent_login: RefCell<Option<String>>,
     root_login_no: Cell<bool>,
     modern_root_login: Cell<bool>,
     guard_enabled: Cell<bool>,
@@ -1007,6 +1009,13 @@ impl Host for Machine {
                 } else {
                     "pubkeyauthentication yes\npermitrootlogin without-password"
                 }
+            }
+            ("/usr/sbin/sshd", "-T") if args[2] == "user=sokmo,host=localhost,addr=127.0.0.1" => {
+                return Ok(self
+                    .agent_login
+                    .borrow()
+                    .clone()
+                    .unwrap_or_else(|| ssh_policy::LOGIN.into()));
             }
             ("/usr/sbin/sshd", "-T") => {
                 let user = args[2].split(',').next().unwrap().trim_start_matches("user=");
@@ -6444,4 +6453,5 @@ mod loading;
 mod reboots;
 mod records;
 mod restart;
+mod ssh_policy;
 mod waiting;

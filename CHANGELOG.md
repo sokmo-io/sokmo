@@ -2881,6 +2881,14 @@ is older than the version it needs and records each update in the Diary.
 
 Each published version is also a [release on GitHub](https://github.com/sokmo-io/sokmo/releases).
 
+### 0.23.0 — not published
+
+- On the server of the panel itself, the agent no longer restarts PostgreSQL on its own, also before the first site is
+  there. New settings that need a restart wait for the one that a person starts
+  ([#493](https://github.com/sokmo-io/sokmo/issues/493)).
+- On that server the agent also leaves the ways to sign in alone. Only its own login is limited to its key
+  ([#493](https://github.com/sokmo-io/sokmo/issues/493)).
+
 ### 0.22.0 — 2027-01-01
 
 - `database status` also says how much memory the panel uses when it runs on the same server
