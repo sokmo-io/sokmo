@@ -163,6 +163,8 @@ interface SitesListProps {
     sites: SiteRow[];
     /** The list of one server. Then no row, filter or group names a server. */
     server?: { id: PublicId; name: string };
+    /** Name the server on each row when the page has no server heading. */
+    showServer?: boolean;
     unreachable?: UnreachableServer[];
     /** The list holds only this project. */
     project?: Project | null;
@@ -173,7 +175,8 @@ interface SitesListProps {
 }
 
 /** Many sites: search, filters, groups and one row each. The page of all sites and the page of a server share it. */
-export function SitesList({ sites, server: home, unreachable = noServers, project, php, selection }: SitesListProps) {
+export function SitesList(props: SitesListProps) {
+    const { sites, server: home, unreachable = noServers, project, php, selection } = props;
     const { deploy: canDeploy } = usePermissions();
     const roomy = useRoomy();
     const busy = sites.some((site) => site.removing || site.status === 'deploying');
@@ -244,7 +247,7 @@ export function SitesList({ sites, server: home, unreachable = noServers, projec
     const byGroup = grouping === 'project' ? byServer : byName;
     // Under the server's own line its name in every row says nothing.
     const inProjects = projects.length > 1 && !project && grouping !== 'project';
-    const place = grouping !== 'server' && !home ? 'server' : inProjects ? 'project' : null;
+    const place = grouping !== 'server' && props.showServer ? 'server' : inProjects ? 'project' : null;
     const projectNames = useMemo(() => new Map(projects.map(({ id, name }) => [id, name])), [projects]);
     const hasPulse = sites.some((site) => site.pulse);
     const shownColumns = useMemo(

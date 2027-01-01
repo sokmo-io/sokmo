@@ -1,5 +1,5 @@
 use crate::support::SignsIn as _;
-use app::models::{AuditLog, Passkey, RememberedDevice, TeamRole, User};
+use app::models::{AuditLog, Passkey, RememberedDevice, Team, TeamRole, User};
 use base64ct::{Base64UrlUnpadded, Encoding};
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
@@ -101,6 +101,22 @@ async fn enable_totp(user: &mut User) -> laravel::Result<()> {
         two_factor_confirmed_at: laravel::now(),
     })
     .await?;
+    Ok(())
+}
+
+#[laravel::test(app = panel)]
+async fn a_team_on_the_panel_server_lands_on_sites_after_a_passkey(app: Application) -> laravel::Result<()> {
+    let user = owner().await?;
+    let team = Team::find_or_fail(user.current_team_id).await?;
+    crate::support::server_with_site(&team, true).await?;
+    let mut device = Device::enroll(&app, &user).await;
+    let options = app.post(OPTIONS).json(json!({})).await;
+    app.post(LOGIN)
+        .with_cookies_from(&options)
+        .form([("credential", device.sign(&options, ORIGIN))])
+        .await
+        .assert_authenticated_as(&user)
+        .assert_redirect_to("/sites");
     Ok(())
 }
 

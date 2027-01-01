@@ -263,7 +263,7 @@ pub mod accounts {
                 session.forget(GRANT);
                 session.forget(INTENDED);
                 inertia::flash("success", format!("Welcome. You joined {}.", team.name))?;
-                trusted_devices::sign_in(auth, request, &user, false).await
+                trusted_devices::sign_in_to(auth, request, &user, false, redirect!(overview::show)).await
             }
             Registered::HasAccount | Registered::HasUnproven => {
                 session.put(INTENDED, route!(super::show)?);

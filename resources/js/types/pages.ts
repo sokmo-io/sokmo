@@ -790,6 +790,7 @@ export interface PhpChoices {
 }
 
 export interface SitesIndexPageProps {
+    panel_server?: Pick<ServerSummary, 'id' | 'name' | 'status' | 'unreachable_since' | 'marks' | 'open_alerts'> | null;
     sites: SiteRow[];
     php_filter?: PhpFilter | null;
     /** Null without a PHP site. */

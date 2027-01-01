@@ -13,7 +13,37 @@ use crate::actions::database_answers;
 use crate::actions::health::Unchecked;
 use crate::http::disk::DiskOutlook;
 use crate::http::fleet_map::SLOW_MS;
-use crate::models::{OUT_OF_REACH, Server};
+use crate::models::{OUT_OF_REACH, Server, ServerStatus};
+
+#[derive(Serialize)]
+pub struct PanelServer {
+    id: Uuid,
+    name: String,
+    status: ServerStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unreachable_since: Option<Timestamp>,
+    open_alerts: Vec<&'static str>,
+    marks: ServerMarks,
+}
+
+impl PanelServer {
+    pub async fn for_sites(team_id: u64, servers: &mut [Server]) -> laravel::Result<Option<Self>> {
+        if !matches!(servers, [server] if server.runs_panel) {
+            return Ok(None);
+        }
+        Server::load_latest_metric(servers).await?;
+        let server = &servers[0];
+        let mut marks = ServerMarks::load(team_id, servers).await?;
+        Ok(marks.remove(&server.public_id).map(|marks| Self {
+            id: server.public_id,
+            name: server.name.clone(),
+            status: server.known_status(),
+            unreachable_since: server.unreachable_since(),
+            open_alerts: server.metric_alerts.open(),
+            marks,
+        }))
+    }
+}
 
 #[derive(Default, Serialize)]
 pub struct ServerMarks {
