@@ -55,8 +55,6 @@
         "src/http/handlers/site_backups.rs > SiteBackups::load": 110,
         "src/http/handlers/site_deployments.rs > store": 120,
         "src/http/handlers/site_ssh_keys.rs > SshAccess::load": 130,
-        "src/http/handlers/sites.rs": 1300,
-        "src/http/handlers/sites.rs > create": 140,
         "src/http/handlers/sites.rs > show": 260,
         "src/http/handlers/sites.rs > update": 120,
         "src/mcp.rs": 1800,

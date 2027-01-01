@@ -1,7 +1,9 @@
+mod creation;
 mod deployments;
 mod tabs;
 mod workers;
 
+pub use creation::create;
 use deployments::recent_deployments;
 use tabs::{SiteAddress, SiteTab, moved};
 use workers::{daemons, refuse_workers};
@@ -23,7 +25,6 @@ use tokio::sync::OnceCell;
 
 use crate::actions::browser_values;
 use crate::actions::database_answers::SiteDatabaseStopped;
-use crate::actions::database_programs::{NewProgram, Refusals, guest_refusals};
 use crate::actions::environments::PlainSettings;
 use crate::actions::health::Unchecked;
 use crate::actions::horizon::{HorizonChoice, HorizonNow};
@@ -37,13 +38,11 @@ use crate::actions::site_arrival::SiteArrival;
 use crate::actions::site_data::Seen;
 use crate::actions::site_domains::other_work;
 use crate::actions::site_look::WhereItStops;
-use crate::actions::site_redis::Offer;
 pub use crate::actions::sites::NewSite;
 use crate::actions::sites::{check_hostnames, check_name, check_port};
 use crate::actions::what_changed::WhatChanged;
 use crate::actions::{
-    app_readings, build_memory, deploy_changes, php_versions, projects, restores, server_builds, server_composers,
-    site_changes, site_data, sites, status_pages,
+    app_readings, deploy_changes, php_versions, projects, restores, site_changes, site_data, sites, status_pages,
 };
 use crate::http::answers::{AnswerTimes, Range};
 use crate::http::changes::Changes;
@@ -55,7 +54,7 @@ use crate::http::handlers::deployments::step_timeline;
 use crate::http::handlers::projects::ProjectFilter;
 use crate::http::handlers::server_visitors::SiteOption;
 use crate::http::handlers::site_backups::SiteBackups;
-use crate::http::handlers::site_builds::{BuildComposer, SiteBuildSettings};
+use crate::http::handlers::site_builds::SiteBuildSettings;
 use crate::http::handlers::site_database_passwords::PasswordChange;
 use crate::http::handlers::site_database_people::DatabaseLogins;
 use crate::http::handlers::site_domains::SiteDomains;
@@ -67,13 +66,12 @@ use crate::http::php_sites::{PhpChoices, PhpFilter, PhpQuery};
 use crate::http::resources::{
     DatabaseCopy, DeploymentRow, METRICS_FRESH_SECONDS, OtherCopies, ProjectRef, PulseCheck, SiteDetail,
 };
-use crate::http::server_programs::{DatabaseHost, SetupDatabase};
+use crate::http::server_programs::SetupDatabase;
 use crate::http::site_protection::SiteProtection;
 use crate::jobs::SetUpSite;
 use crate::models::{
-    AuditLog, GitHubApp, HealthCheck, KeptDatabase, OUT_OF_REACH, PULSE_LENGTH, Project, Runtime, Server,
-    ServerComposer, ServerMetric, ServerPair, ServerStatus, SetupStatus, Site, SiteDatabaseLogin, SitePolicy,
-    SiteStatus, StorageOption, Team, TeamRole, User, VisitorAnswer, shown_teams,
+    AuditLog, HealthCheck, OUT_OF_REACH, PULSE_LENGTH, Project, Runtime, Server, ServerMetric, ServerStatus,
+    SetupStatus, Site, SitePolicy, SiteStatus, StorageOption, Team, TeamRole, User, VisitorAnswer, shown_teams,
 };
 use crate::support::writes::boxed_transaction;
 
@@ -175,101 +173,6 @@ struct UnreachableServer {
     id: Uuid,
     name: String,
     since: Timestamp,
-}
-
-#[derive(Serialize)]
-struct SharedUser {
-    /// A site that can lend it.
-    id: Uuid,
-    user: String,
-    sites: Vec<SharingSite>,
-}
-
-#[derive(Serialize)]
-struct SharingSite {
-    name: String,
-    domain: String,
-}
-
-#[derive(Serialize)]
-struct ServerOption {
-    databases: DatabaseHost,
-    #[serde(skip_serializing_if = "Refusals::is_empty")]
-    guest_refusals: Refusals,
-    project_id: Uuid,
-    role: crate::models::ServerRole,
-    web_server: crate::models::WebServer,
-    private_ip_address: Option<std::net::IpAddr>,
-    /// The one it is connected to, or else the one that its newest site uses.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    database_server_id: Option<Uuid>,
-    taken_names: BTreeSet<String>,
-    taken_slugs: Vec<String>,
-    site_users: Vec<SharedUser>,
-    /// Why a new site cannot have a user that is there already.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    users_refusal: Option<String>,
-    ip_address: std::net::IpAddr,
-    id: Uuid,
-    name: String,
-    /// `provisioning`, `ready` or `failed`: a site on a server that is not ready waits for it...
-    status: ServerStatus,
-    sites: usize,
-    unreachable: bool,
-    /// When the newest reading was taken, also an old one.
-    read_at: Option<Timestamp>,
-    /// Only from a fresh reading: an old one says nothing about the room there is now.
-    room: Option<Room>,
-    /// Why it cannot run Laravel PHP sites now.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    php_problem: Option<String>,
-    /// It has as many Laravel PHP sites as its memory holds. One more is still allowed.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    php_full: Option<String>,
-    /// The PHP versions that its sites run already.
-    php_versions: BTreeSet<String>,
-    redis: Option<Offer>,
-    /// Why it cannot build an app now.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    build_problem: Option<String>,
-    /// The same for an app with a frontend, which needs a newer agent.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    frontend_refusal: Option<String>,
-    /// It can build a frontend, and has too little memory for it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    too_small: Option<String>,
-    /// The same for Vue and Svelte, whose builds need more.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    too_small_for_heavy: Option<String>,
-    composer: Option<BuildComposer>,
-}
-
-#[derive(Serialize)]
-struct Room {
-    memory: Option<Free>,
-    disk: Option<Free>,
-}
-
-#[derive(Serialize)]
-struct Free {
-    free_bytes: i64,
-    used_percent: i16,
-}
-
-impl Room {
-    fn of(metric: &ServerMetric) -> Self {
-        let free = |bytes: Option<i64>, percent: Option<i16>| {
-            let (free_bytes, used_percent) = bytes.zip(percent)?;
-            Some(Free {
-                free_bytes,
-                used_percent,
-            })
-        };
-        Self {
-            memory: free(metric.mem_available_bytes, metric.mem_used_percent),
-            disk: free(metric.disk_free_bytes(), metric.disk_used_percent()),
-        }
-    }
 }
 
 fn watch_removal(session: &Session, site: &Site) {
@@ -496,211 +399,6 @@ pub async fn index(
     } else {
         page
     })
-}
-
-pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
-    user.authorize(SitePolicy::create, ()).await?;
-
-    let now = laravel::now().timestamp();
-    let mut servers = Vec::new();
-    let mut has_database_servers = false;
-    let mut database_servers = Vec::new();
-    let site_names = Site::query()
-        .filter(Site::team_id.eq(user.current_team_id))
-        .order_by(Site::domain)
-        .pluck(Site::name)
-        .await?;
-    let mut team_servers = Server::in_project(user.current_team_id, None)
-        .filter(Server::known_names())
-        .with(Server::project)
-        .order_by(Server::name)
-        .with(Server::sites.query(|sites| sites.order_by(Site::domain)))
-        .get()
-        .await?;
-    Server::load_latest_metric(&mut team_servers).await?;
-    let programs = Server::programs_of(&team_servers).await?;
-    let mut databases = DatabaseHost::of_all(&team_servers, &programs).await?;
-    let public_ids: HashMap<u64, Uuid> = team_servers
-        .iter()
-        .map(|server| (server.id, server.public_id))
-        .collect();
-    let pairs: HashMap<u64, u64> = ServerPair::query()
-        .filter(ServerPair::team_id.eq(user.current_team_id))
-        .get()
-        .await?
-        .into_iter()
-        .filter(ServerPair::known)
-        .map(|pair| (pair.app_server_id, pair.database_server_id))
-        .collect();
-    let kept = KeptDatabase::query()
-        .filter(KeptDatabase::server_id.is_in(public_ids.keys().copied().collect::<Vec<_>>()))
-        .get()
-        .await?;
-    let mut taken = names_in_use(&team_servers, kept).await?;
-    let composers = ServerComposer::query()
-        .filter(ServerComposer::server_id.is_in(public_ids.keys().copied().collect::<Vec<_>>()))
-        .get()
-        .await?;
-    let newest_composer = server_composers::newest().await;
-    let mut redis = Offer::of_all(&team_servers).await?;
-    for server in team_servers {
-        let databases = databases.remove(&server.id).unwrap_or_default();
-        let taken_names = taken.remove(&server.id).unwrap_or_default();
-        if !server.role.can_create_site() {
-            has_database_servers |= server.role == crate::models::ServerRole::Database;
-            if server.known_status() == ServerStatus::Ready {
-                database_servers.push(
-                    json!({"project_id":server.project.public_id,"id": server.public_id, "name":server.name,"private_ip_address":server.private_ip_address,"databases":databases,"taken_names":taken_names}),
-                );
-            }
-            continue;
-        }
-        let sites = &server.sites;
-        let used = || {
-            let newest = sites
-                .iter()
-                .filter(|site| site.database_server_id.is_some())
-                .max_by_key(|site| site.id)?;
-            newest.database_server_id
-        };
-        let database_server = pairs.get(&server.id).copied().or_else(used);
-        let unreachable = server.unreachable_since().is_some();
-        let reading = server.latest_metric.as_ref();
-        let fresh =
-            reading.filter(|metric| !unreachable && metric.captured_at.diff_in_seconds(&now) <= METRICS_FRESH_SECONDS);
-        let memory = reading.map(build_memory::Memory::read).unwrap_or_default();
-        let build_problem = server_builds::cannot_build(&server, false);
-        let composer = composers.iter().find(|composer| composer.server_id == server.id);
-        let second = programs
-            .get(&server.id)
-            .and_then(|programs| crate::models::second(programs));
-        let php_full = |redis| {
-            let memory = reading.and_then(|metric| metric.mem_total_bytes);
-            php_versions::full(&server, sites, memory, second, redis)
-        };
-        let mut offer = redis.remove(&server.id);
-        if let Some(offer) = &mut offer {
-            offer.php_full = php_full(offer.kept_with_this());
-        }
-        servers.push(ServerOption {
-            composer: build_problem
-                .is_none()
-                .then(|| BuildComposer::of(composer, newest_composer.as_deref())),
-            frontend_refusal: server_builds::cannot_build(&server, true),
-            too_small: build_memory::too_small(&server, memory, None),
-            too_small_for_heavy: build_memory::too_small(&server, memory, Some(build_memory::HEAVY[0])),
-            build_problem,
-            databases,
-            guest_refusals: guest_refusals(&server),
-            sites: sites.len(),
-            unreachable,
-            read_at: reading.map(|metric| metric.captured_at),
-            room: fresh.map(Room::of),
-            php_problem: php_versions::cannot_host(&server),
-            php_full: php_full(offer.as_ref().map_or(0, |offer| offer.kept_free)),
-            redis: offer,
-            php_versions: sites
-                .iter()
-                .filter(|site| site.setup_status == SetupStatus::Ok)
-                .filter_map(|site| site.php_version.clone())
-                .collect(),
-            project_id: server.project.public_id,
-            role: server.role,
-            web_server: server.web_server,
-            private_ip_address: server.private_ip_address,
-            database_server_id: database_server.and_then(|id| public_ids.get(&id).copied()),
-            site_users: shared_users(&server),
-            users_refusal: users_refusal(&server),
-            taken_slugs: sites.iter().map(|site| site.slug.clone()).collect(),
-            taken_names,
-            ip_address: server.ip_address,
-            id: server.public_id,
-            status: server.known_status(),
-            name: server.name,
-        });
-    }
-
-    head::merge(Head::new().title("New site"));
-
-    let github_connected = GitHubApp::connected(user.current_team_id).await?;
-    Ok(inertia::render(
-        "Sites/Create",
-        props! {
-            servers, has_database_servers, database_servers, github_connected, site_names,
-            php => php_versions::choices(),
-            new_programs => NewProgram::all(),
-            reserved_slugs => crate::support::site_name::RESERVED,
-            reserved_names => sokmo_engine::target::reserved_names()
-        },
-    ))
-}
-
-/// Why no site of this server can share its Linux user.
-fn users_refusal(server: &Server) -> Option<String> {
-    (server.ssh_user != sokmo_engine::agent::USER).then(|| {
-        format!(
-            "Sokmo still works over root on {}. Switch it on its server page first.",
-            server.name
-        )
-    })
-}
-
-/// The Linux users that a new site can share, with the sites that use each of them.
-fn shared_users(server: &Server) -> Vec<SharedUser> {
-    let mut site_users: Vec<SharedUser> = Vec::new();
-    for site in server
-        .sites
-        .iter()
-        .filter(|site| crate::actions::sites::can_share(server, site))
-    {
-        let user = site.unix_user();
-        if site_users.iter().all(|known| known.user != user) {
-            site_users.push(SharedUser {
-                id: site.public_id,
-                user,
-                sites: Vec::new(),
-            });
-        }
-    }
-    // Also a site whose last setup failed has its files and SSH keys there.
-    for site in &server.sites {
-        let user = site.unix_user();
-        if let Some(shared) = site_users.iter_mut().find(|known| known.user == user) {
-            shared.sites.push(SharingSite {
-                name: site.name.clone(),
-                domain: site.domain.clone(),
-            });
-        }
-    }
-    site_users
-}
-
-/// The names of Linux users, databases and their logins, for each server. The same that `create` refuses.
-async fn names_in_use(servers: &[Server], kept: Vec<KeptDatabase>) -> laravel::Result<HashMap<u64, BTreeSet<String>>> {
-    let sites: Vec<&Site> = servers.iter().flat_map(|server| server.sites.iter()).collect();
-    let mut logins: HashMap<u64, Vec<String>> = HashMap::new();
-    for login in SiteDatabaseLogin::query()
-        .filter(SiteDatabaseLogin::site_id.is_in(sites.iter().map(|site| site.id).collect::<Vec<_>>()))
-        .get()
-        .await?
-    {
-        logins.entry(login.site_id).or_default().push(login.username);
-    }
-    let mut names: HashMap<u64, BTreeSet<String>> = HashMap::new();
-    for site in sites {
-        let mut of_database = logins.remove(&site.id).unwrap_or_default();
-        of_database.push(site.database_name());
-        if let Some(host) = site.database_server_id {
-            names.entry(host).or_default().extend(of_database.iter().cloned());
-        }
-        let here = names.entry(site.server_id).or_default();
-        here.extend(of_database);
-        here.insert(site.unix_user());
-    }
-    for database in kept {
-        names.entry(database.server_id).or_default().insert(database.name);
-    }
-    Ok(names)
 }
 
 /// Records the site and its three units, then queues the setup that puts them, the web server's file,
