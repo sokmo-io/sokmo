@@ -39,6 +39,9 @@ read_settings() {
     (parse_args --domain "$domain" --email "$email" --version "$installed")
 }
 
+# local-server.sh uses the same installer settings and lock.
+if [[ ${BASH_SOURCE[0]} != "$0" ]]; then return 0; fi
+
 # Whether release $2 comes after $1. v0.2.0 comes after v0.2.0-rc.1.
 is_newer() {
     local base=${1%%[-+]*}

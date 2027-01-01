@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 sed -e "s|/etc/systemd/system|$work/units|g" -e "s|/etc/cron.d|$work/cron|g" -e "s|/etc/needrestart|$work/needrestart|g" \
-    -e "s|/usr/local/lib|$work/lib|g" -e "s|/var/lib/sokmo-update|$work/update|g" \
+    -e "s|/var/lib/sokmo-local-server|$work/local-server|g" -e "s|/usr/local/lib|$work/lib|g" -e "s|/var/lib/sokmo-update|$work/update|g" \
     -e "s|/usr/local/sbin|$work/sbin|g" -e "s|/home/sokmo-panel|$work/home|g" ops/install.sh > "$work/installer"
 # shellcheck source=/dev/null
 source "$work/installer"
@@ -84,11 +84,13 @@ if mv --version >/dev/null 2>&1; then
         command install "${args[@]}"
     }
     cp -R ops "$work/staging/ops"
+    # The installer runs the release's copy to publish local setup availability.
+    cp "$work/installer" "$work/staging/ops/install.sh"
     # shellcheck disable=SC2034 # install_updater reads them
     staging=$work/staging release=v0.1.0-000000000000
-    install_updater
+    (export -f install && web_server=nginx install_updater)
     unset -f install
-    cmp ops/install.sh "$work/lib/sokmo-update/current/install.sh"
+    cmp "$work/installer" "$work/lib/sokmo-update/current/install.sh"
     cmp ops/update.sh "$work/lib/sokmo-update/current/update.sh"
     cmp ops/restore.sh "$work/lib/sokmo-update/current/restore.sh"
     grep -Fxq 'enable sokmo-update.socket sokmo-update-boot.service' "$work/systemctl"
