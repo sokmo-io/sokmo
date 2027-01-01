@@ -2893,7 +2893,7 @@ is older than the version it needs and records each update in the Diary.
 
 Each published version is also a [release on GitHub](https://github.com/sokmo-io/sokmo/releases).
 
-### 0.23.0 — not published
+### 0.23.0 — 2027-01-01
 
 - On a server that also runs the panel, the sites leave 256 MiB for it ([#493](https://github.com/sokmo-io/sokmo/issues/493)).
 - On the server of the panel itself, the agent no longer restarts PostgreSQL on its own, also before the first site is
