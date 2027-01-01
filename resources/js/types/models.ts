@@ -33,7 +33,7 @@ export type TokenScope = 'read' | 'deploy' | 'admin';
 /** A scope as a row has it. `unknown` is one that only a newer version of Sokmo knows: it allows nothing. */
 export type SavedScope = TokenScope | 'unknown';
 export type LogKind = 'info' | 'warn' | 'err' | 'ok';
-export type DaemonKind = 'web' | 'worker' | 'scheduler';
+export type DaemonKind = 'web' | 'worker' | 'scheduler' | 'unknown';
 /** The daemons POST /sites/{site}/restart accepts; without one, both restart. */
 export type RestartableDaemon = Extract<DaemonKind, 'web' | 'worker'>;
 /** Whether the site's units, web server file, timer and database are on the server yet. `unknown` as for a deploy. */

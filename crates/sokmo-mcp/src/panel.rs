@@ -834,16 +834,20 @@ pub enum DaemonKind {
     Worker,
     /// The scheduler.
     Scheduler,
+    /// Only a newer panel knows this unit.
+    #[serde(skip_deserializing)]
+    Unknown,
 }
 
 impl DaemonKind {
-    /// The kind's name: `web`, `worker` or `scheduler`.
+    /// The kind's name as reported by the panel.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Web => "web",
             Self::Worker => "worker",
             Self::Scheduler => "scheduler",
+            Self::Unknown => "unknown",
         }
     }
 }

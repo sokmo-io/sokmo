@@ -44,12 +44,12 @@ pub async fn owner() -> laravel::Result<Option<User>> {
 pub fn journal(kind: DaemonKind, since: Option<&str>) -> Journal {
     let lines = match since {
         Some(_) => Vec::new(),
-        None => (0..60_i64).rev().map(|minutes| line(kind, minutes)).collect(),
+        None => (0..60_i64).rev().filter_map(|minutes| line(kind, minutes)).collect(),
     };
     Journal::example(lines, CURSOR)
 }
 
-fn line(kind: DaemonKind, minutes: i64) -> Line {
+fn line(kind: DaemonKind, minutes: i64) -> Option<Line> {
     let (n, ms) = (minutes.unsigned_abs() as usize, 4 + minutes * 7 % 23);
     let msg = match kind {
         DaemonKind::Web => {
@@ -58,12 +58,13 @@ fn line(kind: DaemonKind, minutes: i64) -> Line {
         }
         DaemonKind::Worker => format!("{} done in {} ms", JOBS[n % JOBS.len()], ms * 9),
         DaemonKind::Scheduler => "No scheduled task is due.".to_owned(),
+        DaemonKind::Unknown => return None,
     };
-    Line {
+    Some(Line {
         t: Timestamp::now() - minutes.minutes(),
         msg,
         level: None,
-    }
+    })
 }
 
 /// What the database of an example site says about itself or its queue.

@@ -182,11 +182,12 @@ async fn find_site(caller: &Caller, site_id: i64) -> Result<Site> {
     Ok(site)
 }
 
-fn kind(daemon: DaemonKind) -> Kind {
+fn kind(daemon: DaemonKind) -> Result<Kind> {
     match daemon {
-        DaemonKind::Web => Kind::Web,
-        DaemonKind::Worker => Kind::Worker,
-        DaemonKind::Scheduler => Kind::Scheduler,
+        DaemonKind::Web => Ok(Kind::Web),
+        DaemonKind::Worker => Ok(Kind::Worker),
+        DaemonKind::Scheduler => Ok(Kind::Scheduler),
+        DaemonKind::Unknown => Err(PanelError::Denied),
     }
 }
 
@@ -1419,6 +1420,7 @@ impl PanelApi for Panel {
                                 Kind::Web => DaemonKind::Web,
                                 Kind::Worker => DaemonKind::Worker,
                                 Kind::Scheduler => DaemonKind::Scheduler,
+                                Kind::Unknown => DaemonKind::Unknown,
                             },
                             unit_name: daemon.unit_name,
                             last_run_at: daemon.last_run_at.map(time),
@@ -1525,7 +1527,8 @@ impl PanelApi for Panel {
                 let site = find_site(&caller, site_id).await?;
                 require_language(&site)?;
                 let remote = laravel::resolve::<dyn Remote>().await.map_err(internal)?;
-                let lines = actions::site_logs::tail(&*remote, &site, kind(daemon), lines)
+                let kind = kind(daemon)?;
+                let lines = actions::site_logs::tail(&*remote, &site, kind, lines)
                     .await
                     .map_err(|error| {
                         PanelError::Conflict(format!(
@@ -1536,7 +1539,7 @@ impl PanelApi for Panel {
 
                 Ok(AppLog {
                     site_id,
-                    unit_name: kind(daemon).unit_name(&site.slug),
+                    unit_name: kind.unit_name(&site.slug),
                     lines,
                 })
             })
@@ -1635,14 +1638,15 @@ impl PanelApi for Panel {
                 }
                 let remote = laravel::resolve::<dyn Remote>().await.map_err(internal)?;
                 let user = token_user(&self.call, site.team_id).await?;
-                let done = actions::sites::restart_for(&user, &*remote, &site, &[kind(daemon)]).await;
+                let kind = kind(daemon)?;
+                let done = actions::sites::restart_for(&user, &*remote, &site, &[kind]).await;
                 let state = done
                     .and_then(|done| done.into_iter().map(|(_, state)| state).collect::<laravel::Result<String>>())
                     .map_err(|error| PanelError::Conflict(format!("Sokmo could not restart the unit: {error}")))?;
 
                 Ok(DaemonRestarted {
                     site_id,
-                    unit_name: kind(daemon).unit_name(&site.slug),
+                    unit_name: kind.unit_name(&site.slug),
                     status: state,
                 })
             })

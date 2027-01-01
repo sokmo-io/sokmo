@@ -212,7 +212,7 @@ impl SiteToLookAt {
                 COALESCE(plan.every <> 'off' AND plan.failing_since IS NOT NULL, false) AS backup,
                 COALESCE(plan.every <> 'off' AND plan.test_failing_since IS NOT NULL, false) AS restore_test,
                 {live} AND EXISTS (
-                    SELECT 1 FROM daemons WHERE site_id = {id} AND kind = 'worker' AND status <> 'active'
+                    SELECT 1 FROM daemons WHERE site_id = {id} AND kind = 'worker' AND status IN ('inactive', 'failed')
                 ) AS worker,
                 {protection} AS protection
              FROM (SELECT 1) AS one LEFT JOIN backup_plans AS plan ON plan.site_id = {id}"

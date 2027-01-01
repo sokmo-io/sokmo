@@ -7,6 +7,9 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**The site page still opens after an update goes back.** A process kind or status the older version does not know
+shows as **Unknown** ([#1280](https://github.com/sokmo-io/sokmo/issues/1280)).
+
 **Site Settings still opens after an update goes back.** An unfamiliar main domain change shows as **Unknown**
 and holds up only that site for at most 45 minutes ([#1280](https://github.com/sokmo-io/sokmo/issues/1280)).
 

@@ -21,6 +21,8 @@ import type { SiteSetup } from './useSiteSetup';
 function daemonLook(daemon: Daemon): StatusLook {
     // The timer can be active while the runs it should start never happen.
     if (daemon.stopped_at) return { label: 'Not running', tone: 'bad', icon: 'badge-failed' };
+    // Nobody checks a process that only a newer version knows, so its saved status can be old.
+    if (daemon.kind === 'unknown' || daemon.status === 'unknown') return processStatus.unknown;
     return lookFor(processStatus, daemon.status.toLowerCase());
 }
 
@@ -28,6 +30,7 @@ const daemonLabel: Record<Daemon['kind'], string> = {
     web: 'Web server',
     worker: 'Queue worker',
     scheduler: 'Scheduler (timer)',
+    unknown: 'Unknown',
 };
 
 /** One worker is Horizon, and it looks after the others. */
