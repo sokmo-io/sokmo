@@ -1,7 +1,7 @@
 import { stoppedOn } from '@/lib/databasePrograms';
 import { formatDiskUse, formatLatency, formatNumber, formatPercent, plural, pluralWord } from '@/lib/format';
 import { answered, SILENT_AFTER } from '@/lib/health';
-import { provisionLabels } from '@/lib/status';
+import { setupLabels } from '@/lib/status';
 import type {
     MapServer,
     OverviewMap,
@@ -231,12 +231,13 @@ function serverWords(trouble: ServerTrouble, inProject: (path: string) => string
             };
         }
         case 'setup_failed': {
-            const step = Math.min(Math.max(trouble.step, 0), provisionLabels.length - 1);
+            const labels = setupLabels(trouble);
+            const step = Math.min(Math.max(trouble.step, 0), labels.length - 1);
             return {
                 key: trouble.server_id,
                 tone: 'bad',
                 title: `The setup of ${trouble.server_name} failed`,
-                detail: `Step ${step + 1} of ${provisionLabels.length}: ${provisionLabels[step]}`,
+                detail: `Step ${step + 1} of ${labels.length}: ${labels[step]}`,
                 href: `/servers/${trouble.server_id}`,
             };
         }

@@ -8,7 +8,8 @@ use laravel::str::Uuid;
 use laravel::validation::invalid;
 
 use super::{connect, panel_updates, server_names};
-use crate::models::{AgentPhase, AuditLog, Provider, Server, ServerRole, Team, User};
+use crate::config::sokmo::Sokmo;
+use crate::models::{AgentPhase, AuditLog, Provider, Server, ServerRole, Team, User, WebServer};
 use crate::services::local_server::{LocalServer, Report, State};
 use crate::services::ssh_keys;
 
@@ -21,6 +22,43 @@ pub(crate) const STEPS: [(&str, &str); 3] = [
 pub async fn allowed(user: &User) -> laravel::Result<bool> {
     Ok(panel_updates::is_panel_owner(user).await?
         && user.current_team_id == super::panel_copies::first_team().await?.id)
+}
+
+#[derive(Clone, serde::Serialize)]
+pub(crate) struct Choice {
+    state: State,
+    web_server: Option<WebServer>,
+    memory_mib: Option<u64>,
+    pub(crate) refusal: Option<&'static str>,
+}
+
+pub(crate) async fn choice(user: &User) -> laravel::Result<Option<Choice>> {
+    if !allowed(user).await? {
+        return Ok(None);
+    }
+    unclaimed().await
+}
+
+#[laravel::once]
+async fn unclaimed() -> laravel::Result<Option<Choice>> {
+    let config = laravel::config();
+    let installation = config.section::<Sokmo>();
+    // Sites never run inside the image, and the demo has only examples.
+    if installation.docker || installation.demo {
+        return Ok(None);
+    }
+    if Server::query().filter(Server::runs_panel.eq(true)).exists().await? {
+        return Ok(None);
+    }
+    let local = laravel::resolve::<LocalServer>().await?;
+    let report = local.report().await;
+    let known = report.state != State::Unknown;
+    Ok(Some(Choice {
+        state: report.state,
+        web_server: known.then_some(report.web_server),
+        memory_mib: known.then_some(report.memory_mib),
+        refusal: first(&local, &report).err(),
+    }))
 }
 
 /// Whether the setup can begin here. A server that has the key of an agent would refuse the new one.

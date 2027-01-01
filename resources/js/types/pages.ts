@@ -227,7 +227,7 @@ export type OverviewTrouble =
           sites: number;
           down: number;
       }
-    | { kind: 'setup_failed'; server_id: PublicId; server_name: string; step: number }
+    | { kind: 'setup_failed'; server_id: PublicId; server_name: string; step: number; runs_panel?: boolean }
     | {
           kind: 'database';
           server_id: PublicId;
@@ -837,7 +837,15 @@ export interface SitesProtectionPageProps {
     } | null;
 }
 
+export interface LocalServerChoice {
+    state: 'ready' | 'running' | 'done' | 'failed' | 'unknown';
+    web_server: WebServer | null;
+    memory_mib: number | null;
+    refusal: string | null;
+}
+
 export interface SiteCreatePageProps {
+    local_server?: LocalServerChoice;
     has_database_servers?: boolean;
     database_servers?: {
         project_id?: string;

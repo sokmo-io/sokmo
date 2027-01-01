@@ -119,6 +119,7 @@ export interface ServerReading {
 }
 
 export interface ServerSummary {
+    runs_panel?: boolean;
     project_id?: PublicId;
     role: ServerRole;
     database_count?: number;
@@ -531,6 +532,7 @@ export interface SharedUser {
 }
 
 export interface ServerOption {
+    local_setup?: { steps: ProvisionStep[]; error?: string };
     databases?: DatabaseHost;
     /** Why a site here cannot have its database in a program of another server. */
     guest_refusals?: DatabaseRefusals;

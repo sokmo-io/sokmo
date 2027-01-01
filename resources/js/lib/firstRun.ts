@@ -10,8 +10,43 @@ export interface StepCopy {
 
 const LOOK = 'See what went wrong';
 
+function serverCopy({ state, started, name = '', href, runs_panel }: FirstRunStep): StepCopy {
+    if (href === '/sites/create') {
+        return {
+            label: 'Choose where sites run',
+            detail: 'Use this server or another one.',
+            action: 'Choose where sites run',
+        };
+    }
+
+    return {
+        label: runs_panel ? 'On this server' : 'Add a server',
+        ...(state === 'done'
+            ? { detail: `${name} is ready.` }
+            : state === 'running'
+              ? {
+                    detail: runs_panel
+                        ? 'Sokmo is preparing this server.'
+                        : `${name} is being set up. This takes a few minutes.`,
+                    action: 'Watch the setup',
+                }
+              : state === 'failed'
+                ? { detail: `${name} needs a look. Its page says what is wrong.`, action: LOOK }
+                : started
+                  ? {
+                        detail: 'Your server waits for you to finish connecting it.',
+                        action: 'Finish connecting',
+                    }
+                  : {
+                        detail: 'Connect a machine you have, or let Sokmo create a DigitalOcean droplet.',
+                        action: 'Add a server',
+                    }),
+    };
+}
+
 /** What a step says in its state. */
-export function stepCopy({ key, state, started, name = '' }: FirstRunStep, run: FirstRun): StepCopy {
+export function stepCopy(step: FirstRunStep, run: FirstRun): StepCopy {
+    const { key, state, started, name = '' } = step;
     const stateOf = (other: FirstRunKey) => run.steps.find((step) => step.key === other)?.state;
     switch (key) {
         case 'security':
@@ -24,24 +59,7 @@ export function stepCopy({ key, state, started, name = '' }: FirstRunStep, run: 
                 action: 'Secure your account',
             };
         case 'server':
-            return {
-                label: 'Add a server',
-                ...(state === 'done'
-                    ? { detail: `${name} is ready.` }
-                    : state === 'running'
-                      ? { detail: `${name} is being set up. This takes a few minutes.`, action: 'Watch the setup' }
-                      : state === 'failed'
-                        ? { detail: `${name} needs a look. Its page says what is wrong.`, action: LOOK }
-                        : started
-                          ? {
-                                detail: 'Your server waits for you to finish connecting it.',
-                                action: 'Finish connecting',
-                            }
-                          : {
-                                detail: 'Connect a machine you have, or let Sokmo create a DigitalOcean droplet.',
-                                action: 'Add a server',
-                            }),
-            };
+            return serverCopy(step);
         case 'github':
             return {
                 label: 'Connect GitHub',

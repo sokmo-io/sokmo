@@ -14,7 +14,7 @@ import { cn } from '@/lib/cn';
 import { formatDiskUse, formatMemoryUse, formatNumber, formatPercent, plural, UNKNOWN } from '@/lib/format';
 import { restWord, serverWord } from '@/lib/overview';
 import { placeOf } from '@/lib/places';
-import { provisionLabels } from '@/lib/status';
+import { setupLabels } from '@/lib/status';
 import type { ServerSummary } from '@/types/models';
 import type { MapServer, OverviewMap } from '@/types/pages';
 
@@ -126,7 +126,8 @@ function Level({ label, percent, amount }: { label: string; percent?: number | n
 
 /** How full one server is, or what stops Sokmo from knowing. */
 function ServerLevels({ server }: { server: ServerSummary }) {
-    const total = provisionLabels.length;
+    const labels = setupLabels(server);
+    const total = labels.length;
     const done = Math.min(Math.max(server.provision_step, 0), total);
     if (server.unreachable_since) {
         return (
@@ -143,7 +144,7 @@ function ServerLevels({ server }: { server: ServerSummary }) {
             <div className="flex flex-col gap-2 text-[12px] text-fg-muted">
                 <p>
                     {failed ? 'The setup failed at' : 'Setting up,'} step {Math.min(done + 1, total)} of {total}:{' '}
-                    {provisionLabels[Math.min(done, total - 1)]}
+                    {labels[Math.min(done, total - 1)]}
                 </p>
                 <SetupBar total={total} done={done} failed={failed} />
             </div>

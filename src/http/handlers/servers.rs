@@ -27,7 +27,7 @@ use crate::services::ssh_keys;
 
 mod databases;
 mod detail;
-mod setup;
+pub(super) mod setup;
 mod tabs;
 
 use detail::ServerDetail;
@@ -146,18 +146,16 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
 
     head::merge(Head::new().title("Add a server"));
 
-    Ok(inertia::render(
-        "Servers/Create",
-        props! {
-            local_server => super::local_server::choice(&user).await?,
-            postgres_versions => PostgresChoice::offered(),
-            postgres_default => POSTGRES_DEFAULT,
-            missing_address => crate::actions::connect::missing_address(),
-            attempt => laravel::str::uuid(),
-            pair_databases => server_pairs::choices(),
-            pair_servers => super::server_pairs::own::choices(user.current_team_id).await?,
-        },
-    ))
+    let mut props = props! {
+        postgres_versions => PostgresChoice::offered(),
+        postgres_default => POSTGRES_DEFAULT,
+        missing_address => crate::actions::connect::missing_address(),
+        attempt => laravel::str::uuid(),
+        pair_databases => server_pairs::choices(),
+        pair_servers => super::server_pairs::own::choices(user.current_team_id).await?,
+    };
+    super::local_server::add_choice(&mut props, &user).await?;
+    Ok(inertia::render("Servers/Create", props))
 }
 
 /// Records the server with its own SSH key pair. Provisioning starts from the server page once the

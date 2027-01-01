@@ -247,6 +247,8 @@ function Contents({ page, contents }: { page: ServerShowPageProps; contents: Ser
     );
 }
 
+const placeOfPanel = (server: ServerShowPageProps['server']) => (server.runs_panel ? 'Runs here' : null);
+
 /** What the machine is made of: it hardly ever changes, so it comes last. */
 function Machine({ page, under }: { page: ServerShowPageProps; under: boolean }) {
     const { server, contents } = page;
@@ -280,6 +282,7 @@ function Machine({ page, under }: { page: ServerShowPageProps; under: boolean })
                       name: partName(kind),
                       value: version,
                   }))),
+        { mark: <Logo wordmark={false} size={15} />, name: 'Sokmo panel', value: placeOfPanel(server) },
         { mark: <Logo wordmark={false} size={15} />, name: 'Sokmo agent', value: server.agent_version },
         { mark: <Line name="cpu" />, name: 'Specs', value: specs, more: room && `${room} disk` },
         {

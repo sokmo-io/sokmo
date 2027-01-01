@@ -37,6 +37,8 @@ pub struct ServerCard {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metrics_error: Option<String>,
     pub open_alerts: Vec<&'static str>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub runs_panel: bool,
     pub provision_step: i16,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command_expires_at: Option<Timestamp>,
@@ -192,6 +194,7 @@ impl ServerCard {
             role: server.role,
             database_count: hosted.as_ref().map(Vec::len),
             hosted,
+            runs_panel: server.runs_panel,
             provision_step: server.provision_step,
             command_expires_at,
             marks: None,

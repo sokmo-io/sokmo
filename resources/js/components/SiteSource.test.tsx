@@ -17,6 +17,7 @@ const state = vi.hoisted(() => ({
     selected: false,
     repository: 'acme/shop',
     name: null as string | null,
+    server: null as string | null,
     detection: {} as Detection | undefined,
 }));
 
@@ -78,7 +79,15 @@ vi.mock('@inertiajs/react', () => ({
     usePoll: () => ({ start: vi.fn(), stop: vi.fn() }),
     usePage: () => ({ url: state.url, props: {} }),
     useForm: (data: object) => ({
-        data: state.selected ? { ...data, repository: state.repository, branch: 'trunk', name: state.name } : data,
+        data: state.selected
+            ? {
+                  ...data,
+                  repository: state.repository,
+                  branch: 'trunk',
+                  name: state.name,
+                  ...(state.server && { server_id: state.server }),
+              }
+            : data,
         errors: {},
     }),
 }));
@@ -108,6 +117,7 @@ beforeEach(() => {
     state.url = '/sites/create';
     state.selected = false;
     state.name = null;
+    state.server = null;
     state.repository = 'acme/shop';
     state.detection = goApp;
 });
@@ -119,7 +129,8 @@ it('explains why database servers are missing from the picker', () => {
     expect(html).not.toContain('Search repositories');
     state.selected = true;
     const mixed = render(<Create {...naming} servers={[server]} github_connected has_database_servers />);
-    expect(mixed).toMatch(/role="combobox"[^>]*title="web"/);
+    expect(mixed).not.toMatch(/role="combobox"[^>]*title="web"/);
+    expect(mixed).toContain('Servers that only run databases can’t host sites');
     expect(mixed).not.toContain('value="db"');
 });
 
@@ -540,4 +551,24 @@ it('only offers database hosts in the selected app server’s project', () => {
         expect(html).toContain(id + '-database');
         expect(html).not.toContain(id === 'one' ? 'two-database' : 'one-database');
     }
+});
+
+it('asks again when the chosen server is gone and one other is left', () => {
+    state.selected = true;
+    state.server = 'gone';
+    const html = render(<Create {...naming} servers={[server]} github_connected />);
+    expect(html).toContain('Pick a ready server');
+});
+
+it('never asks for a single ready server, even when opened from its page', () => {
+    state.selected = true;
+    for (const url of ['/sites/create', '/sites/create?server=one']) {
+        state.url = url;
+        const html = render(<Create {...naming} github_connected servers={[server]} />);
+        expect(html).not.toMatch(/>Server<\/label>|Choose another server|Pick a ready server/);
+        expect(html).toContain('Use a temporary address');
+    }
+    expect(render(<Create {...naming} github_connected servers={[{ ...server, status: 'failed' }]} />)).toContain(
+        'None of your servers is ready yet',
+    );
 });

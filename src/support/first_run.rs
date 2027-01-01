@@ -7,6 +7,7 @@ use laravel::time::Timestamp;
 use serde::Serialize;
 
 use crate::actions::deployments::check_set_up;
+use crate::actions::local_server;
 use crate::models::{
     DeploymentStatus, DropletState, Membership, Runtime, ServerStatus, SetupStatus, SiteSetup, TeamRole, User,
 };
@@ -53,6 +54,8 @@ pub struct Step {
     /// Where to do it or watch it. Left out when the person can do neither there.
     #[serde(skip_serializing_if = "Option::is_none")]
     href: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    runs_panel: bool,
     /// The server or site it is about.
     #[serde(skip_serializing_if = "Option::is_none")]
     id: Option<Uuid>,
@@ -88,6 +91,7 @@ struct Progress {
     deployment_finished_at: Option<Timestamp>,
     server_id: Option<Uuid>,
     server_name: Option<String>,
+    runs_panel: Option<bool>,
     server_status: Option<ServerStatus>,
     server_unreachable: Option<bool>,
     server_reported: Option<bool>,
@@ -111,7 +115,11 @@ impl FirstRun {
         } else {
             managers(team_id).await?
         };
-        let steps = progress.steps(user, membership.role, site);
+        let choose_here = counts.servers_total == 0
+            && local_server::choice(user)
+                .await?
+                .is_some_and(|choice| choice.refusal.is_none());
+        let steps = progress.steps(user, membership.role, site, choose_here);
 
         Ok(Some(Self {
             hidden: membership.first_run_hidden_at.is_some(),
@@ -151,7 +159,7 @@ impl Progress {
                 (SELECT bool_or(test_error IS NULL) FROM storage_connections WHERE team_id = {team_id}) AS storage_works,
                 site.public_id AS site_id, site.runtime, site.name AS site_name, to_jsonb(site) AS setup,
                 site.deployment_id, site.deployment_status, site.deployment_finished_at,
-                server.public_id AS server_id, server.name AS server_name, server.status AS server_status,
+                server.public_id AS server_id, server.name AS server_name, server.status AS server_status, server.runs_panel,
                 server.metrics_failed_at IS NOT NULL AND server.metrics_failures >= 2 AS server_unreachable,
                 server.reported AS server_reported, server.droplet_state
             FROM (SELECT 1) AS team
@@ -197,8 +205,13 @@ impl Progress {
             .max_by_key(|(progress, site)| (progress.deploying(), *site == StepState::Done)))
     }
 
-    fn steps(self, user: &User, role: TeamRole, site: StepState) -> Vec<Step> {
+    fn steps(self, user: &User, role: TeamRole, site: StepState, choose_here: bool) -> Vec<Step> {
         let manage = role.can_manage();
+        let add_server = if choose_here {
+            "/sites/create"
+        } else {
+            "/servers/create"
+        };
         let (server, server_started) = self.server();
         let done_when = |done| if done { StepState::Done } else { StepState::Todo };
         let github = done_when(self.github_installed);
@@ -210,6 +223,7 @@ impl Progress {
             optional: false,
             allowed,
             started: false,
+            runs_panel: false,
             href: allowed.then(|| href.to_owned()),
             id: None,
             name: None,
@@ -234,9 +248,10 @@ impl Progress {
             ),
             Step {
                 started: server_started,
+                runs_panel: self.runs_panel.unwrap_or_default(),
                 id: self.server_id,
                 name: self.server_name,
-                ..step(StepKey::Server, server, manage, "/servers/create")
+                ..step(StepKey::Server, server, manage, add_server)
             },
             Step {
                 started: self.github_registered && !self.github_installed,

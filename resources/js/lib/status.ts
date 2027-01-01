@@ -280,6 +280,12 @@ export const provisionLabels = [
     'Switch to the Sokmo agent',
 ] as const;
 
+const localSetupLabels = ['Check this server', 'Install the agent', 'Sign in'] as const;
+
+/** The steps of a server's setup. The panel's own server needs only three. */
+export const setupLabels = (server: { runs_panel?: boolean }): readonly string[] =>
+    server.runs_panel ? localSetupLabels : provisionLabels;
+
 /**
  * Looks a status up in one of the tables above. A value the backend adds
  * later (or a typo) gets a neutral look instead of crashing the page.

@@ -116,6 +116,7 @@ export interface PaletteIndex {
 export type FirstRunKey = 'security' | 'server' | 'github' | 'site' | 'deploy' | 'notifications' | 'storage';
 
 export interface FirstRunStep {
+    runs_panel?: boolean;
     key: FirstRunKey;
     state: 'todo' | 'blocked' | 'running' | 'failed' | 'done';
     optional: boolean;

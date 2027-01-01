@@ -1,5 +1,19 @@
 # Connect servers that you have
 
+Your sites can run on the same server as the panel or on other servers.
+
+## On this server
+
+An owner of the first team can choose **On this server** under **Sites → Create a site** or **Servers → Add a server**.
+If the panel cannot use this server, the choice says why. Choose **On other servers** to connect a machine you own or
+create a new one.
+
+With just this server, stay on **Preparing this server**. Sokmo checks the server, installs its agent and signs in.
+If a step fails, follow the advice and press **Retry**. When the server is ready the page moves on to GitHub by itself.
+With one server for sites, the form uses it as soon as it is ready. You cannot remove the server that runs the panel.
+
+## On other servers
+
 Sokmo can use a server from any provider. You run one command on it, and Sokmo does the rest.
 
 ## What the server needs

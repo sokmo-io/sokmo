@@ -24,11 +24,13 @@ import { FormAlert } from '@/components/FormAlert';
 import { useRoomy } from '@/hooks/useWide';
 import { MissingAddress } from '@/components/MissingAddress';
 import { PostgresVersion, type PostgresChoice } from '@/components/PostgresVersion';
-import type { PanelAddress } from '@/types/pages';
+import { OnThisServer } from '@/components/LocalServer';
+import type { LocalServerChoice, PanelAddress } from '@/types/pages';
 import { handoff, type InstallCommand } from '@/lib/installCommand';
 import { named, Picker } from '@/components/Picker';
 
 interface ServersCreateProps extends Pick<OwnPairProps, 'attempt' | 'pair_databases' | 'pair_servers'> {
+    local_server?: LocalServerChoice;
     missing_address: PanelAddress | null;
     postgres_versions: PostgresChoice[];
     postgres_default: number;
@@ -38,6 +40,7 @@ export default function ServersCreate({
     postgres_versions,
     postgres_default,
     missing_address,
+    local_server,
     ...pair
 }: ServersCreateProps) {
     const { projects = [] } = usePage().props;
@@ -129,6 +132,7 @@ export default function ServersCreate({
                 title="Add a server"
             />
             <div className="grid min-w-0 grid-cols-1 gap-3.5">
+                {local_server && <OnThisServer server={local_server} />}
                 {missing_address && <MissingAddress address={missing_address} />}
                 <ServerSource current="existing" plan={plan} />
                 <ServerPlan

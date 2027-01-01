@@ -7,6 +7,11 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**Sites can run on the server of the panel.** The first question is where your sites run. Choose **On this server** and
+Sokmo prepares it in about a minute, without a second server and without a command. Later you can add other servers too.
+The panel's own server cannot be removed, and it needs 2 GB of memory for now
+([#493](https://github.com/sokmo-io/sokmo/issues/493)).
+
 **A restart of the server lets the panel finish first.** With sites on the same server, the panel's workers end their
 work before SSH, the web server, the databases and the sites stop ([#493](https://github.com/sokmo-io/sokmo/issues/493)).
 

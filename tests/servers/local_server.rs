@@ -199,6 +199,13 @@ async fn only_the_first_teams_owner_can_start(app: Application) -> laravel::Resu
     app.post("/servers/local").await.assert_redirect();
     for user in [&admin, &other] {
         app.post("/servers/local").acting_as(user).await.assert_forbidden();
+        for path in ["/sites/create", "/servers/create"] {
+            app.get(path)
+                .acting_as(user)
+                .await
+                .assert_inertia()
+                .missing("local_server");
+        }
     }
     assert_eq!(Server::query().count().await?, 0);
     Ok(())
@@ -234,6 +241,84 @@ async fn refused_before_saving_anything(app: Application) -> laravel::Result<()>
 }
 
 #[laravel::test]
+async fn the_first_site_offers_the_same_machine_as_add_server(app: Application) -> laravel::Result<()> {
+    let (owner, _) = support::owner().await?;
+    let machine = Machine::new()?;
+    app.swap(machine.local());
+    for path in ["/sites/create", "/servers/create"] {
+        app.get(path)
+            .acting_as(&owner)
+            .await
+            .assert_inertia()
+            .equals("local_server.state", "ready")
+            .equals("local_server.memory_mib", 1900)
+            .equals("local_server.web_server", "nginx");
+    }
+    app.get("/")
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .equals("first_run.steps.1.key", "server")
+        .equals("first_run.steps.1.href", "/sites/create");
+
+    machine.write(json!({"state":"ready","memory_mib":1024}))?;
+    app.get("/sites/create")
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .has("local_server.refusal")
+        .equals("first_run.steps.1.href", "/servers/create");
+    Ok(())
+}
+
+fn container() -> Application {
+    app::testing::configure().with_env("SOKMO_DOCKER", "true").create()
+}
+
+#[laravel::test(app = container)]
+async fn a_panel_in_a_container_does_not_offer_its_own_machine(app: Application) -> laravel::Result<()> {
+    let (owner, _) = support::owner().await?;
+    let machine = Machine::new()?;
+    app.swap(machine.local());
+    for path in ["/sites/create", "/servers/create"] {
+        app.get(path)
+            .acting_as(&owner)
+            .await
+            .assert_inertia()
+            .missing("local_server");
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_page_of_a_new_site_keeps_its_address_and_shows_the_setup(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let machine = Machine::new()?;
+    app.swap(machine.local());
+    let page = "/sites/create?domain=shop.example.com";
+    app.post("/servers/local")
+        .acting_as(&owner)
+        .from(page)
+        .form([("back", "1")])
+        .await
+        .assert_redirect_to(page);
+
+    // A server that only keeps databases cannot have the site.
+    Server::factory()
+        .recycle(&team)
+        .create()
+        .role(ServerRole::Database)
+        .await?;
+    app.get(page)
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .has("servers.0.local_setup");
+    Ok(())
+}
+
+#[laravel::test]
 async fn two_presses_make_one_server_and_one_job(app: Application) -> laravel::Result<()> {
     let queue = queue::fake();
     let (owner, team) = support::owner().await?;
@@ -246,13 +331,26 @@ async fn two_presses_make_one_server_and_one_job(app: Application) -> laravel::R
         .equals("local_server.state", "ready");
     let press = || async { app.post("/servers/local").acting_as(&owner).await };
     let (one, two) = tokio::join!(press(), press());
-    one.assert_redirect();
-    two.assert_redirect();
     assert_eq!(one.header("location"), two.header("location"));
     assert_eq!(Server::query().count().await?, 1);
     queue.assert_pushed_times::<ProvisionServer>(1);
     let server = Server::query().first_or_fail().await?;
     assert!(server.runs_panel);
+    one.assert_redirect_to(format!("/servers/{}", server.public_id));
+    app.get("/sites/create")
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .missing("local_server")
+        .equals("first_run.steps.1.runs_panel", true)
+        .equals("servers.0.local_setup.steps.0.label", "Check this server")
+        .equals("servers.0.local_setup.steps.1.label", "Install the agent")
+        .equals("servers.0.local_setup.steps.2.label", "Sign in");
+    app.get("/servers")
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .equals("servers.0.runs_panel", true);
     assert_eq!(server.team_id, team.id);
     assert_eq!(server.project_id, Project::resolve(team.id, None).await?.id);
     assert_eq!(server.name, "web-1");
@@ -294,9 +392,10 @@ async fn two_presses_make_one_server_and_one_job(app: Application) -> laravel::R
 async fn retry(app: &Application, owner: &User, server: &Server) -> laravel::Result<Server> {
     app.post(format!("/servers/{}/provision", server.public_id))
         .acting_as(owner)
+        .from("/sites/create")
         .json(json!({}))
         .await
-        .assert_redirect();
+        .assert_redirect_to("/sites/create");
     let current = Server::find_or_fail(server.id).await?;
     assert_eq!(current.status, ServerStatus::Provisioning);
     assert_eq!(current.agent_key(), server.agent_key());
@@ -322,6 +421,12 @@ async fn silence_and_failure_retry_the_saved_key_then_sign_in_and_start_waiting_
         server = machine.run(&app, &server, answer, state).await?;
         assert_eq!(server.status, ServerStatus::Failed);
         assert!(server.provision_error.as_ref().unwrap().contains(reason));
+        app.get("/sites/create")
+            .acting_as(&owner)
+            .await
+            .assert_inertia()
+            .equals("servers.0.local_setup.error", server.provision_error.clone().unwrap())
+            .equals("servers.0.local_setup.steps.1.status", "failed");
         assert!(runner.keys().is_empty());
         assert_eq!(server.ssh_port, 22);
         server = retry(&app, &owner, &server).await?;
@@ -353,6 +458,12 @@ async fn silence_and_failure_retry_the_saved_key_then_sign_in_and_start_waiting_
     assert_eq!(done.status, ServerStatus::Ready);
     assert_eq!(done.ssh_user, "sokmo");
     assert_eq!(done.ssh_port, 2222);
+    app.get("/sites/create")
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .missing("local_server")
+        .missing("servers.0.local_setup");
     assert_eq!(done.provision_step, 3);
     assert_eq!(done.provision_steps().count().await?, 3);
     assert_eq!(done.ip_address.to_string(), "203.0.113.8", "the address of today");

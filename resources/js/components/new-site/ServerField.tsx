@@ -1,5 +1,5 @@
 import { Button } from '@/components/Button';
-import { Field } from '@/components/Field';
+import { Field, ValidationMessage } from '@/components/Field';
 import { Icon, type IconSource } from '@/components/Icon';
 import { Alert } from '@/components/icons';
 import { partName } from '@/components/icons/Chips';
@@ -10,6 +10,8 @@ import { databaseFields, isReady } from '@/lib/newSite';
 import { roomiest } from '@/lib/serverRoom';
 import type { PublicId, ServerOption } from '@/types/models';
 import type { NewSite } from './useNewSite';
+
+const databaseNote = 'Servers that only run databases can’t host sites, so they are not listed.';
 
 const serverState: Record<string, string> = {
     waiting: 'Waiting for setup',
@@ -95,6 +97,18 @@ export function ServerField({
 }) {
     const { start, form, set, php, php_version, server, projects, showProject, onTemporary, opened } = site;
     const { fromServer, ready } = start;
+    const warning = php && server && !form.errors.server_id && (
+        <PhpOnServer server={server} version={php_version} full={site.redis.phpFull} />
+    );
+    if (servers.length === 1 && ready.length === 1 && form.data.server_id === ready[0].id) {
+        return (
+            <>
+                {form.errors.server_id && <ValidationMessage>{form.errors.server_id}</ValidationMessage>}
+                {hidesDatabaseServers && <p className="text-xs text-fg-muted">{databaseNote}</p>}
+                {warning}
+            </>
+        );
+    }
     const { listed, suggested } = serversFor(site, servers);
     const mixed = new Set(servers.map((one) => one.web_server)).size > 1;
     const known = !opened.otherServer && server?.id === fromServer?.id && !form.errors.server_id ? server : undefined;
@@ -133,10 +147,7 @@ export function ServerField({
                             value={form.data.server_id}
                             placeholder="Pick a ready server"
                             searchPlaceholder="Find a server"
-                            note={
-                                hidesDatabaseServers &&
-                                'Servers that only run databases can’t host sites, so they are not listed.'
-                            }
+                            note={hidesDatabaseServers && databaseNote}
                             options={listed.map((server) => ({
                                 value: server.id,
                                 label: server.name,
@@ -171,9 +182,7 @@ export function ServerField({
                             onChange={choose}
                         />
                     )}
-                    {php && server && !form.errors.server_id && (
-                        <PhpOnServer server={server} version={php_version} full={site.redis.phpFull} />
-                    )}
+                    {warning}
                 </>
             )}
         </Field>

@@ -36,7 +36,7 @@ pub(super) struct RootKeyRow {
 }
 
 #[derive(Serialize)]
-pub(super) struct ProvisionStepRow {
+pub(in crate::http::handlers) struct ProvisionStepRow {
     position: i16,
     label: String,
     status: StepStatus,
@@ -150,7 +150,10 @@ async fn root_key_choices(
 }
 
 /// The steps as they went, or those that come. Only people who manage servers see what a step printed.
-pub(super) async fn steps(server: &Server, can_manage: bool) -> laravel::Result<Vec<ProvisionStepRow>> {
+pub(in crate::http::handlers) async fn steps(
+    server: &Server,
+    can_manage: bool,
+) -> laravel::Result<Vec<ProvisionStepRow>> {
     let rows = server.provision_steps().order_by(ProvisionStep::position).get().await?;
     if rows.is_empty() {
         return Ok(steps_to_come(server));
