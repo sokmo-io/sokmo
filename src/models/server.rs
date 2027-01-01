@@ -89,7 +89,12 @@ pub struct Server {
     #[default]
     pub project_id: u64,
     pub name: String,
-    /// The address Sokmo connects to.
+    /// At most one server across all teams runs this panel. No request can set this mark.
+    /// It stays in the panel even when the machine stops answering.
+    #[default]
+    #[serde(skip)]
+    pub runs_panel: bool,
+    /// The server's address on the network, also when SSH stays on this machine.
     pub ip_address: IpAddr,
     /// The public address of the other family: IPv6 beside IPv4, or IPv4 beside IPv6.
     pub second_ip_address: Option<IpAddr>,
@@ -223,6 +228,10 @@ pub struct Server {
 }
 
 impl laravel::model::Hooks for Server {
+    async fn deleting(&self) -> laravel::Result<()> {
+        self.ensure_removable()
+    }
+
     async fn creating(server: &mut laravel::model::Draft<Self>) -> laravel::Result<()> {
         if server.get(Server::project_id).is_none()
             && let Some(team_id) = server.get(Server::team_id)
@@ -236,6 +245,22 @@ impl laravel::model::Hooks for Server {
 
 impl Server {
     pub const UNKNOWN: &str = "This panel does not recognise the server settings. Update the panel first.";
+
+    pub(crate) fn ensure_removable(&self) -> laravel::Result<()> {
+        if self.runs_panel {
+            laravel::validation::invalid!(server => "This server runs the Sokmo panel and cannot be removed.");
+        }
+        Ok(())
+    }
+
+    /// Only for SSH from the panel. Visitors, other servers and people signing in use the saved address.
+    pub fn ssh_address(&self) -> IpAddr {
+        if self.runs_panel {
+            std::net::Ipv4Addr::LOCALHOST.into()
+        } else {
+            self.ip_address
+        }
+    }
 
     pub fn known_status(&self) -> ServerStatus {
         if self.role == ServerRole::Unknown || self.web_server == WebServer::Unknown {

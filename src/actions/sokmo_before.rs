@@ -69,7 +69,11 @@ impl OldAgent {
             && let Some(other) = Server::first_where(Server::public_id.eq(id)).await?
             && other.agent_key().as_ref() == Some(&self.key)
         {
-            return Ok(Some(refusal_of(&other.name, other.team_id == server.team_id)));
+            return Ok(Some(refusal_of(
+                &other.name,
+                other.team_id == server.team_id,
+                other.runs_panel,
+            )));
         }
         self.held_by_any(server).await
     }
@@ -78,15 +82,15 @@ impl OldAgent {
     async fn held_by_any(&self, server: &Server) -> laravel::Result<Option<String>> {
         let own = i64::try_from(server.id).unwrap_or(i64::MAX);
         let team = i64::try_from(server.team_id).unwrap_or(i64::MAX);
-        let others: Vec<(i64, String, Encrypted<String>)> = db::table("servers")
-            .select(["team_id", "name", "agent_private_key"])
+        let others: Vec<(i64, String, bool, Encrypted<String>)> = db::table("servers")
+            .select(["team_id", "name", "runs_panel", "agent_private_key"])
             .filter(col("id").ne(own) & col("agent_private_key").is_not_null())
             .get()
             .await?;
         let holder = others
             .iter()
-            .find(|(_, _, private)| fingerprint_of(private).as_ref() == Some(&self.key));
-        Ok(holder.map(|(other, name, _)| refusal_of(name, *other == team)))
+            .find(|(_, _, _, private)| fingerprint_of(private).as_ref() == Some(&self.key));
+        Ok(holder.map(|(other, name, runs_panel, _)| refusal_of(name, *other == team, *runs_panel)))
     }
 
     /// Steps 7 and 8 refuse another choice than the one that is there.
@@ -140,9 +144,58 @@ fn fingerprint_of(private: &str) -> Option<String> {
     ssh_keys::fingerprint(&ssh_keys::public_key(private).ok()?)
 }
 
+/// Why this machine cannot be another server of the team: it is one already. Another team is not looked at,
+/// because anybody can read the host key of a server and report it. Only the panel's own machine is refused to all.
+pub(super) async fn the_same_machine(
+    host_key: &str,
+    before: Option<&OldAgent>,
+    server: &Server,
+) -> laravel::Result<Option<String>> {
+    let Some(fingerprint) = ssh_keys::fingerprint(host_key) else {
+        return Ok(None);
+    };
+    if runs_the_panel(server, &fingerprint).await? {
+        return Ok(Some(format!("{PANEL_MACHINE} Run the command on another server.")));
+    }
+    let name = known_as(server, &fingerprint).await?;
+    if name.is_none()
+        && let Some(old) = before
+    {
+        return old.still_here(server).await;
+    }
+    Ok(name.map(|name| format!("This machine is in Sokmo already, as {name}. Run the command on another server.")))
+}
+
+/// The name of another server of the team with this host key.
+pub(crate) async fn known_as(server: &Server, fingerprint: &str) -> laravel::Result<Option<String>> {
+    // Two commands can run on one machine at the same time.
+    laravel::db::query!("SELECT pg_advisory_xact_lock(hashtextextended({fingerprint}, 472))")
+        .statement()
+        .await?;
+    Server::query()
+        .filter(Server::team_id.eq(server.team_id) & Server::id.ne(server.id))
+        .filter(Server::host_key_fingerprint.eq(fingerprint))
+        .order_by(Server::id)
+        .value(Server::name)
+        .await
+}
+
+pub(crate) const PANEL_MACHINE: &str = "This machine runs the Sokmo panel.";
+
+/// Whether another server with this host key, of any team, is the machine that the panel runs on.
+pub(crate) async fn runs_the_panel(server: &Server, fingerprint: &str) -> laravel::Result<bool> {
+    Server::query()
+        .filter(Server::runs_panel.eq(true) & Server::id.ne(server.id))
+        .filter(Server::host_key_fingerprint.eq(fingerprint))
+        .exists()
+        .await
+}
+
 /// Another team is not named.
-fn refusal_of(name: &str, same_team: bool) -> String {
-    if same_team {
+fn refusal_of(name: &str, same_team: bool, runs_panel: bool) -> String {
+    if runs_panel {
+        format!("{PANEL_MACHINE} Run the command on another server.")
+    } else if same_team {
         format!("This machine is in Sokmo already, as {name}. Run the command on another server.")
     } else {
         "This machine is in Sokmo already, in another team. Remove it there first, or use another server.".to_owned()
@@ -232,6 +285,16 @@ pub fn met_by_setup(reason: &str) -> Option<OldAgent> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_panel_machine_is_never_suggested_for_removal() {
+        for same_team in [true, false] {
+            assert_eq!(
+                refusal_of("web-1", same_team, true),
+                "This machine runs the Sokmo panel. Run the command on another server."
+            );
+        }
+    }
 
     #[test]
     fn a_step_names_what_it_met() {

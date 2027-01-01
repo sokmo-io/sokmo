@@ -546,7 +546,7 @@ pub(crate) struct DatabaseHostKey(String, laravel::Error);
 /// An error about the host key has only the address, and the setup has two servers.
 fn name_host(error: laravel::Error, server: &Server) -> laravel::Error {
     match error.downcast_ref() {
-        Some(RunnerError::HostKeyMismatch { host }) if *host == server.ip_address.to_string() => {
+        Some(RunnerError::HostKeyMismatch { host }) if *host == server.ssh_address().to_string() => {
             DatabaseHostKey(server.name.clone(), error).into()
         }
         _ => error,

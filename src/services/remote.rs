@@ -9,6 +9,10 @@
 //!
 //! Only the connect report or a fingerprint verified by the owner can establish a pin.
 //! Every login uses strict checking against a private, per-server known_hosts file.
+//!
+//! On the panel's own machine, scans, commands and log streams use the saved SSH port on 127.0.0.1.
+//! The same address names the pinned key in known_hosts. After a restore on a different machine,
+//! SSH refuses its new host key before any command runs.
 
 use std::io::Write;
 use std::net::{IpAddr, SocketAddr};
@@ -328,7 +332,7 @@ impl Remote for SshRemote {
             "ed25519",
             "-p",
             &server.ssh_port.to_string(),
-            &server.ip_address.to_string(),
+            &server.ssh_address().to_string(),
         ])
         .kill_on_drop(true);
         let output = tokio::time::timeout(Duration::from_secs(8), scan.output())
@@ -352,7 +356,7 @@ impl Remote for SshRemote {
         let private_key = private_key(server)?;
         let key = write_key_file(private_key)?;
         let target = ServerTarget {
-            host: server.ip_address.to_string(),
+            host: server.ssh_address().to_string(),
             port: u16::try_from(server.ssh_port).map_err(|_| laravel::Error::msg("The SSH port is not valid."))?,
             user: server.ssh_user.clone(),
             key_path: key.path().to_owned(),

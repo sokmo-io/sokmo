@@ -699,3 +699,57 @@ async fn a_kind_of_server_from_a_newer_sokmo_is_not_connected(app: Application) 
 async fn a_web_server_from_a_newer_sokmo_is_not_put_away(app: Application) -> laravel::Result<()> {
     refuses_what_it_does_not_know(app, "database", ["database", "unknown"]).await
 }
+
+#[laravel::test(app=panel)]
+async fn no_team_can_connect_the_panel_machine_again(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let (other, _) = support::owner().await?;
+    let (mut server, key) = managed(&team, "web-1").await?;
+    update!(server { runs_panel: true }).await?;
+    for (user, id) in [(&owner, json!(server.public_id)), (&other, Value::Null)] {
+        let (_, url) = draft(&app, user, "app", "caddy").await?;
+        let mut body = report(user, json!([])).await?;
+        body["before"] = before(&key, ID, "app");
+        body["before"]["id"] = id;
+        body["asks"] = json!(true);
+        body["installed"] = json!(false);
+        let reply = send(&app, &url, &body).await;
+        assert!(reply.get("add_key").is_none());
+        assert_eq!(reply["proceed"], false);
+        assert_eq!(
+            reply["message"],
+            "This machine runs the Sokmo panel. Run the command on another server."
+        );
+    }
+    queue.assert_nothing_pushed();
+    Ok(())
+}
+
+/// The file with the agent's key can be gone, so the machine is known by its own key too.
+#[laravel::test(app=panel)]
+async fn no_team_can_connect_the_panel_machine_without_its_agent_key_either(app: Application) -> laravel::Result<()> {
+    let (owner, team) = support::owner().await?;
+    let (other, _) = support::owner().await?;
+    let mut body = report(&other, json!([])).await?;
+    body["asks"] = json!(true);
+    body["installed"] = json!(false);
+    let fingerprint = ssh_keys::fingerprint(body["host_key"].as_str().unwrap());
+    let (mut server, _) = managed(&team, "web-1").await?;
+    update!(server {
+        runs_panel: true,
+        host_key_fingerprint: fingerprint
+    })
+    .await?;
+    for user in [&owner, &other] {
+        let (_, url) = draft(&app, user, "app", "caddy").await?;
+        let reply = send(&app, &url, &body).await;
+        assert!(reply.get("add_key").is_none());
+        assert_eq!(reply["proceed"], false);
+        assert_eq!(
+            reply["message"],
+            "This machine runs the Sokmo panel. Run the command on another server."
+        );
+    }
+    Ok(())
+}
