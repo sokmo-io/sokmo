@@ -16,8 +16,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
-use crate::http::handlers::overview;
-use crate::models::{ActorType, AuditLog, RememberedDevice, User};
+use crate::http::handlers::{invitations::INTENDED, overview, sites};
+use crate::models::{ActorType, AuditLog, RememberedDevice, TeamRole, User};
 use crate::services::{confirmation, cookies, known_browsers};
 use crate::support::user_agent;
 
@@ -103,19 +103,27 @@ pub async fn sign_in_first_time(
     user: &User,
     next: Redirect,
 ) -> laravel::Result<Response> {
-    let session = request.session()?;
-    session.invalidate()?;
-    begin(auth, session, user).await?;
-    let known = known_browsers::remember(request, &user.email)?;
-    Ok(without_cookie(next.into_response().with_cookie(known)))
+    request.session()?.invalidate()?;
+    sign_in_to(auth, request, user, false, next).await
 }
 
 /// Finishes a sign-in after every factor has passed.
 pub async fn sign_in(auth: &Auth<User>, request: &Request, user: &User, remember: bool) -> laravel::Result<Response> {
+    let next = landing(request, user).await?;
+    sign_in_to(auth, request, user, remember, next).await
+}
+
+pub(crate) async fn sign_in_to(
+    auth: &Auth<User>,
+    request: &Request,
+    user: &User,
+    remember: bool,
+    next: Redirect,
+) -> laravel::Result<Response> {
     let session = request.session()?;
     begin(auth, session, user).await?;
 
-    let response = Redirect::intended(overview::show, ())
+    let response = next
         .into_response()
         .with_cookie(known_browsers::remember(request, &user.email)?);
     // A device must not sign in someone who is in no team, so it is not remembered either.
@@ -150,6 +158,40 @@ pub async fn sign_in(auth: &Auth<User>, request: &Request, user: &User, remember
         },
     );
     Ok(response.with_cookie(device_cookie(device.public_id, &secret, device.expires_at)))
+}
+
+async fn landing(request: &Request, user: &User) -> laravel::Result<Redirect> {
+    // Opening the panel while signed out saves the full URL of the root.
+    if let Some(url) = request.session()?.pull::<String>(INTENDED)
+        && url != "/"
+        && url != format!("{}/", request.origin())
+    {
+        return Ok(Redirect::to(url));
+    }
+
+    // Every factor has passed and a recovery code may be spent, so this question never stops the sign-in.
+    let sites_first = sites_first(user).await.unwrap_or_else(|error| {
+        laravel::report(error);
+        false
+    });
+    Ok(if sites_first {
+        redirect!(sites::index)
+    } else {
+        redirect!(overview::show)
+    })
+}
+
+/// Whether the team has sites, and one server for everything: the one of the panel.
+async fn sites_first(user: &User) -> laravel::Result<bool> {
+    let (user_id, team_id) = (i64::try_from(user.id)?, i64::try_from(user.current_team_id)?);
+    let role = db::query!(
+        "SELECT role FROM team_user WHERE user_id = {user_id} AND team_id = {team_id}
+         AND EXISTS (SELECT 1 FROM sites WHERE team_id = {team_id})
+         AND (SELECT count(*) = 1 AND bool_and(runs_panel) FROM servers WHERE team_id = {team_id})"
+    )
+    .scalar::<TeamRole>()
+    .await?;
+    Ok(role.is_some_and(TeamRole::can_view))
 }
 
 /// Whether this session may go on: nobody signed it out from elsewhere, and its device, if it has

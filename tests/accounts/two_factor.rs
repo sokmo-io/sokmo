@@ -1,6 +1,6 @@
 use crate::support::{SignsIn as _, own_database};
 use app::http::handlers::two_factor_challenges::PendingLogin;
-use app::models::{AuditLog, TeamRole, User};
+use app::models::{AuditLog, Team, TeamRole, User};
 use laravel::model::update;
 use laravel::testing::prelude::*;
 use totp_rs::{Builder, Secret};
@@ -253,6 +253,26 @@ async fn turning_two_factor_on_needs_a_working_code(app: Application) -> laravel
     assert!(enabled.has_two_factor());
     assert_eq!(enabled.two_factor_recovery_codes.as_deref().map_or(0, Vec::len), 8);
 
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_team_on_the_panel_server_lands_on_sites_after_the_code(app: Application) -> laravel::Result<()> {
+    let (user, secret) = owner_with_two_factor().await?;
+    let team = Team::find_or_fail(user.current_team_id).await?;
+    crate::support::server_with_site(&team, true).await?;
+    let login = app
+        .post("/login")
+        .form([("email", user.email.as_str()), ("password", "password")])
+        .await;
+    login.assert_redirect_to("/two-factor-challenge").assert_guest();
+
+    app.post("/two-factor-challenge")
+        .with_cookies_from(&login)
+        .form([("code", code_for(&secret, now()))])
+        .await
+        .assert_authenticated_as(&user)
+        .assert_redirect_to("/sites");
     Ok(())
 }
 

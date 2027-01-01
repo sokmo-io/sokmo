@@ -11,6 +11,7 @@ mod first_run;
 mod forms;
 mod indexes;
 mod lost_answers;
+mod one_server;
 mod outside_hosts;
 mod overview;
 mod pages;

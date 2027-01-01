@@ -66,6 +66,7 @@ use crate::http::php_sites::{PhpChoices, PhpFilter, PhpQuery};
 use crate::http::resources::{
     DatabaseCopy, DeploymentRow, METRICS_FRESH_SECONDS, OtherCopies, ProjectRef, PulseCheck, SiteDetail,
 };
+use crate::http::server_marks::PanelServer;
 use crate::http::server_programs::SetupDatabase;
 use crate::http::site_protection::SiteProtection;
 use crate::jobs::SetUpSite;
@@ -333,7 +334,8 @@ pub async fn index(
     let whole = php.is_none() && !changes.is_partial();
     let php_choices = whole.then(|| PhpChoices::of(&sites));
     let mut php_changed = php.map(|php| php.changed(&sites)).unwrap_or_default();
-    let servers = Server::in_project(team.id, None).order_by(Server::name).get().await?;
+    let mut servers = Server::in_project(team.id, None).order_by(Server::name).get().await?;
+    let panel_server = Box::pin(PanelServer::for_sites(team.id, &mut servers)).await?;
     let unreachable_servers: Vec<_> = servers
         .iter()
         .filter_map(|server| {
@@ -390,6 +392,7 @@ pub async fn index(
             }),
             sites => changes.prop(sites),
             sites_total,
+            panel_server => inertia::always(panel_server),
             unreachable_servers,
             read_at => changes.read_at,
         },

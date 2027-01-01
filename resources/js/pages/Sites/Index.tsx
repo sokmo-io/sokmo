@@ -1,9 +1,12 @@
-import { Plus } from '@/components/icons';
-import { usePage } from '@inertiajs/react';
+import { ChevronRight, Plus } from '@/components/icons';
+import { Link, usePage } from '@inertiajs/react';
 import { useMemo } from 'react';
 
+import { StatusPill } from '@/components/Badge';
 import { Button } from '@/components/Button';
+import { Card } from '@/components/Card';
 import { SitesEmpty } from '@/components/FirstRun';
+import { Icon } from '@/components/Icon';
 import { SelectButton } from '@/components/MoveToProject';
 import { PageHeader } from '@/components/PageHeader';
 import { phpSentence } from '@/components/php/PhpFilters';
@@ -15,9 +18,31 @@ import { usePhpSites } from '@/hooks/usePhpSites';
 import { useSelection } from '@/hooks/useSelection';
 import { useRoomy } from '@/hooks/useWide';
 import { formatNumber, plural } from '@/lib/format';
+import { listedLook } from '@/lib/serverState';
 import type { SitesIndexPageProps } from '@/types/pages';
 
+function PanelServer({ server }: { server: SitesIndexPageProps['panel_server'] }) {
+    if (!server) return null;
+    const { label, tone } = listedLook(server);
+    return (
+        <Card>
+            <Link
+                href={`/servers/${server.id}`}
+                className="flex min-h-11 items-center gap-2 rounded-lg px-4 text-title hover:bg-hover"
+            >
+                <Icon name="server" size={16} className="shrink-0 text-fg-2" />
+                <span className="min-w-0 flex-1 truncate" title={server.name}>
+                    {server.name}
+                </span>
+                <StatusPill tone={tone}>{label}</StatusPill>
+                <ChevronRight size={16} aria-hidden="true" className="shrink-0 text-fg-muted" />
+            </Link>
+        </Card>
+    );
+}
+
 export default function SitesIndex({
+    panel_server,
     sites,
     unreachable_servers,
     project,
@@ -73,6 +98,7 @@ export default function SitesIndex({
                 }
             />
 
+            <PanelServer server={panel_server} />
             {canMove && !roomy ? (
                 <div className="flex gap-2">
                     <ProjectFilter project={project} className="max-w-none min-w-0 flex-1" />
@@ -88,6 +114,7 @@ export default function SitesIndex({
             ) : (
                 <SitesList
                     sites={sites}
+                    showServer={!panel_server}
                     unreachable={unreachable_servers}
                     project={project}
                     php={php}

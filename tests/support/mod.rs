@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use app::actions::deployments::{self, Actor};
 use app::models::{
-    Deployment, DeploymentStatus, DeploymentStep, Release, Site, StepStatus, Team, TeamRole, Trigger, User,
+    Deployment, DeploymentStatus, DeploymentStep, Release, Server, Site, StepStatus, Team, TeamRole, Trigger, User,
 };
 use app::services::github::GitHub;
 use laravel::model::update;
@@ -43,6 +43,16 @@ pub async fn member(role: TeamRole) -> laravel::Result<(User, Team)> {
 
 pub async fn owner() -> laravel::Result<(User, Team)> {
     member(TeamRole::Owner).await
+}
+
+pub async fn server_with_site(team: &Team, runs_panel: bool) -> laravel::Result<Server> {
+    let server = Server::factory().recycle(team).create().runs_panel(runs_panel).await?;
+    Site::factory()
+        .recycle(team)
+        .for_(Site::server, &server)
+        .create()
+        .await?;
+    Ok(server)
 }
 
 /// A site in the team that serves `count` releases' newest one, oldest first in the returned list...

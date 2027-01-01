@@ -389,6 +389,7 @@ async fn an_existing_account_signs_in_first_and_comes_back(app: Application) -> 
 #[laravel::test]
 async fn someone_new_creates_an_account_and_is_in(app: Application) -> laravel::Result<()> {
     let (owner, team) = support::owner().await?;
+    support::server_with_site(&team, true).await?;
     let link = token(&app, &owner, EMAIL, "viewer").await;
     let browser = open(&app, None, &link).await;
     let invitation = TeamInvitation::query().value(TeamInvitation::public_id).await?;

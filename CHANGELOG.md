@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**With one server that also runs the panel, Sokmo opens Sites after you sign in.** A row above the list shows the
+server and how it is, and leads to its page. **Overview** stays in the menu
+([#493](https://github.com/sokmo-io/sokmo/issues/493)).
+
 **Server and site pages still open after an update goes back.** A database program in a state that only a newer version
 knows shows as **Unknown**, and the other programs keep working. Answers for visitors that this version cannot read stay
 as they are until you update Sokmo ([#1280](https://github.com/sokmo-io/sokmo/issues/1280)).
