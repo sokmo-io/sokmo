@@ -301,6 +301,8 @@ EOF
     echo "== An update under running sites"
     fake_site phptest 8.5
     fake_site phpold 8.4
+    # The agent starts everything again that is younger than ten seconds.
+    sleep 12
     worker=$(main_pid phptest-worker@1.service)
     old=$(main_pid phpold-worker@1.service)
     check "the reinstall works" apt-get install -yq --reinstall php8.5-cli php8.5-fpm
