@@ -7,7 +7,6 @@ use tabs::{SiteAddress, SiteTab, moved};
 use workers::{daemons, refuse_workers};
 
 use std::collections::{BTreeSet, HashMap};
-use std::slice::from_mut;
 use std::sync::Arc;
 
 use laravel::db;
@@ -771,8 +770,9 @@ pub async fn show(
     }
 
     let tab = address.tab.unwrap_or(SiteTab::Overview);
-    tab.check(&site).await?;
-    head::merge(Head::new().title(tab.title(&site.name)));
+    if let Some(page) = tab.open(&site).await? {
+        return Ok(page);
+    }
 
     let site_id = site.id;
     let team_id = site.team_id;
@@ -790,10 +790,7 @@ pub async fn show(
         props! {
             tab,
             site => inertia::lazy(page.callback(async |page| {
-                let mut site = page.with_server().await?.clone();
-                site.load_missing(SiteDetail::relations()).await?;
-                Site::load_latest_check(from_mut(&mut site)).await?;
-                SiteDetail::load(&site).await
+                tabs::detail(page.with_server().await?.clone()).await
             })),
             deploy_news => inertia::optional(page.callback(async move |page| {
                 deployments::news(&page.site, tab == SiteTab::Build).await

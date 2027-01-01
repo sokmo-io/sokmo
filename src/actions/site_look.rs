@@ -15,7 +15,7 @@ use sokmo_engine::look::{LoginLook, SiteLook, UnitLook, UnitState};
 use super::database_logins;
 use super::domain_way::{Told, Way};
 use super::log_sources::has_agent;
-use crate::models::{HealthCheck, Server, ServerMetric, Site, SiteStatus};
+use crate::models::{HealthCheck, Runtime, Server, ServerMetric, Site, SiteStatus};
 use crate::notifications::SiteMonitor;
 use crate::services::commands::capture_data;
 use crate::services::dns;
@@ -137,7 +137,7 @@ struct Asked {
 impl WhereItStops {
     /// `None` for a site that is not down.
     pub async fn load(site: &Site) -> laravel::Result<Option<Self>> {
-        if site.status != SiteStatus::Down || site.removing() {
+        if site.runtime == Runtime::Unknown || site.status != SiteStatus::Down || site.removing() {
             return Ok(None);
         }
         let since = SiteMonitor::query()

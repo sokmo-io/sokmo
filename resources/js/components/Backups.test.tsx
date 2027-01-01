@@ -1899,3 +1899,13 @@ it('links an unfinished weekly test to the database server without giving the ba
     expect(card.textContent).not.toContain('did not restore');
     expect(card.querySelector('a')?.getAttribute('href')).toBe('/servers/db-1');
 });
+
+it('keeps a newer language out of the backup plan for neighbouring sites', () => {
+    const put = vi.spyOn(router, 'put').mockImplementation(() => {});
+    const sites = [site(1, { runtime: 'unknown' }), site(2)];
+    act(() => root.render(<BackupsIndex {...props} view="sites" sites={sites} />));
+    expect(button('Turn on for all 2')).toBeUndefined();
+    act(() => button('Turn on backups')!.click());
+    submit();
+    expect(sent(put)[1]).toMatchObject({ sites: ['site-2'] });
+});

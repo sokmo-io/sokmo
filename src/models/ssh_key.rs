@@ -4,7 +4,7 @@ use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use sokmo_engine::agent::is_ssh_key_line;
 
-use crate::models::{Site, TeamRole, User, team_access};
+use crate::models::{Site, TeamRole, User};
 
 /// A person's public key, available for site grants or owner access during server setup.
 #[model(route_key = "public_id")]
@@ -100,7 +100,7 @@ impl SshKeyPolicy {
 
     /// Owners and admins decide who may log in to a site's server account.
     pub async fn grant(user: &User, site: &Site) -> laravel::Result<Access> {
-        team_access(user, site.team_id, TeamRole::can_manage).await
+        site.work_access(user, TeamRole::can_manage).await
     }
 }
 

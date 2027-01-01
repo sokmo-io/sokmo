@@ -1288,6 +1288,7 @@ export interface SiteEnvironmentPageProps {
 export type DeploymentResult = 'running' | 'failed' | 'rolled_back' | 'succeeded';
 
 export interface SiteOption {
+    runtime?: Runtime;
     id: PublicId;
     name: string;
     domain: string;

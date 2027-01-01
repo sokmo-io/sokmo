@@ -85,7 +85,9 @@ impl ChangeMainDomain {
                 return Ok(Claim::Gone);
             };
             let server = Server::query().lock_for_update().find_or_fail(site.server_id).await?;
-            let mut site = Site::query().lock_for_update().find_or_fail(site.id).await?;
+            let Some(mut site) = Site::for_work().lock_for_update().find(site.id).await? else {
+                return Ok(Claim::Gone);
+            };
             let mut change = SiteDomainChange::query()
                 .lock_for_update()
                 .find_or_fail(change.id)
@@ -134,7 +136,9 @@ impl ChangeMainDomain {
             if change.state != DomainChangeState::Queued {
                 return Ok(());
             }
-            let site = Site::find_or_fail(change.site_id).await?;
+            let Some(site) = Site::for_job(change.site_id).await? else {
+                return Ok(());
+            };
             fail(&mut change, &site, reason).await
         })
         .await
@@ -145,7 +149,9 @@ impl ChangeMainDomain {
             let Some(change) = SiteDomainChange::find(self.change_id).await? else {
                 return Ok(());
             };
-            let mut site = Site::query().lock_for_update().find_or_fail(change.site_id).await?;
+            let Some(mut site) = Site::for_work().lock_for_update().find(change.site_id).await? else {
+                return Ok(());
+            };
             let mut change = SiteDomainChange::query()
                 .lock_for_update()
                 .find_or_fail(change.id)

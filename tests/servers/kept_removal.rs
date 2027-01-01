@@ -293,3 +293,26 @@ async fn a_silent_server_does_not_take_the_answer_of_another(app: Application) -
     assert!(kept_databases::names_on(second.id).await?.is_empty());
     Ok(())
 }
+
+#[laravel::test]
+async fn a_site_of_a_newer_version_stops_the_removal_before_any_server_is_asked(
+    app: Application,
+) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    let (owner, web, _, site) = Box::pin(lost_answer(&app)).await?;
+    let id = site.id.cast_signed();
+    laravel::db::query!("UPDATE sites SET runtime = 'future' WHERE id = {id}")
+        .update()
+        .await?;
+    let runner = FakeRemote::new().install(&app);
+    app.delete(format!("/servers/{}", web.public_id))
+        .signed_in_as(&owner)
+        .json(json!({"confirmation": web.name, "logins": []}))
+        .await
+        .assert_invalid_messages(&[(
+            "server",
+            "Sokmo cannot read the language of a site on this server. Update Sokmo before removing the server.",
+        )]);
+    assert!(runner.keys().is_empty());
+    Ok(())
+}

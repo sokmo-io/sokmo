@@ -1,13 +1,17 @@
 //! The settings that Sokmo gives an app without being asked.
 
+use sokmo_engine::Runtime;
 use url::Url;
 
 use super::{databases, environments};
-use crate::models::{Runtime, Site};
+use crate::models::Site;
 
 /// The `.env` every new site starts with (`ops/templates/README.md`). Keys the owner already set
 /// are kept.
 pub fn values(site: &Site, database_url: Option<&str>) -> Vec<(&'static str, String)> {
+    let Ok(runtime) = Runtime::try_from(site.runtime) else {
+        return Vec::new();
+    };
     let mut values = vec![
         ("APP_ENV", "production".to_owned()),
         ("APP_DEBUG", "false".to_owned()),
@@ -17,7 +21,7 @@ pub fn values(site: &Site, database_url: Option<&str>) -> Vec<(&'static str, Str
         ("QUEUE_CONNECTION", "database".to_owned()),
         ("SESSION_DRIVER", "database".to_owned()),
     ];
-    let php = site.runtime == Runtime::Php;
+    let php = runtime == Runtime::Php;
     if site.database == "none" {
         values.retain(|(key, _)| !matches!(*key, "CACHE_STORE" | "QUEUE_CONNECTION" | "SESSION_DRIVER"));
         if php {
@@ -32,7 +36,7 @@ pub fn values(site: &Site, database_url: Option<&str>) -> Vec<(&'static str, Str
     }
     if let Some(file) = site.database_file() {
         // The whole path: every release has a folder of its own, and the file is in none of them.
-        match site.runtime {
+        match runtime {
             Runtime::Php => values.extend([("DB_CONNECTION", "sqlite".to_owned()), ("DB_DATABASE", file)]),
             Runtime::Rust => values.push(("DATABASE_URL", format!("sqlite://{file}?mode=rwc"))),
             Runtime::Go => values.push(("DATABASE_URL", format!("sqlite://{file}"))),

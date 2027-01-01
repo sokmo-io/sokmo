@@ -35,7 +35,7 @@ pub(super) async fn of(caller: &Caller, server: &Server) -> Result<sokmo_mcp::Se
                 reason: Some(why.words().into()),
             })
             .collect(),
-        refused: tuning::refusal(server),
+        refused: tuning::refusal_now(server).await.map_err(internal)?,
         last_run: last_run(caller, server).await?,
     })
 }

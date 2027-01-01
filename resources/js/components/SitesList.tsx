@@ -615,7 +615,7 @@ const SiteLine = memo(function SiteLine({
               ? cellLabel[state]
               : look.label;
     const shownFact = fact === 'deploy' || (fact === place && place !== null) ? fact : 'response';
-    const deployable = canDeploy && !site.removing && site.status !== 'deploying';
+    const deployable = canDeploy && site.runtime !== 'unknown' && !site.removing && site.status !== 'deploying';
     return (
         <Row
             {...keys}

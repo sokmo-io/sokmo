@@ -642,6 +642,29 @@ async fn stop_ends_a_backup_that_only_waits_for_storage(app: Application) -> lar
     Ok(())
 }
 
+/// Its end would put the next backup of the site in line.
+#[laravel::test(app = local_storage)]
+async fn a_backup_of_a_site_of_a_newer_version_is_not_stopped(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    let (sent, _) = world.sent().await?;
+    let id = world.site.id.cast_signed();
+    laravel::db::query!("UPDATE sites SET runtime = 'future' WHERE id = {id}")
+        .update()
+        .await?;
+    let runner = FakeRemote::new().install(&world.app);
+    world
+        .app
+        .delete(format!("/backups/{}/run", sent.public_id))
+        .acting_as(&world.owner)
+        .json(json!({}))
+        .await
+        .assert_invalid_messages(&[("backup", app::models::Runtime::UNKNOWN)]);
+    assert!(runner.keys().is_empty());
+    let same = Backup::find_or_fail(sent.id).await?;
+    assert!(same.status.active() && same.stopping.is_none());
+    Ok(())
+}
+
 #[laravel::test(app = local_storage)]
 async fn stop_says_when_the_backup_was_done_before_it(app: Application) -> laravel::Result<()> {
     let world = World::ready(app).await?;

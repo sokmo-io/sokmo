@@ -52,6 +52,7 @@ fn site(id: i64, domain: &str, server_id: i64) -> Site {
         repository: "acme/shop".to_owned(),
         branch: "main".to_owned(),
         runtime: Runtime::Rust,
+        runtime_error: None,
         php_version: None,
         database_kind: Some("postgresql".to_owned()),
         status: SiteState::Up,

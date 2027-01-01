@@ -154,6 +154,7 @@ impl App<'_> {
     pub(super) fn socket(&self) -> Vec<(&'static str, Option<String>)> {
         let socket = redis::socket(self.slug);
         match self.runtime {
+            Runtime::Unknown => Vec::new(),
             Runtime::Php => vec![
                 (HOST, Some(socket)),
                 (PORT, Some("0".to_owned())),

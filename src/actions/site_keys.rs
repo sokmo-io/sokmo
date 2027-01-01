@@ -267,7 +267,7 @@ pub async fn reconcile(
     server: &mut Server,
     version: Option<(u64, u64, u64)>,
 ) -> laravel::Result<()> {
-    let behind = Site::for_work()
+    let behind = Site::query()
         .filter(Site::server_id.eq(server.id))
         .filter(Site::ssh_keys_synced_version.lt(Site::ssh_keys_version))
         .order_by(Site::updated_at)

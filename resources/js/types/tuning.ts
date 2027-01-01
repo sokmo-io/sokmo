@@ -12,6 +12,7 @@ export type TuningStay =
     | 'not_deployed'
     | 'down'
     | 'unknown'
+    | 'unknown_language'
     | 'old_release'
     | 'unsaved'
     | 'busy';

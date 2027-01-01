@@ -23,7 +23,7 @@ export type ServerStatus = 'unknown' | 'waiting' | 'provisioning' | 'ready' | 'f
 export type ServerProvider = string;
 /** `unchecked`: up at its last check, but that is more than five minutes ago. `unknown`: only a newer panel knows it. */
 export type SiteStatus = 'up' | 'down' | 'deploying' | 'waiting' | 'unchecked' | 'unknown';
-export type Runtime = 'rust' | 'go' | 'php';
+export type Runtime = 'rust' | 'go' | 'php' | 'unknown';
 /** Here and in the next two, `unknown` is a name that only a newer panel knows. */
 export type DeploymentStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'rolled_back' | 'unknown';
 export type DeploymentTrigger = 'push' | 'manual' | 'mcp' | 'unknown';
@@ -1846,6 +1846,7 @@ export type FirstCopy = 'waiting' | 'copying' | 'sent' | 'opening' | 'opened' | 
 
 /** A site with a database, on the Backups page. */
 export interface BackupSite {
+    runtime?: Runtime;
     id: PublicId;
     name: string;
     domain: string;

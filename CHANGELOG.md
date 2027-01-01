@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**A site in a language that this version does not know no longer breaks the other pages.** After going back to an older
+version of Sokmo, its page says that Sokmo has to be updated, and nothing works on it until then. Taking away SSH access
+still works ([#1280](https://github.com/sokmo-io/sokmo/issues/1280)).
+
 **The deploy log no longer warns about a domain behind Cloudflare.** The line that another server can answer appears only
 when the records surely lead somewhere else ([#1350](https://github.com/sokmo-io/sokmo/issues/1350)).
 

@@ -139,6 +139,7 @@ export default function DeploymentsIndex(props: DeploymentsIndexPageProps) {
               );
     const deployButton = (short = false) =>
         deploy &&
+        target?.runtime !== 'unknown' &&
         (many_sites || sites.length > 0) && (
             <Button
                 icon="rocket"

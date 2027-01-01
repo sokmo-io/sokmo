@@ -92,3 +92,12 @@ it.each([390, 1440].flatMap((width) => [1, 10, 400].map((count) => [width, count
         }
     },
 );
+
+it('names both sites but offers deployment only for the known language', () => {
+    const sites = [site('shop', 'up'), { ...site('blog', 'up'), runtime: 'unknown' as const }];
+    page.props = { team: { id: 'a' }, teams: [{ id: 'a', role: 'owner' }] };
+    act(() => root.render(<SitesList sites={sites} />));
+    expect(document.body.textContent).toContain('blog');
+    expect(document.querySelector('[aria-label="Deploy shop"]')).not.toBeNull();
+    expect(document.querySelector('[aria-label="Deploy blog"]')).toBeNull();
+});

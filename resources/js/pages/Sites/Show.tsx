@@ -13,7 +13,7 @@ import { useSiteRestart } from '@/components/site/restart';
 import { RestartDialog } from '@/components/site/RestartDialog';
 import { SetupBanner } from '@/components/site/SetupBanner';
 import { LaravelSecurity } from '@/components/site/LaravelSecurity';
-import { RemovalFailed, RepositoryLost, SetupUnknown } from '@/components/site/SiteBanners';
+import { RemovalFailed, RepositoryLost, SiteUnknown } from '@/components/site/SiteBanners';
 import { SiteHeader, type ReleaseActions } from '@/components/site/SiteHeader';
 import { SiteTabPanel } from '@/components/site/SiteTabPanel';
 import { useSitePolls } from '@/components/site/useSitePolls';
@@ -79,7 +79,22 @@ function Overview({ page, ...props }: ComponentProps<typeof OverviewPanel> & { p
 }
 
 /** The frame of a site: its header, what is wrong with it, its dialogs, and the tab that is open. */
-export default function SitesShow(page: SiteShowPageProps) {
+export default function SitePage(page: SiteShowPageProps) {
+    const { site } = page;
+    if (site.runtime !== 'unknown') return <SitesShow {...page} />;
+    return (
+        <>
+            <PageHeader
+                crumbs={[{ label: 'Sites', href: '/sites' }, { label: site.name }]}
+                title={site.name}
+                description={site.domain}
+            />
+            <SiteUnknown language />
+        </>
+    );
+}
+
+function SitesShow(page: SiteShowPageProps) {
     const { tab, site, deployments, rollback_target, outage, database_choice } = page;
     const canManage = page.can_manage === true;
     const pageErrors = usePage().props.errors as Record<string, string | undefined> | undefined;
@@ -211,7 +226,7 @@ export default function SitesShow(page: SiteShowPageProps) {
                 title="Couldn’t do that"
                 messages={actionErrorKeys.map((key) => rollback.errors[key] ?? pageErrors?.[key])}
             />
-            {state.setup === 'unknown' && <SetupUnknown />}
+            {state.setup === 'unknown' && <SiteUnknown />}
             {state.setupNews && (
                 <SetupBanner
                     stage={page.setup_stage}

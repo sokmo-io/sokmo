@@ -2160,3 +2160,64 @@ async fn site_status_says_where_a_site_that_is_down_stops(app: Application) -> l
     );
     Ok(())
 }
+
+#[laravel::test]
+async fn a_new_site_language_is_reported_and_work_is_refused(app: Application) -> laravel::Result<()> {
+    use laravel::db;
+
+    let (user, team) = support::owner().await?;
+    let (future, releases) = support::site_with_releases(&team, 1).await?;
+    let (mut known, _) = support::site_with_releases(&team, 1).await?;
+    update!(known {
+        server_id: future.server_id
+    })
+    .await?;
+    let id = future.id.cast_signed();
+    db::query!("UPDATE sites SET runtime = 'future' WHERE id = {id}")
+        .update()
+        .await?;
+    let token = AccessToken::issue(&user, "language", TokenScope::Admin).await?;
+    let ask = async |tool: &str, args| {
+        mcp(&app, Some(&token.plain_text), call(tool, args))
+            .await
+            .assert_ok()
+            .json()["result"]
+            .clone()
+    };
+    let message =
+        "The language of this site is unknown. A newer version of Sokmo saved it. Update Sokmo to change this site.";
+    let list = ask("list_sites", json!({"server_id": future.server_id})).await;
+    let rows = list["structuredContent"]["sites"].as_array().unwrap();
+    let row = |site: &Site| rows.iter().find(|row| row["id"] == site.id).unwrap();
+    assert_eq!(row(&known)["runtime"], "rust");
+    assert_eq!(row(&known)["name"], known.name);
+    assert_eq!(row(&future)["runtime"], "unknown");
+    assert_eq!(row(&future)["runtime_error"], message);
+    let status = ask("site_status", json!({"site_id":future.id})).await;
+    assert_eq!(status["structuredContent"]["site"], *row(&future));
+    for (tool, args) in [
+        ("deploy_site", json!({"site_id":future.id,"sha":releases[0].sha})),
+        (
+            "rollback_site",
+            json!({"site_id":future.id,"release_id":releases[0].id}),
+        ),
+        ("restart_daemon", json!({"site_id":future.id,"daemon":"web"})),
+        ("run_command", json!({"site_id":future.id,"command":"migrate:status"})),
+        ("set_env", json!({"site_id":future.id,"key":"REGION","value":"changed"})),
+        ("app_log", json!({"site_id":future.id})),
+        ("queue_status", json!({"site_id":future.id})),
+        ("create_database", json!({"site_id":future.id})),
+        (
+            "set_visitors",
+            json!({"server_id":future.server_id,"question":"domain","answer":"site","site_id":future.id}),
+        ),
+    ] {
+        let refusal = ask(tool, args).await;
+        assert_eq!(refusal["isError"], true, "{refusal}");
+        assert!(
+            refusal["content"][0]["text"].as_str().unwrap().contains(message),
+            "{refusal}"
+        );
+    }
+    Ok(())
+}

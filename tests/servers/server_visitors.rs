@@ -766,3 +766,23 @@ async fn an_agent_reads_and_changes_it(app: Application) -> laravel::Result<()> 
     assert_eq!(shop.sent().len(), 2);
     Ok(())
 }
+
+#[laravel::test]
+async fn a_site_of_a_newer_version_loses_its_mark_in_an_open_list(app: Application) -> laravel::Result<()> {
+    let shop = Shop::new(app, "0.15.0").await?;
+    let site = shop.site("shop.example.com").await?;
+    let choose = async |answer: Value| {
+        let answer = shop.put(&shop.owner, json!({ "address": answer })).await;
+        answer.assert_redirect();
+    };
+    choose(json!({ "answer": "site", "site": site.public_id })).await;
+    let id = site.id.cast_signed();
+    laravel::db::query!("UPDATE sites SET runtime = 'future' WHERE id = {id}")
+        .update()
+        .await?;
+    let before = Site::find_or_fail(site.id).await?.updated_at;
+    shop.app.travel(1.hour());
+    choose(json!({ "answer": "page" })).await;
+    assert!(Site::find_or_fail(site.id).await?.updated_at > before);
+    Ok(())
+}

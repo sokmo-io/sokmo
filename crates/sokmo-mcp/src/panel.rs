@@ -754,6 +754,7 @@ pub enum Runtime {
     Go,
     /// A Laravel (PHP) app.
     Php,
+    Unknown,
 }
 
 /// A site's state. `unknown`: this version of Sokmo does not know it.
@@ -1250,6 +1251,8 @@ pub struct Site {
     pub branch: String,
     /// The runtime.
     pub runtime: Runtime,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime_error: Option<String>,
     /// The PHP version of a Laravel PHP site, such as `8.5`. Its web part, workers, scheduler and
     /// terminal all run it.
     #[serde(skip_serializing_if = "Option::is_none")]

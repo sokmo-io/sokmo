@@ -3,7 +3,7 @@ use laravel::prelude::*;
 use laravel::validation::invalid;
 
 use crate::actions::backups;
-use crate::models::{Backup, BackupPolicy, BackupStatus, User};
+use crate::models::{Backup, BackupPolicy, BackupStatus, Runtime, User};
 use crate::services::{public_http::Resolver, remote::Remote};
 
 /// Stops a backup that waits or runs.
@@ -15,6 +15,10 @@ pub async fn destroy(
 ) -> laravel::Result<Redirect> {
     user.authorize(BackupPolicy::stop, &backup).await?;
     if backup.known_status().active() {
+        // After a stop, the next backup of the site is put in line.
+        if !backups::may_work(&backup).await? {
+            invalid!(backup => Runtime::UNKNOWN);
+        }
         let reason = format!("{} stopped it.", user.name);
         if let Err(error) = Box::pin(backups::call_off(&*remote, &resolver, &backup, &reason)).await {
             tracing::warn!(backup_id = backup.id, %error, "could not stop a backup");

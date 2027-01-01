@@ -98,6 +98,9 @@ interface SitesViewProps {
     canManage: boolean;
 }
 
+const canSchedule = (site: BackupSite) => site.runtime !== 'unknown';
+const selectable = (sites: BackupSite[]) => sites.filter(canSchedule).map((site) => site.id);
+
 /** Every site with a database: which ones have no schedule, and which ones have no recent backup. */
 export function SitesView({
     sites,
@@ -122,7 +125,7 @@ export function SitesView({
     // One sheet for every row of a phone.
     const [sheet, setSheet] = useState<BackupSite | null>(null);
     const deferredQuery = useDeferredValue(query);
-    const selection = useSelection(useMemo(() => sites.map((site) => site.id), [sites]));
+    const selection = useSelection(useMemo(() => selectable(sites), [sites]));
 
     const servers = useMemo(() => [...new Set(sites.map((site) => site.server))].sort(compareText), [sites]);
     const projects = useMemo(
@@ -159,7 +162,7 @@ export function SitesView({
         return sortRows(searchSites(matching, deferredQuery), columns, sorting);
     }, [inPlace, chosenState, deferredQuery, sorting]);
 
-    const unplanned = useMemo(() => sites.filter((site) => groupOf(site) === 'unplanned'), [sites]);
+    const unplanned = useMemo(() => sites.filter(canSchedule).filter((site) => groupOf(site) === 'unplanned'), [sites]);
     const oldServers = useMemo(() => {
         const found = new Map<PublicId, OldServer>();
         sites.forEach(({ needs_agent: old }) => old && found.set(old.id, old));
@@ -181,7 +184,7 @@ export function SitesView({
     }, [sites, unplanned, newSites, planning, ofServer]);
     const planned = useMemo(() => {
         const ids = new Set(planning);
-        return sites.filter((site) => ids.has(site.id));
+        return sites.filter(canSchedule).filter((site) => ids.has(site.id));
     }, [sites, planning]);
 
     if (sites.length === 0) {
@@ -421,7 +424,7 @@ export function SitesView({
                             <PhoneSite
                                 key={site.id}
                                 site={site}
-                                picked={selection.on ? selection.chosen.has(site.id) : undefined}
+                                picked={selection.on && canSchedule(site) ? selection.chosen.has(site.id) : undefined}
                                 onPick={selection.toggle}
                                 onOpen={setSheet}
                             />
@@ -443,7 +446,7 @@ export function SitesView({
                                 site={site}
                                 canSet={canSet}
                                 server={manyServers}
-                                picked={selection.on ? selection.chosen.has(site.id) : undefined}
+                                picked={selection.on && canSchedule(site) ? selection.chosen.has(site.id) : undefined}
                                 onPick={selection.toggle}
                                 onPlan={setPlanning}
                             />
@@ -474,7 +477,7 @@ export function SitesView({
                         no database, or one in SQLite, which Sokmo does not back up yet.
                     </p>
                 )}
-                <ChosenBar selection={selection} shown={shown.map((site) => site.id)}>
+                <ChosenBar selection={selection} shown={selectable(shown)}>
                     <Button
                         className="shrink-0"
                         disabled={selection.chosen.size === 0}
@@ -552,6 +555,9 @@ function nextStep({
                   action: <KeyButton first reload={keyProps.reload} />,
               }
             : { words: 'The owner of this team must save the backup key first. Ask them to open this page.' };
+    }
+    if (unplanned.length === 0 && oldServers.length === 0) {
+        return { words: 'A newer version of Sokmo saved the site language. Update Sokmo to turn on backups.' };
     }
     if (unplanned.length === 0) {
         const [server] = oldServers;
@@ -674,7 +680,7 @@ const SiteLine = memo(function SiteLine({ site, canSet, server, picked, onPick, 
                 </Cell>
             )}
             <Cell className="flex @max-[50rem]:order-1 @max-[50rem]:ml-auto">
-                {canSet && !site.needs_agent ? (
+                {canSet && canSchedule(site) && !site.needs_agent ? (
                     <Button
                         size="sm"
                         variant="default"
@@ -795,7 +801,7 @@ function SiteSheet({
                         </Fact>
                     </Facts>
                     <div className="flex flex-wrap justify-end gap-2">
-                        {canSet && !site.needs_agent && (
+                        {canSet && canSchedule(site) && !site.needs_agent && (
                             <Button variant="default" aria-haspopup="dialog" onClick={() => onPlan(site.id)}>
                                 {site.every === 'off' ? 'Turn on backups' : 'Change the schedule'}
                             </Button>
