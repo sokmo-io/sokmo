@@ -592,7 +592,7 @@ export interface BuildComposer {
     installs_first: boolean;
 }
 
-export type BuildState = 'waiting' | 'running' | 'built' | 'failed' | 'stopped';
+export type BuildState = 'waiting' | 'running' | 'built' | 'failed' | 'stopped' | 'unknown';
 
 export type BuildProblemCode =
     | 'memory'
@@ -1754,7 +1754,7 @@ export interface Backup {
     bucket: string | null;
     object_key: string | null;
     file_name: string;
-    trigger: 'manual' | 'schedule';
+    trigger: 'manual' | 'schedule' | 'unknown';
     /** The first one since the schedule was turned on, or a try for it. Its restore test follows at once. */
     first: boolean;
     /** The server read and sent everything, and storage puts it together. */
@@ -2227,7 +2227,7 @@ export type ChannelType = 'webhook' | 'slack' | 'discord' | 'telegram' | 'email'
 /** `unknown` is one that only a newer version of Sokmo knows: nothing is sent to it. */
 export type SavedChannelType = ChannelType | 'unknown';
 /** `held` waits for the end of the quiet hours; `grouped` was then sent as part of one message. */
-export type DeliveryStatus = 'pending' | 'sent' | 'retrying' | 'failed' | 'held' | 'grouped';
+export type DeliveryStatus = 'pending' | 'sent' | 'retrying' | 'failed' | 'held' | 'grouped' | 'unknown';
 /** How important a message must be to reach a channel. */
 export type MinSeverity = 'all' | 'warning' | 'danger';
 /** A form field a channel type needs. */

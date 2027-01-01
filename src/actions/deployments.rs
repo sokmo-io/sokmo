@@ -738,7 +738,7 @@ pub(super) fn is_active() -> db::Condition {
 /// Whether no deploy works on the site, or only a build that has not become one yet. The build of a deploy with an
 /// unknown status does not say that.
 pub(super) async fn only_building(site: &Site) -> laravel::Result<bool> {
-    let open = SiteBuild::open().filter(SiteBuild::site_id.eq(site.id));
+    let open = SiteBuild::known_open().filter(SiteBuild::site_id.eq(site.id));
     let building = Deployment::id.is_in(open.select_column(SiteBuild::deployment_id))
         & Deployment::status.is_in([DeploymentStatus::Queued, DeploymentStatus::Running]);
     Ok(!site.deployments().filter(is_active() & !building).exists().await?)

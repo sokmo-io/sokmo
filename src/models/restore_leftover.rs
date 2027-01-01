@@ -44,6 +44,8 @@ pub enum LeftoverReason {
     Unproven,
     /// The server does not answer.
     Silent,
+    #[serde(other)]
+    Unknown,
 }
 
 impl RestoreLeftover {

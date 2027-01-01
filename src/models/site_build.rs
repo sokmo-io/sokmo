@@ -1,4 +1,4 @@
-use laravel::db::{Builder, Json};
+use laravel::db::{Builder, Condition, Json};
 use laravel::model::{BelongsTo, model};
 use laravel::prelude::*;
 use laravel::str::Uuid;
@@ -61,9 +61,13 @@ pub enum BuildState {
     Failed,
     /// A person stopped it.
     Stopped,
+    /// Only a newer panel knows it. It is never saved.
+    #[serde(other)]
+    Unknown,
 }
 
 impl BuildState {
+    pub(crate) const ENDED: [Self; 3] = [Self::Built, Self::Failed, Self::Stopped];
     pub const OPEN: [Self; 2] = [Self::Waiting, Self::Running];
 }
 
@@ -122,6 +126,9 @@ pub struct BuildPackages {
     pub frontend: Option<Packages>,
 }
 
+/// How long a build that only a newer panel knows keeps the others of its server waiting.
+const HOLDS_MINUTES: i64 = 120;
+
 /// One build of a site on its own server. It belongs to the deploy that takes its release.
 #[model]
 pub struct SiteBuild {
@@ -162,7 +169,46 @@ pub struct SiteBuild {
 }
 
 impl SiteBuild {
+    /// An unfamiliar build holds its deploy until the newer panel says it ended.
+    pub(crate) fn active() -> Condition {
+        Self::state.is_not_in(BuildState::ENDED) & (Self::finished_at.is_null() | Self::state.is_in(BuildState::OPEN))
+    }
+
     pub fn open() -> Builder<Self> {
+        Self::query().filter(Self::active())
+    }
+
+    /// What keeps the next build of this server waiting. One that only a newer panel knows does so for two hours after
+    /// it was sent: the agent still refuses a second build while it works.
+    pub(crate) fn running_on(server_id: u64) -> Builder<Self> {
+        let sent = Self::unfamiliar() & Self::sent_at.gt(Self::held_since());
+        Self::query()
+            .filter(Self::server_id.eq(server_id))
+            .filter(Self::state.eq(BuildState::Running) | sent)
+    }
+
+    /// Those that only a newer panel knows, and that no longer keep anything but their own site waiting.
+    pub(crate) fn abandoned() -> Builder<Self> {
+        Self::query().filter(Self::unfamiliar() & (Self::sent_at.is_null() | Self::sent_at.le(Self::held_since())))
+    }
+
+    /// The sites that wait for one of them.
+    pub(crate) fn abandoned_sites() -> laravel::db::Builder {
+        Deployment::query()
+            .filter(Deployment::active() & Deployment::id.is_in(Self::abandoned().select_column(Self::deployment_id)))
+            .select_column(Deployment::site_id)
+    }
+
+    fn unfamiliar() -> Condition {
+        Self::state.is_not_in(BuildState::ENDED) & Self::state.is_not_in(BuildState::OPEN) & Self::finished_at.is_null()
+    }
+
+    fn held_since() -> Timestamp {
+        laravel::now().minus(HOLDS_MINUTES.minutes()).timestamp()
+    }
+
+    /// Only these builds can be sent, followed or stopped by this panel.
+    pub(crate) fn known_open() -> Builder<Self> {
         Self::query().filter(Self::state.is_in(BuildState::OPEN))
     }
 
@@ -171,7 +217,7 @@ impl SiteBuild {
     }
 
     pub(crate) fn on_known_servers() -> Builder<Self> {
-        Self::open().filter(Self::server_id.is_in(Server::known_ids()))
+        Self::known_open().filter(Self::server_id.is_in(Server::known_ids()))
     }
 
     pub async fn of(deployment_id: u64) -> laravel::Result<Option<Self>> {
@@ -179,7 +225,7 @@ impl SiteBuild {
     }
 
     pub fn is_open(&self) -> bool {
-        BuildState::OPEN.contains(&self.state)
+        BuildState::OPEN.contains(&self.state) || (self.state == BuildState::Unknown && self.finished_at.is_none())
     }
 }
 

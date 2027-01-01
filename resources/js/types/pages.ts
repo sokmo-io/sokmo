@@ -1047,7 +1047,7 @@ export interface Leftover {
     name: string;
     /** Null when the database of the site has moved to another server since then. */
     server: string | null;
-    reason: 'old_agent' | 'working' | 'unproven' | 'silent' | null;
+    reason: 'old_agent' | 'working' | 'unproven' | 'silent' | 'unknown' | null;
 }
 
 export interface SiteBackups {

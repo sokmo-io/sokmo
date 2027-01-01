@@ -16,7 +16,7 @@ use sokmo_engine::job::{JobProblem, JobState, JobStatus};
 use super::php_versions::{self, News};
 use super::{agent_updates, server_builds};
 use crate::jobs::ChangeComposer;
-use crate::models::{AuditLog, BuildState, Server, ServerComposer, SiteBuild, User};
+use crate::models::{AuditLog, Server, ServerComposer, SiteBuild, User};
 use crate::services::jobs::{self, Next, Start};
 use crate::services::remote::Remote;
 use crate::support::writes::won;
@@ -159,10 +159,7 @@ pub async fn advance(remote: &dyn Remote, server_id: u64) -> laravel::Result<Nex
 }
 
 async fn building(server_id: u64) -> laravel::Result<bool> {
-    SiteBuild::query()
-        .filter(SiteBuild::server_id.eq(server_id) & SiteBuild::state.eq(BuildState::Running))
-        .exists()
-        .await
+    SiteBuild::running_on(server_id).exists().await
 }
 
 /// The change that this worker read. After it ended, a person can ask for another one in the same row.

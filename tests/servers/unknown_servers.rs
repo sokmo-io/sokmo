@@ -628,3 +628,47 @@ async fn a_deploy_queued_without_a_separate_database_waits_if_its_new_host_is_un
     }
     Ok(())
 }
+
+#[test]
+fn a_new_leftover_reason_is_unknown() {
+    let name: app::models::LeftoverReason = serde_json::from_value(json!("no_space")).unwrap();
+    assert_eq!(json!(name), "unknown");
+}
+
+#[laravel::test]
+async fn only_the_leftover_with_a_known_reason_is_checked_again(app: Application) -> laravel::Result<()> {
+    let (user, team) = owner().await?;
+    let site = crate::support::backups::site(&team).await?;
+    let left = async || {
+        create!(app::models::RestoreLeftover {
+            server_id: site.server_id,
+            site_id: Some(site.id),
+            job_id: laravel::str::uuid7(),
+            database_name: site.database_name(),
+            owner: site.public_id.to_string(),
+            kind: "postgresql",
+            next_try_at: laravel::now().timestamp(),
+        })
+        .await
+    };
+    let id = left().await?.id.cast_signed();
+    let other = left().await?;
+    db::query!("UPDATE restore_leftovers SET reason = 'no_space' WHERE id = {id}")
+        .update()
+        .await?;
+    app.get(format!("/sites/{}/backups", site.public_id))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("backups.leftovers.0.reason", "unknown");
+
+    let queue = queue::fake();
+    app::actions::restore_leftovers::move_along().await?;
+    queue.assert_pushed_where::<app::jobs::ClearLeftovers>(|job| job.server_id == site.server_id);
+    app::actions::restore_leftovers::clear(&FakeRemote::new(), site.server_id).await?;
+    app.assert_database_has("restore_leftovers", json!({"id":other.id,"reason":"old_agent"}))
+        .await;
+    app.assert_database_has("restore_leftovers", json!({"id":id,"reason":"no_space"}))
+        .await;
+    Ok(())
+}

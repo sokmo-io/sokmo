@@ -623,21 +623,21 @@ made safe, so a new name there needs step 2 first.
 |---|---|---|
 | Reason of a failed build (`site_builds.problem`) | Shows the saved sentence and offers **Build again**. The next push is built | Done |
 | Event of a message, and the events of a channel | Keeps it. The message is not held back | Done |
-| Reason why a build never began (`failed_builds`) | Shows the build as failed | Open |
-| Reason of a leftover database, state of a sent message | Shows it as unknown | Open |
+| Reason why a build never began (`failed_builds`) | Shows the build as failed | Done |
+| Reason of a leftover database, state of a sent message | Shows **Unknown**. Leaves it for the newer panel | Done |
 | Status of a deploy | Busy until `finished_at` is set. No other deploy starts beside it, and a person can stop its open build. A build that was sent ends when the server says so, and the deploy stays as it is | Done |
 | Trigger of a deploy | Goes on, and names no trigger | Done |
 | Status of a step of a deploy | Shows it as unknown. The step has not finished | Done |
-| Status of a build (`site_builds.state`) | Busy. No other build starts beside it | Open |
+| Status of a build (`site_builds.state`) | Busy until `finished_at` is set. Other builds on that server wait up to 2 hours after it was sent | Done |
 | Kind or status of a backup | Shows **Unknown** in history. Leaves the row and file alone and never counts it as a good copy. Its site waits for `finished_at`. The server waits up to 7 hours for a sent job or 90 seconds after a claim | Done |
 | Status of a copy of the panel | Shows **Unknown**. Busy until `finished_at` is set, or until 10 minutes without a sign of life, so the next nights still get a copy. Its file stays, and it never counts as a good copy | Done |
-| Trigger of a backup | Leaves that backup alone and goes on with the others | Open |
+| Trigger of a backup | Goes on. It is a backup like any other, and its page names who made it | Done |
 | Backup of a restore whose status, purpose or stop cause is unknown | Stays until `finished_at` is set | Done |
 | Status, purpose or stop cause in the restore loop and weekly tests | Leaves the row alone. The site waits until `finished_at` is set. The server waits up to 13 hours for a sent job or 90 seconds after the last claim. Backups shows only the restores it can read | Done |
 | Step, kind or state of a change of Redis, a password, PHP, a domain, a server's settings or a pair | Busy until it has ended | Open |
 | Status of a site | Shows it as unknown. The health check does not change it and sends no message. A deploy goes on and leaves it too | Done |
 | Setup status of a site | Busy. The site is not set up again. A deploy or a scheduled backup that waits stays queued. The weekly tests of other sites on its server wait no longer than a setup can take | Done |
-| Language of a site | Shows it. Nothing runs on the server for this site | Open |
+| Language of a site | Says the language is unknown. Work on the site waits. SSH keys still sync so that a person who left the team loses access | Done |
 | Status, web server or role of a server | Shows **Unknown**. The server is not ready. Nothing runs on it and the saved names stay as they are | Done |
 | Provider of a server | Shows the saved name. Everything else works | Done |
 | Kind of a channel | Shows **Unknown** and leaves it out. The other channels get the message. A person can delete it, not change or test it | Done |

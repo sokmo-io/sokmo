@@ -173,7 +173,9 @@ async fn send_ready() -> laravel::Result<()> {
 
 async fn lost_deployments() -> laravel::Result<usize> {
     let cutoff = laravel::now().minus(DEPLOY_LOST_AFTER_MINUTES.minutes());
-    let cutoff_at = cutoff.timestamp();
+    let building = SiteBuild::query()
+        .filter(SiteBuild::deployment_id.eq(Deployment::id))
+        .filter(SiteBuild::active() | SiteBuild::finished_at.ge(cutoff.timestamp()));
     let lost = Deployment::query()
         .filter(Deployment::site_id.is_in(Server::deploy_site_ids()))
         .filter(
@@ -185,12 +187,7 @@ async fn lost_deployments() -> laravel::Result<usize> {
                     & Deployment::site_id.is_not_in(Site::unfamiliar_setup().select_column(Site::id))),
         )
         // A build on the server has its own clock, and the deploy after it begins with a new one.
-        .filter(db::raw!(
-            "NOT EXISTS (
-                SELECT FROM site_builds WHERE site_builds.deployment_id = deployments.id
-                  AND (state IN ('waiting', 'running') OR finished_at >= {cutoff_at})
-            )"
-        ))
+        .filter(!db::exists(building))
         .with(Deployment::release)
         .get()
         .await?;

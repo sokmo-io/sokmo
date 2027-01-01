@@ -754,6 +754,26 @@ async fn a_test_held_by_an_unfamiliar_restore_lets_the_next_site_back_up(app: Ap
     Ok(())
 }
 
+/// The deploy of that build stays open for the version that knows it.
+#[laravel::test(app = local_storage)]
+async fn a_test_held_by_an_unfamiliar_build_lets_the_next_site_back_up_after_a_while(
+    app: Application,
+) -> laravel::Result<()> {
+    let world = world(app).await?;
+    let second = neighbour(&world).await?;
+    on(&world, &[&world.site, &second]).await?;
+    succeed(&world, &backups_of(&world.site).await?.remove(0)).await?;
+    let test = tests().await?.remove(0);
+    let next = backups_of(&second).await?.remove(0);
+    super::restore_tests::unfamiliar_build(&world.team, &world.site).await?;
+    assert!(!Box::pin(world.start(&next)).await?.1);
+
+    world.app.travel(2.hours());
+    assert!(Box::pin(send(&world, &test)).await?.is_none());
+    assert!(Box::pin(world.start(&next)).await?.1);
+    Ok(())
+}
+
 #[laravel::test(app = local_storage)]
 async fn a_first_copy_waits_for_the_test_of_the_one_before_it(app: Application) -> laravel::Result<()> {
     let world = world(app).await?;

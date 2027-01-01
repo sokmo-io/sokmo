@@ -115,6 +115,7 @@ async fn last(site: &Site) -> laravel::Result<Option<LastBuild>> {
             BuildState::Built => "built",
             BuildState::Failed => "failed",
             BuildState::Stopped => "stopped",
+            BuildState::Unknown => "unknown",
         }
         .to_owned(),
         // Without a name: it can be a site that the token may not see.

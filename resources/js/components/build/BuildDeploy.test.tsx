@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { act } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
@@ -19,8 +20,8 @@ const mock = vi.hoisted(() => ({
 const team = vi.hoisted(() => ({ role: 'owner' }));
 const panelJson = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/panelHttp', () => ({ panelJson, responseStatus: () => 502 }));
-vi.mock('@inertiajs/react', () => ({
-    Link: 'a',
+vi.mock('@inertiajs/react', async (original) => ({
+    Link: (await original<typeof import('@inertiajs/react')>()).Link,
     router: mock,
     usePage: () => ({
         url: '/deployments/run',
@@ -140,6 +141,37 @@ it('shows the plain steps, and promises no start, when the status or a step is u
     expect(document.querySelector('.track')).toBeNull();
     expect(text()).toContain('unknown');
     expect(button('Stop')).toBeDefined();
+});
+
+it('shows the plain steps when the build state is unknown', () => {
+    const html = renderToStaticMarkup(
+        <DeploymentShow
+            deployment={{ ...deployment, status: 'queued' }}
+            site={site}
+            steps={[]}
+            log={[]}
+            build={{ ...build, state: 'unknown', can_stop: false }}
+            can_deploy
+        />,
+    );
+    expect(html).toContain('Unknown');
+    expect(html).not.toContain('Waiting in the queue');
+});
+
+it('promises nothing about a deploy that has steps while its build state is unknown', () => {
+    const html = renderToStaticMarkup(
+        <DeploymentShow
+            deployment={{ ...deployment, status: 'running' }}
+            site={site}
+            steps={steps()}
+            log={[]}
+            build={{ ...build, state: 'unknown', can_stop: false }}
+            can_deploy
+        />,
+    );
+    expect(html).toContain('Unknown');
+    expect(html).not.toContain('Deploying');
+    expect(html).not.toContain('on its way');
 });
 
 it('names the site that a build waits for', () => {

@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**Deployments, Backups and Notifications still open after an update goes back.** A build that the older version cannot
+read keeps the next build on its server waiting for two hours at most
+([#1280](https://github.com/sokmo-io/sokmo/issues/1280)).
+
 **A site in a language that this version does not know no longer breaks the other pages.** After going back to an older
 version of Sokmo, its page says that Sokmo has to be updated, and nothing works on it until then. Taking away SSH access
 still works ([#1280](https://github.com/sokmo-io/sokmo/issues/1280)).

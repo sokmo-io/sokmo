@@ -65,6 +65,8 @@ pub enum DeliveryStatus {
     Held,
     /// Waited, and became one line of a message that lists them all. That message says how it went.
     Grouped,
+    #[serde(other)]
+    Unknown,
 }
 
 /// The wait before attempt `attempt + 1`: 30 seconds, 2 minutes, 10 minutes, then 30 minutes.

@@ -211,7 +211,7 @@ impl DeploymentBuild {
             packages: kept_packages::used(build.state, build.packages.as_deref()),
             can_build_fresh: kept_packages::can_do_without(&build, deployment, site, &server).await?
                 && user.can(SitePolicy::deploy, site).await?,
-            can_stop: build.is_open() && user.can(SitePolicy::deploy, site).await?,
+            can_stop: BuildState::OPEN.contains(&build.state) && user.can(SitePolicy::deploy, site).await?,
             state: build.state,
             waits_for,
             // Before that it is only a wish.

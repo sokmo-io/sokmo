@@ -307,11 +307,14 @@ export default function DeploymentsShow({
     // A build that somebody stopped has nothing to explain or to repair.
     const broken = !deployment.build_stopped && (deployment.status === 'failed' || deployment.status === 'rolled_back');
     const live = underWay(deployment);
-    const unknown = deployment.status === 'unknown';
+    const buildState = build?.state;
+    const unknown = [deployment.status, buildState].includes('unknown');
+    // Nobody here knows how far a deploy is while its build is unknown.
+    const shown: DeploymentDetail = live && unknown ? { ...deployment, status: 'unknown' } : deployment;
     const look =
-        live && !unknown && build?.state === 'waiting'
+        live && !unknown && buildState === 'waiting'
             ? { label: 'Waiting', tone: 'neutral' as const }
-            : deploymentLook(deployment);
+            : deploymentLook(shown);
     const ordered = [...steps].sort((a, b) => a.position - b.position);
     const now = useNow(1000, live);
     const started = parse(deployment.started_at) ?? parse(deployment.created_at);
@@ -732,7 +735,7 @@ export default function DeploymentsShow({
                 <DeploySteps
                     steps={ordered}
                     unknown={unknown}
-                    releases={releasesFor(deployment, site).map((release) =>
+                    releases={releasesFor(shown, site).map((release) =>
                         release.state === 'live' && site.status === 'down'
                             ? { ...release, state: 'failed', note: 'live, but down', tone: 'bad' }
                             : release,
