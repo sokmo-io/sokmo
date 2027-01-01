@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**Database and Tuning still open after an update goes back.** A change that the older version cannot read shows as
+**Unknown** and no longer stops recovery for other sites and servers
+([#1280](https://github.com/sokmo-io/sokmo/issues/1280)).
+
 **Deployments, Backups and Notifications still open after an update goes back.** A build that the older version cannot
 read keeps the next build on its server waiting for two hours at most
 ([#1280](https://github.com/sokmo-io/sokmo/issues/1280)).

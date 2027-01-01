@@ -59,6 +59,7 @@ pub struct RunRow {
     /// Why it ended early, or why it waits.
     pub error: Option<String>,
     pub actor: String,
+    pub unfinished: bool,
     pub at: Timestamp,
     pub sites: Vec<RunSite>,
 }
@@ -143,6 +144,7 @@ impl RunRow {
             state: run.state,
             error: run.error,
             actor: run.actor,
+            unfinished: run.finished_at.is_none(),
             at: run.finished_at.unwrap_or(run.created_at),
             sites: sites
                 .into_iter()

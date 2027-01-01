@@ -14,7 +14,17 @@ import { cn } from '@/lib/cn';
 import { formatNumber, plural, pluralWord } from '@/lib/format';
 import { megabytes } from '@/lib/phpValues';
 import { tabHref } from '@/lib/serverParts';
-import { FEW_NAMES, namesOf, restarts, runStep, sayTuning, stayWords, tunedLook, visitorsNotice } from '@/lib/tuning';
+import {
+    FEW_NAMES,
+    namesOf,
+    restarts,
+    runStep,
+    sayTuning,
+    stayWords,
+    tunedLook,
+    unknownRun,
+    visitorsNotice,
+} from '@/lib/tuning';
 import type { ServerDetail } from '@/types/models';
 import type { TuningReport, TuningRun, TuningSite } from '@/types/tuning';
 
@@ -24,17 +34,24 @@ const TEST_PAGE = { php: 29, database: 22, way: 23 };
 /** More sites than this make the list of a change the tallest part of the page. */
 const MANY = 8;
 
+function activity({ run, plan, back }: TuningReport) {
+    const unknown = run && unknownRun(run);
+    const running = !unknown && run?.state === 'running';
+    const acts = !(unknown && run.unfinished) && (running || plan.length > 0 || back.length > 0);
+    const told =
+        run && (unknown || run.state !== 'done' || run.sites.some((site) => site.state !== 'done')) ? run : null;
+    return { running, acts, told };
+}
+
 /** How the server fits its sites, and what can be better. */
 export function Tuning({ server, report, manage }: { server: ServerDetail; report: TuningReport; manage: boolean }) {
-    const { plan, back, stay, run, memory, values, problem, postgres } = report;
+    const { plan, back, stay, memory, values, problem, postgres } = report;
     const errors = usePage().props.errors as Record<string, string | undefined> | undefined;
-    const running = run?.state === 'running';
+    const { running, acts, told } = activity(report);
     useLivePoll(running, 3000, ['tuning']);
     useLivePoll(!running, 60_000, ['tuning'], 'pause');
     const say = sayTuning(report);
     const right = rightValues(values);
-    const acts = running || plan.length > 0 || back.length > 0;
-    const told = run && (run.state !== 'done' || run.sites.some((site) => site.state !== 'done')) ? run : null;
     // The measurement is of a site with PHP.
     const compared = !told && plan.some((site) => !restarts(site));
     const changes = !running && (plan.length > 0 || back.length > 0 || stay.length > 0);
@@ -322,7 +339,7 @@ function Row({ name, words }: { name: string; words: string }) {
 
 /** What a run did with each site. */
 function RunCard({ run }: { run: TuningRun }) {
-    const running = run.state === 'running';
+    const running = run.state === 'running' && !unknownRun(run);
     // With many sites, the ones that say something come first.
     const rows = [...run.sites].sort((a, b) => rank(a.state) - rank(b.state));
     return (
@@ -348,7 +365,7 @@ function RunCard({ run }: { run: TuningRun }) {
                 className="divide-y divide-line-muted border-t border-line"
             >
                 {(site) => {
-                    const look = tunedLook(site.state, run.direction);
+                    const look = tunedLook(site.state, run);
                     return (
                         <li key={site.name} className="flex flex-col gap-0.5 px-4 py-2.5 text-ui">
                             <span className="flex flex-wrap items-center justify-between gap-x-4 gap-y-0.5">
@@ -374,7 +391,7 @@ function RunCard({ run }: { run: TuningRun }) {
 }
 
 const rank = (state: TuningRun['sites'][number]['state']) =>
-    ({ checking: 0, undoing: 0, kept: 1, left: 2, waiting: 3, untouched: 3, done: 4 })[state];
+    ({ unknown: 0, checking: 0, undoing: 0, kept: 1, left: 2, waiting: 3, untouched: 3, done: 4 })[state];
 
 function Memory({ memory, plan }: { memory: NonNullable<TuningReport['memory']>; plan: boolean }) {
     const parts = [
@@ -487,7 +504,7 @@ function Act({
             { direction, sites: (direction === 'use' ? plan : back).map((site) => site.id) },
             { preserveScroll: true, onStart: () => setSending(direction), onFinish: () => setSending(null) },
         );
-    if (run?.state === 'running') return <Progress run={run} className={className} />;
+    if (run?.state === 'running' && !unknownRun(run)) return <Progress run={run} className={className} />;
     const planned = plan.length > 0;
     const can = manage && !problem;
     return (

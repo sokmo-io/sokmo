@@ -149,7 +149,7 @@
         "resources/js/components/server/ServerHeader.tsx > ServerHeader": 40,
         "resources/js/components/server/ServerLogs.tsx > ServerLogs": 25,
         "resources/js/components/server/ServerTabPanel.tsx > ServerTabPanel": 25,
-        "resources/js/components/server/Tuning.tsx > Tuning": 45,
+        "resources/js/components/server/Tuning.tsx > Tuning": 40,
         "resources/js/components/server/Updates.tsx > Updates": 50,
         "resources/js/components/site/SetupBanner.tsx > SetupBanner": 50,
         "resources/js/components/site/SiteHeader.tsx > SiteHeader": 25,

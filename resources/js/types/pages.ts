@@ -890,7 +890,8 @@ export interface AppNews {
 /** The last new password of the app's own database login, while it still says something. */
 export interface PasswordChange {
     id: number;
-    state: 'queued' | 'running' | 'undoing' | 'done' | 'kept';
+    state: 'queued' | 'running' | 'undoing' | 'done' | 'kept' | 'unknown';
+    unfinished: boolean;
     /** Why the old password stays. */
     error: string | null;
     /** A line or file needs attention before the old password can go back. */

@@ -50,17 +50,24 @@ async fn last_run(caller: &Caller, server: &Server) -> Result<Option<TuningRun>>
         .get()
         .await
         .map_err(internal)?;
+    // Also by a site that this caller may not see.
+    let known = ServerTuning::known().filter(ServerTuning::id.eq(run.id));
+    let known = known.exists().await.map_err(internal)?;
     let all = caller.sites.is_none();
     sites.retain(|site| all || site.site_id.is_some_and(|id| caller.may_reach(signed(id))));
     Ok(Some(TuningRun {
         direction: match run.direction {
-            TuningDirection::Use => TuningChoice::Use,
-            TuningDirection::Back => TuningChoice::Back,
-        },
+            TuningDirection::Use => "use",
+            TuningDirection::Back => "back",
+            TuningDirection::Unknown => "unknown",
+        }
+        .into(),
         state: match run.state {
+            _ if !known => "unknown",
             TuningState::Running => "running",
             TuningState::Done => "done",
             TuningState::Stopped => "stopped",
+            TuningState::Unknown => "unknown",
         }
         .into(),
         // It can name another site.
@@ -77,6 +84,7 @@ async fn last_run(caller: &Caller, server: &Server) -> Result<Option<TuningRun>>
                     TunedState::Kept => "kept",
                     TunedState::Left => "left_out",
                     TunedState::Untouched => "untouched",
+                    TunedState::Unknown => "unknown",
                 }
                 .into(),
                 reason: site.reason,

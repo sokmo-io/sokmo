@@ -988,8 +988,8 @@ pub struct ServerTuning {
 /// The last change, which can still run.
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct TuningRun {
-    pub direction: TuningChoice,
-    /// running, done or stopped.
+    pub direction: String,
+    /// running, done, stopped or unknown.
     pub state: String,
     /// Why it stopped, or why it waits.
     pub error: Option<String>,
@@ -1000,7 +1000,7 @@ pub struct TuningRun {
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct TunedSite {
     pub site: String,
-    /// stays, waiting, checking, going_back, done, kept (its address from before is back), left_out or untouched.
+    /// stays, waiting, checking, going_back, done, kept (its address from before is back), left_out, untouched or unknown.
     pub state: String,
     pub reason: Option<String>,
 }

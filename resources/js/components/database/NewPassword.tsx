@@ -71,7 +71,7 @@ export function NewPassword({
                     Try again
                 </Button>
             )}
-            {canManage && !moving && (
+            {canManage && !moving && !(change?.state === 'unknown' && change.unfinished) && (
                 <Button variant="default" className="max-sm:ml-auto" icon={Key} onClick={() => setOpen(true)}>
                     {kept ? 'Try again' : 'New password'}
                 </Button>
@@ -112,6 +112,12 @@ function News({ change }: { change?: PasswordChange | null }) {
             ) : (
                 <Line mark={<Spinner size={14} />} title="The old password goes back…">
                     {change.error}
+                </Line>
+            );
+        case 'unknown':
+            return (
+                <Line mark={<StatusMark tone="neutral" />} title="Unknown">
+                    Update Sokmo to see how the password change went.
                 </Line>
             );
         case 'kept':

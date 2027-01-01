@@ -25,6 +25,7 @@ const site = (name: string, runtime: TuningSite['runtime'] = 'php'): TuningSite 
 const run = (more: Partial<TuningRun>): TuningRun => ({
     direction: 'use',
     state: 'running',
+    unfinished: true,
     error: null,
     actor: 'Dana',
     at: new Date().toISOString(),
@@ -36,6 +37,7 @@ let root: Root;
 let box: HTMLElement;
 
 beforeEach(() => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     box = document.createElement('div');
     document.body.append(box);
     root = createRoot(box);
@@ -46,6 +48,7 @@ afterEach(() => {
     document.body.replaceChildren();
     shared.errors = {};
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     polls.mockClear();
 });
 
@@ -242,4 +245,29 @@ it('says why a press was refused', () => {
     expect(show({ plan: [site('shop')] })).toContain('Sokmo is already changing the sites of this server.');
     shared.errors = { sites: 'The sites field must not have more than 5000 items.' };
     expect(show({ plan: [site('shop')] })).toContain('The sites field must not have more than 5000 items.');
+});
+
+it.each([
+    run({ direction: 'unknown' }),
+    run({ state: 'unknown' }),
+    run({ sites: [{ name: 'shop', state: 'unknown', reason: null }] }),
+    run({ state: 'unknown', sites: [{ name: 'shop', state: 'undoing', reason: null }] }),
+])('leaves a change with an unknown name alone', (last) => {
+    const text = show({ plan: [site('shop')], run: { ...last, unfinished: true } });
+    expect(say()).toContain('Unknown');
+    expect(text).not.toContain('Going back');
+    expect(box.querySelector('[role="progressbar"]')).toBeNull();
+    expect(button('Use the plan')).toBeUndefined();
+    show({ plan: [site('shop')], run: { ...last, unfinished: false } });
+    expect(button('Use the plan')).toBeDefined();
+});
+
+it.each([1, 10, 400])('shows the unfamiliar site in a run of %i sites', (count) => {
+    const sites: TuningRun['sites'] = Array.from({ length: count - 1 }, (_, index) => ({
+        name: `site-${index}`,
+        state: 'done',
+        reason: null,
+    }));
+    sites.push({ name: 'shop', state: 'unknown', reason: null });
+    expect(show({ run: run({ sites }) })).toContain('shopUnknown');
 });

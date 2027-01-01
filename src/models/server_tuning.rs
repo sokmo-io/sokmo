@@ -1,4 +1,4 @@
-use laravel::db::Builder;
+use laravel::db::{self, Builder};
 use laravel::model::model;
 use laravel::prelude::*;
 use laravel::str::Uuid;
@@ -13,6 +13,8 @@ pub enum TuningDirection {
     Use,
     /// To the network again.
     Back,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
@@ -22,6 +24,8 @@ pub enum TuningState {
     Done,
     /// A site did not work with its new address, or the server did not answer for too long.
     Stopped,
+    #[serde(other)]
+    Unknown,
 }
 
 /// One press on "Use the plan" or "Go back". It takes one site after the other.
@@ -46,6 +50,30 @@ pub struct ServerTuning {
 }
 
 impl ServerTuning {
+    /// Even a single site may already have another address. Leave the whole run to the newer panel.
+    pub(crate) fn known() -> Builder<Self> {
+        let states = TuningState::VARIANTS
+            .iter()
+            .copied()
+            .filter(|state| *state != TuningState::Unknown);
+        let sites = TunedState::VARIANTS
+            .iter()
+            .copied()
+            .filter(|state| *state != TunedState::Unknown);
+        // By the run, so that a worker never looks through the sites of every run before.
+        let unfamiliar = ServerTuningSite::query()
+            .filter(ServerTuningSite::tuning_id.eq(Self::id))
+            .filter(ServerTuningSite::state.is_not_in(sites));
+        Self::query()
+            .filter(Self::direction.is_in([TuningDirection::Use, TuningDirection::Back]))
+            .filter(Self::state.is_in(states))
+            .filter(!db::exists(unfamiliar))
+    }
+
+    pub(crate) fn known_open() -> Builder<Self> {
+        Self::known().filter(Self::finished_at.is_null())
+    }
+
     pub fn open() -> Builder<Self> {
         Self::query().filter(Self::finished_at.is_null())
     }
@@ -73,6 +101,8 @@ pub enum TunedState {
     Left,
     /// The run stopped before it.
     Untouched,
+    #[serde(other)]
+    Unknown,
 }
 
 /// A site in a run. Until it is `Done`, its environment in the panel holds the address from before. No
@@ -101,4 +131,10 @@ pub struct ServerTuningSite {
     pub finished_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+}
+
+impl ServerTuningSite {
+    pub(crate) fn in_known_runs() -> Builder<Self> {
+        Self::query().filter(Self::tuning_id.is_in(ServerTuning::known().select_column(ServerTuning::id)))
+    }
 }

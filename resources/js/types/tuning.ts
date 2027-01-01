@@ -23,11 +23,12 @@ export interface TuningSite {
     runtime: Runtime;
 }
 
-export type TunedState = 'waiting' | 'checking' | 'undoing' | 'done' | 'kept' | 'left' | 'untouched';
+export type TunedState = 'waiting' | 'checking' | 'undoing' | 'done' | 'kept' | 'left' | 'untouched' | 'unknown';
 
 export interface TuningRun {
-    direction: 'use' | 'back';
-    state: 'running' | 'done' | 'stopped';
+    direction: 'use' | 'back' | 'unknown';
+    state: 'running' | 'done' | 'stopped' | 'unknown';
+    unfinished: boolean;
     /** Why it ended early, or why it waits. */
     error: string | null;
     actor: string;
