@@ -173,6 +173,45 @@ function create() {
     return { database, database_server_id, database_kind, database_version };
 }
 
+it('suggests the PostgreSQL of the panel after a memory reading and still accepts another choice', () => {
+    mock.detection = laravel(null);
+    open({ runs_panel: true });
+    const postgres = input('database_kind', 'postgresql')!;
+    expect(postgres.checked).toBe(true);
+    expect(postgres.closest('label')!.textContent).toContain('Suggested');
+    expect(box.textContent).toContain('PostgreSQL is on the server already');
+    expect(create()).toMatchObject({ database: 'local', database_kind: 'postgresql', database_version: undefined });
+    press(input('database_kind', 'mysql'));
+    expect(create()).toMatchObject({ database_kind: 'mysql', database_version: '9.7' });
+});
+
+it('keeps the panel default before a reading even with MySQL and the example SQLite setting', () => {
+    const app = laravel('sqlite');
+    app.project!.database.certainty = 'guessed';
+    mock.detection = app;
+    const programs = [program('postgresql', '18'), program('mysql', '8.4')];
+    open({ runs_panel: true, databases: host({ programs, memory: null }) });
+    expect(create()).toMatchObject({ database_kind: 'postgresql' });
+});
+
+it.each(['mysql', 'mariadb', 'postgresql', 'sqlite'] as const)('keeps the app’s %s on the panel server', (kind) => {
+    mock.detection = laravel(kind);
+    open({ runs_panel: true });
+    expect(box.textContent).toContain('Your app uses it');
+    expect(create()).toMatchObject({ database_kind: kind });
+});
+
+it('keeps the PHP default on other database servers, even for a site on the panel server', () => {
+    mock.detection = laravel(null);
+    open();
+    expect(create()).toMatchObject({ database: 'local', database_kind: 'mysql' });
+    open({ runs_panel: true });
+    expect(create()).toMatchObject({ database: 'local', database_kind: 'postgresql' });
+    press(button('A database somewhere else, or none'));
+    press(input('database_place', 'server'));
+    expect(create()).toMatchObject({ database_server_id: 'db', database_kind: 'mysql' });
+});
+
 it('suggests the running program before the first memory reading and lets you choose another', () => {
     mock.detection = laravel(null);
     open({ databases: host({ memory: null }) });

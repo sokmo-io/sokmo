@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**On the server of the panel, the form for a new site suggests PostgreSQL when the app names no database.** It runs there
+already, so nothing is installed and memory stays free. You can still choose another one
+([#493](https://github.com/sokmo-io/sokmo/issues/493)).
+
 **Sites can run on the server of the panel.** The first question is where your sites run. Choose **On this server** and
 Sokmo prepares it in about a minute, without a second server and without a command. Later you can add other servers too.
 The panel's own server cannot be removed, and it needs 2 GB of memory for now
