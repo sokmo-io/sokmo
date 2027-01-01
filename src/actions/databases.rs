@@ -458,7 +458,7 @@ async fn private_way(
 ) -> laravel::Result<Option<(IpAddr, IpAddr)>> {
     let pair = ServerPair::first_where(ServerPair::app_server_id.eq(app.id))
         .await?
-        .filter(|pair| pair.database_server_id == database.id && pair.state == PairState::Connected);
+        .filter(|pair| pair.database_server_id == database.id && pair.known() && pair.state == PairState::Connected);
     match pair.and_then(|pair| pair.network) {
         // The test of the pair saved the addresses that worked. When they changed since, it is tested again.
         Some(PairNetwork::Private) => {
@@ -471,8 +471,7 @@ async fn private_way(
         }
         // Perhaps they share a network, and only the port of the database did not answer there.
         Some(PairNetwork::Encrypted) if !only => return Ok(None),
-        Some(PairNetwork::Encrypted) => {}
-        None => {}
+        Some(PairNetwork::Encrypted | PairNetwork::Unknown) | None => {}
     }
     let mut shared = Box::pin(server_pairs::private_way([from, to], app, database)).await?;
     if matches!(shared, Shared::OldAgent) {

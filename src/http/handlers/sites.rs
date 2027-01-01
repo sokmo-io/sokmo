@@ -529,6 +529,7 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
         .get()
         .await?
         .into_iter()
+        .filter(ServerPair::known)
         .map(|pair| (pair.app_server_id, pair.database_server_id))
         .collect();
     let kept = KeptDatabase::query()

@@ -29,6 +29,7 @@ const looks: Record<ProjectLink['state'], { line: string; node: string; dot?: st
 };
 
 export function networkWords({ state, network }: ProjectLink): { icon?: 'network' | 'https'; text: string } {
+    if (!network && state === 'unknown') return { text: 'Unknown' };
     if (!network || state === 'waiting') return { text: 'Not connected yet' };
     return network === 'private' ? { icon: 'network', text: 'Private network' } : { icon: 'https', text: 'Encrypted' };
 }

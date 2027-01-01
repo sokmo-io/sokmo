@@ -6,11 +6,12 @@ import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
 import CreateDroplet from '@/pages/Servers/CreateDroplet';
 import type { MakingPair, MakingServer } from '@/types/making';
-import type { CreateDropletPageProps } from '@/types/pages';
+import type { CreateDropletPageProps, ProjectLink } from '@/types/pages';
 
 import { choices, pick } from './pickerTesting';
 import { atWork, lookOf, pillOf, readyForSites } from './project/pairLook';
 import { Making } from './project/Making';
+import { networkWords } from './project/Wire';
 
 const page = vi.hoisted(() => ({
     url: '/servers/create/digitalocean?servers=two',
@@ -220,6 +221,29 @@ const refused: MakingServer['failure'] = {
     url: 'https://cloud.digitalocean.com/droplets',
     scopes: null,
 };
+
+it.each([
+    { state: 'unknown' },
+    { network: 'unknown' },
+    { state: 'failed', problem: 'unknown' },
+    { state: 'failed', network: 'unknown', problem: 'database' },
+] as const)('leaves an unfamiliar pair for the newer panel (%j)', (over) => {
+    show(over);
+    const saved = { ...pair, ...over };
+    expect(text()).toContain('Unknown');
+    expect(text()).toContain('app-1');
+    expect(text()).toContain('db-1');
+    expect(document.querySelector('a[href="/servers/app-1"]')).not.toBeNull();
+    expect(document.querySelector('a[href="/servers/db-1"]')).not.toBeNull();
+    expect(text()).not.toMatch(/Try again|Test again|Private network|Encrypted|Testing/);
+    expect(pillOf([saved])?.label).toBe('Unknown');
+    expect(networkWords({ state: 'unknown', network: null } as ProjectLink).text).toBe('Unknown');
+    expect(readyForSites(saved)).toBe(false);
+    expect(atWork(saved)).toBe(false);
+    const waits = { ...pair.database, steps: [{ ...pair.database.steps[0], status: 'pending' as const }] };
+    expect(atWork({ ...saved, database: waits })).toBe(false);
+    expect(atWork({ ...saved, open: true })).toBe(true);
+});
 
 it('says which server stopped, and tries only that one again', () => {
     const post = vi.spyOn(router, 'post').mockImplementation(() => {});
