@@ -7,6 +7,9 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**A connection that breaks no longer fails a deploy.** Sokmo tries to download that part of the release again, up to
+three times ([#1343](https://github.com/sokmo-io/sokmo/issues/1343)).
+
 **Sokmo tells you before a certificate ends.** Certificates renew by themselves. When one has a week or less left,
 the new alert "Certificate ends soon" says which domain, until when, and what to check. A second message comes when it
 is good again. Channels that hear "Site down" get it by themselves
