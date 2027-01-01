@@ -335,13 +335,13 @@ all() {
     wait "$visits"
     total=$(wc -l <"$work/visits.log")
     check "many visits took place" test "$total" -ge 50
-    if [[ $server == caddy ]]; then
-        # curl 35: the connection ended during the TLS handshake.
-        refused=$(grep -cx '000 35' "$work/visits.log" || true)
-        echo "       a reload of Caddy refused $refused of $total new connections, which is known (sokmo#387)"
-        check "that is at most 2 of 100" test "$((refused * 100))" -le "$((total * 2))"
-        answered+=(-e '000 35')
-    fi
+    # A reload closes some new connections before their request is sent, also without Sokmo. Caddy ends the
+    # TLS handshake (curl 35, sokmo#387). Nginx closes them right after it (curl 55).
+    if [[ $server == caddy ]]; then known='000 35'; else known='000 55'; fi
+    refused=$(grep -cx "$known" "$work/visits.log" || true)
+    echo "       reloads refused $refused of $total new connections, which is known"
+    check "that is at most 2 of 100" test "$((refused * 100))" -le "$((total * 2))"
+    answered+=(-e "$known")
     same "each of the other visits, of $total, got its answer" "$(grep -vx "${answered[@]}" "$work/visits.log" | sort | uniq -c)" ""
 
     echo "The note of the list is gone, or empty"

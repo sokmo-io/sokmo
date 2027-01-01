@@ -9,6 +9,7 @@
 #   test-agent-restore.sh all              every check except a reboot, about 10 minutes
 #   test-agent-restore.sh test             only the weekly restore test, about 5 minutes
 #   test-agent-restore.sh site             only what happens when a site with a copy is deleted
+#   test-agent-restore.sh missing          only what happens after somebody deleted the site's database by hand
 #   test-agent-restore.sh before-reboot    start a restore that is still running when you reboot;
 #                                          "before-reboot test" starts a weekly test instead
 #   test-agent-restore.sh after-reboot     check what became of it
@@ -158,6 +159,9 @@ clean() {
     for name in $(sql "select rolname from pg_roles where rolname = any($(working))" postgres); do
         sql "drop role \"$name\"" postgres
     done
+    if [[ -n $(sql "select to_regclass('sokmo.missing_switches')" postgres) ]]; then
+        sql "delete from sokmo.missing_switches where owner = '$owner'" postgres
+    fi
     sql "drop role if exists $db" postgres
     rm -f "$(extensions)"/sokmo_gone*
     rm -rf "$store"
@@ -330,6 +334,53 @@ site_goes_away() { # needs the storage that works
     check "the copy went with it" is "$(databases)" ""
 }
 
+missing() { # needs the storage that works
+    echo "== Somebody deleted the site's database by hand"
+    local live copy old allow=',"allow_missing":true' file_key bytes
+    # The parts before this one changed the database after its first backup.
+    backup deleted
+    live=$(fingerprint "$db")
+    sql "drop database $db with (force)" postgres
+    before=
+    restore deleted "$(copy restored)"
+    refused "a usual restore" database_missing 60
+
+    copy=$(copy restored) old=$(copy before)
+    bytes=$(stat -c %s "$store/deleted.age")
+    file_key=$(python3 "$store/file_key.py" "$store/key.txt" "$store/deleted.age")
+    id=$(new_id)
+    send "$id" "$(printf '"kind":"restore_database","download":{"url":"http://127.0.0.1:%s/planted-bucket/deleted.age?planted-signature=1","bytes":%s,"file_key":"%s"},"keep_as":"%s"%s' \
+        "$storage_port" "$bytes" "$file_key" "$copy" "$allow")" '{"seconds":43200,"memory_mib":768,"file_mib":32}' >/dev/null
+    check "one that allows it works" is "$(ended "$id" 300 | field state)" succeeded
+    check "only the copy is there" is "$(databases)" "$copy"
+    check "with every row" is "$(fingerprint "$copy")" "$live"
+
+    sql "create database $db owner $db" postgres
+    promote "$copy" "$old"
+    check "a database that came back meanwhile is never replaced" is "$(ended "$id" 60 | field problem)" database_appeared
+    check "and the copy stays" exists "$copy"
+    sql "drop database $db with (force)" postgres
+
+    check "a usual switch is refused" fails switch "$copy" "$old"
+    check "the copy stays then too" is "$(databases)" "$copy"
+    promote "$copy" "$old"
+    check "the copy becomes the site's database" is "$(ended "$id" 60 | field state)" succeeded
+    check "and nothing else is left" is "$(databases)" "$db"
+    check "with every row again" is "$(fingerprint "$db")" "$live"
+    check "the app gets in with its own login" is \
+        "$(PGPASSWORD=$password psql -XAtqw -h 127.0.0.1 -U "$db" -d "$db" -c 'select count(*) from rows')" "${live%% *}"
+    check "nobody else may connect" is \
+        "$(sql "select count(*) from pg_database, aclexplode(datacl) a where datname = '$db' and a.grantee = 0" postgres)" 0
+    before=$db
+    restore deleted null
+    check "a usual restore works again" is "$(ended "$id" 300 | field state)" succeeded
+}
+promote() { # <copy> <keep as>: as a switch, for a site whose database is gone
+    id=$(new_id)
+    send "$id" "\"kind\":\"switch_database\",\"copy\":\"$1\",\"keep_as\":\"$2\",\"allow_missing\":true" \
+        '{"seconds":600,"memory_mib":256,"file_mib":1}' >/dev/null
+}
+
 tells() { # <what> <problem> <step>: how the test in $id ended. The panel judges the backup by these two words
     local answer
     answer=$(ended "$id" 300)
@@ -367,13 +418,12 @@ weekly_test() { # needs the storage that works. It sets $before and $id
     refused "a test on a full disk" disk_space 60
     rm -f /var/lib/postgresql/sokmo-restore-fill
 
-    # The panel calls this "could not run", because the server never took the job.
+    # The server keeps a record that says why, so the panel can tell it from a damaged backup.
     systemctl stop postgresql
-    check "without PostgreSQL no test starts" fails restore good null
+    restore good null || true
     systemctl start postgresql
     until sql 'select 1' postgres >/dev/null 2>&1; do sleep 1; done
-    check "without PostgreSQL: the server does not know the job" is "$(status "$id" | field answer)" unknown
-    nothing_left "without PostgreSQL"
+    refused "a test without PostgreSQL" database_unavailable 60
 
     serve slow
     restore good null
@@ -400,6 +450,13 @@ weekly_test() { # needs the storage that works. It sets $before and $id
         job) tells "a killed test" interrupted restoring_data ;;
         # Nothing can be removed while PostgreSQL is away, so the job ends without an answer of its own.
         crash) tells "a test without its $victim" interrupted restoring_data ;;
+        # The same when PostgreSQL needs longer to start than the job waits.
+        postgres)
+            case $(ended "$id" 300 | field problem) in
+            interrupted) tells "a test over a restart of PostgreSQL" interrupted restoring_data ;;
+            *) tells "a test over a restart of PostgreSQL" restore_failed restoring_data ;;
+            esac
+            ;;
         # Looks like a backup that PostgreSQL refuses, so the panel tests such a one twice.
         *) tells "a test without its $victim" restore_failed restoring_data ;;
         esac
@@ -585,6 +642,7 @@ all() {
     check "and PostgreSQL did nothing more for it" is "$busy" 0
     check "only the site's database is left" is "$(databases)" "$before"
 
+    missing
     site_goes_away
 
     echo "== Afterwards"
@@ -616,6 +674,13 @@ site)
     setup
     serve works
     site_goes_away
+    finish
+    ;;
+missing)
+    trap 'clean' EXIT
+    setup
+    serve works
+    missing
     finish
     ;;
 before-reboot)

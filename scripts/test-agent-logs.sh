@@ -98,7 +98,9 @@ web_server() {
     sleep 1
     check "it has lines" has web-server '^[0-7] '
     check "also what systemd says about it" has web-server ' systemd: .*(Reload|reload)'
-    check "and none of another program" not has web-server '^[0-7] (sudo|sshd|postgres|kernel):'
+    check "and none of another program" not has web-server '^[0-7] (sshd|postgres|kernel):'
+    # Caddy itself asks sudo to trust its local certificates. That is a line of the web server.
+    check "and none of what Sokmo does with sudo" not has web-server '^[0-7] sudo: .*sokmo'
 }
 
 system() {

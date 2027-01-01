@@ -357,8 +357,16 @@ DB_DATABASE=$(base "$1")/shared/storage/app/private/db.sqlite
 QUEUE_CONNECTION=database
 EOF
 }
-pools() { # <mode> <number>: every PHP site has it
+all_pools() { # <mode> <number>
     [[ $(cat "$units"/*-web.conf | grep -cx "pm = $1") == "$2" && $(find "$units" -name '*-web.conf' | wc -l) == "$2" ]]
+}
+pools() { # <mode> <number>: every PHP site has it
+    # One that is answering visitors follows at a count of every five minutes, at the third at the latest.
+    for _ in 1 2 3; do
+        if all_pools "$@"; then return; fi
+        systemctl start sokmo-php-usage.service || return
+    done
+    all_pools "$@"
 }
 more_sites() {
     local id
@@ -817,6 +825,8 @@ all() {
     check "a background task goes on after its run" background_finishes
 
     echo "== An update of PHP"
+    # Whatever started in the 10 seconds before an installation starts again, on every version of PHP.
+    sleep 12
     pid=$(main_pid acme-worker@1.service)
     worker=$(main_pid blog-worker@1.service)
     check "an extension is reinstalled" apt-get install -yq --reinstall php8.5-mbstring
