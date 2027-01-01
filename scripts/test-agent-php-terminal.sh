@@ -65,7 +65,7 @@ PHP
 # Works in the trial of a change and fails live. Only the trial has this folder.
 breaks_live_on_85() {
     ask_on_the_web
-    sed -i "2i if (PHP_VERSION_ID >= 80500 \&\& ! file_exists('/run/acme-trial')) { http_response_code(500); exit; }" public/index.php
+    sed -i "2i if (PHP_VERSION_ID >= 80500 \&\& ! file_exists('/run/acme_trial')) { http_response_code(500); exit; }" public/index.php
 }
 
 # The protections. Each of these is broken once below, to see it fail.
