@@ -357,8 +357,16 @@ DB_DATABASE=$(base "$1")/shared/storage/app/private/db.sqlite
 QUEUE_CONNECTION=database
 EOF
 }
-pools() { # <mode> <number>: every PHP site has it
+all_pools() { # <mode> <number>
     [[ $(cat "$units"/*-web.conf | grep -cx "pm = $1") == "$2" && $(find "$units" -name '*-web.conf' | wc -l) == "$2" ]]
+}
+pools() { # <mode> <number>: every PHP site has it
+    # One that is answering visitors follows at a count of every five minutes, at the third at the latest.
+    for _ in 1 2 3; do
+        if all_pools "$@"; then return; fi
+        systemctl start sokmo-php-usage.service || return
+    done
+    all_pools "$@"
 }
 more_sites() {
     local id
