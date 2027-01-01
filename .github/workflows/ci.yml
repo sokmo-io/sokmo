@@ -102,6 +102,13 @@ jobs:
                   cache-on-failure: true
                   save-if: ${{ github.ref == 'refs/heads/main' && matrix.part == 'rest' }}
 
+            # This database ends with the job. A crash of the machine may cost its data.
+            - name: Do not wait for the disk
+              run: >-
+                  psql "$DATABASE_URL" -qX -v ON_ERROR_STOP=1 -c 'ALTER SYSTEM SET fsync = off'
+                  -c 'ALTER SYSTEM SET synchronous_commit = off' -c 'ALTER SYSTEM SET full_page_writes = off'
+                  -c 'SELECT pg_reload_conf()'
+
             - name: Test
               run: bash scripts/test-part.sh ${{ matrix.part }}
 
