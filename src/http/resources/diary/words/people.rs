@@ -46,6 +46,7 @@ pub(super) fn words(told: &Told) -> Option<String> {
         ("device.reuse", _) => format!("signed out {target}, because an old copy of its sign-in was used."),
         ("sessions.revoke", _) => "signed out everywhere.".to_owned(),
         ("two_factor.enable", _) => "turned on two-factor sign-in.".to_owned(),
+        ("two_factor.recovery_codes", _) => "replaced their recovery codes.".to_owned(),
         ("two_factor.disable", _) => "turned off two-factor sign-in.".to_owned(),
         ("github.register", "succeeded") => format!("registered the GitHub App {target}."),
         ("github.register", _) => "couldn't register the GitHub App.".to_owned(),

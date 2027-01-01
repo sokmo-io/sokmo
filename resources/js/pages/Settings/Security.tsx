@@ -3,10 +3,10 @@ import { FormLayout } from '@/layouts/FormLayout';
 import { NEXT_STEP, NextStep } from '@/components/FirstRun';
 import { ActionBar } from '@/components/ActionBar';
 import { cn } from '@/lib/cn';
-import { Link, useForm, usePage } from '@inertiajs/react';
+import { Link, router, useForm, usePage } from '@inertiajs/react';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 
-import { CopyButton } from '@/components/Actions';
+import { ConfirmButton, CopyButton } from '@/components/Actions';
 import { Button } from '@/components/Button';
 import { Passkeys } from '@/components/Passkeys';
 import { RememberedDevices } from '@/components/RememberedDevices';
@@ -29,7 +29,7 @@ import { downloadCodes, groupSecret, qrSource, REMOVED, setupEnd } from '@/lib/t
 import type { SettingsSecurityPageProps, TwoFactorState } from '@/types/pages';
 
 /** Few enough recovery codes left that it is time to make new ones. */
-const LOW_CODES = 3;
+const LOW_CODES = 2;
 
 export default function SettingsSecurity({ two_factor, passkeys, devices }: SettingsSecurityPageProps) {
     const totp = two_factor.totp ?? two_factor.enabled;
@@ -96,7 +96,40 @@ function NotReported({ children }: { children: ReactNode }) {
 
 function RecoveryCodesLeft({ state }: { state: TwoFactorState }) {
     const left = state.recovery_codes_left;
-    const low = left <= LOW_CODES;
+    const [busy, setBusy] = useState(false);
+
+    function replace() {
+        router.post(
+            '/settings/two-factor/recovery-codes',
+            { recovery_version: state.recovery_version },
+            {
+                onStart: () => setBusy(true),
+                onSuccess: (page) => {
+                    if (!page.flash.recovery_codes?.length) {
+                        notify('error', 'The new codes didn’t appear here. Check your other tabs.');
+                        return;
+                    }
+                    // The dialog gives focus back to its button when the visit ends.
+                    requestAnimationFrame(() => document.getElementById('codes-title')?.focus());
+                },
+                onError: (errors) => notify('error', errors.recovery_version ?? 'Couldn’t get new codes. Try again.'),
+                onFinish: () => setBusy(false),
+            },
+        );
+    }
+
+    const button = (
+        <ConfirmButton
+            question="Replace your recovery codes?"
+            description="Your old recovery codes will stop working immediately."
+            confirmLabel="Replace codes"
+            busyLabel="Replacing codes"
+            busy={busy}
+            onConfirm={replace}
+        >
+            Get new codes
+        </ConfirmButton>
+    );
 
     return (
         <Card as="section" aria-labelledby="codes-left-title">
@@ -105,20 +138,25 @@ function RecoveryCodesLeft({ state }: { state: TwoFactorState }) {
                 title="Recovery codes"
                 icon="token"
                 description="one-time codes for your second step"
-            >
-                {state.enabled && <StatusPill tone={low ? 'warn' : 'ok'}>{left} left</StatusPill>}
-            </CardHeader>
+            />
             {state.enabled ? (
                 <div className="flex flex-col gap-3 px-4 pb-4">
-                    <p className="max-w-2xl text-[12.5px] text-fg-muted">
-                        Use a code after your password if you lose access to your passkey or authenticator app.
-                    </p>
-                    {low && (
-                        <Banner tone="warning">
+                    {left > 0 && (
+                        <p className="max-w-2xl text-[12.5px] text-fg-muted">
+                            Use a code after your password if you lose access to your passkey or authenticator app.
+                        </p>
+                    )}
+                    {left <= LOW_CODES ? (
+                        <Banner tone="warning" actions={button}>
                             {left === 0
-                                ? 'No recovery codes left. Keep a spare passkey to avoid losing access.'
-                                : `Only ${plural(left, 'code')} left. Keep a spare passkey for backup.`}
+                                ? 'No recovery codes left. Only your authenticator app or a passkey can complete sign-in.'
+                                : `Only ${plural(left, 'code')} left.`}
                         </Banner>
+                    ) : (
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                            <StatusPill tone="ok">{left} left</StatusPill>
+                            {button}
+                        </div>
                     )}
                 </div>
             ) : (

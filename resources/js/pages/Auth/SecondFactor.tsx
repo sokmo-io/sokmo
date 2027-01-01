@@ -308,8 +308,8 @@ function CodesMissing({ next }: { next: string }) {
     return (
         <div className="flex flex-col gap-5">
             <Head art="recovery" title="Your second step is on" focus>
-                The recovery codes were shown once, and not on this page. If you did not save them, add a passkey as a
-                spare under Security, so that a lost phone does not lock you out.
+                The recovery codes were shown once, and not on this page. If you did not save them, open Security and
+                choose Get new codes.
             </Head>
             <div className="flex flex-col gap-2">
                 <Button onClick={() => window.location.assign('/settings/security')}>Open Security</Button>

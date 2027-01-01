@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
 import SecondFactor from '@/pages/Auth/SecondFactor';
 import SettingsSecurity from '@/pages/Settings/Security';
+import { clearToasts, getToasts } from '@/lib/toasts';
 
 const mock = vi.hoisted(() => ({ post: vi.fn(), page: { props: {} as object, flash: {} as object } }));
 vi.mock('@inertiajs/react', async (original) => ({
@@ -44,6 +45,7 @@ beforeEach(() => {
 });
 afterEach(() => {
     act(() => root.unmount());
+    clearToasts();
     // The shared clock of the pages stops a moment later.
     vi.runOnlyPendingTimers();
     document.body.replaceChildren();
@@ -102,6 +104,75 @@ it('goes on with a setup that waits for a confirmation', () => {
 
 const press = (label: string) =>
     act(() => [...document.querySelectorAll('button')].find((item) => item.textContent?.includes(label))!.click());
+
+function security(left: number, enabled = true) {
+    const state = { enabled, totp: enabled, pending: false, recovery_codes_left: left, recovery_version: 'current' };
+    act(() => root.render(<SettingsSecurity two_factor={state} passkeys={[]} devices={[]} />));
+}
+
+it('offers new codes only with a second factor and warns once at two or fewer', () => {
+    security(0, false);
+    expect(text()).not.toContain('Get new codes');
+    security(3);
+    expect(text()).toContain('3 left');
+    expect(text()).not.toContain('Only 3');
+    expect(text()).toContain('Get new codes');
+    for (const left of [2, 1]) {
+        security(left);
+        expect(text()).toContain(left === 2 ? 'Only 2 codes left' : 'Only 1 code left');
+        expect(text()).not.toContain(`${left} left`);
+    }
+    security(0);
+    expect(text()).not.toContain('Use a code after your password');
+    expect(text()).toContain('No recovery codes left. Only your authenticator app or a passkey can complete sign-in.');
+    expect(text()).toContain('Get new codes');
+});
+
+it('confirms replacement of the displayed set and shows the new codes once with copy and download', () => {
+    mock.post.mockClear();
+    mock.post.mockImplementationOnce((_url, _body, options) => options.onStart());
+    security(8);
+    expect(text()).toContain('Get new codes');
+    const button = [...document.querySelectorAll('button')].find((item) => item.textContent === 'Get new codes')!;
+    button.focus();
+    press('Get new codes');
+    expect(text()).toContain('Your old recovery codes will stop working immediately.');
+    expect(mock.post).not.toHaveBeenCalled();
+    press('Replace codes');
+    expect(mock.post).toHaveBeenCalledExactlyOnceWith(
+        '/settings/two-factor/recovery-codes',
+        { recovery_version: 'current' },
+        expect.anything(),
+    );
+    expect(button.getAttribute('aria-disabled')).toBe('true');
+    mock.page.flash = { recovery_codes: ['NEWER-CODE'] };
+    security(8);
+    const visit = mock.post.mock.lastCall![2];
+    act(() => {
+        visit.onSuccess(mock.page);
+        visit.onFinish();
+    });
+    act(() => {
+        vi.advanceTimersToNextFrame();
+    });
+    expect(document.activeElement?.id).toBe('codes-title');
+    expect(text()).toContain('NEWER-CODE');
+    expect(text()).toContain('Copy all codes');
+    expect(text()).toContain('Download .txt');
+    press('I saved them');
+    expect(text()).not.toContain('NEWER-CODE');
+});
+
+it('warns if another tab took the one-time codes before this page could show them', () => {
+    security(2);
+    press('Get new codes');
+    press('Replace codes');
+    act(() => {
+        mock.post.mock.lastCall![2].onSuccess(mock.page);
+    });
+    expect(getToasts()).toMatchObject([{ kind: 'error', message: expect.stringContaining('Check your other tabs') }]);
+});
+
 const withCodes = (recovery_codes: string[], first_run: object | null) => {
     mock.page = { props: { first_run }, flash: { recovery_codes } };
     const on = { enabled: true, totp: true, pending: false, recovery_codes_left: 8 };
@@ -208,6 +279,7 @@ it('keeps the page that this tab named, and never leaves without a word on missi
     step({ enabled: true, required: false, next: '/backups' });
     expect(assign).not.toHaveBeenCalled();
     expect(text()).toContain('The recovery codes were shown once, and not on this page.');
+    expect(text()).toContain('Get new codes');
     press('I have the codes, go on');
     expect(assign).toHaveBeenCalledWith('/github');
 });

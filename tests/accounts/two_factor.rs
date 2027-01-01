@@ -1,6 +1,6 @@
-use crate::support::SignsIn as _;
+use crate::support::{SignsIn as _, own_database};
 use app::http::handlers::two_factor_challenges::PendingLogin;
-use app::models::{TeamRole, User};
+use app::models::{AuditLog, TeamRole, User};
 use laravel::model::update;
 use laravel::testing::prelude::*;
 use totp_rs::{Builder, Secret};
@@ -37,6 +37,163 @@ async fn owner_with_two_factor() -> laravel::Result<(User, String)> {
 
 fn pending(user: &User) -> serde_json::Value {
     json!({ "two_factor": { "login": PendingLogin::new(user, false) } })
+}
+
+const RECOVERY: &str = "/settings/two-factor/recovery-codes";
+
+async fn recovery_version(app: &Application, user: &User) -> String {
+    let page = app.get("/settings/security").signed_in_as(user).await;
+    page.assert_ok().assert_inertia().page().props["two_factor"]["recovery_version"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+async fn replacement_codes(
+    app: &Application,
+    user: &User,
+    response: &laravel::testing::TestResponse,
+) -> laravel::Result<Vec<String>> {
+    response.assert_redirect_to("/settings/security");
+    let current = User::find_or_fail(user.id).await?;
+    let page = app
+        .get("/settings/security")
+        .acting_as(&current)
+        .with_cookies_from(response)
+        .await;
+    let shown = page.assert_ok().assert_inertia();
+    let codes: Vec<String> = serde_json::from_value(shown.page().flash["recovery_codes"].clone())?;
+    assert_eq!(codes.len(), 8);
+    let hashes: Vec<_> = codes
+        .iter()
+        .map(|code| app::services::two_factor::hash_code(code))
+        .collect();
+    assert!(current.two_factor_recovery_codes.as_deref() == Some(&hashes));
+    let again = app
+        .get("/settings/security")
+        .acting_as(&current)
+        .with_cookies_from(&page)
+        .await;
+    assert!(again.assert_inertia().page().flash.get("recovery_codes").is_none());
+    Ok(codes)
+}
+
+#[laravel::test]
+async fn replacing_recovery_codes_retires_the_old_set(app: Application) -> laravel::Result<()> {
+    let (user, _) = owner_with_two_factor().await?;
+    let version = recovery_version(&app, &user).await;
+    let response = app
+        .post(RECOVERY)
+        .signed_in_as(&user)
+        .form([("recovery_version", version)])
+        .await;
+    let codes = replacement_codes(&app, &user, &response).await?;
+    let diary = app.get("/audit?q=two_factor.recovery_codes").signed_in_as(&user).await;
+    let entries = diary.assert_inertia().page().props["entries"].clone();
+    assert_eq!(entries[0]["meta"]["words"], "replaced their recovery codes.");
+    assert_eq!(entries[0]["target"], "");
+    let sign_in = async |code: &str| {
+        app.post("/two-factor-challenge")
+            .with_session(pending(&user))
+            .form([("recovery_code", code)])
+            .await
+    };
+    sign_in("aaaaa-bbbbb")
+        .await
+        .assert_invalid(&["recovery_code"])
+        .assert_guest();
+    sign_in(&codes[0]).await.assert_authenticated_as(&user);
+    sign_in(&codes[0])
+        .await
+        .assert_invalid(&["recovery_code"])
+        .assert_guest();
+    Ok(())
+}
+
+#[laravel::test]
+async fn replacing_recovery_codes_requires_a_factor_and_recent_confirmation(app: Application) -> laravel::Result<()> {
+    app.post(RECOVERY).await.assert_redirect_to("/login");
+    let user = User::factory().with_role(TeamRole::Owner).create().await?;
+    app.post(RECOVERY)
+        .signed_in_as(&user)
+        .json(json!({"recovery_version": "none"}))
+        .await
+        .assert_invalid_messages(&[("recovery_version", "Turn on two-factor sign-in")]);
+    assert!(User::find_or_fail(user.id).await?.two_factor_recovery_codes.is_none());
+
+    let (user, _) = owner_with_two_factor().await?;
+    app.post(RECOVERY)
+        .acting_as(&user)
+        .await
+        .assert_status(423)
+        .assert_header("x-sokmo-confirm", "password code");
+    app.freeze_time();
+    for version in [
+        String::new(),
+        "x".repeat(10_000),
+        "<script>".into(),
+        "stale".into(),
+        "old".into(),
+    ] {
+        app.post(RECOVERY)
+            .signed_in_as(&user)
+            .json(json!({"recovery_version": version}))
+            .await
+            .assert_invalid(&["recovery_version"]);
+    }
+    app.post(RECOVERY)
+        .signed_in_as(&user)
+        .json(json!({}))
+        .await
+        .assert_status(429);
+    assert_eq!(
+        AuditLog::query()
+            .filter(AuditLog::action.eq("two_factor.recovery_codes"))
+            .count()
+            .await?,
+        0
+    );
+    Ok(())
+}
+
+fn recovery_database() -> Application {
+    own_database::app_at(&own_database::address("recovery_codes")).create()
+}
+
+#[laravel::test(app = recovery_database)]
+async fn replacing_recovery_codes_twice_shows_only_the_winning_set(app: Application) -> laravel::Result<()> {
+    own_database::build(&app, "recovery_codes").await;
+    let mut user = User::factory().with_role(TeamRole::Owner).create().await?;
+    update!(user {
+        passkey_handle: Some(laravel::str::uuid7()),
+        two_factor_recovery_codes: Some(Vec::<String>::new()),
+    })
+    .await?;
+    let version = recovery_version(&app, &user).await;
+    let request = async || {
+        app.post(RECOVERY)
+            .signed_in_as(&user)
+            .json(json!({"recovery_version": version}))
+            .await
+    };
+    let (one, two) = tokio::join!(Box::pin(request()), Box::pin(request()));
+    let (winner, refused) = if one.status().is_redirection() {
+        (one, two)
+    } else {
+        (two, one)
+    };
+    refused
+        .assert_status(422)
+        .assert_invalid_messages(&[("recovery_version", "changed")]);
+    replacement_codes(&app, &user, &winner).await?;
+    assert_eq!(
+        AuditLog::query()
+            .filter(AuditLog::action.eq("two_factor.recovery_codes"))
+            .count()
+            .await?,
+        1
+    );
+    Ok(())
 }
 
 #[laravel::test]

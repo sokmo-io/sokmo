@@ -96,6 +96,12 @@ fn github_routes(route: &mut Router) {
     route.get("/settings/github/installed", github_settings::installed);
 }
 
+fn sign_in_changes(route: &mut Router) {
+    route.post("/settings/two-factor/recovery-codes", two_factor::recovery_codes::store);
+    route.post("/settings/security/passkeys", passkeys::store);
+    route.patch("/settings/security/passkeys/{passkey}", passkeys::update);
+}
+
 pub fn routes(route: &mut Router) {
     route.middleware(RedirectIfAuthenticated).group(|route| {
         route.post("/setup/link", owner_setup::links::store);
@@ -226,10 +232,7 @@ pub fn routes(route: &mut Router) {
                         .and(Limit::per_hour(20))
                         .bucket("passkey-management"),
                 )
-                .group(|route| {
-                    route.post("/settings/security/passkeys", passkeys::store);
-                    route.patch("/settings/security/passkeys/{passkey}", passkeys::update);
-                });
+                .group(sign_in_changes);
         });
 
         route.get("/", overview::show);
