@@ -153,6 +153,10 @@ const onItsWay = ({ status }: DeploymentDetail, sha: TouchedRelease['sha']): Tou
         ? { sha, state: 'queued', note: 'queued', tone: 'muted' }
         : { sha, state: 'moving', note: 'on its way', tone: 'info' };
 
+/** Nobody here knows how far a deploy is while its build is unknown. */
+const asKnown = (deployment: DeploymentDetail, unknown: boolean): DeploymentDetail =>
+    unknown && underWay(deployment) ? { ...deployment, status: 'unknown' } : deployment;
+
 /** The releases this deploy touched, in the order the story runs. */
 function releasesFor(deployment: DeploymentDetail, site: SiteDetail): TouchedRelease[] {
     const label = (commit: string, id?: number | null) => (
@@ -309,8 +313,7 @@ export default function DeploymentsShow({
     const live = underWay(deployment);
     const buildState = build?.state;
     const unknown = [deployment.status, buildState].includes('unknown');
-    // Nobody here knows how far a deploy is while its build is unknown.
-    const shown: DeploymentDetail = live && unknown ? { ...deployment, status: 'unknown' } : deployment;
+    const shown = asKnown(deployment, unknown);
     const look =
         live && !unknown && buildState === 'waiting'
             ? { label: 'Waiting', tone: 'neutral' as const }
