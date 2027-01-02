@@ -71,7 +71,7 @@ impl Beside {
         states
     }
 
-    fn events(&self, database: &str, column: &str) -> String {
+    pub(super) fn events(&self, database: &str, column: &str) -> String {
         self.sql(&format!(
             "SELECT event_name, {column} FROM information_schema.events WHERE event_schema = '{database}'
              ORDER BY event_name;"

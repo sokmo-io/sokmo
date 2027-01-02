@@ -169,7 +169,7 @@ SELECT :old_count;
     }
 }
 
-/// MySQL and MariaDB keep no copies. The account of a job there does not say for which site it works.
+/// In MySQL and MariaDB the mark of a copy is on its account, and nothing here reads it yet. So nobody knows.
 fn look_elsewhere(host: &impl Host, ask: &AskCopies) -> Result<DatabaseCopies> {
     sites::known(host, &ask.database).context(NO_SUCH_DATABASE)?;
     let name = &ask.database.name;

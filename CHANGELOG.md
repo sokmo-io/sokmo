@@ -13,6 +13,11 @@ breaks where no worker takes the jobs. When Sokmo does not know something, it sa
 The page refreshes when you open it and shows reserved jobs separately. You can restart workers after the first deploy
 ([#946](https://github.com/sokmo-io/sokmo/issues/946)).
 
+**Dollar signs and backslashes in database logins.** For Rust and Go sites, the login check now reads `\$` as a dollar
+sign outside quotes and fills in `$NAME` from earlier lines in `.env`. For Rust it also reads the other escapes outside
+quotes as the app does ([#1464](https://github.com/sokmo-io/sokmo/issues/1464),
+[#1466](https://github.com/sokmo-io/sokmo/issues/1466)).
+
 **The Updates page of a server counts less.** It names up to 100 older entries and then says "More than 100 older
 entries". The page no longer reads a long history only to count it ([#1436](https://github.com/sokmo-io/sokmo/issues/1436)).
 
@@ -3052,6 +3057,13 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 - `site remove <id> --drop-database` no longer ends well while the database is still there, when an earlier removal
   without it was cut off after its record went. It refuses when it can no longer tell
   ([#455](https://github.com/sokmo-io/sokmo/issues/455)).
+- The agent can restore a backup of MySQL or MariaDB into a new database beside the live one and keep it there. The
+  live database is only read. The events of the copy are off, and the agent notes which ones were on. It refuses a
+  second copy, and it says when a row is too large, or when the backup uses another database or a sequence as a default.
+  It is a first part of restoring these programs: nothing switches to the copy yet, and the panel does not use it
+  ([#1004](https://github.com/sokmo-io/sokmo/issues/1004)).
+- In MariaDB, the test of a backup keeps the comments inside routines
+  ([#1004](https://github.com/sokmo-io/sokmo/issues/1004)).
 - The agent can copy the live release of a site to another server: it sends the release sealed to storage, without
   `.env` and uploads, and the agent of a second server checks all of it and keeps it for a deploy. It is another part of
   that move, and the panel does not use it yet ([#455](https://github.com/sokmo-io/sokmo/issues/455)).

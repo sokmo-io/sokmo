@@ -246,3 +246,28 @@ fn a_switch_into_a_missing_name_needs_permission_and_the_marked_login() {
         assert_eq!(fixture.started(), usize::from(problem.is_none()));
     }
 }
+
+/// The name of the copy comes from the request to the part that makes it, and no copy is made twice.
+#[test]
+fn a_kept_mysql_restore_is_refused_beside_a_copy_with_its_name() {
+    let (object, key) = restore::tests::seal(&mysql::tests::packed(script::DUMP));
+    let storage = restore::tests::Storage::new(object.clone(), []);
+    let fixture = Fixture::new();
+    let mut request = restore_request(DatabaseKind::Mysql, 1);
+    let JobWork::RestoreDatabase { download, keep_as, .. } = &mut request.work else {
+        unreachable!()
+    };
+    *download = restore::tests::download(&storage.url, object.len(), &key);
+    *keep_as = Some("planted_name_restored_20270103_040506".into());
+    let id = &request.id;
+    fixture.send(&request).unwrap();
+    fixture
+        .server
+        .cgroup
+        .replace(format!("0::/system.slice/{}\n", Lane::Jobs.unit(id)));
+    fs::write(fixture.server.pipes.join(id), serde_json::to_vec(&request).unwrap()).unwrap();
+    let jobs = fixture.jobs();
+    jobs.run(id).unwrap();
+    assert_eq!(jobs.read(id).unwrap().unwrap().problem, Some(JobProblem::CopyExists));
+    assert!(!fixture.server.calls.borrow().join("\n").contains("CREATE"));
+}

@@ -135,6 +135,10 @@ impl Host for Server {
                     let owner = if self.owned.get() { "planted-owner" } else { "another" };
                     let row = if self.missing.get() { "" } else { "database\t\t\n" };
                     format!("{row}account\tlocalhost\tsokmo:{owner}\n")
+                } else if sql.starts_with("SELECT VERSION()") {
+                    "9.7.4\n".into()
+                } else if sql.starts_with("SELECT 'copy'") {
+                    "copy\tplanted_name_restored_20270103_040506\n".into()
                 } else if sql.starts_with("SELECT 'account'") {
                     let account = "019b4d3c7a007c3e9b1a0123456789ab";
                     format!("account\t{account}\ncopy\tsokmo_restore_{account}\n")
@@ -798,6 +802,9 @@ fn a_job_for_mysql_asks_for_the_mark_and_cleans_up_there() {
     let calls = fixture.server.calls.borrow().join("\n");
     assert!(calls.contains("DROP DATABASE IF EXISTS `sokmo_restore_019b4d3c7a007c3e9b1a0123456789ab`"));
     assert!(!calls.contains("runuser"), "{calls}");
+    // Also when it was complete, but without a result.
+    let own = format!("user = '{}' AND", status.id.replace('-', ""));
+    assert!(calls.contains(&own), "{calls}");
 
     // A dump only had an account that reads. Its result does not wait for MySQL.
     let status = job(start(2, false).unwrap());

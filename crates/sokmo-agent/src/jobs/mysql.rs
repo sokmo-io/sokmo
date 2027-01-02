@@ -9,6 +9,8 @@
 //! The account has the ID of the job as its name, which begins with a digit, and the copy a name that is
 //! longer than a site's can be. A server runs one job at a time. The marked account is made first and
 //! removed last, so [`clean`] can tell a job's copy from another database with a similar name.
+//!
+//! A restore that stays beside the live database is in [`keep`].
 
 use std::io::{self, Read};
 use std::process::{Command, Stdio};
@@ -19,17 +21,22 @@ use sokmo_engine::agent::DatabaseIdentity;
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::job::{JobLimits, JobProblem, JobStatus, JobStep, plain_line};
 use sokmo_engine::laravel_php::MAX_MISSING;
-use sokmo_engine::mysql::{all_tables, fresh_sizes, main_version, sizes_sql};
+use sokmo_engine::mysql::{account_mark, all_tables, fresh_sizes, main_version, sizes_sql};
 use sokmo_engine::restore::{Download, Restored, Space};
 
 use super::Cleanup;
 use super::download::{Got, Object, open};
 use super::restore::{COUNTING, RESERVE, Tell, check, feed, free, send, temporary};
-use super::script::{Script, release, version};
+use super::script::{Found, Script, release, version};
 use super::sweep::read_problem;
 use crate::database::program::Program;
 use crate::database::{BUSY, DATA, ask, ask_as, sites};
 use crate::host::Host;
+
+use keep::Mark;
+pub use keep::{PLANNED, refusal};
+
+mod keep;
 
 /// SQL as text with gzip grows about this much, with its indexes.
 const GROWTH: u64 = 8;
@@ -53,6 +60,16 @@ pub struct Source {
     pub release: String,
     /// See [`JobStatus::unsteady`].
     pub unsteady: Vec<String>,
+}
+
+/// What a clean-up comes before or after.
+#[derive(Clone, Copy)]
+enum Around<'a> {
+    Any,
+    /// This job begins. A database with the name of its copy is not its own.
+    Next(&'a str),
+    /// This restore did not succeed, so its copy goes too, also when it was finished.
+    Failed(&'a str),
 }
 
 fn account(id: &str) -> String {
@@ -79,66 +96,103 @@ pub fn clean(host: &impl Host, program: DatabaseKind) -> Result<()> {
 }
 
 pub(super) fn clean_with(host: &impl Host, program: DatabaseKind, cleanup: Cleanup) -> Result<()> {
-    clean_before(host, program, cleanup, None)
+    clean_around(host, program, cleanup, Around::Any)
 }
 
-fn clean_before(host: &impl Host, program: DatabaseKind, cleanup: Cleanup, next: Option<&str>) -> Result<()> {
-    let ask = |sql: &str| crate::database::ask_for(host, sql, &cleanup.seconds()?);
-    // MariaDB has no comments on accounts. There the mark is a second way in, which nobody can use.
-    let accounts = if program == DatabaseKind::Mariadb {
-        format!(
-            "SELECT 'account', user FROM mysql.global_priv WHERE host = 'localhost'
-    AND JSON_VALUE(priv, '$.authentication_string') = '{MARK}'"
-        )
-    } else {
-        format!(
-            "SELECT 'account', user FROM mysql.user WHERE host = 'localhost'
-    AND JSON_UNQUOTE(JSON_EXTRACT(user_attributes, '$.metadata.comment')) = '{MARK}'"
-        )
+/// The same after a restore that did not succeed.
+pub(super) fn clean_failed(host: &impl Host, program: DatabaseKind, cleanup: Cleanup, id: &str) -> Result<()> {
+    clean_around(host, program, cleanup, Around::Failed(id))
+}
+
+/// Nobody comes in as these accounts any more, and nobody who did is still there. A statement goes on after the
+/// program that asked for it is gone, and a database that is in use is not removed.
+fn close(
+    host: &impl Host,
+    program: DatabaseKind,
+    accounts: &[&str],
+    ask: impl Fn(&str) -> Result<String>,
+) -> Result<()> {
+    let lock: String = accounts
+        .iter()
+        .map(|name| format!("ALTER USER IF EXISTS '{name}'@'localhost' ACCOUNT LOCK;\n"))
+        .collect();
+    ask(&lock)?;
+    let names = accounts
+        .iter()
+        .map(|name| format!("'{name}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let open = format!("SELECT id FROM information_schema.processlist WHERE user IN ({names});\n");
+    sites::disconnect_with(host, program, &open, ask)
+}
+
+/// What a clean-up does with an account that it closes.
+#[derive(PartialEq, Eq)]
+enum Goes {
+    With(String),
+    Alone,
+    Not,
+}
+
+/// Reads one line of what jobs left. `failed` is the account of a restore that did not succeed.
+fn leftover<'a>(line: &'a str, left: &str, failed: &str) -> Option<(&'a str, Goes)> {
+    let (kind, rest) = line.split_once('\t')?;
+    let (name, goes) = match kind {
+        "account" => (rest, Goes::With(temporary(rest))),
+        "restore" => {
+            let (name, mark) = rest.split_once('\t')?;
+            let goes = match Mark::read(mark)? {
+                Mark::Unfinished(copy) => Goes::With(copy.to_owned()),
+                Mark::Finished(copy) if name == failed => Goes::With(copy.to_owned()),
+                Mark::Finished(_) => return None,
+                // Nothing proves whose this database is. The account stays as long, so that somebody hears of it.
+                Mark::Planned(copy) if left.lines().any(|line| line.strip_prefix("there\t") == Some(copy)) => Goes::Not,
+                Mark::Planned(_) => Goes::Alone,
+            };
+            (name, goes)
+        }
+        _ => return None,
     };
+    is_account(name).then_some((name, goes))
+}
+
+fn clean_around(host: &impl Host, program: DatabaseKind, cleanup: Cleanup, around: Around<'_>) -> Result<()> {
+    let ask = |sql: &str| crate::database::ask_for(host, sql, &cleanup.seconds()?);
+    let failed = match around {
+        Around::Failed(id) => account(id),
+        _ => String::new(),
+    };
+    let (table, mark) = account_mark(program);
     let left = format!(
-        "{accounts}
+        "SELECT 'account', user FROM {table} WHERE host = 'localhost'
+    AND {mark} = '{MARK}'
 UNION ALL
 SELECT 'copy', schema_name FROM information_schema.schemata WHERE schema_name LIKE 'sokmo\\_restore\\_%';
+SELECT 'there', schema_name FROM information_schema.schemata WHERE schema_name LIKE '%\\_restored\\_%';
+SELECT 'restore', user, {mark} FROM {table} WHERE host = 'localhost'
+    AND ({mark} LIKE '{PLANNED}%' OR {mark} LIKE 'sokmo-restore:%' OR (user = '{failed}' AND {mark} LIKE 'sokmo:%'));
 "
     );
     let name = program.name();
     let left = ask(&left).with_context(|| format!("{name} does not answer"))?;
     // Even a dump would give an existing database a marked account of its own.
-    if let Some(id) = next {
+    if let Around::Next(id) = around {
         let own = format!("copy\t{}", temporary(id));
         ensure!(!left.lines().any(|line| line == own), JobProblem::ForeignDatabase);
     }
-    let accounts: Vec<_> = left
-        .lines()
-        .filter_map(|line| line.strip_prefix("account\t"))
-        .filter(|name| is_account(name))
-        .collect();
-    if !accounts.is_empty() {
-        let lock: String = accounts
-            .iter()
-            .map(|name| format!("ALTER USER IF EXISTS '{name}'@'localhost' ACCOUNT LOCK;\n"))
-            .collect();
-        ask(&lock)?;
-        // A statement goes on after the program that asked for it is gone, and a database that is in use
-        // is not removed.
-        let names = accounts
-            .iter()
-            .map(|name| format!("'{name}'"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let open = format!("SELECT id FROM information_schema.processlist WHERE user IN ({names});\n");
-        sites::disconnect_with(host, program, &open, ask)?;
+    let found: Vec<_> = left.lines().filter_map(|line| leftover(line, &left, &failed)).collect();
+    let open: Vec<_> = found.iter().map(|(name, _)| *name).collect();
+    if !open.is_empty() {
+        close(host, program, &open, ask)?;
     }
     // Also for an account without a copy: one that was asked for can come after the list was read.
-    let drop: String = accounts
-        .iter()
-        .map(|account| format!("DROP DATABASE IF EXISTS `{}`;\n", temporary(account)))
-        .chain(
-            accounts
-                .iter()
-                .map(|name| format!("DROP USER IF EXISTS '{name}'@'localhost';\n")),
-        )
+    let copies = found.iter().filter_map(|(_, goes)| match goes {
+        Goes::With(copy) => Some(format!("DROP DATABASE IF EXISTS `{copy}`;\n")),
+        Goes::Alone | Goes::Not => None,
+    });
+    let accounts = found.iter().filter(|(_, goes)| *goes != Goes::Not);
+    let drop: String = copies
+        .chain(accounts.map(|(name, _)| format!("DROP USER IF EXISTS '{name}'@'localhost';\n")))
         .collect();
     if !drop.is_empty() {
         ask(&drop).with_context(|| format!("{name} could not remove what a job left"))?;
@@ -146,7 +200,17 @@ SELECT 'copy', schema_name FROM information_schema.schemata WHERE schema_name LI
     Ok(())
 }
 
-impl<H: Host> Mysql<'_, H> {
+impl<'a, H: Host> Mysql<'a, H> {
+    /// With the programs of the server.
+    pub fn of(host: &'a H, id: &'a str, database: &'a DatabaseIdentity) -> Self {
+        Self {
+            host,
+            bin: "/usr/bin",
+            id,
+            database,
+        }
+    }
+
     fn mariadb(&self) -> bool {
         self.database.kind == DatabaseKind::Mariadb
     }
@@ -155,16 +219,22 @@ impl<H: Host> Mysql<'_, H> {
         version(self.database.kind, &ask(self.host, "SELECT VERSION();")?).context("Unexpected version")
     }
 
-    /// The account for this job, with these rights.
-    fn admit(&self, grants: &str) -> Result<()> {
+    /// Only root of the server comes in like this. The mark is a comment, or in MariaDB, where accounts have
+    /// none, a second way in that nobody can use.
+    fn identity(&self, mark: &str) -> String {
+        if self.mariadb() {
+            format!("IDENTIFIED VIA unix_socket AS 'root' OR unix_socket AS '{mark}'")
+        } else {
+            format!("IDENTIFIED WITH auth_socket AS 'root' COMMENT '{mark}'")
+        }
+    }
+
+    /// The account for this job, with this mark and these rights.
+    fn admit(&self, mark: &str, grants: &str) -> Result<()> {
         let account = account(self.id);
         ensure!(is_account(&account), "Invalid job ID");
-        clean_before(self.host, self.database.kind, Cleanup::Unit, Some(self.id))?;
-        let identity = if self.mariadb() {
-            format!("IDENTIFIED VIA unix_socket AS 'root' OR unix_socket AS '{MARK}'")
-        } else {
-            format!("IDENTIFIED WITH auth_socket AS 'root' COMMENT '{MARK}'")
-        };
+        clean_around(self.host, self.database.kind, Cleanup::Unit, Around::Next(self.id))?;
+        let identity = self.identity(mark);
         let sql = format!("CREATE USER '{account}'@'localhost' {identity};\n{grants}");
         let name = self.database.kind.name();
         ask(self.host, &sql).with_context(|| format!("{name} did not make the account of the job"))?;
@@ -194,7 +264,7 @@ GRANT SHOW_ROUTINE ON *.* TO '{account}'@'localhost';
 "
             )
         };
-        self.admit(&grants)?;
+        self.admit(MARK, &grants)?;
         Ok(Source { release, unsteady })
     }
 
@@ -244,7 +314,7 @@ GRANT SHOW_ROUTINE ON *.* TO '{account}'@'localhost';
         Ok(command)
     }
 
-    fn client(&self) -> Result<Command> {
+    fn client(&self, copy: &str) -> Result<Command> {
         let program = Program::of(self.database.kind)?;
         let mut command = self.command(program, program.kind.key());
         command
@@ -254,15 +324,24 @@ GRANT SHOW_ROUTINE ON *.* TO '{account}'@'localhost';
         if self.mariadb() {
             // Says the same in one more way. And its errors would show the row that they are about.
             command.args(["--sandbox", "--skip-print-query-on-error"]);
+            // Without it, the program takes the comments out of a routine.
+            command.arg("--comments");
         }
-        command.arg(format!("--database={}", temporary(self.id)));
+        command.arg(format!("--database={copy}"));
         Ok(command)
     }
 
-    /// Reads a backup into a copy, counts what is there and removes it again.
-    pub fn test(&self, status: &mut JobStatus, download: &Download, tell: Tell<'_>) -> Result<Option<JobProblem>> {
+    /// Reads a backup into a copy and counts what is there. Without a name to keep it as, this was a test, and
+    /// the copy goes again.
+    pub fn restore(
+        &self,
+        status: &mut JobStatus,
+        download: &Download,
+        keep_as: Option<&str>,
+        tell: Tell<'_>,
+    ) -> Result<Option<JobProblem>> {
         let got = Got::default();
-        self.pour(status, Object::new(download, &got), &got, download, tell)
+        self.pour(status, Object::new(download, &got), &got, download, keep_as, tell)
     }
 
     fn pour(
@@ -271,6 +350,7 @@ GRANT SHOW_ROUTINE ON *.* TO '{account}'@'localhost';
         object: Object<'_>,
         got: &Got,
         download: &Download,
+        keep_as: Option<&str>,
         tell: Tell<'_>,
     ) -> Result<Option<JobProblem>> {
         let damaged = || Ok(Some(got.problem.get().unwrap_or(JobProblem::BackupDamaged)));
@@ -288,6 +368,11 @@ GRANT SHOW_ROUTINE ON *.* TO '{account}'@'localhost';
         if newer {
             return Ok(Some(JobProblem::OlderPostgres));
         }
+        if let Some(name) = keep_as
+            && self.has_copy(name)?
+        {
+            return Ok(Some(JobProblem::CopyExists));
+        }
         if let Some(space) = self.short_of(download.bytes)? {
             status.space = Some(space);
             return Ok(Some(JobProblem::DiskSpace));
@@ -295,36 +380,54 @@ GRANT SHOW_ROUTINE ON *.* TO '{account}'@'localhost';
 
         status.step = JobStep::RestoringData;
         tell(status)?;
-        if let Some(problem) = super::problem(self.make_copy())? {
+        let copy = keep_as.map_or_else(|| temporary(self.id), str::to_owned);
+        let made = match keep_as {
+            Some(name) => self.make_kept(name),
+            None => self.make_copy(),
+        };
+        if let Some(problem) = super::problem(made)? {
             return Ok(Some(problem));
         }
         let child = self
-            .client()?
+            .client(&copy)?
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()?;
-        let (mut whole, mut tables) = (false, 0);
+        let (mut whole, mut tables, mut found) = (false, 0, Found::default());
         let problem = feed(self.host, child, status, got, DATA, tell, |stdin| {
-            let mut script = Script::try_out(stdin);
-            send(&mut script, &head, &mut unpacked, got)?;
-            (whole, tables) = (script.whole(), script.tables());
-            script.finish()?;
-            Ok(())
+            let mut script = match keep_as {
+                Some(_) => Script::beside(stdin),
+                None => Script::try_out(stdin),
+            };
+            let sent = send(&mut script, &head, &mut unpacked, got).and_then(|()| Ok(script.finish()?));
+            // Also when the program ended early: it helps to say why.
+            (whole, tables) = (sent.is_ok() && script.whole(), script.tables());
+            found = script.found();
+            sent
         })?;
-        if problem.is_some() {
-            return Ok(problem);
+        if let Some(problem) = problem {
+            return Ok(Some(match keep_as {
+                Some(_) => self.why(problem, &found)?,
+                None => keep::why_of_a_test(problem),
+            }));
         }
         // gzip checks its own sum at its end, and age says that nothing is missing after it.
         let rest = io::copy(&mut unpacked, &mut io::sink());
         if !whole || rest.is_err() || io::copy(&mut unpacked.into_inner(), &mut io::sink()).is_err() {
             return damaged();
         }
+        if found.unread_event {
+            return Ok(Some(JobProblem::EventsOn));
+        }
 
         status.step = JobStep::CountingRows;
         tell(status)?;
-        let restored = check!(self.count(tables)?);
-        clean(self.host, self.database.kind)?;
+        let restored = check!(self.count(&copy, tables)?);
+        match keep_as {
+            Some(name) => check!(self.keep(name, &found.events_on)?),
+            None => clean(self.host, self.database.kind)?,
+        }
         status.restored = Some(restored);
         Ok(None)
     }
@@ -350,16 +453,22 @@ GRANT SHOW_ROUTINE ON *.* TO '{account}'@'localhost';
     /// An empty database, and an account that has it and nothing else. It may not make events: they
     /// would run.
     fn make_copy(&self) -> Result<()> {
-        let (name, account) = (temporary(self.id), account(self.id));
-        self.admit(&format!(
+        let name = temporary(self.id);
+        let create = format!("CREATE DATABASE `{name}` CHARACTER SET utf8mb4;\n");
+        self.make(&name, MARK, "", &create)
+    }
+
+    /// An account with this mark and with `more` rights on a database, and then the statements that make it.
+    fn make(&self, name: &str, mark: &str, more: &str, create: &str) -> Result<()> {
+        let account = account(self.id);
+        let grants = format!(
             "GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, REFERENCES, INDEX, ALTER, CREATE TEMPORARY TABLES,
-    LOCK TABLES, CREATE VIEW, SHOW VIEW, CREATE ROUTINE, ALTER ROUTINE, EXECUTE, TRIGGER
+    LOCK TABLES, CREATE VIEW, SHOW VIEW, CREATE ROUTINE, ALTER ROUTINE, EXECUTE, TRIGGER{more}
     ON {} TO '{account}'@'localhost';
-CREATE DATABASE `{name}` CHARACTER SET utf8mb4;
-",
-            all_tables(&name)
-        ))
-        .map_err(|error| {
+{create}",
+            all_tables(name)
+        );
+        self.admit(mark, &grants).map_err(|error| {
             error
                 .downcast::<JobProblem>()
                 .unwrap_or(JobProblem::DatabaseSetupFailed)
@@ -370,8 +479,8 @@ CREATE DATABASE `{name}` CHARACTER SET utf8mb4;
     }
 
     /// Reads every table once, with the rights of the job: the names come from the backup.
-    fn count(&self, expected: usize) -> Result<Result<Restored, JobProblem>> {
-        let (name, account) = (temporary(self.id), account(self.id));
+    fn count(&self, name: &str, expected: usize) -> Result<Result<Restored, JobProblem>> {
+        let account = account(self.id);
         let unavailable = JobProblem::DatabaseUnavailable;
         let run = |sql: &str| ask_as(self.host, &account, sql, COUNTING, &["--raw"]).context(unavailable);
         // The program writes the questions itself. They go back as one text, whatever a name holds.
@@ -425,4 +534,4 @@ CREATE DATABASE `{name}` CHARACTER SET utf8mb4;
 #[cfg(test)]
 mod real;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

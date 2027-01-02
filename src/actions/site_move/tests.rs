@@ -34,6 +34,7 @@ fn reading() -> Reading {
         memory: Some(512 << 20),
         disk: needs().disk,
         room_for_php: Some(true),
+        no_memory_to_build: None,
     }
 }
 
@@ -139,6 +140,23 @@ fn either_disk_or_memory_can_be_too_small() {
             why,
         );
     }
+}
+
+#[test]
+fn a_server_that_cannot_build_the_site_does_not_fit() {
+    let reason = "web-2 needs more memory to build shop. Choose another server or build with GitHub Actions.";
+    let small = |at| Host {
+        reading: Some(Reading {
+            at,
+            no_memory_to_build: Some(reason.into()),
+            ..reading()
+        }),
+        ..host()
+    };
+    check(needs(), small(now()), State::DoesNotFit, reason);
+    // The server can have more memory since.
+    let old = now().minus((METRICS_FRESH_SECONDS + 1).seconds());
+    check(needs(), small(old), State::Unknown, "Wait");
 }
 
 #[test]

@@ -699,7 +699,10 @@ fn outcome(
         });
         return Ok(Some(JobProblem::DiskSpace));
     }
-    Ok(Some(JobProblem::RestoreFailed))
+    Ok(Some(match status.database {
+        DatabaseKind::Postgresql => JobProblem::RestoreFailed,
+        _ => super::mysql::refusal(errors),
+    }))
 }
 
 /// Writes the status. The site's own database must never run out of disk because of a copy.

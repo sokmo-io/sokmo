@@ -12,6 +12,8 @@ use super::super::restore::tests::{Storage, download, seal, status};
 use super::super::script::DUMP;
 use super::*;
 
+mod keep;
+
 const ID: &str = "019b4d3c-7a00-7c3e-9b1a-0123456789ab";
 const ACCOUNT: &str = "019b4d3c7a007c3e9b1a0123456789ab";
 const COPY: &str = "sokmo_restore_019b4d3c7a007c3e9b1a0123456789ab";
@@ -33,6 +35,11 @@ struct Server {
     counts: &'static str,
     write_timeout: Option<&'static str>,
     refuse_change: bool,
+    /// The copies of the site that are there, and the marks of those that are complete.
+    copies: String,
+    /// The events of the copy, with their names in hex.
+    events_on: &'static str,
+    defaults: &'static str,
 }
 
 impl Server {
@@ -90,7 +97,14 @@ impl Host for Server {
         match sql.as_str() {
             "SELECT 1;" => {
                 assert_eq!(user, ACCOUNT);
-                assert!(args.contains(&format!("--database={COPY}").as_str()));
+                let asked = self.asked.borrow();
+                let made = |copy: &&str| {
+                    asked
+                        .iter()
+                        .any(|(_, sql)| sql.contains(&format!("CREATE DATABASE `{copy}`")))
+                };
+                let copy = args.iter().find_map(|arg| arg.strip_prefix("--database=")).unwrap();
+                assert!(made(&copy), "{copy}");
                 assert_eq!(args[1], "15");
                 ensure!(!self.refuse_login, "login refused");
                 Ok("1\n".into())
@@ -113,6 +127,14 @@ impl Server {
     fn answer(&self, sql: &str) -> String {
         if sql.starts_with("SELECT 'account'") {
             self.left.borrow().clone()
+        } else if sql.starts_with("SELECT 'copy'") {
+            self.copies.clone()
+        } else if sql.starts_with("SELECT default_character_set_name") {
+            self.defaults.into()
+        } else if sql.contains("FROM information_schema.events") {
+            self.events_on.into()
+        } else if sql == "SELECT @@GLOBAL.max_allowed_packet;" {
+            "3145728\n".into()
         } else if sql.starts_with("CREATE") || sql.starts_with("DROP") || sql.starts_with("ALTER") {
             if sql.starts_with("DROP") {
                 self.left.borrow_mut().clear();
@@ -162,6 +184,9 @@ fn server() -> Server {
         counts: "3\n",
         write_timeout: Some("60\n"),
         refuse_change: false,
+        copies: String::new(),
+        events_on: "off\t7469636B\n",
+        defaults: "utf8mb4\tutf8mb4_unicode_ci\n",
     }
 }
 
@@ -189,6 +214,16 @@ pub fn packed(text: impl AsRef<[u8]>) -> Vec<u8> {
 
 /// Reads an object as the job does. `mysql` is a shell script in the place of the client.
 fn read(server: &Server, object: Vec<u8>, key: &str, mysql: &str) -> (Option<JobProblem>, JobStatus, String) {
+    read_as(server, object, key, mysql, None)
+}
+
+fn read_as(
+    server: &Server,
+    object: Vec<u8>,
+    key: &str,
+    mysql: &str,
+    keep_as: Option<&str>,
+) -> (Option<JobProblem>, JobStatus, String) {
     let dir = tempfile::tempdir().unwrap();
     let program = dir.path().join(server.kind().key());
     sokmo_engine::runner::write_program(
@@ -199,7 +234,10 @@ fn read(server: &Server, object: Vec<u8>, key: &str, mysql: &str) -> (Option<Job
     let bytes = object.len();
     let storage = Storage::new(object, []);
     let download = download(&storage.url, bytes, key);
-    let mut status = status(ID);
+    let mut status = JobStatus {
+        database: server.kind(),
+        ..status(ID)
+    };
     let site = server.site();
     let mysql = Mysql {
         host: server,
@@ -209,7 +247,7 @@ fn read(server: &Server, object: Vec<u8>, key: &str, mysql: &str) -> (Option<Job
     };
     let mut steps = Vec::new();
     let problem = mysql
-        .test(&mut status, &download, &mut |status| {
+        .restore(&mut status, &download, keep_as, &mut |status| {
             steps.push(status.step);
             Ok(())
         })
@@ -252,7 +290,7 @@ fn the_copy_size_asks_for_fresh_sizes_of_tables_outside_innodb() {
             id: ID,
             database: &server.site(),
         };
-        mysql.count(1).unwrap().unwrap();
+        mysql.count(COPY, 1).unwrap().unwrap();
         let asked = server.asked.borrow();
         let (_, sql) = asked.iter().find(|(_, sql)| sql.contains("SUM(file_size)")).unwrap();
         assert!(sql.contains("SUM(data_length + index_length)"), "{sql}");
@@ -520,7 +558,7 @@ fn a_dump_reads_with_an_account_that_can_change_nothing() {
     }
     assert!(!args.iter().any(|arg| arg.contains("password")));
 
-    let command = mysql.client().unwrap();
+    let command = mysql.client(COPY).unwrap();
     let args: Vec<_> = command.get_args().map(|arg| arg.to_str().unwrap()).collect();
     assert!(args.contains(&"--binary-mode") && args.contains(&"--local-infile=0"));
     assert!(args.contains(&format!("--database={COPY}").as_str()) && !args.contains(&"--force"));
@@ -575,7 +613,7 @@ fn a_dump_of_mariadb_has_the_old_rows_and_no_right_on_the_whole_server() {
     assert!(args.contains(&"--skip-ssl"));
     assert!(!args.iter().any(|arg| arg.contains("gtid") || arg.contains("password")));
 
-    let command = mysql.client().unwrap();
+    let command = mysql.client(COPY).unwrap();
     assert_eq!(command.get_program(), "/usr/bin/mariadb");
     let args: Vec<_> = command.get_args().map(|arg| arg.to_str().unwrap()).collect();
     for option in [
@@ -583,6 +621,7 @@ fn a_dump_of_mariadb_has_the_old_rows_and_no_right_on_the_whole_server() {
         "--skip-ssl",
         "--binary-mode",
         "--skip-print-query-on-error",
+        "--comments",
         "--local-infile=0",
     ] {
         assert!(args.contains(&option), "{option}");
@@ -691,12 +730,12 @@ fn mysql_copy_queries_can_fail_after_import() {
     for mut server in [server(), mariadb()] {
         for sql in ["SELECT CONCAT", "orders", "SUM(file_size)"] {
             server.refuse_query = Some(sql);
-            let error = server.job(&server.site()).count(1).unwrap_err();
+            let error = server.job(&server.site()).count(COPY, 1).unwrap_err();
             assert_eq!(error.downcast_ref(), Some(&JobProblem::DatabaseUnavailable), "{sql}");
         }
         server.refuse_query = None;
         assert_eq!(
-            server.job(&server.site()).count(2).unwrap(),
+            server.job(&server.site()).count(COPY, 2).unwrap(),
             Err(JobProblem::RestoreIncomplete)
         );
     }

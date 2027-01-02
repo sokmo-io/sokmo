@@ -122,6 +122,16 @@ pub enum JobProblem {
     CopyMissing,
     /// PostgreSQL did not remove the copy.
     RemoveFailed,
+    /// A restored copy of this MySQL or MariaDB database is there already, or its name is taken. Nothing was changed.
+    CopyExists,
+    /// As text, a row of the backup is larger than `max_allowed_packet` of MySQL or MariaDB.
+    RowTooLarge,
+    /// A view or a foreign key in the backup uses another MySQL or MariaDB database.
+    UsesOtherDatabase,
+    /// A column in the backup takes its default from a sequence, which MariaDB writes with the old database.
+    UsesSequence,
+    /// An event of the backup was still on in the new MySQL or MariaDB database.
+    EventsOn,
     /// GitHub did not give the code: its address was too old, or the commit is gone.
     CodeRefused,
     /// The code did not arrive whole, or could not be unpacked.
@@ -521,6 +531,30 @@ impl JobProblem {
         }
     }
 
+    /// What to tell a person about a restore of MySQL or MariaDB that stays beside the live database.
+    fn message_for_copy(self) -> &'static str {
+        match self {
+            Self::CopyExists => "The server already has a restored copy of this database. Remove it, then try again.",
+            Self::RowTooLarge => {
+                "A row of the backup is larger than the database program accepts. Raise max_allowed_packet on the \
+                 server, then try again."
+            }
+            Self::UsesOtherDatabase => {
+                "A view or a foreign key in the backup uses another database, and a restore reaches only its own. \
+                 Restore this backup by hand."
+            }
+            Self::UsesSequence => {
+                "A column in the backup takes its default from a sequence, and Sokmo cannot restore that. Restore the \
+                 backup by hand without this default, then add it again."
+            }
+            Self::EventsOn => {
+                "An event of the backup could not be turned off, so the new database was removed. Restore this backup \
+                 by hand."
+            }
+            _ => self.message(),
+        }
+    }
+
     /// What to tell a person. Where a program of databases has a name in it, that is PostgreSQL.
     pub fn message(self) -> &'static str {
         match self {
@@ -582,6 +616,9 @@ impl JobProblem {
             | Self::NoPreviousDatabase
             | Self::CopyMissing
             | Self::RemoveFailed => self.message_for_backup(),
+            Self::CopyExists | Self::RowTooLarge | Self::UsesOtherDatabase | Self::UsesSequence | Self::EventsOn => {
+                self.message_for_copy()
+            }
             Self::CodeRefused
             | Self::CodeFailed
             | Self::CodeTooLarge

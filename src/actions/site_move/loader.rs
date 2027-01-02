@@ -1,15 +1,20 @@
 use std::collections::HashMap;
 
+use laravel::prelude::*;
 use laravel::time::{Dates, Timestamp, ToSpan};
 use sokmo_engine::{agent, database::DatabaseKind};
 
 use super::fit::{Agent, Host, Needs, Reading, destinations};
 use super::site::{Account, Facts, app_key_problem, database_problem, unfinished};
 use super::{Answer, Eligibility, disk_needed};
-use crate::actions::{agent_updates, kept_databases, log_sources, php_versions, site_redis, sites};
+use crate::actions::build_memory::{Memory, too_small};
+use crate::actions::server_builds::{builds_here, cannot_build};
+use crate::actions::{
+    agent_updates, build_frontends, build_settings, kept_databases, log_sources, php_versions, site_redis, sites,
+};
 use crate::models::{
-    BackupRestore, ProgramState, RestoreStatus, Server, ServerProgram, ServerRole, SetupStatus, Site, SiteDatabase,
-    SiteDatabaseLogin, SiteRedis, SiteRedisChange, second,
+    BackupRestore, ProgramState, RestoreStatus, Server, ServerMetric, ServerProgram, ServerRole, SetupStatus, Site,
+    SiteDatabase, SiteDatabaseLogin, SiteRedis, SiteRedisChange, second,
 };
 
 /// The caller has already checked access to this site. Only its team's servers can appear.
@@ -48,6 +53,10 @@ pub async fn load(site: &Site) -> laravel::Result<Answer> {
         }
     };
     Server::load_latest_metric(&mut servers).await?;
+    let source = servers
+        .iter()
+        .find(|server| server.id == site.server_id)
+        .or_abort(409)?;
     let programs = Server::programs_of(&servers).await?;
     let redis = site_redis::Offer::of_all(&servers).await?;
     let taken = reserved_names(&servers, site.public_id).await?;
@@ -90,7 +99,7 @@ pub async fn load(site: &Site) -> laravel::Result<Answer> {
                     .sites
                     .iter()
                     .any(|other| other.setup_status == SetupStatus::Ok && other.php_version == site.php_version),
-            reading: reading(server, programs, redis[&server.id].kept_free),
+            reading: reading(&site, source, server, programs, redis[&server.id].kept_free),
         }
     });
     Ok(Answer {
@@ -204,7 +213,8 @@ fn agent(server: &Server, site: &Site, source: Version, programs: &[ServerProgra
     let mut sites = server.sites.iter().chain([site]);
     let too_old =
         |site: &Site| agent_updates::site_requirement(web, true, site).is_some_and(|(_, need)| version < need);
-    if version < source.max(settings) || sites.any(too_old) {
+    let too_old_to_build = builds_here(site) && cannot_build(server, build_frontends::has_one(site)).is_some();
+    if version < source.max(settings) || sites.any(too_old) || too_old_to_build {
         Agent::Old
     } else {
         Agent::Ready
@@ -257,7 +267,7 @@ fn conflict(site: &Site, server: &Server, taken: &kept_databases::Reservations) 
     ))
 }
 
-fn reading(server: &Server, programs: &[ServerProgram], redis: u64) -> Option<Reading> {
+fn reading(site: &Site, source: &Server, server: &Server, programs: &[ServerProgram], redis: u64) -> Option<Reading> {
     let metric = server.latest_metric.as_ref()?;
     let total = metric.mem_total_bytes.filter(|bytes| *bytes > 0);
     let room_for_php =
@@ -267,6 +277,32 @@ fn reading(server: &Server, programs: &[ServerProgram], redis: u64) -> Option<Re
         memory: metric.mem_available_bytes.filter(|bytes| *bytes >= 0),
         disk: free_disk(metric.root_free_bytes, metric.home_free_bytes, metric.home_same_fs),
         room_for_php,
+        no_memory_to_build: no_memory_to_build(site, source, server, metric),
+    })
+}
+
+/// The next push is built on the new server, with the memory that a person chose or else the suggestion.
+fn no_memory_to_build(site: &Site, source: &Server, server: &Server, metric: &ServerMetric) -> Option<String> {
+    if !builds_here(site) {
+        return None;
+    }
+    let (memory, name) = (Memory::read(metric), &site.name);
+    if let Some(chosen) = site.build_memory_mib {
+        let reason = build_settings::beyond(server, memory, chosen.try_into().ok()?)?;
+        return Some(format!("{reason} Choose another server or less memory for {name}."));
+    }
+    let frontend = site.frontend_found.as_ref().filter(|found| found.builds)?;
+    // The rule is advice. A site that is built on such a small server today can move to another one of that size, and
+    // two of them never say the same number.
+    let today = Memory::read(source.latest_metric.as_ref()?).total?;
+    if memory.total? >= today - today / 10 {
+        return None;
+    }
+    too_small(server, memory, frontend.library).map(|_| {
+        format!(
+            "{} needs more memory to build {name}. Choose another server or build with GitHub Actions.",
+            server.name
+        )
     })
 }
 
