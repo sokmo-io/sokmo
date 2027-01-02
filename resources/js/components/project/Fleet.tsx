@@ -98,6 +98,7 @@ function ServerTable({ rows, what }: { rows: Array<{ server: ProjectServer; note
                         <span className="grid min-w-0 grid-cols-[minmax(0,1fr)] @max-[640px]/page:row-span-2">
                             <Link
                                 href={`/servers/${server.id}`}
+                                prefetch
                                 title={server.name}
                                 className="stretch-link block font-mono text-[12.5px] leading-[18px] font-medium text-fg"
                             >

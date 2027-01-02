@@ -649,7 +649,7 @@ const SiteLine = memo(function SiteLine({
                 <span className="flex min-w-0 flex-col gap-0.5">
                     <span className="flex min-w-0 items-center gap-1.5">
                         {picked === undefined ? (
-                            <Link href={`/sites/${site.id}`} title={site.name} className={nameLine}>
+                            <Link href={`/sites/${site.id}`} prefetch title={site.name} className={nameLine}>
                                 {site.name}
                             </Link>
                         ) : (

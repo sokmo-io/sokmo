@@ -32,6 +32,7 @@ export function SiteName({ site }: { site: ProjectSite }) {
                 <span className="flex min-w-0 items-center gap-1.5">
                     <Link
                         href={`/sites/${site.id}`}
+                        prefetch
                         title={site.name}
                         className="stretch-link min-w-0 truncate font-medium text-fg"
                     >
