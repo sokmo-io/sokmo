@@ -42,10 +42,50 @@ pub(crate) fn stop_first(
     remove_site(host, &records, id, copies, None)
 }
 
-/// Everything of the site that runs, but its Redis. It looks at no other site.
-pub(crate) fn stop(host: &impl Host, site: &SiteTarget, files: &SiteFiles) -> Result<()> {
+/// A change of the worker count can have left earlier instances behind.
+pub(crate) fn all_workers(site: &SiteTarget) -> Vec<String> {
+    (1..=sokmo_engine::MAX_WORKERS)
+        .map(|n| format!("{}-worker@{n}.service", site.slug()))
+        .collect()
+}
+
+/// Disable every way in at boot before waiting for even the first stop.
+pub(crate) fn disable(host: &impl Host, site: &SiteTarget, files: &SiteFiles) -> Result<()> {
+    let mut units = Vec::new();
     if host.exists(&files.timer.path)? {
-        host.exec(SYSTEMCTL, &["disable", "--now", &site.scheduler_timer()])?;
+        units.push(site.scheduler_timer());
+    }
+    units.extend(web_units(host, site, files)?);
+    if host.exists(&files.worker.path)? {
+        units.extend(all_workers(site));
+    }
+    if !units.is_empty() {
+        systemctl(host, &["disable"], &units)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn stop(host: &impl Host, site: &SiteTarget, files: &SiteFiles) -> Result<()> {
+    let action = &["disable", "--now"];
+    stop_before_workers(host, site, files, action)?;
+    if host.exists(&files.worker.path)? {
+        excess::stop(host, site)?;
+        systemctl(host, action, &site.worker_units())?;
+    }
+    Ok(())
+}
+
+pub(crate) fn stop_disabled(host: &impl Host, site: &SiteTarget, files: &SiteFiles) -> Result<()> {
+    stop_before_workers(host, site, files, &["stop"])?;
+    if host.exists(&files.worker.path)? {
+        systemctl(host, &["stop"], &all_workers(site))?;
+    }
+    Ok(())
+}
+
+fn stop_before_workers(host: &impl Host, site: &SiteTarget, files: &SiteFiles, action: &[&str]) -> Result<()> {
+    if host.exists(&files.timer.path)? {
+        systemctl(host, action, &[site.scheduler_timer()])?;
     }
     if host.exists(&files.scheduler.path)? {
         let unit = site.scheduler_unit();
@@ -65,42 +105,44 @@ pub(crate) fn stop(host: &impl Host, site: &SiteTarget, files: &SiteFiles) -> Re
         host.run(SYSTEMCTL, &["stop", &release::unit(site)], &[], &[0, 5])?;
         change::end_trials(host, site)?;
     }
+    for unit in web_units(host, site, files)? {
+        systemctl(host, action, &[unit])?;
+    }
+    Ok(())
+}
+
+fn web_units(host: &impl Host, site: &SiteTarget, files: &SiteFiles) -> Result<Vec<String>> {
+    let mut units = Vec::new();
     // Before the web unit, or a visitor starts that again.
     if let Some(php) = &files.php
         && let Some(socket) = site.socket_unit()
         && host.exists(&php.socket.path)?
     {
-        host.exec(SYSTEMCTL, &["disable", "--now", &socket])?;
+        units.push(socket);
     }
     // Its service stops with the web unit.
     if let Some(hold) = &files.hold
         && host.exists(&hold.socket.path)?
     {
-        host.exec(SYSTEMCTL, &["disable", "--now", &site.hold_socket()])?;
+        units.push(site.hold_socket());
     }
     if host.exists(&files.web.path)? {
-        host.exec(SYSTEMCTL, &["disable", "--now", &site.web_unit()])?;
+        units.push(site.web_unit());
     }
-    if host.exists(&files.worker.path)? {
-        excess::stop(host, site)?;
-        let workers = site.worker_units();
-        systemctl(host, &["disable", "--now"], &workers)?;
-    }
-    Ok(())
+    Ok(units)
 }
 
 /// What the agent keeps beside the record of a site.
 pub(crate) fn forget_notes(host: &impl Host, record: &Record, site: &SiteTarget) -> Result<()> {
     let id = site.id;
-    let imports = "/var/lib/sokmo/imports";
-    if let Some(list) = host.config(imports)? {
+    if let Some(list) = host.config(registry::IMPORTS)? {
         let grant = format!("{id}:{}", record.site.owner);
         let remaining: String = list
             .split_inclusive('\n')
             .filter(|line| line.trim_end() != grant)
             .collect();
         if remaining != list {
-            host.save(imports, remaining.as_bytes())?;
+            host.save(registry::IMPORTS, remaining.as_bytes())?;
         }
     }
     change::forget(host, site)?;

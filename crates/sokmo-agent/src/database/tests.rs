@@ -2601,6 +2601,7 @@ fn a_site_gets_its_database_on_its_own_server_and_takes_it_along() -> Result<()>
         uid: 1234,
         installed: Default::default(),
         coming: Default::default(),
+        asleep: false,
     };
     let request = serde_json::json!({ "password": PASSWORD, "kind": "mysql" }).to_string();
 

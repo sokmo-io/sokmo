@@ -129,6 +129,7 @@ impl Server {
             uid: 1234,
             installed: BTreeMap::new(),
             coming: BTreeMap::new(),
+            asleep: false,
             site,
         };
         let mut files = registry::render(&server, &record.site.target().unwrap()).unwrap();
@@ -1466,6 +1467,7 @@ fn with_sites(count: u64) -> Server {
             uid: 1234 + id as u32,
             installed: BTreeMap::new(),
             coming: BTreeMap::new(),
+            asleep: false,
             site,
         };
         // Written while the server had fewer sites.
@@ -1600,4 +1602,19 @@ fn a_change_that_was_put_back_is_not_called_broken_because_of_another_record() {
     server.set(&registry::changing(2), "{}");
     let error = repair_readable(&server).unwrap_err();
     assert!(error.to_string().contains(&registry::path(2)), "{error}");
+}
+
+#[test]
+fn a_php_change_cannot_try_or_restart_a_sleeping_site() -> Result<()> {
+    let server = Server::new();
+    let mut record = serde_json::to_value(server.record())?;
+    record["asleep"] = true.into();
+    server.set(&registry::path(1), &record.to_string());
+    assert_eq!(
+        check(&server, &wanted()).unwrap_err().to_string(),
+        "Wake this sleeping site first."
+    );
+    assert_eq!(server.run().1, Some(JobProblem::SiteChanged));
+    assert_eq!(server.called(SYSTEMD_RUN), 0);
+    Ok(())
 }

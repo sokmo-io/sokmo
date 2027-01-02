@@ -20,6 +20,7 @@ import { StateLine } from '@/components/StateLine';
 import { StatusMark } from '@/components/StatusLed';
 import { GuideLink } from '@/components/GuideLink';
 import { Time } from '@/components/Time';
+import { useOpening, type Opened } from '@/hooks/useOpening';
 import { repoDocs } from '@/lib/guides';
 import { useNow } from '@/hooks/useNow';
 import { useRoomy } from '@/hooks/useWide';
@@ -454,16 +455,13 @@ export function SiteDomainsCard({
                             taken={names}
                             key={`add-${names.length}`}
                         />
-                        {next && (
-                            <MakeMain
-                                key={next}
-                                site={site}
-                                domains={domains}
-                                to={next}
-                                refused={checks[next]?.state === 'refused'}
-                                close={() => setNext(null)}
-                            />
-                        )}
+                        <MakeMain
+                            site={site}
+                            domains={domains}
+                            to={next}
+                            refused={next !== null && checks[next]?.state === 'refused'}
+                            close={() => setNext(null)}
+                        />
                     </>
                 )}
                 <Dialog
@@ -761,19 +759,42 @@ function AddDomain({
     );
 }
 
-export function MakeMain({
-    site,
-    domains,
-    to,
-    refused,
-    close,
-}: {
+interface MainChange {
     site: SiteDetail;
     domains: SiteDomains;
     to: string;
     refused: boolean;
+}
+
+export function MakeMain({
+    to,
+    close,
+    ...about
+}: Omit<MainChange, 'to'> & {
+    /** Null closes it. */
+    to: string | null;
     close: () => void;
 }) {
+    const { open, shown, round, opened } = useOpening(to !== null && { ...about, to }, close);
+    return (
+        <Dialog
+            open={open}
+            onClose={opened.close}
+            title={`Make ${shown?.to} the main domain?`}
+            description={
+                <span className="[overflow-wrap:anywhere]">
+                    Sokmo changes over only when {shown?.to} answers. If it does not, {shown?.site.domain} stays. The
+                    app restarts once, so visitors may wait a few seconds.
+                </span>
+            }
+            locked={opened.busy}
+        >
+            {shown && <MainForm key={round} {...shown} {...opened} />}
+        </Dialog>
+    );
+}
+
+function MainForm({ site, domains, to, refused, busy, setBusy, close }: MainChange & Opened) {
     const from = site.domain;
     // Before agent 0.15.0, browsers kept the redirect of `www` for good, also when it is none any more.
     const remembered = to === `www.${from}` || from === `www.${to}`;
@@ -787,88 +808,73 @@ export function MakeMain({
     });
 
     return (
-        <Dialog
-            open
-            onClose={close}
-            title={`Make ${to} the main domain?`}
-            description={
-                <span className="[overflow-wrap:anywhere]">
-                    Sokmo changes over only when {to} answers. If it does not, {from} stays. The app restarts once, so
-                    visitors may wait a few seconds.
-                </span>
-            }
-            locked={form.processing}
+        <form
+            className="flex flex-col gap-4 text-[12.5px]"
+            onSubmit={(event) => {
+                event.preventDefault();
+                form.put(`/sites/${site.id}/main-domain`, {
+                    preserveScroll: true,
+                    onStart: () => setBusy(true),
+                    onSuccess: close,
+                    onFinish: () => setBusy(false),
+                });
+            }}
         >
-            <form
-                className="flex flex-col gap-4 text-[12.5px]"
-                onSubmit={(event) => {
-                    event.preventDefault();
-                    form.put(`/sites/${site.id}/main-domain`, { preserveScroll: true, onSuccess: close });
-                }}
-            >
-                {domains.needs_agent && (
-                    <Banner tone="warning">
-                        Switch the server to the Sokmo agent first, under Access on its page.
-                    </Banner>
-                )}
-                <Choice<DomainRole>
-                    legend={<span className="[overflow-wrap:anywhere]">What happens to {from}</span>}
-                    name="old_role"
-                    value={form.data.old_role}
-                    autoFocus
-                    onChange={(role) => form.setData('old_role', role)}
-                    options={[
-                        {
-                            value: 'redirect',
-                            label: 'It redirects',
-                            description: remembered ? 'Old links keep working.' : 'Suggested: old links keep working.',
-                        },
-                        {
-                            value: 'serve',
-                            label: 'It shows the site too',
-                            description: remembered
-                                ? 'Suggested: visitors stay on the old domain.'
-                                : 'Visitors stay on the old domain.',
-                        },
-                    ]}
+            {domains.needs_agent && (
+                <Banner tone="warning">Switch the server to the Sokmo agent first, under Access on its page.</Banner>
+            )}
+            <Choice<DomainRole>
+                legend={<span className="[overflow-wrap:anywhere]">What happens to {from}</span>}
+                name="old_role"
+                value={form.data.old_role}
+                autoFocus
+                onChange={(role) => form.setData('old_role', role)}
+                options={[
+                    {
+                        value: 'redirect',
+                        label: 'It redirects',
+                        description: remembered ? 'Old links keep working.' : 'Suggested: old links keep working.',
+                    },
+                    {
+                        value: 'serve',
+                        label: 'It shows the site too',
+                        description: remembered
+                            ? 'Suggested: visitors stay on the old domain.'
+                            : 'Visitors stay on the old domain.',
+                    },
+                ]}
+            />
+            {remembered && (
+                <p
+                    className={cn(
+                        'prose-width [overflow-wrap:anywhere]',
+                        form.data.old_role === 'redirect' ? 'text-attention-fg' : 'text-fg-muted',
+                    )}
+                >
+                    Browsers may remember that {to} led to {from}. If {from} redirects now, those visitors go round in
+                    circles.
+                </p>
+            )}
+            {domains.app_url !== 'missing' && (
+                <CheckboxCard
+                    checked={form.data.app_url}
+                    onCheckedChange={(checked) => form.setData('app_url', checked)}
+                    label="Change APP_URL too"
+                    description={
+                        form.data.old_role === 'serve' && refusesOld
+                            ? `With ${to} in APP_URL, the app refuses visitors of ${from}, unless its code allows them.`
+                            : domains.app_url === 'other'
+                              ? 'APP_URL has a different domain now. The app uses it for links in emails and for sign-in.'
+                              : 'The app uses it for links in emails and for sign-in. Only the domain in it changes.'
+                    }
                 />
-                {remembered && (
-                    <p
-                        className={cn(
-                            'prose-width [overflow-wrap:anywhere]',
-                            form.data.old_role === 'redirect' ? 'text-attention-fg' : 'text-fg-muted',
-                        )}
-                    >
-                        Browsers may remember that {to} led to {from}. If {from} redirects now, those visitors go round
-                        in circles.
-                    </p>
-                )}
-                {domains.app_url !== 'missing' && (
-                    <CheckboxCard
-                        checked={form.data.app_url}
-                        onCheckedChange={(checked) => form.setData('app_url', checked)}
-                        label="Change APP_URL too"
-                        description={
-                            form.data.old_role === 'serve' && refusesOld
-                                ? `With ${to} in APP_URL, the app refuses visitors of ${from}, unless its code allows them.`
-                                : domains.app_url === 'other'
-                                  ? 'APP_URL has a different domain now. The app uses it for links in emails and for sign-in.'
-                                  : 'The app uses it for links in emails and for sign-in. Only the domain in it changes.'
-                        }
-                    />
-                )}
-                <FormAlert messages={Object.values(form.errors)} />
-                <ActionBar cancel={close} busy={form.processing}>
-                    <Button
-                        type="submit"
-                        disabled={domains.needs_agent}
-                        loading={form.processing}
-                        loadingText="Checking"
-                    >
-                        Make main
-                    </Button>
-                </ActionBar>
-            </form>
-        </Dialog>
+            )}
+            <FormAlert messages={Object.values(form.errors)} />
+            <ActionBar cancel={close} busy={busy}>
+                <Button type="submit" disabled={domains.needs_agent} loading={busy} loadingText="Checking">
+                    Make main
+                </Button>
+            </ActionBar>
+        </form>
     );
 }

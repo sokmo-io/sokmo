@@ -74,6 +74,7 @@ impl Host for Server {
                 uid: 1000 + u32::try_from(id).unwrap(),
                 installed: BTreeMap::new(),
                 coming: BTreeMap::new(),
+                asleep: false,
             })
             .collect();
         if self.slow.is_some() {

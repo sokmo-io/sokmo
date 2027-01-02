@@ -143,6 +143,7 @@ impl Server {
             uid: 1233 + u32::try_from(id).unwrap(),
             installed: BTreeMap::new(),
             coming: BTreeMap::new(),
+            asleep: false,
             site,
         };
         let files = registry::render(self, &record.site.target().unwrap()).unwrap();

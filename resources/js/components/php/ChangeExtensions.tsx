@@ -8,6 +8,7 @@ import { Banner, FormAlert } from '@/components/FormAlert';
 import { Icon } from '@/components/Icon';
 import { Segmented } from '@/components/Segmented';
 import { useNow } from '@/hooks/useNow';
+import { useOpening, type Opened } from '@/hooks/useOpening';
 import { cn } from '@/lib/cn';
 import { formatChoice, formatList, formatNear, plural } from '@/lib/format';
 import { called, canChoose, keeper, TIMES, withNeeds } from '@/lib/phpExtensions';
@@ -15,18 +16,7 @@ import type { PhpExtension, PhpExtensions, SiteDetail } from '@/types/models';
 
 export type Change = { add: string[]; remove?: undefined } | { remove: string[]; add?: undefined };
 
-/** Asks before extensions come or go, and shows what happens on the server. */
-export function ChangeExtensions({
-    site,
-    version,
-    all,
-    neighbours,
-    until,
-    change,
-    locked,
-    onStart,
-    close,
-}: {
+interface ExtensionChange {
     site: SiteDetail;
     version: string;
     all: PhpExtensions;
@@ -36,17 +26,64 @@ export function ChangeExtensions({
     change: Change;
     locked: boolean;
     onStart: () => void;
+}
+
+/** Asks before extensions come or go, and shows what happens on the server. */
+export function ChangeExtensions({
+    change,
+    close,
+    ...about
+}: Omit<ExtensionChange, 'change'> & {
+    /** Null closes it. */
+    change: Change | null;
     close: (done: boolean) => void;
 }) {
+    const { open, shown, round, opened } = useOpening(change && { ...about, change }, close);
+    return (
+        <Dialog
+            open={open}
+            onClose={() => opened.close(false)}
+            locked={opened.busy}
+            size="lg"
+            {...(shown ? question(shown) : { title: 'Change the extensions' })}
+        >
+            {shown && <ExtensionsForm key={round} {...shown} {...opened} />}
+        </Dialog>
+    );
+}
+
+/** The title of the dialog and the line below it. */
+function question({ site, all, change }: ExtensionChange) {
+    const ids = change.add ?? change.remove;
+    const what = formatList(called(all, ids));
+    const chosen = all.list.filter((one) => ids.includes(one.id));
+    return {
+        title: change.add ? `Add ${what} to ${site.name}?` : `Remove ${what} from ${site.name}?`,
+        // Of several, the names have to do.
+        description: chosen.length === 1 && [chosen[0]!.about, change.add && chosen[0]!.note].filter(Boolean).join(' '),
+    };
+}
+
+function ExtensionsForm({
+    site,
+    version,
+    all,
+    neighbours,
+    until,
+    change,
+    locked,
+    onStart,
+    busy,
+    setBusy,
+    close,
+}: ExtensionChange & Opened<[done: boolean]>) {
     const adds = change.add !== undefined;
     const ids = change.add ?? change.remove;
     const [minutes, setMinutes] = useState('60');
-    const [sending, setSending] = useState(false);
     const [errors, setErrors] = useState<Record<string, string>>({});
     const why = useId();
     const now = useNow(30_000);
     const server = site.server_name ?? 'The server';
-    const chosen = all.list.filter((one) => ids.includes(one.id));
     const come = adds ? withNeeds(all, ids) : [];
     const along = come.filter((one) => !ids.includes(one.id)).map((one) => one.called);
     const slow = come.filter((one) => one.kind === 'temporary');
@@ -63,12 +100,12 @@ export function ChangeExtensions({
                 preserveScroll: true,
                 onStart: () => {
                     onStart();
-                    setSending(true);
+                    setBusy(true);
                     setErrors({});
                 },
                 onSuccess: () => close(true),
                 onError: setErrors,
-                onFinish: () => setSending(false),
+                onFinish: () => setBusy(false),
             },
         );
     }
@@ -76,64 +113,54 @@ export function ChangeExtensions({
     const refused = whyNot(all, stays, lacking, server, version);
 
     return (
-        <Dialog
-            open
-            onClose={() => close(false)}
-            locked={sending}
-            size="lg"
-            title={adds ? `Add ${what} to ${site.name}?` : `Remove ${what} from ${site.name}?`}
-            // Of several, the names have to do.
-            description={chosen.length === 1 && [chosen[0]!.about, adds && chosen[0]!.note].filter(Boolean).join(' ')}
-        >
-            <div className="flex flex-col gap-4 text-[12.5px]">
-                {refused ? (
-                    <div id={why}>
-                        <Banner tone="info">{refused}</Banner>
-                    </div>
-                ) : (
-                    <>
-                        {slow.length > 0 && (
-                            <HowLong
-                                xdebug={slow.some((one) => one.id === 'xdebug')}
-                                many={slow.length > 1}
-                                minutes={minutes}
-                                ends={new Date(now + Number(minutes) * 60_000).toISOString()}
-                                already={until}
-                                onChange={setMinutes}
-                            />
-                        )}
-                        <Picture
-                            site={site}
-                            version={version}
-                            server={server}
-                            adds={adds}
-                            has={has}
-                            come={come}
-                            go={adds ? [] : ids}
-                            neighbours={neighbours}
+        <div className="flex flex-col gap-4 text-[12.5px]">
+            {refused ? (
+                <div id={why}>
+                    <Banner tone="info">{refused}</Banner>
+                </div>
+            ) : (
+                <>
+                    {slow.length > 0 && (
+                        <HowLong
+                            xdebug={slow.some((one) => one.id === 'xdebug')}
+                            many={slow.length > 1}
+                            minutes={minutes}
+                            ends={new Date(now + Number(minutes) * 60_000).toISOString()}
+                            already={until}
+                            onChange={setMinutes}
                         />
-                        <p className="leading-relaxed text-pretty text-fg-2">
-                            {along.length > 0 && `${what} needs ${formatList(along)}, so it comes too. `}
-                            The site answers all the time. When the test fails, nothing changes. Workers, the scheduler
-                            and the terminal of the site change too.
-                        </p>
-                    </>
-                )}
-                <FormAlert messages={Object.values(errors)} />
-                <ActionBar cancel={() => close(false)} busy={sending} focusCancel={refused !== null}>
-                    <Button
-                        onClick={send}
-                        disabled={locked || refused !== null}
-                        aria-describedby={refused ? why : undefined}
-                        data-autofocus={refused ? undefined : ''}
-                        loading={sending}
-                        loadingText="Starting"
-                    >
-                        {adds ? 'Add' : 'Remove'} {ids.length > 1 ? plural(ids.length, 'extension') : what}
-                    </Button>
-                </ActionBar>
-            </div>
-        </Dialog>
+                    )}
+                    <Picture
+                        site={site}
+                        version={version}
+                        server={server}
+                        adds={adds}
+                        has={has}
+                        come={come}
+                        go={adds ? [] : ids}
+                        neighbours={neighbours}
+                    />
+                    <p className="leading-relaxed text-pretty text-fg-2">
+                        {along.length > 0 && `${what} needs ${formatList(along)}, so it comes too. `}
+                        The site answers all the time. When the test fails, nothing changes. Workers, the scheduler and
+                        the terminal of the site change too.
+                    </p>
+                </>
+            )}
+            <FormAlert messages={Object.values(errors)} />
+            <ActionBar cancel={() => close(false)} busy={busy} focusCancel={refused !== null}>
+                <Button
+                    onClick={send}
+                    disabled={locked || refused !== null}
+                    aria-describedby={refused ? why : undefined}
+                    data-autofocus={refused ? undefined : ''}
+                    loading={busy}
+                    loadingText="Starting"
+                >
+                    {adds ? 'Add' : 'Remove'} {ids.length > 1 ? plural(ids.length, 'extension') : what}
+                </Button>
+            </ActionBar>
+        </div>
     );
 }
 

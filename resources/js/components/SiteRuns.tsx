@@ -10,6 +10,7 @@ import { Field, TextInput } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { OpenRow, PlainRow } from '@/components/PhoneRows';
 import { Picker } from '@/components/Picker';
+import { useOpening, type Opened } from '@/hooks/useOpening';
 import { useRoomy } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
 import { newFileOnGitHub } from '@/lib/buildFile';
@@ -129,8 +130,8 @@ export function SiteRunsCard({ site, canManage }: { site: SiteDetail; canManage:
                     )}
                 </dl>
             )}
-            {open === 'branch' && <ChangeBranch site={site} close={close} pushes={pushes} />}
-            {open === 'health' && <ChangeHealthPath site={site} close={close} />}
+            <ChangeBranch open={open === 'branch'} site={site} close={close} pushes={pushes} />
+            <ChangeHealthPath open={open === 'health'} site={site} close={close} />
         </Card>
     );
 }
@@ -188,15 +189,27 @@ export function useBranchAnswer<T>(url: string | null) {
     return { data: current?.data, failed: current?.failed ?? false, loading: Boolean(url) && !current };
 }
 
-function ChangeBranch({
-    site,
-    close,
-    pushes,
-}: {
+interface BranchChange {
     site: SiteDetail;
-    close: () => void;
     pushes?: PushDestination['state'];
-}) {
+}
+
+function ChangeBranch({ open, close, ...about }: BranchChange & { open: boolean; close: () => void }) {
+    const dialog = useOpening(open && about, close);
+    return (
+        <Dialog
+            open={dialog.open}
+            onClose={dialog.opened.close}
+            title="Change the branch"
+            description="The live release stays until a build of the new branch is deployed."
+            locked={dialog.opened.busy}
+        >
+            {dialog.shown && <BranchForm key={dialog.round} {...dialog.shown} {...dialog.opened} />}
+        </Dialog>
+    );
+}
+
+function BranchForm({ site, pushes, busy, setBusy, close }: BranchChange & Opened) {
     const form = useForm({ branch: site.branch ?? '' });
     const { data, failed } = useBranchAnswer<{ branches: string[] }>(`/sites/${site.id}/branch`);
     const chosen = form.data.branch.trim();
@@ -212,78 +225,75 @@ function ChangeBranch({
 
     function submit(event: FormEvent) {
         event.preventDefault();
-        form.put(`/sites/${site.id}/branch`, { preserveScroll: true, onSuccess: close });
+        form.put(`/sites/${site.id}/branch`, {
+            preserveScroll: true,
+            onStart: () => setBusy(true),
+            onSuccess: close,
+            onFinish: () => setBusy(false),
+        });
     }
 
     return (
-        <Dialog
-            open
-            onClose={close}
-            title="Change the branch"
-            description="The live release stays until a build of the new branch is deployed."
-            locked={form.processing}
-        >
-            <form noValidate onSubmit={submit} className="flex flex-col gap-4 text-[12.5px]">
-                <Field
-                    label="Branch"
-                    error={form.errors.branch}
-                    hint={failed ? 'The list of branches is not here, so type the name.' : undefined}
-                >
-                    {({ id, describedBy, invalid }) =>
-                        failed ? (
-                            <TextInput
-                                id={id}
-                                mono
-                                data-autofocus
-                                aria-describedby={describedBy}
-                                aria-invalid={invalid}
-                                autoCapitalize="none"
-                                autoComplete="off"
-                                spellCheck={false}
-                                value={form.data.branch}
-                                onChange={({ target }) => form.setData('branch', target.value)}
-                            />
-                        ) : (
-                            <Picker
-                                label="Branch"
-                                id={id}
-                                autoFocus
-                                describedBy={describedBy}
-                                invalid={invalid}
-                                value={form.data.branch}
-                                searchPlaceholder="Find a branch"
-                                searchable={(branches?.length ?? 0) > 1}
-                                options={(branches ?? [form.data.branch]).map((name) => ({ value: name, label: name }))}
-                                onChange={(name) => {
-                                    form.clearErrors('branch');
-                                    form.setData('branch', name);
-                                }}
-                            />
-                        )
-                    }
-                </Field>
-                <p className="text-fg-muted [overflow-wrap:anywhere] sm:hidden">
-                    Now: <Name>{site.branch}</Name>.{pushes !== 'elsewhere' && ' A push to it is built and deployed.'}
-                </p>
-                {changed && (
-                    <div aria-live="polite" className="flex flex-col gap-3 leading-relaxed text-fg-muted">
-                        <p className="[overflow-wrap:anywhere]">
-                            A push to <Name>{site.branch}</Name> does not deploy any more.
-                        </p>
-                        {build.loading ? (
-                            <p>Looking for its build workflow…</p>
-                        ) : (
-                            <BuildOfBranch site={site} branch={chosen} build={build.data} pushes={pushes} />
-                        )}
-                    </div>
-                )}
-                <ActionBar cancel={close} busy={form.processing}>
-                    <Button type="submit" disabled={!changed} loading={form.processing} loadingText="Saving">
-                        Change branch
-                    </Button>
-                </ActionBar>
-            </form>
-        </Dialog>
+        <form noValidate onSubmit={submit} className="flex flex-col gap-4 text-[12.5px]">
+            <Field
+                label="Branch"
+                error={form.errors.branch}
+                hint={failed ? 'The list of branches is not here, so type the name.' : undefined}
+            >
+                {({ id, describedBy, invalid }) =>
+                    failed ? (
+                        <TextInput
+                            id={id}
+                            mono
+                            data-autofocus
+                            aria-describedby={describedBy}
+                            aria-invalid={invalid}
+                            autoCapitalize="none"
+                            autoComplete="off"
+                            spellCheck={false}
+                            value={form.data.branch}
+                            onChange={({ target }) => form.setData('branch', target.value)}
+                        />
+                    ) : (
+                        <Picker
+                            label="Branch"
+                            id={id}
+                            autoFocus
+                            describedBy={describedBy}
+                            invalid={invalid}
+                            value={form.data.branch}
+                            searchPlaceholder="Find a branch"
+                            searchable={(branches?.length ?? 0) > 1}
+                            options={(branches ?? [form.data.branch]).map((name) => ({ value: name, label: name }))}
+                            onChange={(name) => {
+                                form.clearErrors('branch');
+                                form.setData('branch', name);
+                            }}
+                        />
+                    )
+                }
+            </Field>
+            <p className="text-fg-muted [overflow-wrap:anywhere] sm:hidden">
+                Now: <Name>{site.branch}</Name>.{pushes !== 'elsewhere' && ' A push to it is built and deployed.'}
+            </p>
+            {changed && (
+                <div aria-live="polite" className="flex flex-col gap-3 leading-relaxed text-fg-muted">
+                    <p className="[overflow-wrap:anywhere]">
+                        A push to <Name>{site.branch}</Name> does not deploy any more.
+                    </p>
+                    {build.loading ? (
+                        <p>Looking for its build workflow…</p>
+                    ) : (
+                        <BuildOfBranch site={site} branch={chosen} build={build.data} pushes={pushes} />
+                    )}
+                </div>
+            )}
+            <ActionBar cancel={close} busy={busy}>
+                <Button type="submit" disabled={!changed} loading={busy} loadingText="Saving">
+                    Change branch
+                </Button>
+            </ActionBar>
+        </form>
     );
 }
 
@@ -387,7 +397,26 @@ function Line({ value }: { value: string }) {
     );
 }
 
-function ChangeHealthPath({ site, close }: { site: SiteDetail; close: () => void }) {
+function ChangeHealthPath({ open, site, close }: { open: boolean; site: SiteDetail; close: () => void }) {
+    const { shown, round, opened, ...dialog } = useOpening(open && site, close);
+    return (
+        <Dialog
+            open={dialog.open}
+            onClose={opened.close}
+            title="Change the health path"
+            description={
+                shown?.release_sha
+                    ? 'Sokmo checks it on the live release before it saves it. Nothing restarts.'
+                    : 'Sokmo uses it from the first deploy.'
+            }
+            locked={opened.busy}
+        >
+            {shown && <HealthPathForm key={round} site={shown} {...opened} />}
+        </Dialog>
+    );
+}
+
+function HealthPathForm({ site, busy, setBusy, close }: { site: SiteDetail } & Opened) {
     const form = useForm({ health_path: site.health_path ?? '/up', anyway: false });
     const errors = form.errors as Record<string, string | undefined>;
     const live = Boolean(site.release_sha);
@@ -400,72 +429,65 @@ function ChangeHealthPath({ site, close }: { site: SiteDetail; close: () => void
             return;
         }
         form.transform(() => ({ health_path, anyway }));
-        form.put(`/sites/${site.id}/health-path`, { preserveScroll: true, onSuccess: close });
+        form.put(`/sites/${site.id}/health-path`, {
+            preserveScroll: true,
+            onStart: () => setBusy(true),
+            onSuccess: close,
+            onFinish: () => setBusy(false),
+        });
     }
 
     return (
-        <Dialog
-            open
-            onClose={close}
-            title="Change the health path"
-            description={
-                live
-                    ? 'Sokmo checks it on the live release before it saves it. Nothing restarts.'
-                    : 'Sokmo uses it from the first deploy.'
-            }
-            locked={form.processing}
+        <form
+            noValidate
+            onSubmit={(event) => {
+                event.preventDefault();
+                save(false);
+            }}
+            className="flex flex-col gap-4 text-[12.5px]"
         >
-            <form
-                noValidate
-                onSubmit={(event) => {
-                    event.preventDefault();
-                    save(false);
-                }}
-                className="flex flex-col gap-4 text-[12.5px]"
-            >
-                <p className="text-fg-muted sm:hidden">Sokmo opens it every minute and after each deploy.</p>
-                <Field label="Health path" hint="It has to answer with HTTP 200." error={errors.health_path}>
-                    {({ id, describedBy, invalid }) => (
-                        <TextInput
-                            id={id}
-                            mono
-                            data-autofocus
-                            aria-describedby={describedBy}
-                            aria-invalid={invalid}
-                            autoCapitalize="none"
-                            autoComplete="off"
-                            spellCheck={false}
-                            value={form.data.health_path}
-                            onChange={({ target }) => {
-                                form.clearErrors();
-                                form.setData('health_path', target.value);
-                            }}
-                        />
-                    )}
-                </Field>
-                {errors.unanswered && (
-                    <Banner tone="warning" title={errors.unanswered} role="alert">
-                        Saved like this, the site shows as down until it answers there, and a deploy that does not
-                        answer there is taken back. Save it anyway when your next deploy brings this path.
-                    </Banner>
+            <p className="text-fg-muted sm:hidden">Sokmo opens it every minute and after each deploy.</p>
+            <Field label="Health path" hint="It has to answer with HTTP 200." error={errors.health_path}>
+                {({ id, describedBy, invalid }) => (
+                    <TextInput
+                        id={id}
+                        mono
+                        data-autofocus
+                        aria-describedby={describedBy}
+                        aria-invalid={invalid}
+                        autoCapitalize="none"
+                        autoComplete="off"
+                        spellCheck={false}
+                        value={form.data.health_path}
+                        onChange={({ target }) => {
+                            form.clearErrors();
+                            form.setData('health_path', target.value);
+                        }}
+                    />
                 )}
-                <FormAlert messages={[errors.site]} />
-                <ActionBar cancel={close} busy={form.processing}>
-                    {errors.unanswered && (
-                        <Button variant="default" disabled={form.processing} onClick={() => save(true)}>
-                            Save anyway
-                        </Button>
-                    )}
-                    <Button
-                        type="submit"
-                        disabled={form.data.health_path.trim() === site.health_path}
-                        loading={form.processing}
-                        loadingText={live ? 'Checking' : 'Saving'}
-                    >
-                        {errors.unanswered ? 'Retry' : live ? 'Check and save' : 'Save'}
+            </Field>
+            {errors.unanswered && (
+                <Banner tone="warning" title={errors.unanswered} role="alert">
+                    Saved like this, the site shows as down until it answers there, and a deploy that does not answer
+                    there is taken back. Save it anyway when your next deploy brings this path.
+                </Banner>
+            )}
+            <FormAlert messages={[errors.site]} />
+            <ActionBar cancel={close} busy={busy}>
+                {errors.unanswered && (
+                    <Button variant="default" disabled={busy} onClick={() => save(true)}>
+                        Save anyway
                     </Button>
-                </ActionBar>
-            </form>
-        </Dialog>
+                )}
+                <Button
+                    type="submit"
+                    disabled={form.data.health_path.trim() === site.health_path}
+                    loading={busy}
+                    loadingText={live ? 'Checking' : 'Saving'}
+                >
+                    {errors.unanswered ? 'Retry' : live ? 'Check and save' : 'Save'}
+                </Button>
+            </ActionBar>
+        </form>
     );
 }

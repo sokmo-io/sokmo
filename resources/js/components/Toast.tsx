@@ -12,6 +12,7 @@ import {
 
 import { useHotkey } from '@/hooks/useHotkeys';
 import { cn } from '@/lib/cn';
+import { shownRight } from '@/lib/motion';
 import {
     dismissToast,
     getToasts,
@@ -100,9 +101,16 @@ function Toast({ toast, depth, open, style, onLeave, onSize }: ToastProps) {
     const look = looks[kind];
     const body = useRef<HTMLDivElement>(null);
     const dismiss = useRef<HTMLButtonElement>(null);
-    const swipe = useRef<{ pointer: number; x: number; y: number; at: number; dx: number; active: boolean } | null>(
-        null,
-    );
+    /** `from` is where the toast was when the finger took it: it can still be on its way back. */
+    const swipe = useRef<{
+        pointer: number;
+        x: number;
+        y: number;
+        at: number;
+        from: number;
+        dx: number;
+        active: boolean;
+    } | null>(null);
 
     useLayoutEffect(() => {
         const node = body.current;
@@ -144,7 +152,7 @@ function Toast({ toast, depth, open, style, onLeave, onSize }: ToastProps) {
             onPointerDown={(event) => {
                 if (event.pointerType !== 'touch' || !event.isPrimary || leaving) return;
                 const { pointerId: pointer, clientX: x, clientY: y, timeStamp: at } = event;
-                swipe.current = { pointer, x, y, at, dx: 0, active: false };
+                swipe.current = { pointer, x, y, at, from: 0, dx: 0, active: false };
             }}
             onPointerMove={(event) => {
                 const start = swipe.current;
@@ -153,13 +161,15 @@ function Toast({ toast, depth, open, style, onLeave, onSize }: ToastProps) {
                 if (!start.active) {
                     if (Math.abs(dx) < SWIPE_START || Math.abs(dx) < Math.abs(event.clientY - start.y)) return;
                     start.active = true;
+                    start.from = shownRight(event.currentTarget);
                     event.currentTarget.setPointerCapture(event.pointerId);
                     event.currentTarget.setAttribute('data-swiping', '');
                 }
                 start.dx = dx;
-                event.currentTarget.style.translate = `${dx}px`;
+                const pulled = start.from + dx;
+                event.currentTarget.style.translate = `${pulled}px`;
                 event.currentTarget.style.opacity = String(
-                    1 - Math.min(0.6, Math.abs(dx) / event.currentTarget.offsetWidth),
+                    1 - Math.min(0.6, Math.abs(pulled) / event.currentTarget.offsetWidth),
                 );
             }}
             onPointerUp={(event) => release(event, false)}

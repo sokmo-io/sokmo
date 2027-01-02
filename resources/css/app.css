@@ -1317,8 +1317,9 @@
     .ui-toast[data-swiped] {
         transform: translateY(var(--y)) scale(var(--s));
     }
+    /* The finger has it sideways; its way to its place in the stack goes on. */
     .ui-toast[data-swiping] {
-        transition: none;
+        transition-property: transform;
     }
     .ui-toast-body {
         transition: opacity var(--dur-exit) var(--ease-out);
@@ -1342,6 +1343,9 @@
     @media (prefers-reduced-motion: reduce) {
         .ui-toast {
             transition-property: opacity;
+        }
+        .ui-toast[data-swiping] {
+            transition: none;
         }
     }
 

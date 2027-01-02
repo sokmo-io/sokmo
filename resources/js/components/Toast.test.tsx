@@ -184,6 +184,21 @@ it('follows a finger sideways and leaves on a flick, but returns after a short, 
     expect(staying()).toHaveLength(0);
 });
 
+it('takes a toast that is on its way back from where it is', () => {
+    raise('success', 'Saved');
+    const [toast] = toasts();
+    Object.defineProperty(toast, 'offsetWidth', { value: 340 });
+    toast.setPointerCapture = vi.fn();
+    // Halfway back: what the browser reports during the transition.
+    const style = window.getComputedStyle.bind(window);
+    vi.spyOn(window, 'getComputedStyle').mockImplementation((element) =>
+        element === toast ? ({ translate: '30px' } as CSSStyleDeclaration) : style(element),
+    );
+    pointer(toast, 'pointerdown', { clientX: 100 });
+    pointer(toast, 'pointermove', { clientX: 110 });
+    expect(toast.style.translate).toBe('40px');
+});
+
 it('opens the stack on a tap and closes it on a tap elsewhere', () => {
     raise('success', 'one');
     raise('success', 'two');

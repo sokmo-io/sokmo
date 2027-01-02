@@ -41,7 +41,7 @@ const php: SitePhp = {
     ],
 };
 async function open() {
-    act(() => root.render(<ChangePhp site={site} php={php} close={() => {}} />));
+    act(() => root.render(<ChangePhp open site={site} php={php} close={() => {}} />));
     await act(() => new Promise((done) => setTimeout(done, 5)));
 }
 const radio = (version: string) => document.querySelector<HTMLInputElement>(`input[value="${version}"]`)!;
@@ -153,7 +153,9 @@ it('does not start a version that lacks an extension of the site', async () => {
         ...php,
         choices: php.choices.map((choice) => (choice.version === '8.6' ? { ...choice, lacks: ['imagick'] } : choice)),
     };
-    act(() => root.render(<ChangePhp site={site} php={lacking} extensions={['gmp', 'imagick']} close={() => {}} />));
+    act(() =>
+        root.render(<ChangePhp open site={site} php={lacking} extensions={['gmp', 'imagick']} close={() => {}} />),
+    );
     await act(() => new Promise((done) => setTimeout(done, 5)));
     expect(radio('8.6').disabled).toBe(true);
     expect(document.body.textContent).toContain('web-1 has no imagick for it');

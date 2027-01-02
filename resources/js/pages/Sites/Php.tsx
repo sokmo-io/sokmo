@@ -18,6 +18,7 @@ import { Skeleton } from '@/components/Skeleton';
 import { StatusMark } from '@/components/StatusLed';
 import { Time } from '@/components/Time';
 import { notify } from '@/components/Toast';
+import { useOpening, type Opened } from '@/hooks/useOpening';
 import { cn } from '@/lib/cn';
 import { formatList, formatMonth, plural } from '@/lib/format';
 import { canChoose } from '@/lib/phpExtensions';
@@ -139,14 +140,13 @@ export function PhpPanel({
             ) : (
                 <Loading />
             )}
-            {versions && (
-                <ChangePhp
-                    site={site}
-                    php={php}
-                    extensions={extensions?.list.filter((one) => one.on && canChoose(one)).map((one) => one.called)}
-                    close={() => setVersions(false)}
-                />
-            )}
+            <ChangePhp
+                open={versions}
+                site={site}
+                php={php}
+                extensions={extensions?.list.filter((one) => one.on && canChoose(one)).map((one) => one.called)}
+                close={() => setVersions(false)}
+            />
         </>
     );
 }
@@ -454,7 +454,7 @@ function Values({
                     />
                 )}
             </div>
-            {asks && <Review site={site} values={values} draft={draft} close={() => setAsks(false)} />}
+            <Review open={asks} site={site} values={values} draft={draft} close={() => setAsks(false)} />
         </>
     );
 }
@@ -528,27 +528,46 @@ function SaveBar({
     );
 }
 
-function Review({
-    site,
-    values,
-    draft,
-    close,
-}: {
+interface NewValues {
     site: SiteDetail;
     values: PhpValues;
     draft: PhpSettings;
-    close: () => void;
-}) {
-    const { chosen, neighbours, commands } = values;
-    const [saving, setSaving] = useState(false);
+}
+
+/** Only jobs get these values. Web pages do not, so there is nothing to try. */
+function onlyForJobs({ values, draft }: NewValues): boolean {
+    const changed = phpChanges(values, values.chosen, draft);
+    return changed.length === 1 && changed[0]!.key === 'job_memory';
+}
+
+function Review({ open, close, ...about }: NewValues & { open: boolean; close: () => void }) {
+    const { shown, round, opened, ...dialog } = useOpening(open && about, close);
+    const { site } = shown ?? about;
+    const onlyJobs = shown !== null && onlyForJobs(shown);
+    return (
+        <Dialog
+            open={dialog.open}
+            onClose={opened.close}
+            locked={opened.busy}
+            size="lg"
+            title={onlyJobs ? `Give ${site.name} this value?` : `Give ${site.name} these values?`}
+            description={
+                onlyJobs
+                    ? 'Only its workers and scheduler get it. Web pages do not notice.'
+                    : `Sokmo checks them beside the running site first. Visitors get them only when ${site.health_path} answers. Otherwise nothing changes.`
+            }
+        >
+            {shown && <ReviewForm key={round} {...shown} {...opened} />}
+        </Dialog>
+    );
+}
+
+function ReviewForm({ site, values, draft, busy, setBusy, close }: NewValues & Opened) {
+    const { chosen, neighbours } = values;
     const [errors, setErrors] = useState<Record<string, string>>({});
     const [now, next] = [phpUse(values, chosen), phpUse(values, draft)];
     const changed = phpChanges(values, chosen, draft);
-    const normal = draft.memory ?? values.usual.memory;
-    const small = changed.some(({ key }) => key === 'memory' || key === 'max_memory') && phpTooSmall(values, draft);
-    const jobs = changed.some(({ key }) => key === 'job_memory');
-    // Web pages do not get it, so there is nothing to try.
-    const onlyJobs = jobs && changed.length === 1;
+    const onlyJobs = onlyForJobs({ site, values, draft });
     const cell = 'min-w-0 px-3 max-sm:px-2 py-2 [overflow-wrap:anywhere]';
 
     function save() {
@@ -558,144 +577,140 @@ function Review({
             {
                 preserveScroll: true,
                 onStart: () => {
-                    setSaving(true);
+                    setBusy(true);
                     setErrors({});
                 },
                 onSuccess: close,
                 onError: setErrors,
-                onFinish: () => setSaving(false),
+                onFinish: () => setBusy(false),
             },
         );
     }
 
     return (
-        <Dialog
-            open
-            onClose={close}
-            locked={saving}
-            size="lg"
-            title={onlyJobs ? `Give ${site.name} this value?` : `Give ${site.name} these values?`}
-            description={
-                onlyJobs
-                    ? 'Only its workers and scheduler get it. Web pages do not notice.'
-                    : `Sokmo checks them beside the running site first. Visitors get them only when ${site.health_path} answers. Otherwise nothing changes.`
-            }
-        >
-            <div className="flex flex-col gap-4 text-[12.5px]">
-                <div className="grid grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)_minmax(0,1.1fr)] max-sm:grid-cols-[minmax(0,1fr)_minmax(0,0.9fr)_minmax(0,1.25fr)]">
-                    <span />
-                    <span className={cn(cell, 'rounded-t-md border border-b-0 border-success-line bg-success-muted')}>
-                        <Column title="Now" tone="ok" chip="In use" />
-                    </span>
-                    <span className={cn(cell, 'ml-2 rounded-t-md border border-b-0 border-dashed border-line-strong')}>
-                        <Column title="New" tone="info" chip={onlyJobs ? 'For new jobs' : 'Checked first'} />
-                    </span>
-                    {changed.map(({ key, name, was, now: wanted }, index) => {
-                        const last = index === changed.length - 1 && !(now && next && now.most !== next.most);
-                        return (
-                            <div key={key} className="contents">
-                                <span className="border-t border-line-muted py-2 pr-2 text-fg-2">{name}</span>
-                                <span
-                                    className={cn(
-                                        cell,
-                                        'nums border-x border-t border-success-line bg-success-muted text-fg-2',
-                                        last && 'rounded-b-md border-b',
-                                    )}
-                                >
-                                    {was}
-                                </span>
-                                <b
-                                    className={cn(
-                                        cell,
-                                        'nums ml-2 border-x border-t border-x-line-strong border-t-line-muted font-semibold text-fg [border-inline-style:dashed]',
-                                        last &&
-                                            'rounded-b-md border-b border-b-line-strong [border-bottom-style:dashed]',
-                                    )}
-                                >
-                                    {wanted}
-                                </b>
-                            </div>
-                        );
-                    })}
-                    {now && next && now.most !== next.most && (
-                        <>
-                            <span className="border-t border-line-muted py-2 pr-2 text-fg-2">At most, together</span>
+        <div className="flex flex-col gap-4 text-[12.5px]">
+            <div className="grid grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)_minmax(0,1.1fr)] max-sm:grid-cols-[minmax(0,1fr)_minmax(0,0.9fr)_minmax(0,1.25fr)]">
+                <span />
+                <span className={cn(cell, 'rounded-t-md border border-b-0 border-success-line bg-success-muted')}>
+                    <Column title="Now" tone="ok" chip="In use" />
+                </span>
+                <span className={cn(cell, 'ml-2 rounded-t-md border border-b-0 border-dashed border-line-strong')}>
+                    <Column title="New" tone="info" chip={onlyJobs ? 'For new jobs' : 'Checked first'} />
+                </span>
+                {changed.map(({ key, name, was, now: wanted }, index) => {
+                    const last = index === changed.length - 1 && !(now && next && now.most !== next.most);
+                    return (
+                        <div key={key} className="contents">
+                            <span className="border-t border-line-muted py-2 pr-2 text-fg-2">{name}</span>
                             <span
                                 className={cn(
                                     cell,
-                                    'flex flex-col gap-1.5 rounded-b-md border border-success-line bg-success-muted',
+                                    'nums border-x border-t border-success-line bg-success-muted text-fg-2',
+                                    last && 'rounded-b-md border-b',
                                 )}
                             >
-                                <span className="nums text-fg-2">{megabytes(now.most)}</span>
-                                <MemoryBar values={values} use={now} className="h-3" />
+                                {was}
                             </span>
-                            <span
+                            <b
                                 className={cn(
                                     cell,
-                                    'ml-2 flex flex-col gap-1.5 rounded-b-md border border-line-strong border-t-line-muted [border-bottom-style:dashed] [border-inline-style:dashed]',
+                                    'nums ml-2 border-x border-t border-x-line-strong border-t-line-muted font-semibold text-fg [border-inline-style:dashed]',
+                                    last && 'rounded-b-md border-b border-b-line-strong [border-bottom-style:dashed]',
                                 )}
                             >
-                                <span className="nums font-semibold text-fg">{megabytes(next.most)}</span>
-                                <MemoryBar values={values} use={next} className="h-3" />
-                            </span>
-                        </>
-                    )}
-                </div>
-                {next?.tooMuch && (
-                    <Banner tone="warning" title={`${megabytes(-next.free)} too much for ${site.server_name}`}>
-                        When all {next.processes} processes are full, the server stops some of them
-                        {neighbours > 0 && ', also those of your other sites'}.
-                    </Banner>
+                                {wanted}
+                            </b>
+                        </div>
+                    );
+                })}
+                {now && next && now.most !== next.most && (
+                    <>
+                        <span className="border-t border-line-muted py-2 pr-2 text-fg-2">At most, together</span>
+                        <span
+                            className={cn(
+                                cell,
+                                'flex flex-col gap-1.5 rounded-b-md border border-success-line bg-success-muted',
+                            )}
+                        >
+                            <span className="nums text-fg-2">{megabytes(now.most)}</span>
+                            <MemoryBar values={values} use={now} className="h-3" />
+                        </span>
+                        <span
+                            className={cn(
+                                cell,
+                                'ml-2 flex flex-col gap-1.5 rounded-b-md border border-line-strong border-t-line-muted [border-bottom-style:dashed] [border-inline-style:dashed]',
+                            )}
+                        >
+                            <span className="nums font-semibold text-fg">{megabytes(next.most)}</span>
+                            <MemoryBar values={values} use={next} className="h-3" />
+                        </span>
+                    </>
                 )}
-                <ul className="flex list-disc flex-col gap-1 pl-4 leading-relaxed text-fg-2 marker:text-fg-subtle">
-                    {draft.block_commands && !chosen.block_commands && (
-                        <li>
-                            Web pages lose {commands.join(', ')}. A page that needs one of them shows an error. Workers,
-                            the scheduler and the terminal keep them.
-                        </li>
-                    )}
-                    {small && (
-                        <li>
-                            The largest page of the last days took {sayPhp('memory', Math.ceil(small))}. It would get an
-                            error.
-                        </li>
-                    )}
-                    {draft.max_memory && draft.max_memory !== chosen.max_memory && (
-                        <li>
-                            No page gets more than {sayPhp('memory', draft.max_memory)}. One that asks for more{' '}
-                            {draft.max_memory > normal ? `keeps ${sayPhp('memory', normal)}, and ` : ''}can get an
-                            error.
-                        </li>
-                    )}
-                    {jobs && draft.job_memory && (
-                        <>
-                            <li>
-                                A job or scheduled command that needs more than {sayValue(jobMemory, draft.job_memory)}{' '}
-                                is stopped. The next job starts 2 seconds later.
-                            </li>
-                            <li>
-                                Laravel runs the stopped job again, or counts it as failed, after 90 seconds or the{' '}
-                                <code>retry_after</code> of the app.
-                            </li>
-                        </>
-                    )}
-                    {jobs && <li>The workers finish their jobs, then start again. Deploys wait for that.</li>}
-                    {!onlyJobs && (
-                        <li>
-                            {phpReload}
-                            {!jobs && ' Deploys wait until it is done, a few seconds.'}
-                        </li>
-                    )}
-                    <li>The old values stay one press away on this page, and in the Diary.</li>
-                </ul>
-                <FormAlert messages={Object.values(errors)} />
-                <ActionBar cancel={close} busy={saving}>
-                    <Button onClick={save} data-autofocus loading={saving} loadingText="Starting">
-                        {onlyJobs ? 'Save' : 'Check and save'}
-                    </Button>
-                </ActionBar>
             </div>
-        </Dialog>
+            {next?.tooMuch && (
+                <Banner tone="warning" title={`${megabytes(-next.free)} too much for ${site.server_name}`}>
+                    When all {next.processes} processes are full, the server stops some of them
+                    {neighbours > 0 && ', also those of your other sites'}.
+                </Banner>
+            )}
+            <WhatChanges values={values} draft={draft} onlyJobs={onlyJobs} />
+            <FormAlert messages={Object.values(errors)} />
+            <ActionBar cancel={close} busy={busy}>
+                <Button onClick={save} data-autofocus loading={busy} loadingText="Starting">
+                    {onlyJobs ? 'Save' : 'Check and save'}
+                </Button>
+            </ActionBar>
+        </div>
+    );
+}
+
+/** What the new values mean for visitors, jobs and deploys. */
+function WhatChanges({ values, draft, onlyJobs }: Omit<NewValues, 'site'> & { onlyJobs: boolean }) {
+    const { chosen, commands } = values;
+    const changed = phpChanges(values, chosen, draft);
+    const normal = draft.memory ?? values.usual.memory;
+    const small = changed.some(({ key }) => key === 'memory' || key === 'max_memory') && phpTooSmall(values, draft);
+    const jobs = changed.some(({ key }) => key === 'job_memory');
+    return (
+        <ul className="flex list-disc flex-col gap-1 pl-4 leading-relaxed text-fg-2 marker:text-fg-subtle">
+            {draft.block_commands && !chosen.block_commands && (
+                <li>
+                    Web pages lose {commands.join(', ')}. A page that needs one of them shows an error. Workers, the
+                    scheduler and the terminal keep them.
+                </li>
+            )}
+            {small && (
+                <li>
+                    The largest page of the last days took {sayPhp('memory', Math.ceil(small))}. It would get an error.
+                </li>
+            )}
+            {draft.max_memory && draft.max_memory !== chosen.max_memory && (
+                <li>
+                    No page gets more than {sayPhp('memory', draft.max_memory)}. One that asks for more{' '}
+                    {draft.max_memory > normal ? `keeps ${sayPhp('memory', normal)}, and ` : ''}can get an error.
+                </li>
+            )}
+            {jobs && draft.job_memory && (
+                <>
+                    <li>
+                        A job or scheduled command that needs more than {sayValue(jobMemory, draft.job_memory)} is
+                        stopped. The next job starts 2 seconds later.
+                    </li>
+                    <li>
+                        Laravel runs the stopped job again, or counts it as failed, after 90 seconds or the{' '}
+                        <code>retry_after</code> of the app.
+                    </li>
+                </>
+            )}
+            {jobs && <li>The workers finish their jobs, then start again. Deploys wait for that.</li>}
+            {!onlyJobs && (
+                <li>
+                    {phpReload}
+                    {!jobs && ' Deploys wait until it is done, a few seconds.'}
+                </li>
+            )}
+            <li>The old values stay one press away on this page, and in the Diary.</li>
+        </ul>
     );
 }
 

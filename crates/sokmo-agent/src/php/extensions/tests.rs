@@ -103,6 +103,7 @@ impl Server {
             uid: 1234,
             installed: BTreeMap::new(),
             coming: BTreeMap::new(),
+            asleep: false,
         }]);
         site
     }

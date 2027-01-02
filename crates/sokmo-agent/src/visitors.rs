@@ -266,6 +266,7 @@ mod tests {
             uid: 1234,
             installed: Default::default(),
             coming: Default::default(),
+            asleep: false,
         }
     }
 

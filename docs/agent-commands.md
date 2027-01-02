@@ -17,7 +17,7 @@ The agent does not know which of these called. "Called by" says who does it in o
 - **Root.** The commands of the panel and of the units stop when they do not run as root. They drop every environment variable, set a fixed `PATH` and work from `/`. `build fetch` and `build unpack` are the other way round: they run inside a build, and refuse to run as root. So does `redis mend`, which runs before a Redis starts.
 - **Size.** It reads its input up to a limit and refuses more: 64 KiB, but 1 MiB for `job start`, `build start` and `visitors apply`, and 256 KiB for `site remove` and `db remote`. `journal … follow` and `log … follow` read no input: it stays open for as long as somebody watches.
 - **Form.** Requests are JSON on standard input, except for four commands. `site pg-ca` and `site database-ca` read the certificate itself, `site command` reads the text of the command, and both forms of `build fetch` read one line with an address, at most 8 KiB. An unknown field is refused, and so is input for a command that takes none.
-- **Owner.** `--owner <public ID>` can stand before `unit`, `site owner`, `site remove`, `site keys`, `site release`, `site try`, `site command`, `site pg-ca`, `site database-ca`, `db create`, `db login`, `db failures`, `protection apply` and `redis status`. When the number belongs to another site, the command changes nothing and says "The server has another site under this number". Before any other command it is refused. The panel sends it to every agent from 0.17.0 on.
+- **Owner.** `--owner <public ID>` can stand before `unit`, `site owner`, `site remove`, `site sleep`, `site wake`, `site keys`, `site release`, `site try`, `site command`, `site pg-ca`, `site database-ca`, `db create`, `db login`, `db failures`, `protection apply` and `redis status`. When the number belongs to another site, the command changes nothing and says "The server has another site under this number". Before any other command it is refused. The panel sends it to every agent from 0.17.0 on.
 - **Role.** On a database server, the commands for sites are refused. `db remote` works only there.
 
 **Locks.** A command that changes sites or databases holds `/run/sokmo-agent.lock` and `/run/sokmo-configure.lock`, so two of them never run at once: the second waits. A command that changes the units of a site first takes `/run/sokmo-site-<id>.lock`. Jobs have locks of their own, so a deploy does not wait for them. The tables say where a command lets go of a lock early or has another one.
@@ -113,10 +113,10 @@ takes only the two main locks and releases them before asking for its state.
 
 | Command | Called by | Changes | Checks first | Send twice |
 |---|---|---|---|---|
-| `site apply` | Panel | Account, registry, units, PHP pool, web server file, role in PostgreSQL. Reloads the web server, restarts the units that run, and starts them when there is a release | The owner. Every setting. Slug, port, domains, user and database against the other sites. That the web server and the PHP version are the ones here. That files in the way are from Sokmo. The web server's own check. When the files or the web server fail, the old files come back. When only the restart of the app fails at the end, the new ones stay and the command fails | Same result, but units that run restart again |
+| `site apply` | Panel | Account, registry, units, PHP pool, web server file, role in PostgreSQL. Reloads the web server. On an awake site it restarts running units and starts the app when there is a release | The owner. Every setting. Slug, port, domains, user and database against the other sites. That the web server and the PHP version are the ones here. That files in the way are from Sokmo. The web server's own check. When the files or the web server fail, the old files come back. When only the restart of the app fails at the end, the new ones stay and the command fails | Same result, but units that run restart again |
 | `site diagnose <id> [--since <time> [--trial]]` | Panel | Nothing, it reads | A registered site. `--trial` only after `--since`. No lock | Safe |
 | `site look <id> <path> <since>` | Panel | Nothing. It asks the app for the page and tries its database login. A PHP site that sleeps stays asleep | The path, the site and its account, not its files. No lock | Safe |
-| `site answer <id> <path>` | Panel, after a deploy or a change restarted the app | Nothing itself. The question can start the PHP of a site that sleeps | The same as `site look` | Safe |
+| `site answer <id> <path>` | Panel, after a deploy or a change restarted the app | Nothing itself. The question can start idle PHP only while its socket listens | The same as `site look` | Safe |
 | `site removal <id>` | Panel, after a failed deletion, from 0.21.0 | Nothing. Under the lock it reads the removal marker, and whether the site is still registered | `--owner` is required | Safe |
 | `site owner <id>` | Panel, before a removal | Nothing, it only compares | `--owner` is required | Safe |
 | `site keys <id>` | Panel | The root-owned key file of the account, its shell and its SSH rule. When a key or a right goes from the account, it ends its sessions and removes its crontab. A key that another site of the same account still has stays | A registered site. The version of the list, at most 50 keys and the form of each | Safe. A list older than the one here is left out without an error |
@@ -124,7 +124,50 @@ takes only the two main locks and releases them before asking for its state.
 | `site release <id> <folder> <task>` | Panel, in a deploy | What the task does, as the site's user in its sandbox | A registered PHP site. A task from a fixed list. The name of the folder. That no other task of the site runs. The main locks go before it runs | Runs again. A migration that ran has nothing left to do |
 | `site command <id> <folder>` | Panel, in a deploy | What the command does that somebody wrote for the site, as the site's user in its sandbox, for at most 10 minutes | The same, and the form of the text | **Not safe by itself.** It runs again, and only its author knows what that does |
 | `site try <id> <folder> <path>` | Panel, in a deploy | Starts a second PHP beside the live one, asks it for a page and ends it. When that went well, asks the live PHP for the same page of this release and lets it compile the files that visitors use now, so that it is ready before the switch. Reloads the live PHP when it knew the folder from before, and fails when it cannot | A registered PHP site, the folder, the path and the free memory. Keeps the lock of the site | Safe, a new trial |
+| `site sleep <id>` | By hand, from 0.24.0 | Disables this site at boot, then stops it. Keeps its data and Redis | A registered site with a scheduler timer. No PHP change, release task or custom command in progress. The server has finished its switch to the agent. Empty input | Safe. Finishes an interrupted stop |
+| `site wake <id>` | By hand, from 0.24.0 | Enables the units in the latest settings. Starts the timer and any hold socket, and starts the app and workers if a release is live | The same, and setup must be complete | Safe. Does nothing if already awake. After an interrupted wake or sleep it refuses until `site sleep` has finished |
 | `site remove <id> [--drop-database]` | Panel | Units, web server file, keys, protection, Redis and folder of the site, and the account of its last site. Closes a database on this server. `--drop-database` deletes it with its copies. For a database on another server the panel sends `revoke` there | A registered site, but files may be missing. With the option, the list of copies that a person agreed to, before anything stops and again before the delete. Another copy ends it | Safe. It goes on where it was cut off. Without the site it changes nothing and ends well |
+
+### While a site is asleep
+
+Both commands take the site's lock first and check `--owner` when given. Success has no output.
+The panel does not send either command yet.
+
+Sleep saves `"asleep": true` in the site's record, then disables all its installed boot units in one
+`systemctl disable` call. Until that call finishes, a reboot can still start the site. After it finishes,
+a reboot keeps the site asleep even if workers were still running when the server lost power.
+
+The agent stops the timer, the scheduler and its background tasks, trials, the PHP or hold socket, the
+web service and workers including Horizon. Other sites do not wait for this, unless the app can still
+listen on a port that it has given up.
+It keeps the files, environment, database, logins, certificates and backups. Redis keeps running.
+
+If sleep was interrupted, run `site sleep <id>` again to finish stopping the site. Setup and agent
+updates keep the units disabled at boot. Setup refuses until the site has stopped completely, because its
+app would still listen on the old port, and so does wake. After that, setup can change settings and PHP
+repair can put files back. Commands to start, restart, reload or refresh units, including the restart
+after an environment change, refuse with "Wake this sleeping site first." So do release tasks, custom
+commands, release trials and requests to change PHP. Status and stop still work.
+
+Sleep refuses while a deploy of a PHP site or a custom command runs, and for up to two minutes after it.
+The migration of a site without PHP runs outside the agent. Sleep does not see or stop it, and a deploy
+of a sleeping site without PHP still migrates before its restart is refused. Do not deploy such a site
+around its sleep.
+
+If setup was interrupted, set the site up again before waking it. Wake enables the units before it
+clears the sleeping flag, so a reboot during wake can start the site. If wake was interrupted, run `site sleep <id>` and then
+`site wake <id>` again.
+If wake fails while the record still says asleep, the agent releases both shared locks before it tries
+to stop the units again.
+
+A record without the field is awake. Agent 0.23.0 refuses a record with the field, so it cannot wake
+the site. On a downgrade this can also block work that reads all records. Use an agent that knows how
+to wake the site.
+
+Neither command changes the web server. Requests that need the app normally get 502. Caddy can retry
+for 10 seconds for PHP and 30 seconds for an HTTP app. Nginx has no listening hold socket to wait on.
+Redirects and static files served directly by the web server can still work. There is no maintenance
+page yet. Pitu is not a web server choice in this version.
 
 ## Units and journals of a site
 

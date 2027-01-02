@@ -11,6 +11,11 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 Sites already there keep running. MCP still lists the server and shows whether it accepts new sites.
 Turn it back on at any time ([#455](https://github.com/sokmo-io/sokmo/issues/455)).
 
+**Sheets and messages follow your finger at once.** On a phone you can take a sheet while it still opens, or a message
+while it slides back, and it goes on from where it is instead of jumping. The dialogs for the branch, the health path,
+the main domain and PHP now close as smoothly as the others
+([#1435](https://github.com/sokmo-io/sokmo/issues/1435)).
+
 **See what happened to a push.** Did you push, and no deploy came? The Deployments page of a site now lists the last
 pushes from GitHub, and one sentence says why a push started nothing. For example: "This push went to next. The site
 deploys main." ([#1392](https://github.com/sokmo-io/sokmo/issues/1392)).
@@ -2984,6 +2989,10 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 
 ### 0.24.0 — not published
 
+- The agent can put one site to sleep and wake it again without removing its files or data. Sleep disables
+  the site at boot before stopping it. Setup and updates keep it disabled. Repeat an interrupted sleep to
+  finish stopping the site. If setup was interrupted, repeat it before waking the site
+  ([#455](https://github.com/sokmo-io/sokmo/issues/455)).
 - Personal logins can read a restored PostgreSQL database before the switch. Writers can change data only in the live
   database, with their rights ready as soon as the names change. A copy that cannot open for reading no longer blocks
   a restore, a switch or a new login. Extra write rights keep the old database closed to personal logins and

@@ -140,6 +140,7 @@ fn record(site: SiteSpec) -> Record {
         uid: 1234,
         installed: Default::default(),
         coming: Default::default(),
+        asleep: false,
     }
 }
 
