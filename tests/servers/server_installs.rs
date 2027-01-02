@@ -96,6 +96,17 @@ async fn the_page_lists_the_newest_and_counts_the_rest(app: Application) -> lara
     assert_eq!(find(&site)["id"], json!(site.public_id));
     assert_eq!(find(&elsewhere).get("id"), None);
 
+    // It stops counting, so a long history costs no more than a short one.
+    for record in 100..220 {
+        note(&server, record, now.minus((record as i64).days()), &[]).await?;
+    }
+    app.get(format!("/servers/{}/updates", server.public_id))
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .has_count("installs.list", 30)
+        .equals("installs.more", 101);
+
     // Other tabs do not ask for it.
     app.get(format!("/servers/{}/access", server.public_id))
         .acting_as(&owner)

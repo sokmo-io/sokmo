@@ -269,7 +269,7 @@ export interface ServerInstalls {
     /** The first agent that notes them, when this server has an older one. */
     agent_needed?: string;
     list: ServerInstall[];
-    /** Older ones that are not in the list. */
+    /** Older ones that are not in the list. 101 stands for any number above 100. */
     more: number;
 }
 

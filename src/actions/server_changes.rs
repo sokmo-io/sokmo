@@ -29,6 +29,8 @@ use crate::support::writes::once;
 pub const KEPT_YEARS: i64 = 1;
 /// The page lists this many.
 const LISTED: u64 = 30;
+/// It counts this many older ones, and then only says that there are more.
+const COUNTED: u64 = 100;
 /// A site alert waits this long after the first failed check for what the server says.
 const HOLD_MINUTES: i64 = 4;
 /// A site that begins to fail this soon after a change is near it.
@@ -674,7 +676,7 @@ pub struct ServerInstalls {
     pub agent_needed: Option<String>,
     /// The newest first.
     pub list: Vec<Installed>,
-    /// Older ones that are not in the list.
+    /// Older ones that are not in the list. One above `COUNTED` stands for any number above it.
     pub more: u64,
 }
 
@@ -715,11 +717,7 @@ impl ServerInstalls {
     pub async fn for_server(server: &Server) -> laravel::Result<Self> {
         let rows = newest(server.id, LISTED + 1).await?;
         let more = if rows.len() as u64 > LISTED {
-            let all = ServerChange::query()
-                .filter(ServerChange::server_id.eq(server.id))
-                .count()
-                .await?;
-            all.saturating_sub(LISTED)
+            older(server.id).await?
         } else {
             0
         };
@@ -781,6 +779,20 @@ impl ServerInstalls {
                 .collect(),
         })
     }
+}
+
+/// In the order of an index and with an end, so the history of other servers is never read for it.
+async fn older(server_id: u64) -> laravel::Result<u64> {
+    let (server_id, listed, most) = (server_id as i64, LISTED as i64, COUNTED as i64 + 1);
+    let counted = db::query!(
+        "SELECT count(*) FROM (
+            SELECT 1 FROM server_changes WHERE server_id = {server_id}
+            ORDER BY happened_at DESC, id DESC OFFSET {listed} LIMIT {most}
+         ) AS older"
+    )
+    .select_as::<i64>()
+    .await?;
+    Ok(counted.first().copied().unwrap_or_default().unsigned_abs())
 }
 
 pub async fn newest(server_id: u64, most: u64) -> laravel::Result<Vec<ServerChange>> {

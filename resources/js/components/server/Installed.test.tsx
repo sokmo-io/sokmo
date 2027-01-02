@@ -97,6 +97,8 @@ it('says why it is empty and where older ones are', () => {
     expect(old.textContent).not.toContain('Nothing yet');
     expect(show({ agent_needed: '0.15.0' }, 'root').querySelector('a[href="/servers/web/access"]')).not.toBeNull();
     expect(show({ list: [entry()], more: 4 }).textContent).toContain('4 older entries in the diary.');
+    expect(show({ list: [entry()], more: 100 }).textContent).toContain('100 older entries in the diary.');
+    expect(show({ list: [entry()], more: 101 }).textContent).toContain('More than 100 older entries in the diary.');
     const many = show({ list: Array.from({ length: 30 }, (_, id) => entry({ id })) });
     expect(many.querySelectorAll('details')).toHaveLength(10);
     expect(many.textContent).toContain('Show all 30 entries');
