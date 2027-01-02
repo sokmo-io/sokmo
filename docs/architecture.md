@@ -461,6 +461,13 @@ When the GitHub App may not read that number any more, `sites.repository_lost_at
 
 ## Deploy steps
 
+**Waiting for a deploy.** An idle worker checks the queue every second. After a minute in the queue the deploy page
+shows what Sokmo knows and one thing to do. For a build on the server, the minute starts when the build finishes.
+The worker gives a sign of life every 20 seconds. It expires after two minutes. Without a recent sign, or when
+Sokmo cannot read it, nobody knows whether the worker is running. With a recent sign, the page shows if another
+deploy is recorded as running on the same server. Two deploys can run together, so that alone cannot tell us why one
+waits. A deploy that this panel may not begin, because only a newer one knows its server or site, is unknown too.
+
 **What a step runs.** In [the engine](../crates/sokmo-engine/src/deploy/steps.rs), each command belongs
 to the step that reports it. The panel gets the steps in order with only the text safe to show.
 The engine uses the same switch, restart and scheduler commands to work out how much time to reserve.

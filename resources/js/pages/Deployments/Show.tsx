@@ -7,6 +7,7 @@ import { StatusPill } from '@/components/Badge';
 import { Banner } from '@/components/Banner';
 import { BuildStory } from '@/components/build/BuildStory';
 import { BuildTrack } from '@/components/build/BuildTrack';
+import { DeployWait } from '@/components/site/DeployWait';
 import { visitToast } from '@/components/Toast';
 import { Button } from '@/components/Button';
 import { Commit } from '@/components/Commit';
@@ -154,8 +155,17 @@ const onItsWay = ({ status }: DeploymentDetail, sha: TouchedRelease['sha']): Tou
         : { sha, state: 'moving', note: 'on its way', tone: 'info' };
 
 /** Nobody here knows how far a deploy is while its build is unknown. */
-const asKnown = (deployment: DeploymentDetail, unknown: boolean): DeploymentDetail =>
-    unknown && underWay(deployment) ? { ...deployment, status: 'unknown' } : deployment;
+function asKnown(deployment: DeploymentDetail, build: DeploymentShowPageProps['build']) {
+    const live = underWay(deployment);
+    const buildState = build?.state;
+    const unknown = [deployment.status, buildState].includes('unknown');
+    const shown: DeploymentDetail = unknown && live ? { ...deployment, status: 'unknown' } : deployment;
+    const look =
+        live && !unknown && buildState === 'waiting'
+            ? { label: 'Waiting', tone: 'neutral' as const }
+            : deploymentLook(shown);
+    return { live, unknown, shown, look };
+}
 
 /** The releases this deploy touched, in the order the story runs. */
 function releasesFor(deployment: DeploymentDetail, site: SiteDetail): TouchedRelease[] {
@@ -310,14 +320,7 @@ export default function DeploymentsShow({
     const { manage } = usePermissions();
     // A build that somebody stopped has nothing to explain or to repair.
     const broken = !deployment.build_stopped && (deployment.status === 'failed' || deployment.status === 'rolled_back');
-    const live = underWay(deployment);
-    const buildState = build?.state;
-    const unknown = [deployment.status, buildState].includes('unknown');
-    const shown = asKnown(deployment, unknown);
-    const look =
-        live && !unknown && buildState === 'waiting'
-            ? { label: 'Waiting', tone: 'neutral' as const }
-            : deploymentLook(shown);
+    const { live, unknown, shown, look } = asKnown(deployment, build);
     const ordered = [...steps].sort((a, b) => a.position - b.position);
     const now = useNow(1000, live);
     const started = parse(deployment.started_at) ?? parse(deployment.created_at);
@@ -695,6 +698,8 @@ export default function DeploymentsShow({
                     </>
                 }
             />
+
+            {shown.status === 'queued' && shown.wait && <DeployWait wait={shown.wait} server={site.server_id} />}
 
             {afterLive}
             {story && onTrack && (

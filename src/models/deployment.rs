@@ -7,7 +7,7 @@ use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::models::{BuildCommands, Release, Runtime, Site, Team, TeamRole, User, team_access};
+use crate::models::{BuildCommands, Release, Runtime, Server, Site, Team, TeamRole, User, team_access};
 
 #[model(route_key = "public_id")]
 pub struct Deployment {
@@ -105,6 +105,13 @@ impl DeploymentStatus {
 pub const OUT_OF_REACH: &str = "domain";
 
 impl Deployment {
+    /// Those whose server and site this panel knows. Any other waits for the panel that does.
+    pub(crate) fn can_begin() -> Builder<Self> {
+        Self::query()
+            .filter(Self::site_id.is_in(Server::deploy_site_ids()))
+            .filter(Self::site_id.is_not_in(Site::unfamiliar_setup().select_column(Site::id)))
+    }
+
     /// [`DeploymentStatus::is_active`] in SQL. The queries that are text say the same. The names stand in it, or
     /// PostgreSQL cannot use the index `deployments_open_index` once it plans the question for any names.
     pub fn active() -> Condition {

@@ -70,6 +70,46 @@ const show = (build_stopped: boolean) =>
     );
 const text = () => document.body.textContent!.replaceAll('\u00a0', ' ');
 
+function queued(wait?: DeploymentDetail['wait'], status: DeploymentDetail['status'] = 'queued') {
+    act(() =>
+        root.render(
+            <DeploymentShow
+                deployment={{ ...deployment, status, started_at: undefined, wait }}
+                site={{ ...site, server_id: 'fra' }}
+                steps={[]}
+                log={[]}
+                can_deploy
+            />,
+        ),
+    );
+}
+
+it('keeps a short wait quiet and drops the explanation when the deploy starts', () => {
+    queued();
+    expect(text()).toContain('Queued');
+    expect(text()).not.toContain('waits for its turn');
+    queued('queue');
+    expect(text()).toContain('This deploy waits for its turn');
+    queued('queue', 'running');
+    expect(text()).not.toContain('waits for its turn');
+});
+
+it('shows other work on this server with one way to see it', () => {
+    queued('server');
+    expect(text()).toContain('Another deploy on this server has not ended yet');
+    expect(document.querySelector('a[href="/servers/fra"]')?.textContent).toBe('View server');
+    expect(text()).not.toContain('waits for its turn');
+});
+
+it('gives the command for a missing sign, and none when it could not be read', () => {
+    queued('no_sign');
+    expect(text()).toContain('Sokmo may have stopped starting deploys');
+    expect(text()).toContain('systemctl restart --no-block sokmo-worker');
+    queued('unknown');
+    expect(text()).toContain('Sokmo cannot tell why this deploy waits');
+    expect(text()).not.toContain('sokmo-worker');
+});
+
 it('calls a stopped build stopped, and explains no failure', () => {
     show(false);
     expect(text()).toMatch(/failed/i);
