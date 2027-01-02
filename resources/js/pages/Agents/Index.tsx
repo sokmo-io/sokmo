@@ -308,7 +308,7 @@ export default function AgentsIndex({ grants, tokens, sites, mcp_url, tools, can
                                 New token
                             </Button>
                         ) : (
-                            <span className="num text-[11.5px] text-fg-muted">
+                            <span className="nums text-[12px] text-fg-muted">
                                 <b className="font-medium text-fg">{tokens.length}</b> active
                                 {tokens.length > 0 && <> · {used} used</>}
                             </span>
@@ -426,7 +426,7 @@ function McpServer({ url, count }: { url: string; count: number }) {
                 icon="mcp"
                 description="the URL every client connects to"
                 actions={
-                    <span className="num text-[11.5px] text-fg-muted">
+                    <span className="nums text-[12px] text-fg-muted">
                         <b className="font-medium text-fg">{count}</b> tools
                     </span>
                 }
@@ -568,7 +568,7 @@ function SiteAccess({
                                     onCheckedChange={(checked) => onChange(checked ? sites.map((site) => site.id) : [])}
                                 />
                                 <span className="text-[12px] text-fg">Select all</span>
-                                <span className="num ml-auto text-[11px] text-fg-muted">
+                                <span className="nums ml-auto text-[11.5px] text-fg-muted">
                                     {value.length} of {sites.length}
                                 </span>
                             </label>
@@ -682,7 +682,7 @@ function TokenRow({ token, revoke }: { token: AccessToken; revoke: ReactNode }) 
     return (
         <Row
             className={cn(
-                'min-h-14 items-center py-2.5 font-mono text-[11px] text-fg-muted transition-colors duration-100 hover:bg-hover',
+                'min-h-14 items-center py-2.5 nums text-[11.5px] text-fg-muted transition-colors duration-100 hover:bg-hover',
                 '@max-[50rem]:flex @max-[50rem]:flex-wrap @max-[50rem]:gap-y-1 @max-[50rem]:pl-14',
                 columnsFrom['50rem'],
             )}

@@ -48,7 +48,7 @@ function SiteFacts({ site }: { site: SiteDetail }) {
             <span
                 id="site-facts"
                 className={cn(
-                    'flex flex-wrap items-center gap-x-5 gap-y-1 font-mono text-[11.5px] text-fg-muted lg:flex-nowrap pointer-coarse:[&>span]:min-w-0 pointer-coarse:[&>span]:inline-flex pointer-coarse:[&>span]:min-h-9 pointer-coarse:[&>span]:items-center',
+                    'flex flex-wrap items-center gap-x-5 gap-y-1 nums text-[12px] text-fg-muted lg:flex-nowrap pointer-coarse:[&>span]:min-w-0 pointer-coarse:[&>span]:inline-flex pointer-coarse:[&>span]:min-h-9 pointer-coarse:[&>span]:items-center',
                     !facts && 'max-sm:flex-nowrap max-sm:[&_[data-more]]:hidden',
                 )}
             >
@@ -80,7 +80,7 @@ function SiteFacts({ site }: { site: SiteDetail }) {
                         className="inline-flex min-w-0 items-center gap-1.5"
                     >
                         <GitHub size={14} className="shrink-0 text-fg-subtle" />
-                        <span className="min-w-0 [overflow-wrap:anywhere] lg:truncate">
+                        <span className="min-w-0 font-mono text-[11.5px] [overflow-wrap:anywhere] lg:truncate">
                             {site.repository}
                             {site.branch ? `@${site.branch}` : ''}
                         </span>
@@ -95,10 +95,10 @@ function SiteFacts({ site }: { site: SiteDetail }) {
                                 title={site.server_name}
                                 className="tap-compact inline-flex min-w-0 items-center text-fg-2 pointer-coarse:-my-1.5 pointer-coarse:py-1.5 hover:text-accent-fg hover:underline"
                             >
-                                <span className="min-w-0 lg:truncate">{site.server_name}</span>
+                                <span className="min-w-0 font-mono text-[11.5px] lg:truncate">{site.server_name}</span>
                             </Link>
                         ) : (
-                            <span className="text-fg-2">{site.server_name}</span>
+                            <span className="font-mono text-[11.5px] text-fg-2">{site.server_name}</span>
                         )}
                         {site.server_ip && (
                             <span data-more="" className="contents">

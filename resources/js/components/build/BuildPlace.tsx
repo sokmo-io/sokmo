@@ -31,7 +31,7 @@ export function BuildPlace({
     const { refused, said, suggested } = placeAdvice(build, file?.server_build);
     return (
         <Card as="section" aria-labelledby="build-place-title">
-            <CardHeader id="build-place-title" title="Where it is built" icon="rocket" />
+            <CardHeader id="build-place-title" title="Where it is built" icon="build" />
             <CardBody>
                 {build.builds_on === 'unknown' && (
                     <p className="mb-3 text-[13px] text-attention-fg">

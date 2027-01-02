@@ -99,7 +99,7 @@ export function LatestDeploys({
                                     </Link>
                                     <p
                                         title={deployment.site}
-                                        className="flex min-w-0 font-mono text-[11px] text-fg-muted"
+                                        className="flex min-w-0 nums text-[11.5px] text-fg-muted"
                                     >
                                         <span className="truncate">{deployment.site}</span>
                                         <span className="shrink-0 whitespace-pre">

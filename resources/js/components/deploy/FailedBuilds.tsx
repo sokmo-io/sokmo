@@ -46,7 +46,7 @@ function PhoneBuild({ build }: { build: FailedBuild }) {
                 title={build.site.name}
                 end={<span className="font-medium text-danger-fg">{reasons[build.reason]}</span>}
                 line={message}
-                lineEnd={<Time at={build.failed_at} mode="short" className="num text-[11px]" />}
+                lineEnd={<Time at={build.failed_at} mode="short" className="nums text-[11.5px]" />}
                 about={message}
             >
                 <p className="text-[13px] leading-relaxed text-fg-2">
@@ -77,7 +77,7 @@ export function FailedBuilds({ builds }: { builds: FailedBuild[] }) {
                 icon="github"
                 title={
                     <>
-                        Failed on GitHub <span className="num text-fg-muted">{formatNumber(builds.length)}</span>
+                        Failed on GitHub <span className="nums text-fg-muted">{formatNumber(builds.length)}</span>
                     </>
                 }
                 description="These builds were not deployed"

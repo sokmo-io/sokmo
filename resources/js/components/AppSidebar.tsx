@@ -8,7 +8,6 @@ import { useHotkeysOn } from '@/hooks/useHotkeys';
 import { useSurface } from '@/hooks/useSurface';
 import { cn } from '@/lib/cn';
 import { plural } from '@/lib/format';
-import { keyCaps, withShortcut } from '@/lib/hotkeys';
 import { loadsSearchIndex } from '@/lib/searchIndex';
 
 import { openPalette, useShortcutLabel } from './CommandPalette';
@@ -192,7 +191,7 @@ export function AppSidebar({
                         aria-expanded={!rail}
                         aria-keyshortcuts={hotkeysOn ? 'Meta+B Control+B [' : 'Meta+B Control+B'}
                         title={rail ? undefined : 'Collapse sidebar (⌘B)'}
-                        {...bind('Expand sidebar  ⌘B')}
+                        {...bind('Expand sidebar (⌘B)')}
                     >
                         {rail ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
                     </button>
@@ -238,16 +237,7 @@ export function AppSidebar({
                                                     : 'text-fg-2 hover:bg-hover hover:text-fg',
                                                 rail && current && 'before:-left-2',
                                             )}
-                                            title={!rail && link.keys ? withShortcut(link.label, link.keys) : undefined}
-                                            {...bind(
-                                                [
-                                                    link.label,
-                                                    hint?.spoken,
-                                                    hotkeysOn && link.keys && keyCaps(link.keys).join(' '),
-                                                ]
-                                                    .filter(Boolean)
-                                                    .join(' · '),
-                                            )}
+                                            {...bind(hint ? `${link.label}, ${hint.spoken}` : link.label)}
                                         >
                                             <Icon
                                                 name={link.icon}
@@ -276,7 +266,7 @@ export function AppSidebar({
                                                       <span
                                                           aria-hidden="true"
                                                           className={cn(
-                                                              'num ml-auto shrink-0 text-[10.5px] font-medium',
+                                                              'nums ml-auto shrink-0 text-[11px] font-medium',
                                                               hint
                                                                   ? cn(
                                                                         'rounded-full px-1.5 py-0.5',

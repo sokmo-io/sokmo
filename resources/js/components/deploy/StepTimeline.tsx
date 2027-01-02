@@ -1,4 +1,3 @@
-import { useCallback, useEffect, useRef } from 'react';
 import { Link } from '@inertiajs/react';
 import { StepIcon } from '@/components/Steps';
 import { cn } from '@/lib/cn';
@@ -6,7 +5,6 @@ import { useChangedKeys } from '@/hooks/useChanges';
 import { useListMotion } from '@/hooks/useListMotion';
 import { useNow } from '@/hooks/useNow';
 import { formatDuration } from '@/lib/format';
-import { canMove } from '@/lib/motion';
 import { stepName, stepStatusLabel } from '@/lib/status';
 import type { DeploymentStep } from '@/types/models';
 import { Elapsed } from './Elapsed';
@@ -19,44 +17,20 @@ interface TimelineProps {
 }
 
 export function StepTimeline({ steps, deploymentId, onSelect, hasLog }: TimelineProps) {
-    const rail = useRef<HTMLOListElement | null>(null);
-    const listMotion = useListMotion<HTMLOListElement>(
+    const listRef = useListMotion<HTMLOListElement>(
         steps.map((step) => step.position),
         deploymentId,
     );
-    const listRef = useCallback(
-        (element: HTMLOListElement | null) => {
-            rail.current = element;
-            listMotion(element);
-        },
-        [listMotion],
-    );
     const stepKey = (step: DeploymentStep) => `${deploymentId}:${step.position}`;
     const changed = useChangedKeys(Object.fromEntries(steps.map((step) => [stepKey(step), step.status])));
-    const active = steps.findIndex((step) => step.status === 'running');
-    const target = active >= 0 ? active : steps.findIndex((step) => step.status === 'failed');
-    const opened = useRef(false);
-    useEffect(() => {
-        const smooth = opened.current && canMove();
-        opened.current = true;
-        const list = rail.current;
-        const item = list?.children[target];
-        if (!list || !item || list.contains(document.activeElement)) return;
-        const bounds = list.getBoundingClientRect();
-        const step = item.getBoundingClientRect();
-        if (step.left < bounds.left || step.right > bounds.right)
-            list.scrollBy({
-                left: step.left - bounds.left - (bounds.width - step.width) / 2,
-                behavior: smooth ? 'smooth' : 'instant',
-            });
-    }, [target]);
-    const now = useNow(1000, active >= 0);
+    const active = steps.some((step) => step.status === 'running');
+    const now = useNow(1000, active);
     return (
         <ol
             ref={listRef}
             aria-label="Deployment pipeline"
-            // Phones: a compact list, one step per row. Wide screens: a horizontal rail.
-            className="relative flex flex-col px-3 pt-1 pb-3 lg:flex-row lg:overflow-x-auto"
+            // Phones: a compact list, one step per row. Wide screens: a rail, in more rows when the steps do not fit in one.
+            className="relative flex flex-col px-3 pt-1 pb-3 lg:grid lg:grid-cols-[repeat(auto-fit,minmax(5.25rem,1fr))]"
         >
             {steps.map((step) => {
                 const state = step.key === 'rollback' && step.status === 'ok' ? 'rolled-back' : step.status;
@@ -69,10 +43,10 @@ export function StepTimeline({ steps, deploymentId, onSelect, hasLog }: Timeline
                         <span className="relative z-10 grid size-6 shrink-0 place-items-center rounded-full border border-line bg-panel max-lg:size-5">
                             <StepIcon state={state} size={16} />
                         </span>
-                        <span className="font-medium whitespace-nowrap lg:mt-1.5">{stepName(step)}</span>
+                        <span className="max-w-full min-w-0 truncate font-medium lg:mt-1.5">{stepName(step)}</span>
                         <span
                             className={cn(
-                                'nums text-[11px] text-fg-muted max-lg:ml-auto',
+                                'nums shrink-0 text-[11.5px] text-fg-muted max-lg:ml-auto',
                                 state === 'failed' && 'font-medium text-danger-fg',
                                 state === 'running' && 'text-info-fg',
                             )}
@@ -102,7 +76,7 @@ export function StepTimeline({ steps, deploymentId, onSelect, hasLog }: Timeline
                         data-item={step.position}
                         className={cn(
                             changed.has(stepKey(step)) && 'ui-changed',
-                            'ui-flash relative flex-1 rounded-md before:pointer-events-none before:absolute before:bg-line-strong max-lg:before:inset-y-0 max-lg:before:left-[15.5px] max-lg:before:w-px max-lg:first:before:top-1/2 max-lg:last:before:bottom-1/2 lg:min-w-max lg:before:inset-x-0 lg:before:top-5 lg:before:h-px lg:first:before:left-1/2 lg:last:before:right-1/2',
+                            'ui-flash relative min-w-0 flex-1 rounded-md before:pointer-events-none before:absolute before:bg-line-strong max-lg:before:inset-y-0 max-lg:before:left-[15.5px] max-lg:before:w-px max-lg:first:before:top-1/2 max-lg:last:before:bottom-1/2 lg:before:inset-x-0 lg:before:top-5 lg:before:h-px lg:first:before:left-1/2 lg:last:before:right-1/2',
                         )}
                     >
                         {!selectable ? (

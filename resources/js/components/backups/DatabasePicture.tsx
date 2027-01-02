@@ -166,9 +166,7 @@ export function DatabasePicture({
                             </span>
                         )}
                         {box.facts && (
-                            <span className="num flex flex-wrap gap-x-3 font-mono text-[11px] text-fg-muted">
-                                {box.facts}
-                            </span>
+                            <span className="nums flex flex-wrap gap-x-3 text-[11.5px] text-fg-muted">{box.facts}</span>
                         )}
                     </li>
                 ))}

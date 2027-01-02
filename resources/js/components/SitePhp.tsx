@@ -208,7 +208,7 @@ export function PhpPicture({ site, from, to, tag }: { site: string; from: string
             )}
         >
             <PartMark part="php" size={18} />
-            <span className="num text-[12.5px] leading-4 font-medium text-fg">{version}</span>
+            <span className="nums text-[12.5px] leading-4 font-medium text-fg">{version}</span>
             <span className="inline-flex sm:ml-auto">{note}</span>
         </li>
     );

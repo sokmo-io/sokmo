@@ -598,7 +598,7 @@ function Review({
                                 <span
                                     className={cn(
                                         cell,
-                                        'num border-x border-t border-success-line bg-success-muted text-fg-2',
+                                        'nums border-x border-t border-success-line bg-success-muted text-fg-2',
                                         last && 'rounded-b-md border-b',
                                     )}
                                 >
@@ -607,7 +607,7 @@ function Review({
                                 <b
                                     className={cn(
                                         cell,
-                                        'num ml-2 border-x border-t border-x-line-strong border-t-line-muted font-semibold text-fg [border-inline-style:dashed]',
+                                        'nums ml-2 border-x border-t border-x-line-strong border-t-line-muted font-semibold text-fg [border-inline-style:dashed]',
                                         last &&
                                             'rounded-b-md border-b border-b-line-strong [border-bottom-style:dashed]',
                                     )}
@@ -626,7 +626,7 @@ function Review({
                                     'flex flex-col gap-1.5 rounded-b-md border border-success-line bg-success-muted',
                                 )}
                             >
-                                <span className="num text-fg-2">{megabytes(now.most)}</span>
+                                <span className="nums text-fg-2">{megabytes(now.most)}</span>
                                 <MemoryBar values={values} use={now} className="h-3" />
                             </span>
                             <span
@@ -635,7 +635,7 @@ function Review({
                                     'ml-2 flex flex-col gap-1.5 rounded-b-md border border-line-strong border-t-line-muted [border-bottom-style:dashed] [border-inline-style:dashed]',
                                 )}
                             >
-                                <span className="num font-semibold text-fg">{megabytes(next.most)}</span>
+                                <span className="nums font-semibold text-fg">{megabytes(next.most)}</span>
                                 <MemoryBar values={values} use={next} className="h-3" />
                             </span>
                         </>

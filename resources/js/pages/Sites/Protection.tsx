@@ -257,7 +257,7 @@ function AllSites({
                             HERE,
                             !mode && !need,
                             <>
-                                All <span className="num font-medium text-fg">{formatNumber(total)}</span>
+                                All <span className="nums font-medium text-fg">{formatNumber(total)}</span>
                             </>,
                         )}
                         {modes.map(
@@ -269,7 +269,7 @@ function AllSites({
                                     <>
                                         <StateDot className={cn('size-2! rounded-[2px]!', color)} />
                                         {name}{' '}
-                                        <span className="num font-medium text-fg">{formatNumber(counts[one])}</span>
+                                        <span className="nums font-medium text-fg">{formatNumber(counts[one])}</span>
                                     </>,
                                 ),
                         )}

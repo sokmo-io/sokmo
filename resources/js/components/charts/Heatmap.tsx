@@ -72,7 +72,7 @@ export function Heatmap({
                     ),
                 )}
             </div>
-            <div className="mt-1.5 flex justify-between gap-3 font-mono text-[10.5px] text-fg-muted" aria-hidden="true">
+            <div className="mt-1.5 flex justify-between gap-3 nums text-[11px] text-fg-muted" aria-hidden="true">
                 <span>{days[0] && calendarDay(days[0].date)}</span>
                 <span>{hd ? readout(hd) : 'today (UTC)'}</span>
             </div>

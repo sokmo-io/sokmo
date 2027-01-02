@@ -966,15 +966,6 @@
     color: var(--color-fg-subtle);
 }
 
-/* Numbers in mono with tabular figures and a slashed zero. */
-@utility num {
-    font-family: var(--font-mono);
-    font-variant-numeric: tabular-nums;
-    font-feature-settings:
-        'tnum' 1,
-        'zero' 1;
-}
-
 @layer base {
     /* The browser's own cross is blue. */
     /* PasswordInput.tsx has its own button for this. */

@@ -63,8 +63,8 @@ it.each([
     ['/', 'Overview'],
     ['/sites/shop', 'Sites'],
     ['/servers/create', 'Servers'],
-    ['/deployments/a', 'Deploys'],
-    ['/deployments?result=failed', 'Deploys'],
+    ['/deployments/a', 'Deployments'],
+    ['/deployments?result=failed', 'Deployments'],
     ['/projects', 'More'],
     ['/audit?q=deploy', 'More'],
     ['/audit', 'More'],
@@ -206,7 +206,7 @@ it.each(roles)('groups the sidebar with lines and no headings, folded or not, fo
         const nav = document.querySelector('nav[aria-label="Main"]')!;
         expect(groupsOf(nav)).toEqual([
             ['Overview'],
-            ['Sites', 'Servers', 'Projects', 'Deploys', 'Backups'],
+            ['Sites', 'Servers', 'Projects', 'Deployments', 'Backups'],
             ['Status pages', 'Notifications', 'Diary'],
             ['Connections', 'Settings'],
         ]);
@@ -220,8 +220,8 @@ it.each([
     ['/sites/shop', 'Sites'],
     ['/projects', 'Projects'],
     ['/servers', 'Servers'],
-    ['/deployments/a', 'Deploys'],
-    ['/deployments?result=failed', 'Deploys'],
+    ['/deployments/a', 'Deployments'],
+    ['/deployments?result=failed', 'Deployments'],
     ['/audit?q=deploy', 'Diary'],
     ['/backups', 'Backups'],
     ['/connections', 'Connections'],

@@ -183,7 +183,7 @@ export function RackUnit({ site, server, told }: { site: SiteUnit; server?: stri
                     {/* A phone has room for one of the two: what happened, or the domain. */}
                     <span
                         className={cn(
-                            'truncate font-mono text-[11px] text-fg-subtle',
+                            'truncate nums text-[11.5px] text-fg-subtle',
                             noted ? 'max-sm:leading-[18px]' : 'max-sm:hidden',
                         )}
                     >
@@ -199,7 +199,9 @@ export function RackUnit({ site, server, told }: { site: SiteUnit; server?: stri
                 </span>
                 <span className="flex shrink-0 items-center gap-4 max-lg:flex-col max-lg:items-end max-lg:gap-1 max-sm:self-start max-sm:pt-px">
                     <StateWord tone={cellTone[state]} label={label} className={cn(state === 'ok' && 'sm:sr-only')} />
-                    <span className={cn('num min-w-14 text-right text-[12px] text-fg-2', !measured && 'max-sm:hidden')}>
+                    <span
+                        className={cn('nums min-w-14 text-right text-[12px] text-fg-2', !measured && 'max-sm:hidden')}
+                    >
                         {/* The time of an error says nothing about how fast the site is. */}
                         {measured ? (
                             formatLatency(site.response_ms!)
@@ -291,7 +293,7 @@ function SiteLine({ cell }: { cell: Cell }) {
                 {cell.mark}
                 <span className="min-w-0 flex-1 truncate font-medium text-fg">{cell.name}</span>
                 {cell.state === 'ok' ? (
-                    <span className="num shrink-0 text-fg-muted">
+                    <span className="nums shrink-0 text-fg-muted">
                         <span className="sr-only">{cell.stateLabel} </span>
                         {cell.detail}
                     </span>
@@ -445,7 +447,7 @@ export function ServerCard({
                         <span className="sr-only left-0">, {stateText}</span>
                     </Link>
                 )}
-                <span className="num ml-auto shrink-0 text-[11px] text-fg-subtle">
+                <span className="nums ml-auto shrink-0 text-[11.5px] text-fg-subtle">
                     {server.role === 'database' ? (
                         <>Databases · {formatNumber(server.database_count)}</>
                     ) : own.length > 0 ? (
@@ -457,7 +459,7 @@ export function ServerCard({
                     )}
                 </span>
             </div>
-            <p className="mt-[3px] flex min-w-0 flex-wrap items-center gap-x-1.5 font-mono text-[11px] text-fg-subtle">
+            <p className="mt-[3px] flex min-w-0 flex-wrap items-center gap-x-1.5 nums text-[11.5px] text-fg-subtle">
                 {size && <span>{knownAddress(server.ip_address) ? `${size} ·` : size}</span>}
                 <ServerAddress ip={server.ip_address} />
             </p>
@@ -588,7 +590,7 @@ export function ServerFoot({ server, className }: { server: ServerSummary; class
     const readings = [server.cpu_percent, server.mem_used_percent, server.disk_used_percent];
     const measured = readings.some((v) => typeof v === 'number');
     return (
-        <div className={cn('flex flex-wrap justify-between gap-x-2 font-mono text-[10.5px] text-fg-subtle', className)}>
+        <div className={cn('flex flex-wrap justify-between gap-x-2 nums text-[11px] text-fg-subtle', className)}>
             <span>
                 {measured && server.metrics_at ? (
                     <Time at={server.metrics_at} prefix="measured " />
@@ -711,7 +713,7 @@ export function ServerNote({ server }: { server: ServerSummary }) {
         const total = setupLabels(server).length;
         const step = Math.min(Math.max(server.provision_step, 0) + 1, total);
         return (
-            <span className="num text-[11.5px] text-fg-muted">
+            <span className="nums text-[12px] text-fg-muted">
                 step {step} of {total}
             </span>
         );

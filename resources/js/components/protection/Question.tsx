@@ -49,7 +49,7 @@ export function Question({
                             <span className="flex h-[58px] flex-col items-center justify-end gap-1 border-b border-line-strong">
                                 {count > 0 && (
                                     <>
-                                        <span className="num text-[12px] leading-[14px] font-medium">
+                                        <span className="nums text-[12px] leading-[14px] font-medium">
                                             {formatNumber(count)}
                                         </span>
                                         <i

@@ -13,7 +13,7 @@ import { settingsPages } from './SettingsNav';
 import { TeamSwitcher } from './TeamSwitcher';
 
 const tabClass =
-    'flex flex-col items-center justify-center gap-1 text-[11px] leading-none text-fg-muted aria-[current=page]:font-semibold aria-[current=page]:text-accent-fg aria-expanded:text-accent-fg';
+    'flex flex-col items-center justify-center gap-1 text-[11px] leading-none whitespace-nowrap text-fg-muted aria-[current=page]:font-semibold aria-[current=page]:text-accent-fg aria-expanded:text-accent-fg';
 
 export function MobileNavigation() {
     const {

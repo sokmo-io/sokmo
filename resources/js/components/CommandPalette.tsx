@@ -600,7 +600,7 @@ function PaletteList({ listRef, listId, query, results, activeCommand, optionId,
                                     {command.hint && (
                                         <span
                                             title={command.hint}
-                                            className="max-w-[40%] shrink-0 truncate font-mono text-[11px] text-fg-subtle"
+                                            className="max-w-[40%] shrink-0 truncate nums text-[11.5px] text-fg-subtle"
                                         >
                                             {command.hint}
                                         </span>
@@ -614,7 +614,7 @@ function PaletteList({ listRef, listId, query, results, activeCommand, optionId,
                         })}
                         <ComingRows count={section.coming} />
                         {section.more > 0 && (
-                            <p className="px-2.5 py-1 font-mono text-[11px] text-fg-subtle">
+                            <p className="px-2.5 py-1 nums text-[11.5px] text-fg-subtle">
                                 {section.more} more. Type to narrow them down.
                             </p>
                         )}
@@ -633,7 +633,7 @@ function PaletteKeys({ listId, results, activeCommand, deploy, loading }: Result
     return (
         <div
             id={`${listId}-keys`}
-            className="max-lg:sr-only flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-line bg-sunken px-3.5 py-2 font-mono text-[11px] text-fg-subtle"
+            className="max-lg:sr-only flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-line bg-sunken px-3.5 py-2 nums text-[11.5px] text-fg-subtle"
         >
             {activeCommand?.site && !asked ? (
                 <>

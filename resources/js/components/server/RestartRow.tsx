@@ -65,7 +65,7 @@ export function RestartRow({
 
     return (
         <div className="flex flex-col gap-1 px-4 py-2 sm:flex-row sm:gap-4 sm:py-1.5">
-            <dt className="lbl shrink-0 pt-1.5 sm:w-28 sm:pt-2.5">Needs a restart</dt>
+            <dt className="shrink-0 pt-1 text-[12.5px] text-fg-muted sm:w-28 sm:pt-2">Needs a restart</dt>
             <dd className="min-w-0 flex-1 text-[13px]">
                 {(restarts.server === true || partsAreOld(restarts)) && (
                     <p className="prose-width pt-1.5 text-pretty text-fg-muted sm:pt-2">

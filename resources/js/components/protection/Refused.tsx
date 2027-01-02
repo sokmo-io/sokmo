@@ -125,7 +125,7 @@ export function Refused({
                                                     style={{ width: `${(count / most) * 100}%` }}
                                                 />
                                             </span>
-                                            <span className="num text-right text-[13px] font-medium">
+                                            <span className="nums text-right text-[13px] font-medium">
                                                 {formatNumber(count)}
                                             </span>
                                             {looks && (
@@ -170,7 +170,7 @@ export function Refused({
                                                     {reason}
                                                 </span>
                                             </span>
-                                            <span className="num text-[13px] font-medium">{formatNumber(count)}</span>
+                                            <span className="nums text-[13px] font-medium">{formatNumber(count)}</span>
                                             <ChevronRight
                                                 size={16}
                                                 aria-hidden="true"

@@ -136,7 +136,7 @@ export function PhoneRow(row: NumberRow) {
                     </span>
                 </span>
                 <span className="shrink-0 text-right">
-                    <span className={cn('num block text-[15px] leading-5 text-fg', tooMuch && 'text-attention-fg')}>
+                    <span className={cn('nums block text-[15px] leading-5 text-fg', tooMuch && 'text-attention-fg')}>
                         {sayValue(about, value)}
                     </span>
                     {(value !== saved || value !== usual) && (
@@ -159,7 +159,7 @@ export function PhoneRow(row: NumberRow) {
                             <code className="[overflow-wrap:anywhere]">{ini}</code>
                             {room && (
                                 <span className={cn(tooMuch && 'text-attention-fg')}>
-                                    fits up to <span className="num">{room}</span>
+                                    fits up to <span className="nums">{room}</span>
                                 </span>
                             )}
                         </p>
@@ -229,7 +229,7 @@ function WideRow(row: NumberRow) {
                 <span>{happened ?? children}</span>
                 {room && (
                     <span className={cn('whitespace-nowrap', tooMuch && 'text-attention-fg')}>
-                        fits up to <span className="num">{room}</span>
+                        fits up to <span className="nums">{room}</span>
                     </span>
                 )}
             </span>
@@ -400,7 +400,7 @@ export function Amount({
                     }}
                     style={{ width: `${Math.max(shown.length, 1) + 0.5}ch` }}
                     className={cn(
-                        'num bg-transparent text-right text-fg outline-none',
+                        'nums bg-transparent text-right text-fg outline-none',
                         large ? 'text-[24px]!' : 'text-[13px]',
                     )}
                 />

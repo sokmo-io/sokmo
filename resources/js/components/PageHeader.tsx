@@ -201,6 +201,8 @@ export function PageHeader({
         <header
             className={cn(
                 'flex flex-col gap-2 pb-1',
+                // On a phone its choice of pages is a card, as far from the next card as any other.
+                Boolean(pages) && 'max-lg:pb-0',
                 compact && !description && !actions && !menu && !pages && 'max-lg:sr-only',
                 className,
             )}

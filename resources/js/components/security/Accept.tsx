@@ -141,7 +141,7 @@ function AcceptedItem({ server, accepted }: { server: string; accepted: Security
             <div className="flex min-w-0 items-start gap-3">
                 <span
                     aria-hidden="true"
-                    className="grid size-9 shrink-0 place-items-center rounded-full border border-line-strong bg-raised font-mono text-[12px] font-medium text-fg-2"
+                    className="grid size-9 shrink-0 place-items-center rounded-full border border-line-strong bg-raised text-[12px] font-medium text-fg-2"
                 >
                     {initials(accepted.by)}
                 </span>

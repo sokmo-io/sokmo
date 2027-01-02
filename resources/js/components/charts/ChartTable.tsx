@@ -34,11 +34,11 @@ export function ChartTable({ label, high, rows }: { label: string; high?: string
                 <tbody>
                     {rows.map((row) => (
                         <tr key={row.key} className="border-t border-line-muted">
-                            <th scope="row" className={`${cell} num text-fg-muted`}>
+                            <th scope="row" className={`${cell} nums text-fg-muted`}>
                                 {row.time}
                             </th>
-                            <td className={`${cell} num text-fg`}>{row.value}</td>
-                            {high && <td className={`${cell} num text-fg-muted`}>{row.high}</td>}
+                            <td className={`${cell} nums text-fg`}>{row.value}</td>
+                            {high && <td className={`${cell} nums text-fg-muted`}>{row.high}</td>}
                             {noted && <td className={`${cell} text-fg-muted`}>{row.note}</td>}
                         </tr>
                     ))}

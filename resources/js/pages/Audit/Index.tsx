@@ -855,7 +855,7 @@ export default function AuditIndex({ entries: page, next_page, activity: counts 
                                 icon="diary"
                                 description={roomy && `per day, last ${DAYS} days`}
                                 actions={
-                                    <span className="num text-[11.5px] text-fg-muted max-sm:text-[12px]">
+                                    <span className="nums text-[12px] text-fg-muted max-sm:text-[12px]">
                                         <b className="font-medium text-fg">{formatNumber(activity.total)}</b>{' '}
                                         {pluralWord(activity.total, 'entry', 'entries')}
                                         {activity.bad > 0 && (
@@ -998,7 +998,7 @@ export default function AuditIndex({ entries: page, next_page, activity: counts 
                                             <Button variant="default" size="sm" onClick={loadOlder} disabled={loading}>
                                                 Load older
                                             </Button>
-                                            <span className="num text-[11px] text-fg-subtle">
+                                            <span className="nums text-[11.5px] text-fg-subtle">
                                                 {formatNumber(entries.length)} shown
                                             </span>
                                         </div>
@@ -1050,7 +1050,7 @@ function DayHeading({ id, item, label, count }: { id: string; item: string; labe
                 )}
             >
                 <span className="lbl">{label}</span>
-                <span className="lbl num tracking-normal normal-case">{formatNumber(count)}</span>
+                <span className="lbl nums tracking-normal normal-case">{formatNumber(count)}</span>
             </h2>
         </>
     );
@@ -1088,12 +1088,12 @@ function DiaryRow({ entry, href, open, onToggle, onPick, ...keys }: DiaryRowProp
     const chip = tone !== 'ok' && (
         <span
             className={cn(
-                'inline-flex h-[18px] items-center gap-1.5 rounded-full px-1.5 text-[11px] font-medium capitalize',
+                'inline-flex h-[18px] items-center gap-1.5 rounded-full px-1.5 text-[11px] font-medium',
                 resultChip[tone],
             )}
         >
             <i aria-hidden="true" className="size-1.5 rounded-full bg-current" />
-            {entry.result.replace(/_/g, ' ')}
+            <span className="inline-block first-letter:uppercase">{entry.result.replace(/_/g, ' ')}</span>
         </span>
     );
     if (onPick) {
@@ -1110,7 +1110,7 @@ function DiaryRow({ entry, href, open, onToggle, onPick, ...keys }: DiaryRowProp
                     line={[entry.actor_name, meta]
                         .filter((part, index, all) => all.indexOf(part) === index)
                         .join(' · ')}
-                    end={<Time at={entry.created_at} mode="short" className="num text-[11px]" />}
+                    end={<Time at={entry.created_at} mode="short" className="nums text-[11.5px]" />}
                     lineEnd={chip}
                     onClick={onPick}
                 />
@@ -1165,7 +1165,7 @@ function DiaryRow({ entry, href, open, onToggle, onPick, ...keys }: DiaryRowProp
                 <Time
                     at={entry.created_at}
                     mode="short"
-                    className="num pt-px text-[11px] whitespace-nowrap text-fg-subtle"
+                    className="nums pt-px text-[11.5px] whitespace-nowrap text-fg-subtle"
                 />
             </div>
             {expandable && open && (
@@ -1251,7 +1251,7 @@ function EntryFacts({ entry }: { entry: AuditEntry }) {
             <dl className="grid grid-cols-[5.5rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-[12px]">
                 {rows.map((row) => (
                     <Fragment key={row.label}>
-                        <dt className="lbl pt-0.5">{row.label}</dt>
+                        <dt className="text-fg-muted">{row.label}</dt>
                         <dd className="min-w-0 text-fg [overflow-wrap:anywhere]">{row.value}</dd>
                     </Fragment>
                 ))}

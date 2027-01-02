@@ -74,7 +74,7 @@ export function SetupProgress({
                     id="setup-title"
                     title={stop ? stops[stop] : 'Setting up the server'}
                     actions={
-                        <span className="num text-[11.5px] text-fg-muted">
+                        <span className="nums text-[12px] text-fg-muted">
                             {done}/{items.length} steps
                         </span>
                     }

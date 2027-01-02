@@ -205,7 +205,7 @@ function Picture({
             <p className="flex items-center gap-2 px-3.5 py-2.5 text-fg-2">
                 <Icon name="server" size={14} className="text-fg-muted" />
                 <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{server}</span>
-                <span className="num text-fg-muted">PHP {version}</span>
+                <span className="nums text-fg-muted">PHP {version}</span>
             </p>
             <ol
                 className="grid border-y border-line-muted px-3.5 py-4 max-sm:gap-4 sm:grid-cols-[repeat(var(--steps),minmax(0,1fr))]"
@@ -227,7 +227,7 @@ function Picture({
                             <span
                                 aria-hidden="true"
                                 className={cn(
-                                    'num grid size-7 shrink-0 place-items-center rounded-full border text-[12.5px] text-fg',
+                                    'nums grid size-7 shrink-0 place-items-center rounded-full border text-[12.5px] text-fg',
                                     last ? 'border-success-line bg-success-muted' : 'border-line-strong',
                                 )}
                             >
@@ -317,12 +317,12 @@ export function HowLong({
                     <dt>A page now</dt>
                     <dd className="contents">
                         <span aria-hidden="true" className="h-2 w-[11%] rounded-full bg-cell-ok" />
-                        <span className="num text-right">1×</span>
+                        <span className="nums text-right">1×</span>
                     </dd>
                     <dt>With Xdebug</dt>
                     <dd className="contents">
                         <span aria-hidden="true" className="h-2 rounded-full bg-cell-warn" />
-                        <span className="num text-right text-fg">up to 9×</span>
+                        <span className="nums text-right text-fg">up to 9×</span>
                     </dd>
                 </dl>
             )}

@@ -7,6 +7,23 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**Each icon means one thing.** A cube stands for deployments and releases, a rocket for the button Deploy, a puzzle piece
+for packages and extensions, and a hammer for the build. Tooltips of the menu show the name only, without the keyboard
+shortcut ([#1412](https://github.com/sokmo-io/sokmo/issues/1412)).
+
+**The steps of a deploy fit on the page.** A site that is built on its own server has 15 steps or more, and they ran out
+of the card. The Overview now shows one bar with the longest steps by name, and a running deploy puts its steps in rows
+([#1411](https://github.com/sokmo-io/sokmo/issues/1411)).
+
+**The page Deploys is now called Deployments,** the name that it already had in the menu of a site. Its address stays the
+same ([#1410](https://github.com/sokmo-io/sokmo/issues/1410)).
+
+**The font for code is for code only.** Commits, addresses and commands keep it. States, times and counts are in the
+normal font, so they are easier to read ([#1409](https://github.com/sokmo-io/sokmo/issues/1409)).
+
+**Pages look more alike.** Cards stand the same distance apart on every page, names of rows are in normal letters, and
+the buttons on the Security page stand at the right ([#1407](https://github.com/sokmo-io/sokmo/issues/1407)).
+
 **On a phone, a row answers as soon as you press it.** The whole row of a site, a server or a deploy changes colour, not
 only the name in it. Two quick taps on a button no longer zoom the page; two fingers still do
 ([#1405](https://github.com/sokmo-io/sokmo/issues/1405)).

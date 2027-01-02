@@ -78,7 +78,7 @@ export function ChecksCard({
                                 <li key={group} title={label} className="flex items-center gap-1.5 whitespace-nowrap">
                                     <Icon name={icon} size={14} />
                                     <span className="max-md:sr-only">{label}</span>
-                                    <span className="num">{own.length}</span>
+                                    <span className="nums">{own.length}</span>
                                 </li>
                             ))}
                         </ul>
@@ -106,7 +106,7 @@ export function ChecksCard({
                                         )}
                                     />
                                     <span className="flex-1 font-medium text-fg">{label}</span>
-                                    <span className="num text-[12px] text-fg-muted">{own.length}</span>
+                                    <span className="nums text-[12px] text-fg-muted">{own.length}</span>
                                 </li>
                             ))}
                         </ul>

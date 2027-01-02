@@ -194,7 +194,7 @@ export function FilterSheet({
                 ) : (
                     <>
                         Filter
-                        {on > 0 && <span className="num ml-1.5 text-accent-fg">{on}</span>}
+                        {on > 0 && <span className="nums ml-1.5 text-accent-fg">{on}</span>}
                     </>
                 )}
             </Button>

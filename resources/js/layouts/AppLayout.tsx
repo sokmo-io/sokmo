@@ -241,7 +241,7 @@ function useGlobalHotkeys() {
     useHotkey('g o', () => router.visit('/'), { description: 'Overview', group: 'Go to' });
     useHotkey('g s', () => router.visit('/sites'), { description: 'Sites', group: 'Go to' });
     useHotkey('g v', () => router.visit('/servers'), { description: 'Servers', group: 'Go to' });
-    useHotkey('g p', () => router.visit('/deployments'), { description: 'Deploys', group: 'Go to' });
+    useHotkey('g p', () => router.visit('/deployments'), { description: 'Deployments', group: 'Go to' });
     useHotkey('g b', () => router.visit('/storage'), { description: 'Storage', group: 'Go to' });
     useHotkey('g h', () => router.visit('/github'), { description: 'GitHub', group: 'Go to', enabled: manage });
     useHotkey('g a', () => router.visit('/agents'), { description: 'AI clients', group: 'Go to' });
@@ -263,7 +263,7 @@ const pageTitles: Record<string, string> = {
     'Sites/Index': 'Sites',
     'Sites/Create': 'Create a site',
     'Sites/Protection': 'Protection',
-    'Deployments/Index': 'Deploys',
+    'Deployments/Index': 'Deployments',
     'Backups/Index': 'Backups',
     'Connections/Index': 'Connections',
     'Storage/Index': 'Storage',
@@ -430,7 +430,7 @@ function TopBar({ slotRef }: { slotRef: (element: HTMLElement | null) => void })
                 >
                     <span aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', look.dot, look.ring)} />
                     <span className="trim-text truncate py-1">{team.name}</span>
-                    <span className="trim-text num text-[11px] text-fg-muted">{state}</span>
+                    <span className="trim-text nums text-[11.5px] text-fg-muted">{state}</span>
                 </Link>
             )}
             <Tip text="Keyboard shortcuts and help">

@@ -46,7 +46,7 @@ const parts: Record<SiteTab, Part> = {
     },
     deployments: {
         label: 'Deployments',
-        icon: 'deploy',
+        icon: 'release',
         about: 'Releases, their logs and roll back',
         finds: 'commit build version history',
         asks: deployProps,
@@ -121,7 +121,7 @@ const parts: Record<SiteTab, Part> = {
     // A page of the settings, so it has an address and no place in the menu.
     build: {
         label: 'Build',
-        icon: 'deploy',
+        icon: 'build',
         about: 'Where it is built, commands and memory',
         asks: ['build'],
     },

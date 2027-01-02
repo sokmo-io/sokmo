@@ -205,7 +205,7 @@ function Line({ row, onFix }: { row: Row; onFix?: (kind: FixKind) => void }) {
     return (
         <li className="grid grid-cols-[32px_minmax(0,1fr)] items-center gap-x-3 gap-y-2 py-2.5 sm:grid-cols-[32px_minmax(0,1fr)_auto]">
             <span aria-hidden="true" className={cn(tile.md, 'border border-line bg-raised text-fg-2')}>
-                {row.logo ? <PartMark part={row.logo} size={18} /> : <Icon name="release" size={16} />}
+                {row.logo ? <PartMark part={row.logo} size={18} /> : <Icon name="package" size={16} />}
             </span>
             <span className="min-w-0 [overflow-wrap:anywhere]">
                 <span className="block text-ui text-fg">{row.name}</span>
@@ -252,7 +252,7 @@ export function UpdatesRow({
     if (onFix && early) action = <FixButton onClick={() => onFix('updates')}>Get the install command</FixButton>;
     return (
         <div className="flex min-h-11 flex-col gap-1 px-4 py-2 sm:min-h-12 sm:flex-row sm:gap-4">
-            <dt className="lbl w-20 shrink-0 pt-1.5 sm:w-28 sm:pt-2">Updates</dt>
+            <dt className="w-20 shrink-0 pt-1 text-[12.5px] text-fg-muted sm:w-28 sm:pt-1.5">Updates</dt>
             <dd className="min-w-0 flex-1 text-[13px]">
                 <div className="flex min-h-8 flex-wrap items-center gap-x-3 gap-y-1.5">
                     {updates.state === 'unknown' && (

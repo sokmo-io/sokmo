@@ -64,7 +64,7 @@ export default function About({ updates, licences }: AboutPageProps) {
                 ) : (
                     <Card>
                         <CardHeader title="Panel" icon="system" description="Running version" />
-                        <p className="px-4 pb-4 font-mono text-ui">Sokmo v{panel_version}</p>
+                        <p className="px-4 pb-4 text-ui">Sokmo v{panel_version}</p>
                     </Card>
                 )}
             </FormLayout>
@@ -154,7 +154,7 @@ function Updates({ updates }: { updates: PanelUpdates }) {
                 />
                 <CardBody className="flex flex-col gap-4">
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-                        <span className="font-mono text-ui">Sokmo v{panel_version}</span>
+                        <span className="text-ui">Sokmo v{panel_version}</span>
                         {active ? (
                             <StatusPill tone="info">Updating</StatusPill>
                         ) : release ? (

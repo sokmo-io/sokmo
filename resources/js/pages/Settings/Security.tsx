@@ -327,7 +327,7 @@ function Pending({ state, takesFocus }: { state: TwoFactorState; takesFocus: boo
                             <li key={step} className="flex items-center gap-2.5">
                                 <span
                                     aria-hidden="true"
-                                    className="num grid size-[22px] shrink-0 place-items-center rounded-full border border-line-strong text-[11px] text-fg-muted"
+                                    className="nums grid size-[22px] shrink-0 place-items-center rounded-full border border-line-strong text-[11px] text-fg-muted"
                                 >
                                     {index + 1}
                                 </span>
@@ -337,7 +337,7 @@ function Pending({ state, takesFocus }: { state: TwoFactorState; takesFocus: boo
                     </ol>
                     {state.secret && (
                         <div className="flex flex-col gap-1.5">
-                            <span id="secret-label" className="lbl">
+                            <span id="secret-label" className="text-[12.5px] text-fg-muted">
                                 Setup key
                             </span>
                             <div className="flex flex-wrap items-center gap-2">

@@ -149,13 +149,6 @@ export const Team = glyph(
 export const Users = Team;
 
 // Infrastructure
-export const Release = glyph(
-    'Release',
-    <>
-        <path d="m8 1.5 6 3.25v6.5L8 14.5l-6-3.25v-6.5z" {...tint} />
-        <path d="m2 4.75 6 3.2 6-3.2M8 8v6.5M5 3.25l6 3.25" />
-    </>,
-);
 export const Worker = glyph(
     'Worker',
     <>
@@ -482,12 +475,24 @@ export const Pause = glyph(
         <rect x="10" y="2.5" width="3" height="11" rx="1" {...tint} />
     </>,
 );
-/** A box as it is packed. */
-export const Package = glyph(
-    'Package',
+/** A cube: a release, and the page of deployments. */
+export const Release = glyph(
+    'Release',
     <>
         <path d="M8 1.75 14 5v6l-6 3.25L2 11V5Z" {...tint} />
         <path d="m2 5 6 3.25L14 5M8 8.25v6" />
+    </>,
+);
+/** A piece that is added: a package of Composer, npm or Ubuntu, or an extension of PHP. */
+export const Package = glyph(
+    'Package',
+    <path d="M2 5h3.25v-.75a1.75 1.75 0 0 1 3.5 0V5H12v3h.5a1.75 1.75 0 0 1 0 3.5H12V14H2z" {...tint} />,
+);
+export const Hammer = glyph(
+    'Hammer',
+    <>
+        <path d="M2 7.5 7.5 2 10 4.5 4.5 10z" {...tint} />
+        <path d="M7.25 7.25 14 14" />
     </>,
 );
 export const Stop = glyph('Stop', <rect x="3" y="3" width="10" height="10" rx="1.5" {...tint} />);

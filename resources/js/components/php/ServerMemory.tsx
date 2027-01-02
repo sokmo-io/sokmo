@@ -68,7 +68,7 @@ function MemorySum({ use, others, className }: { use: PhpUse; others: number; cl
     const { memory, processes, most, free, tooMuch, open } = use;
     return (
         <div className="flex flex-col gap-1.5">
-            <p className="num flex flex-wrap items-baseline gap-x-2 text-[19px] leading-7 tracking-[-0.03em] text-fg">
+            <p className="nums flex flex-wrap items-baseline gap-x-2 text-[19px] leading-7 tracking-[-0.03em] text-fg">
                 <span>{processes}</span>
                 <span className="text-fg-subtle">×</span>
                 <span>{megabytes(memory)}</span>
@@ -130,7 +130,7 @@ export function ServerMemory({
                 description={
                     <span className="[overflow-wrap:anywhere]">
                         {site.server_name} ·{' '}
-                        <span className="num whitespace-nowrap">{megabytes(values.memory!.total)}</span>
+                        <span className="nums whitespace-nowrap">{megabytes(values.memory!.total)}</span>
                     </span>
                 }
             />
@@ -158,7 +158,7 @@ export function ServerMemory({
                 </div>
                 {busy > 0 && (
                     <p className="-mt-2 text-[12px] leading-4 text-fg-muted max-xl:hidden">
-                        At most <span className="num text-fg-2">{busy}</span> of them were busy at once
+                        At most <span className="nums text-fg-2">{busy}</span> of them were busy at once
                         {values.used?.running !== undefined && `, ${values.used.running} running now`}.
                     </p>
                 )}
@@ -174,7 +174,7 @@ export function ServerMemory({
                                 />
                                 <span className="min-w-0 [overflow-wrap:anywhere] text-fg-2">
                                     {layer.label}{' '}
-                                    <span className="num whitespace-nowrap text-fg">
+                                    <span className="nums whitespace-nowrap text-fg">
                                         {layer.key === 'mine' ? layer.note : megabytes(layer.mb)}
                                     </span>
                                 </span>
@@ -220,7 +220,7 @@ function Tank({ layers, total, tooMuch }: { layers: Layer[]; total: number; tooM
                         </span>
                         <span
                             className={cn(
-                                'num text-[11px]',
+                                'nums text-[11.5px]',
                                 layer.key === 'over' && tooMuch ? 'text-attention-fg' : 'text-fg-muted',
                             )}
                         >

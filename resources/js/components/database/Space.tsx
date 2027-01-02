@@ -37,7 +37,7 @@ export function DatabaseSpace({
                             {disk && (
                                 <>
                                     {' '}
-                                    · <span className="num whitespace-nowrap">{formatBytes(disk[1])}</span>
+                                    · <span className="nums whitespace-nowrap">{formatBytes(disk[1])}</span>
                                 </>
                             )}
                         </span>
@@ -48,7 +48,7 @@ export function DatabaseSpace({
                 <div>
                     <p
                         title={facts && exactBytes(facts.bytes)}
-                        className="num text-[19px] leading-7 font-semibold tracking-[-0.03em] text-fg"
+                        className="nums text-[19px] leading-7 font-semibold tracking-[-0.03em] text-fg"
                     >
                         {facts ? formatBytes(facts.bytes) : loading ? <Skeleton className="w-20" /> : <Unknown />}
                     </p>
@@ -79,7 +79,7 @@ function Connections({ open, loading }: { open?: number; loading: boolean }) {
                     <Skeleton className="w-40" />
                 ) : (
                     <>
-                        <span className={cn('num font-medium', many ? 'text-attention-fg' : 'text-fg')}>
+                        <span className={cn('nums font-medium', many ? 'text-attention-fg' : 'text-fg')}>
                             {formatNumber(open)} of {MOST_CONNECTIONS}
                         </span>{' '}
                         connections busy now
@@ -134,7 +134,7 @@ function Disk({ bytes, used, total }: { bytes: number; used: number; total: numb
                     >
                         <i aria-hidden="true" className={cn('size-2 shrink-0 rounded-[2px] xl:hidden', part.look)} />
                         <dt className={part.key === 'mine' ? 'font-semibold text-fg' : 'text-fg-2'}>{part.label}</dt>
-                        <dd className="num text-[11px] whitespace-nowrap text-fg-muted max-sm:ml-auto">
+                        <dd className="nums text-[11.5px] whitespace-nowrap text-fg-muted max-sm:ml-auto">
                             {formatBytes(part.size)}
                         </dd>
                     </div>

@@ -3,6 +3,7 @@ import { tile } from '@/components/Tile';
 import { Link } from '@inertiajs/react';
 import { useState, type ReactNode } from 'react';
 
+import { StepsBar } from './StepsBar';
 import { PackagesUsed } from '@/components/build/PackagesUsed';
 import { Button } from '@/components/Button';
 import { AnswerHead, Card, CardHeader } from '@/components/Card';
@@ -601,7 +602,7 @@ export function StepsCard({
     /** On the whole row the steps stand beside each other. */
     wide: Wide;
 }) {
-    const { ran, long, short, shortMs, usual, skipped } = stepLengths(steps);
+    const { long, short, shortMs, usual, skipped } = stepLengths(steps);
     return (
         <Card as="section" aria-labelledby="steps-title" className="flex flex-col">
             <CardHeader
@@ -612,23 +613,7 @@ export function StepsCard({
                 description={usual !== null && `usually ${formatDuration(usual)}`}
             />
             <div className="flex flex-1 flex-col border-t border-line-muted px-4 pt-3 pb-3.5 max-sm:pb-3">
-                <div aria-hidden="true" className="flex h-[26px] gap-[3px]">
-                    {ran.map((step) => (
-                        <i
-                            key={step.position}
-                            title={`${stepName(step)}, ${formatDuration(step.duration_ms)}`}
-                            className={cn(
-                                'min-w-[5px] rounded-sm',
-                                step.status === 'failed'
-                                    ? 'bg-cell-bad'
-                                    : long.includes(step)
-                                      ? 'bg-cell-ok'
-                                      : 'bg-cell-quiet',
-                            )}
-                            style={{ flex: Math.max(step.duration_ms ?? 0, 1) }}
-                        />
-                    ))}
-                </div>
+                <StepsBar steps={steps} />
                 <div
                     className={cn(
                         'flex flex-1 flex-col',

@@ -72,7 +72,7 @@ export function LimitStepper({
             <output
                 aria-live="polite"
                 className={cn(
-                    'num grid flex-1 place-items-center border-x border-line px-2 font-medium',
+                    'nums grid flex-1 place-items-center border-x border-line px-2 font-medium',
                     large ? 'text-[20px]' : 'min-w-[46px] text-[13px] whitespace-nowrap',
                 )}
             >

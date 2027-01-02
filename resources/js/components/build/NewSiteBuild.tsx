@@ -48,7 +48,7 @@ export function NewSiteBuild({
     const said = refusal ?? warning;
     return (
         <Card as="section" aria-labelledby={`${id}-title`} className={className}>
-            <CardHeader id={`${id}-title`} title="Where it is built" icon="rocket" />
+            <CardHeader id={`${id}-title`} title="Where it is built" icon="build" />
             <CardBody className="grid gap-3">
                 <BuildPlaces
                     value={value}

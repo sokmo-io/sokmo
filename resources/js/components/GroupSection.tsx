@@ -111,7 +111,7 @@ export function GroupSection({
                             >
                                 {group.name}
                             </span>
-                            <span className="num shrink-0 text-[12px] whitespace-nowrap text-fg-muted sm:w-20">
+                            <span className="nums shrink-0 text-[12px] whitespace-nowrap text-fg-muted sm:w-20">
                                 <span className="sr-only">, </span>
                                 {plural(ids.length, noun)}
                             </span>
@@ -121,7 +121,7 @@ export function GroupSection({
                                         <span
                                             key={note.text}
                                             className={cn(
-                                                'num shrink-0 text-[12px] font-medium whitespace-nowrap',
+                                                'nums shrink-0 text-[12px] font-medium whitespace-nowrap',
                                                 note.tone === 'bad' ? 'text-danger-fg' : 'text-attention-fg',
                                             )}
                                         >

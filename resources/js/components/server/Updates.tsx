@@ -130,7 +130,7 @@ export function Updates({
                                         </Badge>
                                     )}
                                     {updates > (security ?? 0) && (
-                                        <span className="num text-[12px] text-fg-muted">
+                                        <span className="nums text-[12px] text-fg-muted">
                                             {plural(updates - (security ?? 0), security ? 'other update' : 'update')}
                                         </span>
                                     )}

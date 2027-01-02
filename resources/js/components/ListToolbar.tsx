@@ -115,7 +115,7 @@ export function ListToolbar({
                 >
                     {dot && <StateDot className={dot} />}
                     <span className="trim-text">{label}</span>
-                    <span className="trim-text num text-[11px] text-fg-subtle">{count}</span>
+                    <span className="trim-text nums text-[11.5px] text-fg-subtle">{count}</span>
                 </button>
             ))}
         </div>

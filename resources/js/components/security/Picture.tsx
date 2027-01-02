@@ -187,7 +187,7 @@ function Chip({
 
 const More = ({ count }: { count: number }) =>
     count > 0 && (
-        <span className="num flex h-7 shrink-0 items-center rounded-inner border border-line bg-subtle px-2 text-[12px] text-fg-muted @max-[599px]/pic:h-[26px] @max-[599px]/pic:px-1.5">
+        <span className="nums flex h-7 shrink-0 items-center rounded-inner border border-line bg-subtle px-2 text-[12px] text-fg-muted @max-[599px]/pic:h-[26px] @max-[599px]/pic:px-1.5">
             +{count}
         </span>
     );
@@ -350,7 +350,7 @@ export function SecurityPictureCard({
                                     name={person.name}
                                     fact={person.used_at && <Day at={person.used_at} />}
                                     mark={
-                                        <span className="grid size-[18px] place-items-center rounded-full bg-line-strong font-mono text-[8.5px] font-medium text-fg @max-[599px]/pic:bg-transparent @max-[599px]/pic:text-[9.5px]">
+                                        <span className="grid size-[18px] place-items-center rounded-full bg-line-strong text-[8.5px] font-medium text-fg @max-[599px]/pic:bg-transparent @max-[599px]/pic:text-[9.5px]">
                                             {initials(person.name)}
                                         </span>
                                     }

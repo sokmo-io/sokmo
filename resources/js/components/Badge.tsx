@@ -114,7 +114,7 @@ const pillDot: Record<Tone, string> = {
     neutral: 'bg-fg-muted',
 };
 
-/** A state as E's small mono pill: a dot and a word ("Up · 200", "Rolled back"). */
+/** A state as a small pill: a dot and a word ("Up · 200", "Rolled back"). */
 export function StatusPill({
     tone,
     pulse = tone === 'info',
@@ -130,7 +130,7 @@ export function StatusPill({
     return (
         <span
             className={cn(
-                'inline-flex h-[22px] shrink-0 items-center gap-1.5 rounded-full px-2 font-mono text-[11px] font-medium tracking-[0.02em] whitespace-nowrap',
+                'inline-flex h-[22px] shrink-0 items-center gap-1.5 rounded-full px-2 text-[11.5px] font-medium tracking-[0.02em] whitespace-nowrap',
                 pillTone[tone],
                 className,
             )}

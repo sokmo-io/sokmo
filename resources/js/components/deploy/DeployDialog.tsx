@@ -172,7 +172,7 @@ export function DeployDialog() {
                         <p className="font-medium whitespace-pre-wrap">
                             {plan.message || 'Commit message unavailable'}
                         </p>
-                        <p className="mt-1 flex flex-wrap items-center gap-x-1.5 font-mono text-[11.5px] text-fg-muted">
+                        <p className="mt-1 flex flex-wrap items-center gap-x-1.5 nums text-[12px] text-fg-muted">
                             <code className="text-fg-2">
                                 <Commit repo={plan.repository} sha={plan.sha} />
                                 {plan.repeated && ` #${plan.release_id}`}
@@ -208,7 +208,7 @@ export function DeployDialog() {
                             <p>
                                 <Skeleton className="w-3/5" />
                             </p>
-                            <p className="mt-1 font-mono text-[11.5px]">
+                            <p className="mt-1 nums text-[12px]">
                                 <Skeleton className="w-2/5" />
                             </p>
                         </div>

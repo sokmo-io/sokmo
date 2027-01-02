@@ -730,7 +730,7 @@ function Output({ lines, live, open: begin }: { lines: RestoreLine[]; live: bool
                     const now = live && index === lines.length - 1 && line.tone === 'step';
                     return (
                         <li key={index} className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3">
-                            <time dateTime={line.at} className="num text-code-muted">
+                            <time dateTime={line.at} className="nums text-code-muted">
                                 {formatClock(line.at)}
                             </time>
                             <span

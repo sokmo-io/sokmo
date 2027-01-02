@@ -432,7 +432,7 @@ function Step({
         <li className="grid grid-cols-[24px_minmax(0,1fr)] gap-x-3 px-4 py-3.5">
             <span
                 aria-hidden="true"
-                className="num grid size-6 place-items-center rounded-full bg-raised text-[12px] font-semibold text-fg"
+                className="nums grid size-6 place-items-center rounded-full bg-raised text-[12px] font-semibold text-fg"
             >
                 {number}
             </span>
@@ -490,7 +490,7 @@ function LargestTables({ facts, loading }: { facts?: SiteDatabase['facts']; load
                             </code>
                             <span
                                 title={table ? exactBytes(table.bytes) : undefined}
-                                className="num text-right text-[12.5px] leading-5 whitespace-nowrap text-fg-2 sm:order-last"
+                                className="nums text-right text-[12.5px] leading-5 whitespace-nowrap text-fg-2 sm:order-last"
                             >
                                 {table ? formatBytes(table.bytes) : <Skeleton className="w-12" />}
                             </span>

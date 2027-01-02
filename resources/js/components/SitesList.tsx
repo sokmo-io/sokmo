@@ -700,13 +700,13 @@ const SiteLine = memo(function SiteLine({
                             <Pulse strip={site.pulse} />
                         </Link>
                     ) : (
-                        <span className="font-mono text-[11px] text-fg-subtle">no checks</span>
+                        <span className="nums text-[11.5px] text-fg-subtle">no checks</span>
                     )}
                 </Cell>
             )}
             <Cell
                 className={cn(
-                    'num text-[12px] @max-[50rem]:order-3 @max-[50rem]:text-[11.5px] @min-[50rem]:text-right',
+                    'nums text-[12px] @max-[50rem]:order-3 @max-[50rem]:text-[12px] @min-[50rem]:text-right',
                     factOnly(
                         shownFact === 'response' && (typeof site.response_ms === 'number' || Boolean(site.checked_at)),
                     ),
@@ -737,7 +737,7 @@ const SiteLine = memo(function SiteLine({
                                 {site.release_message}
                             </span>
                         )}
-                        <span className="flex items-baseline gap-1.5 font-mono text-[11.5px] text-fg-muted">
+                        <span className="flex items-baseline gap-1.5 nums text-[12px] text-fg-muted">
                             <Time at={site.last_deploy_at} mode="short" fallback="time unknown" />
                             <span aria-hidden="true" className="@max-[50rem]:hidden">
                                 ·

@@ -107,7 +107,7 @@ export default function Profile({ two_factor, ssh_key_count, activity }: Profile
                         </Field>
                         <div>
                             <p className="text-[12.5px] font-medium text-fg">Sign-in email</p>
-                            <p className="mt-1.5 font-mono text-ui text-fg-2">{auth.user?.email}</p>
+                            <p className="mt-1.5 text-ui text-fg-2">{auth.user?.email}</p>
                         </div>
                         {/* The buttons appear once the name changes, settling in (ui-enter). */}
                         {profile.isDirty && (

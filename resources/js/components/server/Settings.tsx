@@ -67,7 +67,7 @@ export function Settings({ page, setup }: { page: ServerShowPageProps; setup: Ch
                     <details className="group">
                         <Summary>
                             Setup steps
-                            <span className="num ml-auto text-[11.5px] font-normal text-fg-muted">
+                            <span className="nums ml-auto text-[12px] font-normal text-fg-muted">
                                 {setup.filter((step) => step.state === 'ok' || step.state === 'skipped').length}/
                                 {setup.length} done
                             </span>
