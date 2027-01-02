@@ -425,6 +425,7 @@ pub fn effective<T>(runtime: Runtime, mut values: impl DoubleEndedIterator<Item 
 }
 
 /// The value of a key in a `.env`, with `${OTHER}` filled in as Laravel does.
+/// Rust reads escapes outside quotes too. In `pa\ #word` both the space and the `#` belong to the value.
 /// Older records without a runtime keep the last assignment.
 pub(crate) fn value(environment: &str, key: &str, runtime: Option<Runtime>) -> Option<String> {
     let mut values = assignments(environment, key);
@@ -436,15 +437,37 @@ pub(crate) fn value(environment: &str, key: &str, runtime: Option<Runtime>) -> O
 }
 
 fn assignments<'a>(environment: &'a str, key: &str) -> impl Iterator<Item = (usize, &'a str)> {
-    environment.lines().enumerate().filter_map(move |(at, line)| {
+    let lines = environment.split_inclusive('\n');
+    lines.enumerate().filter_map(move |(at, line)| {
         let line = line.trim_start();
         let line = match line.strip_prefix("export") {
             Some(rest) if rest.starts_with([' ', '\t']) => rest.trim_start(),
             _ => line,
         };
         let (name, value) = line.split_once('=')?;
-        (name.trim_end() == key).then(|| (at, value.trim()))
+        (name.trim_end() == key).then_some((at, value))
     })
+}
+
+// dotenvy scans for comments before trimming. A final backslash needs the line ending to escape.
+fn rust_line(raw: &str) -> Option<&str> {
+    let mut letters = raw.char_indices();
+    let mut quote = None;
+    let mut space = false;
+    while let Some((at, letter)) = letters.next() {
+        match letter {
+            '#' if space => return Some(raw[..at].trim()),
+            '\\' => {
+                letters.next()?;
+            }
+            '"' | '\'' if quote.is_none() => quote = Some(letter),
+            _ if quote == Some(letter) => quote = None,
+            _ => {}
+        }
+        // In dotenvy's WhiteSpace state even a second space returns to Complete.
+        space = !space && quote.is_none() && letter.is_whitespace() && !matches!(letter, '\r' | '\n');
+    }
+    (quote.is_none() && !space).then(|| raw.trim())
 }
 
 fn before_comment(raw: &str, runtime: Option<Runtime>) -> &str {
@@ -453,8 +476,7 @@ fn before_comment(raw: &str, runtime: Option<Runtime>) -> &str {
         Some(Runtime::Php) => hashes.next(),
         // Go looks back from the end of the line.
         Some(Runtime::Go) => hashes.rfind(|s| s.ends_with([' ', '\t', '\x0b', '\x0c', '\r', '\u{85}', '\u{a0}'])),
-        Some(Runtime::Rust) => hashes.find(|s| s.ends_with(char::is_whitespace)),
-        None => hashes.find(|s| s.ends_with([' ', '\t'])),
+        _ => hashes.find(|s| s.ends_with([' ', '\t'])),
     };
     match runtime {
         // PHP keeps a space that is not ASCII, such as one copied from a web page.
@@ -463,45 +485,47 @@ fn before_comment(raw: &str, runtime: Option<Runtime>) -> &str {
     }
 }
 
-fn value_parts(raw: &str, runtime: Option<Runtime>) -> (&str, &str) {
+fn value_part(raw: &str, runtime: Option<Runtime>) -> &str {
     if !raw.contains('#') {
-        return (raw, "");
-    }
-    if runtime == Some(Runtime::Rust) && raw.starts_with('#') {
-        return ("", "");
+        return raw;
     }
     let Some(quote @ ('"' | '\'')) = raw.chars().next() else {
-        return (before_comment(raw, runtime), "");
+        return before_comment(raw, runtime);
     };
     let mut escaped = false;
     for (at, letter) in raw.char_indices().skip(1) {
         if letter == quote && !escaped {
             let (quoted, after) = raw.split_at(at + 1);
-            // Rust keeps a # touching the closing quote as part of the value.
-            if runtime == Some(Runtime::Rust) && after.starts_with('#') {
-                return (quoted, before_comment(after, runtime));
-            }
             if after.trim_start().starts_with('#') {
-                return (quoted, "");
+                return quoted;
             }
             break;
         }
         escaped = letter == '\\' && (runtime == Some(Runtime::Go) || (quote == '"' && !escaped));
     }
-    (raw, "")
+    raw
 }
 
 fn expand(environment: &str, at: usize, raw: &str, runtime: Option<Runtime>, depth: u8) -> Option<String> {
-    let (first, suffix) = value_parts(raw, runtime);
-    let fill = |part| expand_part(environment, at, part, runtime, depth);
-    let mut value = fill(first)?;
-    if !suffix.is_empty() {
-        value += &fill(suffix)?;
+    let lookup = |name: &str, braced: bool| {
+        if depth >= 3 || (!braced && name.is_empty()) {
+            return None;
+        }
+        // Every loader fills in what stands above, and the newest of two lines.
+        let above = environment.split_inclusive('\n').take(at).collect::<String>();
+        let named = |file: &str| {
+            let (line, raw) = assignments(file, name).last()?;
+            expand(file, line, raw, runtime, depth + 1)
+        };
+        match named(&above) {
+            None if braced => named(environment),
+            found => found,
+        }
+    };
+    if runtime == Some(Runtime::Rust) {
+        return expand_rust(rust_line(raw)?, lookup);
     }
-    Some(value)
-}
-
-fn expand_part(environment: &str, at: usize, raw: &str, runtime: Option<Runtime>, depth: u8) -> Option<String> {
+    let raw = value_part(raw.trim(), runtime);
     if let Some(plain) = raw.strip_prefix('\'').and_then(|raw| raw.strip_suffix('\'')) {
         return Some(plain.to_owned());
     }
@@ -510,7 +534,8 @@ fn expand_part(environment: &str, at: usize, raw: &str, runtime: Option<Runtime>
     let mut rest = quoted.unwrap_or(raw);
     while let Some(letter) = rest.chars().next() {
         let after = &rest[letter.len_utf8()..];
-        if quoted.is_some() && letter == '\\' {
+        let escaped_dollar = after.starts_with('$') && runtime == Some(Runtime::Go);
+        if letter == '\\' && (quoted.is_some() || escaped_dollar) {
             let next = after.chars().next()?;
             match next {
                 'n' => text.push('\n'),
@@ -518,22 +543,10 @@ fn expand_part(environment: &str, at: usize, raw: &str, runtime: Option<Runtime>
                 _ => text.extend(['\\', next]),
             }
             rest = &after[next.len_utf8()..];
-        } else if let Some((name, end)) = after
-            .strip_prefix('{')
-            .filter(|_| letter == '$')
-            .and_then(|named| named.split_once('}'))
+        } else if letter == '$'
+            && let Some((name, end)) = reference(after, runtime)
         {
-            let mut found = None;
-            if depth < 3 {
-                // Every loader fills in what stands above, and the newest of two lines.
-                let above = environment.lines().take(at).collect::<Vec<_>>().join("\n");
-                let named = |file: &str| {
-                    let (line, raw) = assignments(file, name).last()?;
-                    expand(file, line, raw, runtime, depth + 1)
-                };
-                found = named(&above).or_else(|| named(environment));
-            }
-            match found {
+            match lookup(name, after.starts_with('{')) {
                 Some(value) => text += &value,
                 // PHP leaves a name that it does not find as it stands. The others read nothing.
                 None if runtime == Some(Runtime::Php) => text.extend(["${", name, "}"]),
@@ -546,6 +559,62 @@ fn expand_part(environment: &str, at: usize, raw: &str, runtime: Option<Runtime>
         }
     }
     Some(text)
+}
+
+fn expand_rust(raw: &str, lookup: impl Fn(&str, bool) -> Option<String>) -> Option<String> {
+    let mut text = String::new();
+    if raw.starts_with('#') {
+        return Some(text);
+    }
+    let mut quote = None;
+    let mut letters = raw.chars();
+    while let Some(letter) = letters.next() {
+        match letter {
+            _ if quote == Some(letter) => quote = None,
+            _ if quote == Some('\'') => text.push(letter),
+            '"' | '\'' if quote.is_none() => quote = Some(letter),
+            '\\' => match letters.next() {
+                Some(c @ ('\\' | '\'' | '"' | '$' | ' ')) => text.push(c),
+                Some('n') => text.push('\n'),
+                Some(_) => return None,
+                None => break,
+            },
+            ' ' | '\t' if quote.is_none() => {
+                if !letters.as_str().trim_start_matches([' ', '\t']).starts_with('#') {
+                    return None;
+                }
+                break;
+            }
+            '$' => {
+                let rest = letters.as_str();
+                let (name, end) = reference(rest, Some(Runtime::Rust))?;
+                let braced = rest.starts_with('{');
+                if let Some(value) = lookup(name, braced) {
+                    text += &value;
+                }
+                letters = end.chars();
+                // dotenvy consumes the separator after a bare name literally, even a backslash.
+                if !braced && !end.starts_with('$') {
+                    text.extend(letters.next());
+                }
+            }
+            _ => text.push(letter),
+        }
+    }
+    quote.is_none().then_some(text)
+}
+
+fn reference(after: &str, runtime: Option<Runtime>) -> Option<(&str, &str)> {
+    if let Some(inner) = after.strip_prefix('{') {
+        return inner.split_once('}');
+    }
+    let end = match runtime {
+        Some(Runtime::Rust) => after.find(|c: char| !c.is_alphanumeric()),
+        Some(Runtime::Go) => after.find(|c: char| !(c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')),
+        _ => return None,
+    };
+    let (name, rest) = after.split_at(end.unwrap_or(after.len()));
+    (runtime == Some(Runtime::Rust) || !name.is_empty()).then_some((name, rest))
 }
 
 /// What an app's log line says when it is an error, without its time and level. The shapes are those of
@@ -685,6 +754,62 @@ mod tests {
                 assert_eq!(value(line, "X", runtime).as_deref(), Some(want), "{line} {runtime:?}");
             }
         }
+    }
+
+    #[test]
+    fn dollars_in_env_follow_the_site_runtime() {
+        let runtimes = [Some(Runtime::Php), Some(Runtime::Go), Some(Runtime::Rust), None];
+        for (raw, expected) in [
+            (r"pa\$word", [r"pa\$word", "pa$word", "pa$word", r"pa\$word"]),
+            ("$NAME", ["$NAME", "shop", "shop", "$NAME"]),
+            (r#""\$:$N/${N}""#, ["$:$N/a", "$:a/a", "$:a/a", "$:$N/a"]),
+            (
+                "$N/${LITERAL}",
+                [r"$N/\$:$N/${N}", r"a/\$:$N/${N}", r"a/\$:$N/${N}", r"$N/\$:$N/${N}"],
+            ),
+            ("$NAME_ID", ["$NAME_ID", "web", "shop_ID", "$NAME_ID"]),
+            ("$NAMEx", ["$NAMEx", "shopx", "", "$NAMEx"]),
+            ("$MISSING", ["$MISSING", "", "", "$MISSING"]),
+            ("$LATER", ["$LATER", "", "", "$LATER"]),
+            ("$1", ["$1", "", "", "$1"]),
+            ("end$", ["end$", "end$", "end", "end$"]),
+        ] {
+            let file = format!("NAME=shop\nNAME_ID=web\nN=a\nLITERAL='\\$:$N/${{N}}'\nX={raw}\nLATER=late");
+            let actual = runtimes.map(|runtime| value(&file, "X", runtime).unwrap());
+            assert_eq!(actual, expected, "{raw}");
+        }
+    }
+
+    #[test]
+    fn rust_reads_escapes_outside_quotes_before_ending_the_value() {
+        for (line, expected) in [
+            (r"X=pa\\word", Some(r"pa\word")),
+            (r"X=pa\'word", Some("pa'word")),
+            (r#"X=pa\"word"#, Some("pa\"word")),
+            (r"X=pa\nword", Some("pa\nword")),
+            (r"X=pa\ word # note", Some("pa word")),
+            (r"X=pa\ #word # note", Some("pa #word")),
+            (r"X=pa\\ # note", Some("pa\\")),
+            (r"X=pa\  # note", Some("pa")),
+            (r#"X="pa"\ #word"#, Some("pa #word")),
+            (r"X=pa\\$N", Some("pa\\a")),
+            (r"X=$N\\n", Some("a\\\n")),
+            ("X=pa\\\n", Some("pa")),
+            (r"X=pa\", None),
+            (r"X=pa\q", None),
+            (r"X=pa\#word", None),
+            (r"X=pa\\ word", None),
+            (r"X=pa\ word more", None),
+        ] {
+            let file = format!("N=a\n{line}");
+            assert_eq!(value(&file, "X", Some(Runtime::Rust)).as_deref(), expected, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn rust_needs_a_separator_before_the_closing_quote_after_a_bare_dollar_name() {
+        let read = |raw| value(&format!("NAME=shop\nX=\"{raw}\""), "X", Some(Runtime::Rust));
+        assert_eq!(["$NAME", "$", "$1"].map(read), [None, None, None]);
     }
 
     #[test]

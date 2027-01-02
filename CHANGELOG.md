@@ -7,6 +7,11 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**Dollar signs and backslashes in database logins.** For Rust and Go sites, the login check now reads `\$` as a dollar
+sign outside quotes and fills in `$NAME` from earlier lines in `.env`. For Rust it also reads the other escapes outside
+quotes as the app does ([#1464](https://github.com/sokmo-io/sokmo/issues/1464),
+[#1466](https://github.com/sokmo-io/sokmo/issues/1466)).
+
 **The Updates page of a server counts less.** It names up to 100 older entries and then says "More than 100 older
 entries". The page no longer reads a long history only to count it ([#1436](https://github.com/sokmo-io/sokmo/issues/1436)).
 
