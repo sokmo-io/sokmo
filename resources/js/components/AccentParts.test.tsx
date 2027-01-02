@@ -39,6 +39,11 @@ const found = (from: Element, pattern: RegExp) => {
     return name!;
 };
 
+it('breaks a long domain in the text of a switch', () => {
+    const setting = markup(<SettingSwitch label="x" description="y" checked onChange={() => {}} />);
+    expect(setting.querySelector('[id$="-desc"]')!.classList).toContain('[overflow-wrap:anywhere]');
+});
+
 describe('on the accent', () => {
     const setting = markup(<SettingSwitch label="x" description="y" checked onChange={() => {}} />);
     const plain = markup(<Switch checked onCheckedChange={() => {}} />);

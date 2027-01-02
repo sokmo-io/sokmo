@@ -149,10 +149,13 @@ function PhoneOutage({ outage, canReact }: { outage: Outage; canReact: boolean }
                 {!outage.answers_since && <span className="sr-only">{downWords[outage.kind]}</span>}
             </span>
             <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <Link href={outage.url} className="stretch-link truncate text-[14px] leading-5 font-medium text-fg">
+                <Link
+                    href={outage.url}
+                    className="stretch-link text-[14px] leading-5 font-medium [overflow-wrap:anywhere] text-fg"
+                >
                     {outage.name}
                 </Link>
-                <span className="truncate text-[12px] leading-[18px] text-fg-muted">
+                <span className="text-[12px] leading-[18px] [overflow-wrap:anywhere] text-fg-muted">
                     {look(outage).short ?? <Time at={outage.since} />} · <Who outage={outage} />
                 </span>
             </span>

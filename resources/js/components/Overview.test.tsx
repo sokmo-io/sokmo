@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
 import Overview from '@/pages/Overview';
+import { cuts } from '@/lib/cutTesting';
 import type { ServerSummary, SiteRow } from '@/types/models';
 import type { MapServer, OverviewPageProps, OverviewTrouble, SiteStates } from '@/types/pages';
 import { barStarts } from './overview/StateCard';
@@ -273,4 +274,10 @@ it('names an unknown server on the map even when it has healthy sites', () => {
     const host: MapServer = { ...mapServer('future', { up: 1 }), status: 'unknown' };
     show({ ...large, map: { servers: [host, ...large.map.servers], rest: null } });
     expect(text()).toContain('Unknown');
+});
+
+it('shows the whole name of two servers that begin alike', () => {
+    const names = ['clients-legacy-frankfurt-production-1', 'clients-legacy-frankfurt-production-2'];
+    show({ ...large, map: { servers: names.map((name) => mapServer(name, { up: 1 })), rest: null } });
+    for (const name of names) expect(cuts(name)).toEqual([]);
 });

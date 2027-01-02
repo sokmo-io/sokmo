@@ -556,7 +556,7 @@ export default function DeploymentsShow({
                     crumbs={crumbs}
                     within={!site.removing}
                     title={
-                        <span className="line-clamp-3" title={deployment.message}>
+                        <span className="sm:pointer-fine:line-clamp-3" title={deployment.message}>
                             {title}
                         </span>
                     }
@@ -628,7 +628,7 @@ export default function DeploymentsShow({
                 crumbs={crumbs}
                 within={!site.removing}
                 title={
-                    <span className="line-clamp-3" title={deployment.message}>
+                    <span className="sm:pointer-fine:line-clamp-3" title={deployment.message}>
                         {title}
                     </span>
                 }

@@ -18,6 +18,11 @@ const down: Outage = {
     reacted_at: null,
     reacted_by: null,
 };
+const long = {
+    name: 'vintage-motors-booking',
+    reacted_at: t,
+    reacted_by: 'Bartholomew Fitzgerald-Wisniewska-Kowalczyk',
+};
 const shown = (outage: Partial<Outage>) =>
     renderToStaticMarkup(<DownNow outages={[{ ...down, ...outage }]} canReact={false} />);
 
@@ -30,4 +35,14 @@ it.each([true, false])('says "answers again" only while the checks go on (wide: 
     expect(stale).not.toMatch(/answers again/i);
     expect(stale).not.toContain('success');
     expect(stale).toMatch(/not checked/i);
+});
+
+it.each([true, false])('cuts neither the name nor who is on it (wide: %s)', (wide) => {
+    roomy.is = wide;
+    for (const outage of [long, { name: long.name }]) {
+        const html = shown(outage);
+        expect(html).toContain(long.name);
+        expect(html).toContain('reacted_by' in outage ? long.reacted_by : 'Nobody is on it yet.');
+        expect(html).not.toMatch(/truncate|line-clamp/);
+    }
 });

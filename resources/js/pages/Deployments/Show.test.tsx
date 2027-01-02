@@ -343,3 +343,23 @@ it('says only that the status is unknown, and not that anything failed or is on 
     expect(text).toContain('Download: unknown');
     expect(text).not.toMatch(/failed|on its way|serving/i);
 });
+
+it('ends a long title after three lines only where a mouse can show the rest', () => {
+    const message = 'Rework the checkout '.repeat(20).trim();
+    for (const status of ['running', 'succeeded'] as const) {
+        act(() =>
+            root.render(
+                <DeploymentShow
+                    deployment={{ ...deployment, message, status }}
+                    site={site}
+                    steps={[]}
+                    log={[]}
+                    can_deploy
+                />,
+            ),
+        );
+        const title = document.querySelector<HTMLElement>('h1 [title]')!;
+        expect(title.textContent).toBe(message);
+        expect([...title.classList]).toEqual(['sm:pointer-fine:line-clamp-3']);
+    }
+});

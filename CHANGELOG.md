@@ -69,6 +69,9 @@ normal font, so they are easier to read ([#1409](https://github.com/sokmo-io/sok
 **Pages look more alike.** Cards stand the same distance apart on every page, names of rows are in normal letters, and
 the buttons on the Security page stand at the right ([#1407](https://github.com/sokmo-io/sokmo/issues/1407)).
 
+**Long names stay readable.** Long domains, server names and commit titles go on in the next line, in dialogs, on
+Overview and Projects, under "Down now" and in the DNS record to copy ([#1452](https://github.com/sokmo-io/sokmo/issues/1452)).
+
 **On a phone, a row answers as soon as you press it.** The whole row of a site, a server or a deploy changes colour, not
 only the name in it. Two quick taps on a button no longer zoom the page; two fingers still do
 ([#1405](https://github.com/sokmo-io/sokmo/issues/1405)).
