@@ -124,6 +124,31 @@ it('has only the first line of the commit as its title, in every state', () => {
     }
 });
 
+it.each([
+    { skipped: [], summary: 'Every step is done' },
+    { skipped: ['rollback'], summary: 'Every step is done' },
+    { skipped: ['try_release', 'rollback'], summary: '1 step skipped' },
+    { skipped: ['try_release', 'restart', 'rollback'], summary: '2 steps skipped' },
+])('counts skipped steps on a phone, leaving out an unneeded rollback: $skipped', ({ skipped, summary }) => {
+    act(() =>
+        root.render(
+            <DeploymentShow
+                deployment={{ ...deployment, status: 'succeeded' }}
+                site={site}
+                steps={['download', ...skipped].map((key, position) => ({
+                    position,
+                    key,
+                    label: key,
+                    status: skipped.includes(key) ? 'skipped' : 'ok',
+                }))}
+                log={[]}
+                can_deploy
+            />,
+        ),
+    );
+    expect(document.querySelector('[aria-controls="deploy-steps"]')?.textContent).toBe(summary);
+});
+
 it('opens a successful deploy at the command that failed after going live', () => {
     window.location.hash = '#step-9';
     try {
