@@ -154,6 +154,7 @@ export function RackUnit({ site, server, told }: { site: SiteUnit; server?: stri
         <li className="min-w-0 border-line-muted">
             <Link
                 href={`/sites/${site.id}`}
+                prefetch
                 className="focus-inset flex min-h-12 items-center gap-3 px-4 py-2.5 transition-colors duration-100 hover:bg-hover max-sm:min-h-14"
             >
                 <i
@@ -435,6 +436,7 @@ export function ServerCard({
                 ) : (
                     <Link
                         href={`/servers/${server.id}`}
+                        prefetch
                         className="stretch-link min-w-0 lg:truncate font-mono text-[12.5px] font-medium text-fg"
                         title={server.name}
                     >
@@ -804,7 +806,7 @@ export function PhoneServer({
             <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <span className="flex items-center justify-between gap-3">
                     {picked === undefined ? (
-                        <Link href={`/servers/${server.id}`} title={server.name} className={name}>
+                        <Link href={`/servers/${server.id}`} prefetch title={server.name} className={name}>
                             {server.name}
                         </Link>
                     ) : (

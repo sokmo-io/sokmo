@@ -44,7 +44,7 @@ function ServerHead({ server, level: Name = 'span' }: { server: MapServer; level
     return (
         <div className="flex min-h-5 min-w-0 items-center justify-between gap-3">
             <Name className={cn('min-w-0 truncate', Name === 'h2' ? 'text-title' : 'text-[12.5px]')}>
-                <Link href={`/servers/${server.id}`} title={server.name} className="stretch-link text-fg">
+                <Link href={`/servers/${server.id}`} prefetch title={server.name} className="stretch-link text-fg">
                     {server.name}
                 </Link>
             </Name>

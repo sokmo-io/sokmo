@@ -8,6 +8,7 @@ import { confirmingClient } from './lib/confirmIdentity';
 import { watchFocus } from './lib/focus';
 import { trackInputModality } from './lib/motion';
 import { watchPageLoading } from './lib/pageLoading';
+import { PREFETCH, watchPagesAhead } from './lib/pagesAhead';
 import { watchPanelConnection } from './lib/panelConnection';
 import { teamClient } from './lib/shownTeam';
 import { watchTimeZone } from './lib/timeZone';
@@ -19,6 +20,7 @@ if (typeof window !== 'undefined') {
     watchAccountTheme();
     watchFocus();
     watchPageLoading();
+    watchPagesAhead();
     watchTimeZone();
     watchWorkspace();
     watchPanelConnection();
@@ -46,6 +48,7 @@ void createInertiaApp({
     layout: (name) => (standalonePages.has(name) ? undefined : AppLayout),
     // The panel draws its own: lib/pageLoading.ts.
     progress: false,
+    defaults: { prefetch: PREFETCH },
 });
 
 if (import.meta.env.DEV && typeof document !== 'undefined') {
