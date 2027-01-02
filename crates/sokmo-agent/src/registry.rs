@@ -7,6 +7,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, ensure};
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
+use sokmo_engine::job::JobProblem;
 use sokmo_engine::php::room::PhpRoom;
 use sokmo_engine::{
     Arrival, SiteFile, SiteFiles, SiteTarget, SiteTemplates, WORKER_STOP_SECS, WebServer,
@@ -14,7 +15,7 @@ use sokmo_engine::{
     uploads,
 };
 
-use crate::host::{Host, read};
+use crate::host::{self, Host, read};
 use crate::system::{Tuning, web_server};
 
 pub const DIR: &str = "/var/lib/sokmo/sites";
@@ -335,6 +336,18 @@ pub fn one(host: &impl Host, id: u64) -> Result<Option<Record>> {
     glance(host, id)?
         .map(|record| complete(record, path(id).as_ref(), |name| host.config(name)))
         .transpose()
+}
+
+/// The site as it is now. The caller has its locks when it changes something.
+pub fn for_job(host: &impl Host, id: u64, owner: &str) -> Result<(Record, SiteTarget)> {
+    ensure!(!host.exists(&removing(id))?, JobProblem::SiteChanged);
+    let record = one(host, id)?
+        .filter(|record| record.site.owner == owner)
+        .context(JobProblem::SiteChanged)?;
+    let site = record.site.target()?;
+    site.validate()?;
+    host::account(host, &site.user, Some(record.uid), None, false)?;
+    Ok((record, site))
 }
 
 /// Read-only commands must not create the locks or the registry directories.

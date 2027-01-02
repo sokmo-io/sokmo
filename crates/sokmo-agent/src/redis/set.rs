@@ -7,12 +7,12 @@ use sokmo_engine::job::JobProblem;
 use sokmo_engine::redis::{self, RedisReady};
 use sokmo_engine::restore::Space;
 
-use super::{Kept, Told, ask, find, hold, limits, packages, remove, set_limit, share_memory, start};
+use super::{Kept, Told, ask, hold, limits, packages, remove, set_limit, share_memory, start};
 use crate::SYSTEMCTL;
 use crate::change;
 use crate::host::Host;
 use crate::php::{self, Php};
-use crate::registry::Record;
+use crate::registry::{self, Record};
 use crate::system::{Tuning, install_files};
 
 const MIB: u64 = 1024 * 1024;
@@ -36,7 +36,7 @@ pub fn set(
     wanted: &Wanted,
     space: &mut Option<Space>,
 ) -> Result<RedisReady> {
-    let (_, site) = find(host, wanted.site, wanted.owner)?;
+    let (_, site) = registry::for_job(host, wanted.site, wanted.owner)?;
     refuse(host, wanted, &site, space)?;
     packages::install(host, php).map_err(php::with_reason)?;
     php::go_on()?;

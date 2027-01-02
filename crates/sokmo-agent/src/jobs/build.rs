@@ -160,6 +160,11 @@ pub fn prepare(host: &impl Host, root: &Path, frontend: bool) -> Result<()> {
     clean(host, root)?;
     // When it fails, the end of the build says so.
     let _ = tidy(host, root);
+    forget_ready(root)
+}
+
+/// Removes the releases that nobody took.
+fn forget_ready(root: &Path) -> Result<()> {
     for entry in fs::read_dir(root.join("ready"))? {
         let entry = entry?;
         let old = entry.metadata()?.modified()?.elapsed().unwrap_or_default() > READY;
