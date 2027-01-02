@@ -4,7 +4,8 @@ use laravel::testing::prelude::*;
 use super::{Eligibility, State, load};
 use crate::models::{Release, Runtime, Server, ServerMetric, Site, SiteDatabase, SitePhpChange, Team};
 
-const LOCAL: &str = "DB_URL=postgres://127.0.0.1/shop\n";
+pub(super) const KEY: &str = "APP_KEY=base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+const LOCAL: &str = "APP_KEY=base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\nDB_URL=postgres://127.0.0.1/shop\n";
 
 pub(super) async fn server(team: &Team, number: u8) -> laravel::Result<Server> {
     let mut server = Server::factory()
@@ -104,6 +105,28 @@ async fn unfinished_changes_and_other_sites_using_the_same_account_block_the_sit
     .await?;
     let answer = load(&site).await?;
     assert!(matches!(answer.site, Eligibility::Refused { reason } if reason.contains("shares")));
+    Ok(())
+}
+
+#[laravel::test(app = crate::testing::create)]
+async fn the_panel_needs_the_app_key_of_the_server(_app: Application) -> laravel::Result<()> {
+    let team = Team::factory().create().await?;
+    let mut site = live(&team).await?;
+    let database = "DB_URL=postgres://127.0.0.1/shop\n";
+    update!(site { environment: database }).await?;
+    refused(&site, "only on").await?;
+    update!(site {
+        environment: format!("APP_KEY=${{OTHER}}\n{database}")
+    })
+    .await?;
+    refused(&site, "which app key").await?;
+    // The panel took the key of the server, so both have the same.
+    update!(site {
+        environment: LOCAL,
+        app_key_kept_at: laravel::now()
+    })
+    .await?;
+    assert!(matches!(load(&site).await?.site, Eligibility::AskOwner { .. }));
     Ok(())
 }
 

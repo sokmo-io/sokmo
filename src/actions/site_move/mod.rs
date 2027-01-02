@@ -8,8 +8,8 @@
 //! while a switch is in doubt.
 //!
 //! Both servers must be reachable. The destination must support its own settings and the incoming
-//! site, with an agent at least as new as the current one. Its site folders, accounts and ports
-//! must leave the site's identity free.
+//! site, with an agent at least as new as the current one. Its site folders and accounts
+//! must leave the site's identity free. The port may be taken, because a move chooses a free one.
 //!
 //! Each measured disk needs room for two copies of the database plus 2 GiB. The database size
 //! must be at most two days old. The newest server reading supplies the least free space and
