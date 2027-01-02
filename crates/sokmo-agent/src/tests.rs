@@ -30,6 +30,10 @@ pub(crate) fn spec(id: u64) -> SiteSpec {
     }
 }
 
+fn register(host: &impl Host, spec: SiteSpec, records: &[Record], import: bool) -> Result<Record> {
+    super::register(host, spec, records, import, false)
+}
+
 #[test]
 fn rejects_oversize_and_untrusted_fields() {
     assert_eq!(input(&vec![0; 65536][..], LIMIT).unwrap().len(), 65536);

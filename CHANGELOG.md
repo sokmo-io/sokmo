@@ -2993,6 +2993,10 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
   the site at boot before stopping it. Setup and updates keep it disabled. Repeat an interrupted sleep to
   finish stopping the site. If setup was interrupted, repeat it before waking the site
   ([#455](https://github.com/sokmo-io/sokmo/issues/455)).
+- The agent can create a site asleep: `site prepare` takes the settings of a setup and makes the same account, folders
+  and files, but enables and starts nothing of the site. It refuses a site that is awake and changes nothing then.
+  Repeat it after an interruption to finish. It is a first part of moving a site to another server, and the panel does
+  not use it yet ([#455](https://github.com/sokmo-io/sokmo/issues/455)).
 - Personal logins can read a restored PostgreSQL database before the switch. Writers can change data only in the live
   database, with their rights ready as soon as the names change. A copy that cannot open for reading no longer blocks
   a restore, a switch or a new login. Extra write rights keep the old database closed to personal logins and
