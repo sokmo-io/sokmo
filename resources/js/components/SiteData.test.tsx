@@ -74,6 +74,7 @@ const props: SiteShowPageProps = {
     queue: { connection: 'database', driver: 'database' as const, waits_for_restart: false },
     queue_status: {
         state: 'missing',
+        counts_jobs: true,
         failed_store: 'here',
         missing_tables: ['jobs', 'failed_jobs'],
         queues: [],
@@ -82,6 +83,7 @@ const props: SiteShowPageProps = {
 };
 const status: QueueStatus = {
     state: 'ready',
+    counts_jobs: true,
     failed_store: 'here',
     queues: [{ queue: 'high', pending: 2, oldest_seconds: 45, reserved: 1, failed: 1 }],
     failed: [
@@ -155,6 +157,22 @@ it('opens the page of the build, where saving its settings leads to', () => {
     open('build');
     expect(document.body.textContent).toContain('Build');
     expect(document.querySelector('[href="/sites/shop/settings"]')).not.toBeNull();
+});
+
+it('offers Restart on Queue only when a release may be running', () => {
+    const show = (release: Partial<typeof site>) => {
+        act(() =>
+            root.render(
+                <Show {...props} tab="queue" can_deploy site={{ ...site, ...release }} worker_states={['inactive']} />,
+            ),
+        );
+        return [...document.querySelectorAll('button')].map((button) => button.textContent?.trim());
+    };
+    expect(show({ status: 'waiting' })).not.toContain('Restart');
+    for (const release of [{ release_id: 1 }, { running_sha: 'ab1234' }, { release_unknown: true }]) {
+        expect(show(release)).toContain('Restart');
+        expect(document.body.textContent).not.toContain('The workers start with the first deploy.');
+    }
 });
 
 it('polls only on Queue and handles both empty states and per-instance unit states', () => {
@@ -617,7 +635,7 @@ it('folds the facts of a site on a phone until somebody asks for them', () => {
 });
 
 describe('the queue connection', () => {
-    const ready: QueueStatus = { state: 'ready', failed_store: 'here', queues: [], failed: [] };
+    const ready: QueueStatus = { state: 'ready', counts_jobs: true, failed_store: 'here', queues: [], failed: [] };
     const elsewhere: QueueStatus = { ...ready, failed_store: 'elsewhere' };
     const page = (queue: SiteQueue, queue_status: QueueStatus | null = ready) => {
         history.replaceState(null, '', siteTabHref('shop', 'queue'));
@@ -640,10 +658,10 @@ describe('the queue connection', () => {
         expect(text).toContain('Jobs go to Amazon SQS');
         expect(text).toContain('QUEUE_CONNECTION=sqs');
         expect(text).toContain('Sokmo does not count the jobs that wait there.');
-        expect(text).toContain('No failed jobs.');
+        expect(text).toContain('No failed jobs');
         expect(text).not.toContain('Jobs by queue');
-        expect(text).not.toContain('No jobs in any queue.');
-        expect(page(on('database', 'database'))).toContain('Jobs by queue');
+        expect(text).not.toContain('No job waits');
+        expect(page(on('database', 'database'))).toContain('No job waits');
         expect(page(on('orders', 'other'))).toContain('Jobs go to orders');
         expect(page(on(null, 'other'))).toContain('Only the app can read QUEUE_CONNECTION.');
     });
@@ -667,7 +685,7 @@ describe('the queue connection', () => {
             expect(text).toContain(`Gets no jobs, because QUEUE_CONNECTION is ${driver}.`);
             expect(text).not.toContain('Takes jobs from');
             expect(text).not.toContain('Queues, first to last');
-            expect(text).not.toContain('No failed jobs.');
+            expect(text).not.toContain('No failed jobs');
             expect(text).not.toContain('Jobs by queue');
             // Neither the missing tables nor a server that is away matter then.
             expect(page(on(driver, driver), { ...ready, state: 'missing' })).not.toContain('Run the migrations');
@@ -697,7 +715,7 @@ describe('the queue connection', () => {
         expect(page(on('sqs', 'sqs'), elsewhere)).toContain('This app keeps its failed jobs elsewhere.');
         const unsure = page(on('sqs', 'sqs'), { ...ready, failed_store: 'unknown' });
         expect(unsure).toContain('None in this database. The app may keep its failed jobs elsewhere.');
-        expect(unsure).not.toContain('No failed jobs.');
+        expect(unsure).not.toContain('No failed jobs');
         // The jobs themselves still need their table.
         const missing_tables = ['jobs', 'failed_jobs'];
         const own = page(on('database', 'database'), { ...elsewhere, state: 'missing', missing_tables });
@@ -723,13 +741,13 @@ describe('the queue connection', () => {
         const failed = [{ ...status.failed[0], connection: 'database' }];
         const jobless = page(on('database', 'database'), { ...ready, failed, missing_tables: ['jobs'] });
         expect(jobless).toContain('This app has no table for its jobs. Run its migrations.');
-        expect(jobless).not.toContain('No jobs in any queue.');
+        expect(jobless).not.toContain('No job waits');
         expect(jobless).toContain('<b>Mail</b>');
         // With Amazon SQS the app does not need that one.
         expect(page(on('sqs', 'sqs'), { ...ready, missing_tables: ['jobs'] })).not.toContain('migrations');
         const text = page(on('sqs', 'sqs'), { ...ready, missing_tables: ['failed_jobs'] });
         expect(text).toContain('This app has no table for its failed jobs. Run its migrations.');
-        expect(text).not.toContain('No failed jobs.');
+        expect(text).not.toContain('No failed jobs');
     });
 
     it('does not take the silence of an old agent for missing tables', () => {

@@ -397,7 +397,7 @@ it('opens a failed job with its error and what can be done', () => {
                 site={site}
                 canDeploy
                 states={null}
-                status={{ state: 'ready', failed_store: 'here', queues: [], failed }}
+                status={{ state: 'ready', counts_jobs: true, failed_store: 'here', queues: [], failed }}
             />,
         ),
     );

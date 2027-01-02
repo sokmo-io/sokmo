@@ -14,9 +14,6 @@ use crate::services::commands::capture_data;
 use crate::services::remote::{Connection, Remote};
 use crate::support::counted;
 
-/// With these an app can keep its jobs in another table or database than the one that Sokmo counts.
-const ANOTHER_QUEUE: [&str; 2] = ["DB_QUEUE_CONNECTION", "DB_QUEUE_TABLE"];
-
 /// How many jobs are not done: those that wait, are for later or are being worked on, in every queue.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -158,10 +155,7 @@ impl Place {
     }
 
     async fn in_database(site: &Site, environment: &str) -> laravel::Result<Self> {
-        let elsewhere = ANOTHER_QUEUE.iter().any(|key| {
-            environments::value_in(environment, key, site.runtime).is_some_and(|value| value.as_deref() != Some(""))
-        });
-        if elsewhere {
+        if !environments::uses_jobs_table(site, environment) {
             return Ok(Self::Unsure(Uncounted::OtherDatabase));
         }
         if site.uses_program() {

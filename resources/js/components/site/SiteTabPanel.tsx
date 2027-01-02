@@ -5,7 +5,7 @@ import { BuildPanel } from '@/components/build/BuildPanel';
 import { Card, CardHeader } from '@/components/Card';
 import { ProtectionPanel } from '@/components/protection/ProtectionPanel';
 import { deployMarks } from '@/lib/logDigest';
-import { USUAL_QUEUE } from '@/lib/queue';
+import { mayBeRunning, USUAL_QUEUE } from '@/lib/queue';
 import type { Readiness } from '@/lib/siteReadiness';
 import { BackupsPanel, NoBackups } from '@/pages/Sites/Backups';
 import { DatabaseFile, DatabasePanel } from '@/pages/Sites/Database';
@@ -18,6 +18,7 @@ import { SettingsPanel } from '@/pages/Sites/Settings';
 import type { SiteShowPageProps } from '@/types/pages';
 import { Pushes } from './Pushes';
 import { Releases } from './Releases';
+import type { SiteRestart } from './restart';
 
 interface Props {
     page: SiteShowPageProps;
@@ -28,6 +29,10 @@ interface Props {
     onDirty: (dirty: boolean) => void;
     logSource: string;
     onLogSource: (source: string) => void;
+    restart: SiteRestart;
+    /** This person may restart the site, and nothing else works on it. */
+    canRestart: boolean;
+    errors?: Record<string, string | undefined>;
 }
 
 function Logs({
@@ -131,10 +136,28 @@ function Redis({ page, state, canManage, rollingBack }: Props & { rollingBack: b
     );
 }
 
+function Queue({ page, canManage, canDeploy, restart, canRestart, errors }: Props) {
+    return (
+        <QueuePanel
+            site={page.site}
+            queue={page.queue ?? USUAL_QUEUE}
+            status={page.queue_status}
+            canDeploy={canDeploy}
+            canManage={canManage}
+            onRestart={canRestart && mayBeRunning(page.site) ? () => restart.ask('worker') : undefined}
+            restartError={restart.error ?? errors?.daemon}
+            worker={page.daemons.find((daemon) => daemon.kind === 'worker')}
+            states={page.worker_states}
+            horizon={page.horizon}
+            horizonNow={page.horizon_now}
+        />
+    );
+}
+
 /** The tab of a site that is open. The overview is the page itself. */
 export function SiteTabPanel(props: Props & { rollingBack: boolean }) {
     const { page, state, canManage, canDeploy, onDirty, rollingBack } = props;
-    const { tab, site, php, daemons } = page;
+    const { tab, site, php } = page;
     switch (tab) {
         case 'overview':
             return null;
@@ -168,18 +191,7 @@ export function SiteTabPanel(props: Props & { rollingBack: boolean }) {
         case 'backups':
             return <Backups page={page} state={state} />;
         case 'queue':
-            return (
-                <QueuePanel
-                    site={site}
-                    queue={page.queue ?? USUAL_QUEUE}
-                    status={page.queue_status}
-                    canDeploy={canDeploy}
-                    worker={daemons.find((daemon) => daemon.kind === 'worker')}
-                    states={page.worker_states}
-                    horizon={page.horizon}
-                    horizonNow={page.horizon_now}
-                />
-            );
+            return <Queue {...props} />;
         case 'php':
             return (
                 php && (

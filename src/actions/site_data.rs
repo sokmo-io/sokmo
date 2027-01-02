@@ -1,4 +1,5 @@
 use laravel::rate_limit::{self, Limit};
+use laravel::str::Uuid;
 use laravel::{cache, prelude::*};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sokmo_engine::database::{LOCKED, UTF8_AGENT};
@@ -144,20 +145,38 @@ async fn makes_utf8(site: &Site) -> laravel::Result<bool> {
 }
 
 pub async fn workers(site: &Site) -> laravel::Result<Vec<DaemonStatus>> {
-    cache::remember(
-        &format!("site:workers:{}:{}:{}", site.public_id, site.workers, site.horizon),
-        15.seconds(),
-        async || {
-            if example_answers::owner().await?.is_some() {
-                return Ok(vec![DaemonStatus::Active; usize::try_from(site.workers)?]);
-            }
-            let remote = laravel::resolve::<dyn Remote>().await?;
-            let connection = remote.connect_for_poll(&site.server).await?;
-            let states = super::sites::unit_states(&connection, site).await?;
-            Ok(states[1..states.len() - 1].to_vec())
-        },
-    )
+    let key = workers_key(site.public_id, site.workers, site.horizon).await?;
+    cache::remember(&key, 15.seconds(), async || {
+        if example_answers::owner().await?.is_some() {
+            return Ok(vec![DaemonStatus::Active; usize::try_from(site.workers)?]);
+        }
+        let remote = laravel::resolve::<dyn Remote>().await?;
+        let connection = remote.connect_for_poll(&site.server).await?;
+        let states = super::sites::unit_states(&connection, site).await?;
+        Ok(states[1..states.len() - 1].to_vec())
+    })
     .await
+}
+
+fn worker_generation(site: Uuid) -> String {
+    format!("site:workers:{site}:generation")
+}
+
+async fn workers_key(site: Uuid, workers: i16, horizon: bool) -> laravel::Result<String> {
+    let generation = cache::get::<Uuid>(&worker_generation(site)).await?.unwrap_or_default();
+    Ok(format!("site:workers:{site}:{workers}:{horizon}:{generation}"))
+}
+
+async fn invalidate_workers(site: Uuid) -> laravel::Result<()> {
+    // An earlier poll can still finish, but only under its old key.
+    cache::put(&worker_generation(site), Uuid::new_v4(), 1.day()).await
+}
+
+/// After a restart, the page does not show the workers from before it. The restart itself counts, also when this fails.
+pub(super) async fn forget_workers(site: &Site) {
+    if let Err(error) = invalidate_workers(site.public_id).await {
+        tracing::warn!(site_id = site.id, %error, "could not forget the states of the workers");
+    }
 }
 
 fn queue_key(site: &Site) -> String {
@@ -165,6 +184,17 @@ fn queue_key(site: &Site) -> String {
 }
 
 pub async fn queue(site: &Site) -> laravel::Result<QueueStatus> {
+    Ok(queue_reading(site).await?.status)
+}
+
+#[derive(Serialize)]
+pub struct QueueReading {
+    #[serde(flatten)]
+    status: QueueStatus,
+    counts_jobs: bool,
+}
+
+pub async fn queue_reading(site: &Site) -> laravel::Result<QueueReading> {
     let queue = super::environments::queue(site);
     // Sokmo cannot look into the file of a SQLite database.
     let status = if site.uses_program() {
@@ -190,12 +220,16 @@ pub async fn queue(site: &Site) -> laravel::Result<QueueStatus> {
             failed: vec![],
         }
     };
-    Ok(QueueStatus {
-        connection: queue.connection,
-        driver: queue.driver,
-        waits_for_restart: queue.waits_for_restart,
-        failed_store: super::environments::failed_store(site).await?,
-        ..status
+    let (counts_jobs, failed_store) = super::environments::queue_stores(site).await?;
+    Ok(QueueReading {
+        counts_jobs,
+        status: QueueStatus {
+            connection: queue.connection,
+            driver: queue.driver,
+            waits_for_restart: queue.waits_for_restart,
+            failed_store,
+            ..status
+        },
     })
 }
 
@@ -419,6 +453,23 @@ pub async fn run(site: &Site, action: &QueueAction) -> laravel::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[laravel::test(app = crate::testing::in_memory)]
+    async fn a_late_worker_reading_cannot_replace_the_one_after_a_restart(
+        _app: laravel::Application,
+    ) -> laravel::Result<()> {
+        let site = Uuid::nil();
+        let first = workers_key(site, 1, false).await?;
+        cache::remember(&first, 15.seconds(), async || {
+            invalidate_workers(site).await?;
+            cache::put(&workers_key(site, 1, false).await?, "active", 15.seconds()).await?;
+            Ok("failed".to_owned())
+        })
+        .await?;
+        let current: Option<String> = cache::get(&workers_key(site, 1, false).await?).await?;
+        assert_eq!(current.as_deref(), Some("active"));
+        Ok(())
+    }
 
     #[tokio::test]
     async fn commands_hide_secrets_on_both_streams_before_cutting_output() {

@@ -342,6 +342,23 @@ fn a_pasted_file_does_not_quietly_lead_the_app_away() {
 }
 
 #[test]
+fn only_a_known_public_database_queue_has_a_name_on_the_page() {
+    for runtime in [Runtime::Php, Runtime::Rust, Runtime::Go] {
+        let queue = |lines| app(runtime, lines).database_queue();
+        assert_eq!(queue("").as_deref(), Some("default"));
+        assert_eq!(queue("DB_QUEUE=emails").as_deref(), Some("emails"));
+        assert_eq!(queue("DB_QUEUE=${NAME}"), None);
+        assert_eq!(queue("DB_QUEUE=bad/name"), None);
+        assert_eq!(queue("DB_QUEUE=").is_some(), runtime != Runtime::Php);
+    }
+    let hidden = App {
+        config: &[],
+        ..php("DB_QUEUE=hiddenname")
+    };
+    assert_eq!(hidden.database_queue(), None);
+}
+
+#[test]
 fn the_name_of_the_queue_goes_with_it() {
     let there = |lines: &str| php(&format!("{CONNECTED}{lines}")).moved(QUEUE, true);
     let set = there("DB_QUEUE=emails\n");

@@ -7,6 +7,12 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**Does your queue keep up?** The Queue page of a site now answers that in one sentence, with at most one button that
+helps: restart the workers, change their queues, or see what failed. A picture below shows the way of a job, and its line
+breaks where no worker takes the jobs. When Sokmo does not know something, it says so and does not call the queue healthy.
+The page refreshes when you open it and shows reserved jobs separately. You can restart workers after the first deploy
+([#946](https://github.com/sokmo-io/sokmo/issues/946)).
+
 **The Updates page of a server counts less.** It names up to 100 older entries and then says "More than 100 older
 entries". The page no longer reads a long history only to count it ([#1436](https://github.com/sokmo-io/sokmo/issues/1436)).
 

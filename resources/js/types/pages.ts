@@ -1202,6 +1202,8 @@ export type QueueDriver =
     | 'discard';
 
 export interface SiteQueue {
+    /** The database queue used without an explicit list, when known. */
+    default_queue?: string | null;
     /** The value of QUEUE_CONNECTION. Null when only the app can read it. */
     connection: string | null;
     driver: QueueDriver;
@@ -1212,6 +1214,8 @@ export interface SiteQueue {
 }
 
 export interface QueueStatus {
+    /** The agent reads the jobs table used by this app. */
+    counts_jobs?: boolean;
     state: 'ready' | 'missing' | 'unsupported';
     /** Whether the app records its failed jobs in the table that Sokmo reads. Only then it changes them. */
     failed_store: 'here' | 'unknown' | 'elsewhere';

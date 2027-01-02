@@ -421,6 +421,24 @@ impl App<'_> {
         settings
     }
 
+    /// Only a plain queue name that may be shown on the page.
+    pub(in crate::actions) fn database_queue(&self) -> Option<String> {
+        if self.is_secret(NAME_DATABASE) {
+            return None;
+        }
+        self.queue_name(self.environment, NAME_DATABASE)
+            .filter(|name| sokmo_engine::is_queue_name(name))
+    }
+
+    fn queue_name(&self, environment: &str, key: &str) -> Option<String> {
+        match value_in(environment, key, self.runtime) {
+            None => Some(USUAL_NAME.to_owned()),
+            Some(name) if is_blank(name.as_deref()) && self.runtime != Runtime::Php => Some(USUAL_NAME.to_owned()),
+            Some(Some(name)) if !is_blank(Some(&name)) => Some(name),
+            _ => None,
+        }
+    }
+
     /// The queue that new jobs go to after a move, when none of the workers looks there. A secret name is only called
     /// by its key. Without a list the workers look where the app does.
     pub fn unwatched(&self, to_redis: bool, looked_at: &[String]) -> Option<String> {
@@ -429,12 +447,8 @@ impl App<'_> {
         }
         let moved = written(self.environment, &self.moved(QUEUE, to_redis));
         let key = if to_redis { NAME_REDIS } else { NAME_DATABASE };
-        let name = match value_in(&moved, key, self.runtime) {
-            None => USUAL_NAME.to_owned(),
-            Some(name) if is_blank(name.as_deref()) && self.runtime != Runtime::Php => USUAL_NAME.to_owned(),
-            Some(Some(name)) if !is_blank(Some(&name)) => name,
-            // Only the app can read it, or it has no name.
-            Some(_) => return Some(key.to_owned()),
+        let Some(name) = self.queue_name(&moved, key) else {
+            return Some(key.to_owned());
         };
         let secret = self.is_secret(NAME_DATABASE) || self.is_secret(NAME_REDIS);
         (!looked_at.contains(&name)).then(|| if secret { key.to_owned() } else { name })
