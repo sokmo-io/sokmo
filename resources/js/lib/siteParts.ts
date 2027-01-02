@@ -49,8 +49,8 @@ const parts: Record<SiteTab, Part> = {
         icon: 'release',
         about: 'Releases, their logs and roll back',
         finds: 'commit build version history',
-        asks: deployProps,
-        follows: ['site', ...deployProps, 'fleet'],
+        asks: [...deployProps, 'pushes'],
+        follows: ['site', ...deployProps, 'pushes', 'fleet'],
     },
     logs: {
         label: 'Logs',

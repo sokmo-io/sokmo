@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**See what happened to a push.** Did you push, and no deploy came? The Deployments page of a site now lists the last
+pushes from GitHub, and one sentence says why a push started nothing. For example: "This push went to next. The site
+deploys main." ([#1392](https://github.com/sokmo-io/sokmo/issues/1392)).
+
 **A deploy that waits says why.** After a minute in the queue its page says what Sokmo knows: another deploy runs on that
 server, the deploy waits for its turn, or the program that starts deploys has stopped giving signs of life. For the last
 one it shows the command that starts it again ([#1393](https://github.com/sokmo-io/sokmo/issues/1393)).
