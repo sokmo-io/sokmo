@@ -1445,6 +1445,7 @@ export interface FailedBuild {
 }
 
 export interface DeploymentDetail extends DeploymentRow {
+    wait?: 'queue' | 'server' | 'no_sign' | 'unknown';
     full_sha: string;
     previous_release_id?: number | null;
     started_at?: Timestamp | null;

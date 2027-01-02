@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**A deploy that waits says why.** After a minute in the queue its page says what Sokmo knows: another deploy runs on that
+server, the deploy waits for its turn, or the program that starts deploys has stopped giving signs of life. For the last
+one it shows the command that starts it again ([#1393](https://github.com/sokmo-io/sokmo/issues/1393)).
+
 **More pages with one look.** A project shows which deployment serves your site now and which ones it replaced. The
 choices on "Add a server" are white like other cards, and "Revoke" for an access token looks like a button. The demo
 shows the preview of a status page ([#1416](https://github.com/sokmo-io/sokmo/issues/1416)).

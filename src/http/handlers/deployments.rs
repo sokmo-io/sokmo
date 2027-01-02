@@ -15,15 +15,17 @@ use crate::actions::deployments::{BEFORE_LIVE, rollback_target};
 use crate::actions::failed_builds;
 use crate::http::deploy_changes::DeployChanges;
 use crate::http::handlers::deployment_builds::DeploymentBuild;
-use crate::http::resources::{ProjectRef, SiteDetail, failed_after_live_steps};
+use crate::http::resources::{DeploymentWait, ProjectRef, SiteDetail, failed_after_live_steps};
 use crate::models::{
-    Deployment, DeploymentPolicy, DeploymentStatus, DeploymentStep, OUT_OF_REACH, Project, Runtime, Site, SitePolicy,
-    StepStatus, Team, Trigger, User, oldest_of,
+    Deployment, DeploymentPolicy, DeploymentStatus, DeploymentStep, OUT_OF_REACH, Project, Runtime, Site, SiteBuild,
+    SitePolicy, StepStatus, Team, Trigger, User, oldest_of,
 };
 use crate::services::{deploy_errors, step_log};
 
 #[derive(Serialize)]
 struct DeploymentDetail {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wait: Option<DeploymentWait>,
     release_id: u64,
     previous_release_id: Option<u64>,
     id: Uuid,
@@ -459,7 +461,9 @@ pub async fn show(
     let log = log(&deployment, &steps);
     let cause = cause(&deployment, &steps, &log);
     let warnings = warnings(&deployment, &steps);
-    let build = Box::pin(DeploymentBuild::load(&user, &deployment, &deployment.site)).await?;
+    let build = SiteBuild::of(deployment.id).await?;
+    let wait = DeploymentWait::load(&deployment, build.as_ref()).await;
+    let build = Box::pin(DeploymentBuild::load(&user, &deployment, build)).await?;
     let deploy_site = deployment.site.clone();
     // What can help now depends on the site, and only its newest deploy still says something about it.
     let newest = oldest_of(Deployment::query(), Deployment::site_id, deployment.site_id)
@@ -489,7 +493,7 @@ pub async fn show(
     Ok(inertia::render(
         "Deployments/Show",
         props! {
-            deployment => DeploymentDetail::from(deployment),
+            deployment => DeploymentDetail::new(deployment, wait),
             site,
             steps,
             log,
@@ -829,9 +833,10 @@ impl ListedDeployment {
     }
 }
 
-impl From<Deployment> for DeploymentDetail {
-    fn from(deployment: Deployment) -> Self {
+impl DeploymentDetail {
+    fn new(deployment: Deployment, wait: Option<DeploymentWait>) -> Self {
         Self {
+            wait,
             release_id: deployment.release_id,
             previous_release_id: deployment.previous_release_id,
             id: deployment.public_id,

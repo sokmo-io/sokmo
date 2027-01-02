@@ -4,12 +4,12 @@ use std::collections::HashMap;
 
 use laravel::db;
 use laravel::str::Uuid;
-use laravel::time::Timestamp;
+use laravel::time::{Dates, Timestamp, ToSpan};
 use serde::Serialize;
 use sokmo_engine::deploy::RESTORED_FAILED;
 
 use crate::actions::deployments::AFTER_LIVE;
-use crate::models::{Deployment, DeploymentStatus, Release, Runtime, Site, Trigger};
+use crate::models::{BuildState, Deployment, DeploymentStatus, Release, Runtime, Site, SiteBuild, Trigger};
 
 pub fn release_sha(site: &Site) -> Option<String> {
     site.current_release.as_ref().map(|release| release.sha.clone())
@@ -149,4 +149,92 @@ pub(crate) async fn failed_after_live_steps(deployments: &[Deployment]) -> larav
         .into_iter()
         .map(|(id, step)| (id.cast_unsigned(), step))
         .collect())
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum DeploymentWait {
+    Queue,
+    Server,
+    NoSign,
+    Unknown,
+}
+
+impl DeploymentWait {
+    pub(crate) async fn load(deployment: &Deployment, build: Option<&SiteBuild>) -> Option<Self> {
+        if deployment.status != DeploymentStatus::Queued {
+            return None;
+        }
+        let since = match build {
+            None => deployment.created_at,
+            Some(build) if build.state == BuildState::Built => build.finished_at?,
+            Some(_) => return None,
+        };
+        Self::read(since, async {
+            if !Deployment::can_begin()
+                .filter(Deployment::id.eq(deployment.id))
+                .exists()
+                .await?
+            {
+                return Ok(Self::Unknown);
+            }
+            let sites = Site::query()
+                .filter(Site::server_id.eq(deployment.site.server_id))
+                .select_column(Site::id);
+            let other = Deployment::query()
+                .filter(Deployment::team_id.eq(deployment.team_id) & Deployment::site_id.is_in(sites))
+                .filter(Deployment::id.ne(deployment.id) & Deployment::status.eq(DeploymentStatus::Running));
+            let busy = other.exists().await?;
+            Ok(if busy { Self::Server } else { Self::Queue })
+        })
+        .await
+    }
+
+    async fn read(since: Timestamp, known: impl Future<Output = laravel::Result<Self>>) -> Option<Self> {
+        if since > laravel::now().minus(1.minutes()).timestamp() {
+            return None;
+        }
+        Some(match crate::notifications::deploy_worker_sign().await {
+            Ok(Some(true)) => known.await.unwrap_or(Self::Unknown),
+            Ok(_) => Self::NoSign,
+            Err(_) => Self::Unknown,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DeploymentWait;
+    use laravel::Application;
+    use laravel::time::ToSpan;
+
+    #[laravel::test(app = crate::testing::in_memory)]
+    async fn deploy_wait_uses_only_a_recent_sign_from_the_deploy_worker(app: Application) -> laravel::Result<()> {
+        app.freeze_time();
+        let since = laravel::now().timestamp();
+        let wait = || DeploymentWait::read(since, async { Ok(DeploymentWait::Queue) });
+        app.travel(59.seconds());
+        assert_eq!(wait().await, None);
+        app.travel(1.seconds());
+        app.tick("sokmo-background").await?;
+        assert_eq!(wait().await, Some(DeploymentWait::NoSign));
+        app.tick("sokmo-worker").await?;
+        assert_eq!(wait().await, Some(DeploymentWait::Queue));
+        app.travel(121.seconds());
+        assert_eq!(wait().await, Some(DeploymentWait::NoSign));
+        Ok(())
+    }
+
+    #[laravel::test(app = crate::testing::in_memory)]
+    async fn deploy_wait_reports_only_known_work(app: Application) -> laravel::Result<()> {
+        app.freeze_time();
+        let since = laravel::now().timestamp();
+        app.travel(2.minutes());
+        app.tick("sokmo-worker").await?;
+        let busy = DeploymentWait::read(since, async { Ok(DeploymentWait::Server) }).await;
+        assert_eq!(busy, Some(DeploymentWait::Server));
+        let unreadable = DeploymentWait::read(since, async { Err(laravel::Error::msg("unavailable")) }).await;
+        assert_eq!(unreadable, Some(DeploymentWait::Unknown));
+        Ok(())
+    }
 }
