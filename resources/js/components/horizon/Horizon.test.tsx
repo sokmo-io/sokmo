@@ -73,7 +73,7 @@ it('says no word of Horizon to an app without it', () => {
     settings(null);
     expect(text()).toContain('Queue workers');
     expect(text()).not.toMatch(/horizon/i);
-    act(() => root.render(<QueuePanel site={site} worker={worker} canDeploy horizon={null} />));
+    act(() => root.render(<QueuePanel site={site} worker={worker} states={['active']} canDeploy horizon={null} />));
     expect(text()).toContain('Workers');
     expect(text()).not.toMatch(/horizon/i);
 });

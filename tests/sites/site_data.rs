@@ -57,6 +57,69 @@ async fn the_page_gets_the_encoding_only_when_it_is_not_utf8(app: Application) -
 }
 
 #[laravel::test]
+async fn after_a_restart_the_page_reads_the_workers_again(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let (owner, team) = support::owner().await?;
+    let (site, _) = support::site_with_releases(&team, 1).await?;
+    let url = format!("/sites/{}", site.public_id);
+    let worker = async || {
+        let page = app.get(&url).acting_as(&owner).await.assert_inertia();
+        page.reload_only(&["worker_states"]).await.page().props["worker_states"][0].clone()
+    };
+    let states = |worker: &str| FakeResponse::ok().stdout("active").stdout(worker).stdout("active");
+    runner.on_key("site.status", states("failed"));
+    assert_eq!(worker().await, json!("failed"));
+
+    runner
+        .forget_answers()
+        .on_key("site.status", states("active"))
+        .on_key("site.restart", FakeResponse::ok().stdout("active"));
+    // Until then, the answer of a few seconds ago is enough.
+    assert_eq!(worker().await, json!("failed"));
+    app.post(format!("{url}/restart"))
+        .acting_as(&owner)
+        .json(json!({"daemon": "worker"}))
+        .await
+        .assert_redirect();
+    assert_eq!(worker().await, json!("active"));
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_poll_that_finishes_after_a_restart_does_not_supply_the_next_reading(
+    app: Application,
+) -> laravel::Result<()> {
+    let (owner, team) = support::owner().await?;
+    let (site, _) = support::site_with_releases(&team, 1).await?;
+    let url = format!("/sites/{}", site.public_id);
+    let page = app.get(&url).acting_as(&owner).await.assert_inertia();
+    let mut remote = support::FakeRemote::new();
+    let pause = remote.pause("site.status");
+    let states = |worker: &str| FakeResponse::ok().stdout("active").stdout(worker).stdout("active");
+    remote.install(&app).on_key("site.status", states("failed"));
+    let mut poll = Box::pin(page.reload_only(&["worker_states"]));
+    tokio::select! {
+        _ = &mut poll => panic!("the first poll did not pause"),
+        () = pause.started.notified() => {}
+    }
+    let runner = support::FakeRemote::new().install(&app);
+    runner
+        .on_key("site.restart", FakeResponse::ok().stdout("active"))
+        .on_key("site.status", states("active"));
+    app.post(format!("{url}/restart"))
+        .acting_as(&owner)
+        .json(json!({"daemon": "worker"}))
+        .await
+        .assert_redirect();
+    pause.resume.notify_one();
+    poll.await.equals("worker_states.0", "failed");
+    page.reload_only(&["worker_states"])
+        .await
+        .equals("worker_states.0", "active");
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_viewer_loads_cached_site_facts_and_redacted_queue_details_on_demand(
     app: Application,
 ) -> laravel::Result<()> {
@@ -284,6 +347,76 @@ async fn failed_jobs_are_found_with_every_queue_connection(app: Application) -> 
             "{environment}"
         );
     }
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_queue_page_checks_the_jobs_table_separately_from_failures(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let (user, team) = support::owner().await?;
+    let report = json!({"state":"ready","queues":[],"failed":[]});
+    for (settings, counted, failures) in [
+        ("", true, "here"),
+        ("DB_QUEUE_TABLE=mails", false, "here"),
+        ("DB_QUEUE_CONNECTION=another", false, "here"),
+        ("DB_QUEUE_TABLE=${TABLE}", false, "here"),
+        ("DATABASE_URL=postgres://a:b@db.example.com/shop", false, "elsewhere"),
+        ("DB_QUEUE_FAILED_TABLE=errors", true, "elsewhere"),
+    ] {
+        let site = queue_site(&team, Runtime::Rust, settings).await?;
+        runner
+            .forget_answers()
+            .on_key("site.queue.status", FakeResponse::ok().stdout(report.to_string()));
+        let page = app
+            .get(format!("/sites/{}", site.public_id))
+            .acting_as(&user)
+            .await
+            .assert_inertia();
+        page.reload_only(&["queue_status"])
+            .await
+            .equals("queue_status.counts_jobs", counted)
+            .equals("queue_status.failed_store", failures);
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_page_gets_only_a_known_default_queue(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    for (setting, name) in [
+        ("", json!("default")),
+        ("DB_QUEUE=emails", json!("emails")),
+        ("DB_QUEUE=${NAME}", json!(null)),
+        ("DB_QUEUE=invalid/name", json!(null)),
+    ] {
+        let mut site = queue_site(&team, Runtime::Rust, setting).await?;
+        update!(site {
+            environment_config_keys: vec!["DB_QUEUE".to_owned()]
+        })
+        .await?;
+        let url = format!("/sites/{}", site.public_id);
+        app.get(&url)
+            .acting_as(&user)
+            .await
+            .assert_inertia()
+            .equals("queue.default_queue", name);
+        update!(site {
+            environment_changes: vec!["DB_QUEUE".to_owned()]
+        })
+        .await?;
+        app.get(&url)
+            .acting_as(&user)
+            .await
+            .assert_inertia()
+            .equals("queue.default_queue", json!(null));
+    }
+    let site = queue_site(&team, Runtime::Rust, "DB_QUEUE=hiddenname").await?;
+    let page = app
+        .get(format!("/sites/{}", site.public_id))
+        .acting_as(&user)
+        .await
+        .assert_inertia();
+    assert!(!page.page().props["queue"].to_string().contains("hiddenname"));
     Ok(())
 }
 

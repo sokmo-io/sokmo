@@ -24,6 +24,7 @@ These pages describe how Sokmo works inside and what it does on your servers. Th
 | [Connect servers](connect-servers.md) | What a server needs, and what happens to programs that run there already |
 | [The domains of a site](domains.md) | The main domain, redirects, and what to do when `www` and the bare domain change places |
 | [Protection of a site](protection.md) | Turning scanners away, limits for sign-ins and requests, and who is allowed |
+| [The queue of a site](queue.md) | What a queue is, what each sentence on its page means, and what to do |
 | [Redis for a site](redis.md) | What it is good for, what Sokmo sets, what happens when it is full, and what is lost with it |
 | [The security checks of a server](security-checks.md) | The 14 checks, who recommends them, and what is left out |
 | [Versions that get fixes](supported-versions.md) | Which versions get fixes, and the list of parts in each release |

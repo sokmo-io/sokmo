@@ -261,6 +261,9 @@ function SitesShow(page: SiteShowPageProps) {
                         rollingBack={rollback.busy}
                         logSource={logSource}
                         onLogSource={setLogSource}
+                        restart={restart}
+                        canRestart={canRestart}
+                        errors={pageErrors}
                     />
                 ) : (
                     <Overview

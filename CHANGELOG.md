@@ -7,6 +7,12 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**Does your queue keep up?** The Queue page of a site now answers that in one sentence, with at most one button that
+helps: restart the workers, change their queues, or see what failed. A picture below shows the way of a job, and its line
+breaks where no worker takes the jobs. When Sokmo does not know something, it says so and does not call the queue healthy.
+The page refreshes when you open it and shows reserved jobs separately. You can restart workers after the first deploy
+([#946](https://github.com/sokmo-io/sokmo/issues/946)).
+
 **Dollar signs and backslashes in database logins.** For Rust and Go sites, the login check now reads `\$` as a dollar
 sign outside quotes and fills in `$NAME` from earlier lines in `.env`. For Rust it also reads the other escapes outside
 quotes as the app does ([#1464](https://github.com/sokmo-io/sokmo/issues/1464),

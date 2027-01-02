@@ -15,6 +15,7 @@ pub struct Queue {
     /// `None` when only the app can read the value.
     pub connection: Option<String>,
     pub driver: QueueDriver,
+    pub default_queue: Option<String>,
     /// The value was saved, and the running app still has the one from before.
     pub waits_for_restart: bool,
     /// The jobs wait in the Redis that Sokmo made for the site, and its page counts them.
@@ -24,7 +25,13 @@ pub struct Queue {
 /// A connection usually has the name of its driver. One with another name is the app's own.
 pub fn queue(site: &Site) -> Queue {
     let (connection, driver) = queue_in(site, contents(site));
+    let default_queue = (driver == QueueDriver::Database
+        && site.queues.is_empty()
+        && !waits_for_restart(site, &["QUEUE_CONNECTION", "DB_QUEUE"]))
+    .then(|| site_redis::App::of(site, Default::default()).database_queue())
+    .flatten();
     Queue {
+        default_queue,
         connection: connection.filter(|name| looks_like_setting(name)),
         driver,
         waits_for_restart: waits_for_restart(site, &["QUEUE_CONNECTION"]),
@@ -104,9 +111,23 @@ const ANOTHER_TABLE: &[&str] = &[
     "PGSERVICEFILE",
 ];
 
+/// With these an app can keep its jobs in another table or database than the one that Sokmo counts.
+const ANOTHER_QUEUE: [&str; 2] = ["DB_QUEUE_CONNECTION", "DB_QUEUE_TABLE"];
+
+pub(in crate::actions) fn uses_jobs_table(site: &Site, environment: &str) -> bool {
+    ANOTHER_QUEUE
+        .iter()
+        .all(|key| value_in(environment, key, site.runtime).is_none_or(|value| value.as_deref() == Some("")))
+}
+
 /// Whether the app records its failed jobs in the table that Sokmo reads. `queue:retry` and `queue:flush` work in the
 /// place that the app uses, so Sokmo runs them only when both are the same.
 pub async fn failed_store(site: &Site) -> laravel::Result<FailedStore> {
+    Ok(queue_stores(site).await?.1)
+}
+
+/// Check the database once for both tables. The app can change either table separately.
+pub(in crate::actions) async fn queue_stores(site: &Site) -> laravel::Result<(bool, FailedStore)> {
     const KEYS: &[&str] = &[
         "QUEUE_FAILED_DRIVER",
         "DB_QUEUE_FAILED_TABLE",
@@ -119,7 +140,7 @@ pub async fn failed_store(site: &Site) -> laravel::Result<FailedStore> {
         "DB_DATABASE",
     ];
     if !site.uses_program() || waits_for_restart(site, KEYS) || waits_for_restart(site, ANOTHER_TABLE) {
-        return Ok(FailedStore::Unknown);
+        return Ok((false, FailedStore::Unknown));
     }
     let environment = contents(site);
     let php = site.runtime == Runtime::Php;
@@ -148,10 +169,13 @@ pub async fn failed_store(site: &Site) -> laravel::Result<FailedStore> {
         Some(false) => FailedStore::Elsewhere,
         None => FailedStore::Unknown,
     };
-    Ok(driver
+    let jobs =
+        database == FailedStore::Here && !waits_for_restart(site, &ANOTHER_QUEUE) && uses_jobs_table(site, environment);
+    let failures = driver
         .prefer_elsewhere_then_unknown(table)
         .prefer_elsewhere_then_unknown(connection)
-        .prefer_elsewhere_then_unknown(database))
+        .prefer_elsewhere_then_unknown(database);
+    Ok((jobs, failures))
 }
 
 /// Whether the app writes to the usual tables of its own database. `None` when only the app can tell.

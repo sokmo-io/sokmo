@@ -49,6 +49,7 @@ pub(crate) async fn restart_alone(
     let mut turn = Turn::take(site).await?;
     let result = restart_units(remote, site, kinds, go_on, &mut turn).await;
     turn.give_back().await;
+    crate::actions::site_data::forget_workers(site).await;
     result
 }
 

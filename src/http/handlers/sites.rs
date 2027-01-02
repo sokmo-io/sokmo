@@ -704,7 +704,7 @@ pub async fn show(
             })),
             queue => crate::actions::environments::queue(&page.site),
             queue_status => inertia::optional(page.callback(async |page| {
-                Ok::<_, laravel::Error>(Seen::of(site_data::queue(page.with_server().await?).await))
+                Ok::<_, laravel::Error>(Seen::of(site_data::queue_reading(page.with_server().await?).await))
             })),
         },
     )

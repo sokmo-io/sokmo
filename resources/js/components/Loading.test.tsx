@@ -76,15 +76,16 @@ it('has the labels of the database tab in place before the numbers', () => {
     expect(bars()).toBe(0);
 });
 
-it('has a row for each queue before the numbers', () => {
+it('has the way of a job in place before the numbers', () => {
     const site = siteDetail({ name: 'store', queues: ['high', 'default'] });
+    const stops = () => [...document.querySelectorAll('[data-stop]')].map((stop) => stop.getAttribute('data-stop'));
     show(<QueuePanel site={site} canDeploy={false} />);
-    expect([...document.querySelectorAll('[role="rowheader"] code')].map((name) => name.textContent)).toEqual([
-        'high',
-        'default',
-    ]);
-    expect(text()).toContain('Failed jobs');
-    show(<QueuePanel site={site} canDeploy={false} status={null} />);
+    const before = stops();
+    expect(before).toEqual(['app', 'waiting', 'workers', 'failed']);
+    expect(bars()).toBeGreaterThan(0);
+    expect(text()).toContain('Reading queues');
+    show(<QueuePanel site={site} canDeploy={false} status={null} states={null} />);
+    expect(stops()).toEqual(before);
     expect(bars()).toBe(0);
     expect(text()).toContain('Queue status is unavailable');
 });

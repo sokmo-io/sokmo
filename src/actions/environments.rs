@@ -45,7 +45,7 @@ use plain::looks_like_setting;
 pub use plain::{PlainSettings, plain_settings, plain_value, show_settings};
 use queue::waits_for_restart;
 pub use queue::{Queue, failed_store, queue};
-pub(super) use queue::{is_blank, queue_in, uses_own_file, writes_to_own_database};
+pub(super) use queue::{is_blank, queue_in, queue_stores, uses_jobs_table, uses_own_file, writes_to_own_database};
 pub use server_keys::take_app_keys;
 pub(crate) use server_keys::{collect_app_key, same_app_key, take_app_key};
 pub(crate) use way_back::{close_own_login, open_own_login};

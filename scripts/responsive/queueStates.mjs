@@ -16,16 +16,47 @@ const row = (queue, pending, failed) => ({
     failed,
     oldest_seconds: pending ? 7260 : null,
 });
-const status = (more = {}) => ({ state: 'ready', failed_store: 'here', queues: [], failed: [], ...more });
+const status = (more = {}) => ({
+    state: 'ready',
+    counts_jobs: true,
+    failed_store: 'here',
+    queues: [],
+    failed: [],
+    ...more,
+});
 const queue = (driver, connection = driver, waits_for_restart = false) => ({ connection, driver, waits_for_restart });
 
 export function queuePages(site) {
     const page = (name, props) => ({
         name: `site-queue-${name}`,
         path: `/sites/${site}/queue`,
-        props: { site: { workers: 2, queues: [long, 'default'] }, ...props },
+        props: {
+            worker_states: ['active', 'active'],
+            ...props,
+            site: { workers: 2, queues: [long, 'default'], ...props.site },
+        },
+    });
+    const inDatabase = (name, queue_status, more = {}) =>
+        page(name, { queue: queue('database'), queue_status: status(queue_status), ...more });
+    const fresh = (name, pending, more = {}) => ({
+        ...row(name, pending, 0),
+        oldest_seconds: pending ? 4 : null,
+        ...more,
     });
     return [
+        inDatabase('quiet', {}),
+        inDatabase('keeps-up', { queues: [fresh('default', 3, { reserved: 1 })] }),
+        inDatabase('failed', {
+            queues: [fresh('default', 1, { failed: 38 })],
+            failed: ['83', '82', '81'].map((id) => failure(id, 'database', 'default')),
+        }),
+        inDatabase('no-worker', { queues: [fresh('default', 1), row('reports', 12, 0)] }),
+        inDatabase('stopped', { queues: [row('default', 12, 0)] }, { worker_states: ['failed', 'failed'] }),
+        inDatabase('one-stopped', { queues: [fresh('default', 2)] }, { worker_states: ['active', 'failed'] }),
+        inDatabase('not-started', { queues: [row('default', 12, 0)] }),
+        inDatabase('unseen', {}, { queue_status: null, worker_states: null }),
+        inDatabase('other-table', { counts_jobs: false, queues: [row('default', 12, 0)] }),
+        inDatabase('missing', { state: 'missing', missing_tables: ['jobs', 'failed_jobs'] }),
         page('database', {
             queue: queue('database'),
             queue_status: status({
@@ -56,6 +87,7 @@ export function queuePages(site) {
         page('elsewhere', {
             queue: queue('database'),
             queue_status: status({
+                counts_jobs: false,
                 failed_store: 'elsewhere',
                 missing_tables: ['jobs'],
                 failed: [failure('83', 'database', long)],
