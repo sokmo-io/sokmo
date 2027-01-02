@@ -82,6 +82,7 @@ const ready: Restore = {
     unsure: false,
     deploy_again: false,
     has_redis: false,
+    can_preview: false,
     created_at: at,
     switched_at: null,
     finished_at: null,
@@ -210,6 +211,28 @@ it('compares both databases, and switches only with the name of the site', () =>
     act(() => post.mock.calls[0][2]?.onStart?.({} as never));
     act(() => inDialog('Switch the site').click());
     expect(post).toHaveBeenCalledTimes(1);
+});
+
+it('links to personal logins and copies just the restored database name before switching', async () => {
+    const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
+    show({ ...ready, can_preview: true });
+    const card = document.querySelector('[aria-labelledby="restore-title"]')!;
+    expect(card.textContent).toContain('personal login from Database');
+    expect(card.querySelector('a')?.getAttribute('href')).toBe('/sites/site-1/database');
+    expect(card.textContent?.split(ready.restored_name)).toHaveLength(2);
+    const copy = card.querySelector<HTMLButtonElement>('button[aria-label="Copy restored database name"]')!;
+    await act(async () => copy.click());
+    expect(write).toHaveBeenCalledWith(ready.restored_name);
+});
+
+it('leaves out the login instructions and copy button when the restored database is closed', () => {
+    for (const restore of [ready, live, { ...ready, without_previous: true }]) {
+        show(restore);
+        const card = document.querySelector('[aria-labelledby="restore-title"]')!;
+        expect(card.textContent).not.toContain('personal login');
+        expect(card.querySelector('a[href="/sites/site-1/database"]')).toBeNull();
+        expect(card.querySelector('button[aria-label="Copy restored database name"]')).toBeNull();
+    }
 });
 
 it('says which jobs run again and warns about Redis only when the site has it', () => {

@@ -201,6 +201,7 @@ struct AgentUpdate {
 pub struct RestoreState {
     pub id: Uuid,
     pub status: RestoreStatus,
+    pub can_preview: bool,
     pub can_recover: bool,
     pub without_previous: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -239,10 +240,18 @@ pub struct RestoreState {
 
 impl RestoreState {
     /// Needs the backup.
-    pub fn of(restore: &BackupRestore, deploys: Vec<Timestamp>, deploy_again: bool, has_redis: bool) -> Self {
+    pub fn of(
+        restore: &BackupRestore,
+        site: &Site,
+        server: &Server,
+        deploys: Vec<Timestamp>,
+        deploy_again: bool,
+        has_redis: bool,
+    ) -> Self {
         Self {
             id: restore.public_id,
             status: restore.status.phase(),
+            can_preview: database_copies::can_preview(site, server, restore),
             can_recover: false,
             update_agent: None,
             without_previous: restore.status.without_previous(),

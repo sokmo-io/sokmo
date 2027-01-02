@@ -5,9 +5,33 @@ use sokmo_engine::database::DatabaseKind;
 
 use super::log_sources::has_agent;
 use super::{backups, restores};
-use crate::models::{BackupRestore, Server, Site};
+use crate::models::{BackupRestore, RestoreStatus, Server, Site};
 use crate::services::commands;
 use crate::services::remote::{Connection, Remote};
+
+/// Lets personal logins read the copies that it makes, not the ones from before.
+pub(crate) const PREVIEW_AGENT: (u64, u64, u64) = (0, 24, 0);
+
+/// PostgreSQL 15 cannot let a login from another server into the copies only.
+const PREVIEW_ELSEWHERE: i16 = 16;
+
+/// Whether personal logins can open the restored database. `server` is the one it is on.
+pub(crate) fn can_preview(site: &Site, server: &Server, restore: &BackupRestore) -> bool {
+    restore.status == RestoreStatus::Ready
+        && !restore.unsure()
+        && restore.server_id == Some(server.id)
+        && match site.database_server_id {
+            // Without its network the site has no way there any more.
+            Some(id) => id == server.id && site.on_database_server() && server.postgres_version >= PREVIEW_ELSEWHERE,
+            None => site.database == "local",
+        }
+        // Sokmo closes its way to this database, or could not.
+        && site.database_revoking_at.is_none()
+        && !site.database_login_open
+        && !site.login_missing()
+        && site.database_kind == DatabaseKind::Postgresql.key()
+        && restore.opens_to_people
+}
 
 /// Whether this server can say it, as far as the panel remembers. A removal asks for the version of now.
 pub fn known_to(server: &Server) -> bool {

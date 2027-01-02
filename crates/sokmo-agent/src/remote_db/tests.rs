@@ -24,6 +24,11 @@ impl Rules {
 }
 
 impl Host for Rules {
+    fn config(&self, path: &str) -> Result<Option<String>> {
+        ensure!(path == STATE, "unexpected file {path}");
+        Ok(Some(serde_json::to_string(&[shop()?])?))
+    }
+
     fn run(&self, program: &str, args: &[&str], input: &[u8], _: &[i32]) -> Result<String> {
         match program {
             "/usr/bin/pg_lsclusters" => Ok(format!("{} main 5432 online postgres", self.version)),
@@ -32,7 +37,7 @@ impl Host for Rules {
                 self.file.replace(std::str::from_utf8(input)?.into());
                 Ok(String::new())
             }
-            "/usr/sbin/runuser" if std::str::from_utf8(input)?.contains("pg_hba_file_rules") => {
+            "/usr/bin/timeout" if std::str::from_utf8(input)?.contains("pg_hba_file_rules") => {
                 ensure!(!self.busy.take(), "too many clients already");
                 Ok(if self.reject_copies && self.file.borrow().contains("/^") {
                     "f"
@@ -110,6 +115,32 @@ fn remote_copies_cannot_prevent_a_live_login_change() -> Result<()> {
     let rules = host.loaded.borrow();
     assert!(rules.contains("host \"shop\" \"shop\",\"shop_report\" 10.8.1.4/32 scram-sha-256\n"));
     assert!(!rules.contains("shop_alex") && !rules.contains("/^shop"));
+    Ok(())
+}
+
+#[test]
+fn an_update_of_the_agent_opens_the_copies_of_connected_sites() -> Result<()> {
+    let mut host = Rules::new(18, "");
+    assert!(write_rules(&host, "18", &[shop()?], false)?);
+    let before = host.file.borrow().clone();
+    assert!(!before.contains("/^shop"));
+    open_copies(&host)?;
+    let after = host.file.borrow().clone();
+    assert!(after.contains("/^shop") && *host.loaded.borrow() == after);
+    open_copies(&host)?;
+    assert_eq!(*host.file.borrow(), after);
+
+    // Whoever closed the server behind these rules still finds them in front.
+    let closed = |rules: &str| format!("local all all peer\n{rules}host all all 0.0.0.0/0 reject\n");
+    host.file.replace(closed(&before));
+    open_copies(&host)?;
+    assert_eq!(*host.file.borrow(), closed(&after));
+
+    // PostgreSQL 15 has no patterns, so nothing there changes.
+    host.version = 15;
+    host.file.replace(before.clone());
+    open_copies(&host)?;
+    assert_eq!(*host.file.borrow(), before);
     Ok(())
 }
 

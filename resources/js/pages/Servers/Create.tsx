@@ -1,24 +1,20 @@
-import { tile } from '@/components/Tile';
 import { useQueryParam } from '@/hooks/useQueryParam';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
-import { BrandMark, partName, ProviderMark, providerChoices, providerName } from '@/components/icons/Chips';
+import { BeforeYouStart } from '@/components/BeforeYouStart';
+import { ProviderChoice } from '@/components/ProviderChoice';
 import { RoleChoices } from '@/components/ServerRole';
 import { WebServerChoices } from '@/components/WebServer';
 import { OwnPairOrder, type OwnPairProps } from '@/components/OwnPairOrder';
 import { planOf, ServerPlan, type Plan } from '@/components/ServerPlan';
 import { ServerSource } from '@/components/ServerSource';
-import { cn } from '@/lib/cn';
 import type { ServerRole, WebServer } from '@/types/models';
-import { Icon } from '@/components/Icon';
-import { Logo } from '@/components/Logo';
-import type { ReactNode } from 'react';
-import { FormLayout, Context } from '@/layouts/FormLayout';
+import { FormLayout } from '@/layouts/FormLayout';
 import { ActionBar } from '@/components/ActionBar';
 import { router, useHttp, usePage } from '@inertiajs/react';
 import { useRef, useState } from 'react';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
-import { Field, TextInput, ValidationMessage } from '@/components/Field';
+import { Field, TextInput } from '@/components/Field';
 import { PageHeader } from '@/components/PageHeader';
 import { FormAlert } from '@/components/FormAlert';
 import { useRoomy } from '@/hooks/useWide';
@@ -85,46 +81,11 @@ function AddServer({
     }
     const roomy = useRoomy();
     const before = (
-        <Context icon="terminal" title="Before you start" fold="What the server needs, and what Sokmo sets up">
-            <SpecList
-                label="The server"
-                rows={[
-                    { mark: <BrandMark name="ubuntu" />, text: 'Ubuntu 24.04 or 26.04 LTS, x86-64' },
-                    { mark: <Icon name="memory" size={16} />, text: '1 GB RAM and 2 GB free disk or more' },
-                    {
-                        mark: <Icon name="firewall" size={16} />,
-                        text:
-                            form.data.role === 'database' ? 'SSH port open (usually 22)' : 'Ports 22, 80 and 443 open',
-                    },
-                ]}
-            />
-            <SpecList
-                className="mt-2"
-                label="Sokmo sets up"
-                rows={[
-                    ...(form.data.role !== 'app'
-                        ? [
-                              {
-                                  mark: <BrandMark name="postgresql" />,
-                                  text: `PostgreSQL ${form.data.postgres_version}`,
-                              },
-                          ]
-                        : []),
-                    ...(form.data.role !== 'database'
-                        ? [
-                              {
-                                  mark: <BrandMark name={form.data.web_server} />,
-                                  text: `${partName(form.data.web_server)} with automatic HTTPS`,
-                              },
-                          ]
-                        : []),
-                    { mark: <Logo wordmark={false} size={15} />, text: 'The Sokmo agent' },
-                ]}
-            />
-            <p className="border-t border-line pt-3">
-                You paste one command on the server. Nothing changes until its checks pass.
-            </p>
-        </Context>
+        <BeforeYouStart
+            role={form.data.role}
+            webServer={form.data.web_server}
+            postgresVersion={form.data.postgres_version}
+        />
     );
     return (
         <>
@@ -192,64 +153,11 @@ function AddServer({
                                     error={form.errors.web_server}
                                 />
                             )}
-                            <fieldset>
-                                <legend className="mb-2 flex w-full flex-wrap items-baseline justify-between gap-x-2 text-[12.5px] font-medium text-fg">
-                                    Where is it hosted?
-                                    <span className="text-[12px] font-normal text-fg-muted">
-                                        Optional · Sokmo detects it if you skip
-                                    </span>
-                                </legend>
-                                {!roomy ? (
-                                    <Picker
-                                        label="Server provider"
-                                        value={form.data.provider ?? ''}
-                                        invalid={Boolean(form.errors.provider)}
-                                        describedBy={form.errors.provider ? 'provider-error' : undefined}
-                                        options={[
-                                            { value: '', label: 'Let Sokmo detect it' },
-                                            ...providerChoices.map((choice) => ({
-                                                value: choice,
-                                                label: providerName(choice) ?? choice,
-                                                icon: <ProviderMark provider={choice} />,
-                                            })),
-                                        ]}
-                                        onChange={(provider) => form.setData('provider', provider || undefined)}
-                                    />
-                                ) : (
-                                    <div
-                                        role="radiogroup"
-                                        aria-label="Server provider"
-                                        aria-invalid={form.errors.provider ? true : undefined}
-                                        aria-describedby={form.errors.provider ? 'provider-error' : undefined}
-                                        className="grid grid-cols-2 gap-2 min-[22rem]:grid-cols-3 sm:grid-cols-4 xl:grid-cols-6"
-                                    >
-                                        {providerChoices.map((choice) => (
-                                            <label
-                                                key={choice}
-                                                className="ui-lift flex h-[72px] cursor-pointer flex-col items-center justify-center gap-1.5 rounded-lg border border-line bg-subtle px-0.5 text-center text-[11.5px] leading-tight max-[359px]:text-[11px] text-fg-2 transition-[border-color,background-color,color] duration-150 hover:border-line-strong has-checked:border-accent-line has-checked:bg-accent-muted has-checked:text-fg has-focus-visible:outline-2 has-focus-visible:outline-accent-fg"
-                                            >
-                                                <input
-                                                    className="sr-only"
-                                                    type="radio"
-                                                    name="provider"
-                                                    value={choice}
-                                                    checked={form.data.provider === choice}
-                                                    onChange={() => form.setData('provider', choice)}
-                                                />
-                                                <ProviderMark provider={choice} />
-                                                {providerName(choice)}
-                                            </label>
-                                        ))}
-                                    </div>
-                                )}
-                                {form.errors.provider && (
-                                    <div className="mt-1.5">
-                                        <ValidationMessage id="provider-error">
-                                            {form.errors.provider}
-                                        </ValidationMessage>
-                                    </div>
-                                )}
-                            </fieldset>
+                            <ProviderChoice
+                                value={form.data.provider}
+                                onChange={(provider) => form.setData('provider', provider)}
+                                error={form.errors.provider}
+                            />
                             <Field label="Name (optional)" error={form.errors.name}>
                                 {({ id, describedBy, invalid }) => (
                                     <TextInput
@@ -308,29 +216,5 @@ export default function ServersCreate({ first_server, ...page }: ServersCreatePr
             <FirstSiteWay at={0} />
             <WhereSitesRun server={page.local_server} next="site" />
         </>
-    );
-}
-
-function SpecList({
-    label,
-    rows,
-    className,
-}: {
-    label: string;
-    rows: { mark: ReactNode; text: string }[];
-    className?: string;
-}) {
-    return (
-        <section className={className}>
-            <h3 className="lbl mb-2">{label}</h3>
-            <ul className="grid gap-2">
-                {rows.map((row) => (
-                    <li key={row.text} className="flex items-center gap-2.5 text-ui text-fg-2">
-                        <span className={cn(tile.sm, 'border border-line bg-raised text-fg-muted')}>{row.mark}</span>
-                        {row.text}
-                    </li>
-                ))}
-            </ul>
-        </section>
     );
 }

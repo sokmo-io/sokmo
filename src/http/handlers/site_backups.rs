@@ -253,6 +253,8 @@ async fn shown_restore(
             .is_some_and(|redis| redis.ever_ran() && !redis.unsure);
     let mut state = RestoreState::of(
         &restore,
+        site,
+        server,
         restores::deploys_since(&restore).await?,
         deploy_again && restores::deploy_again(&restore).await?,
         has_redis,
