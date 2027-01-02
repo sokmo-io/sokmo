@@ -66,7 +66,7 @@ export function LatestDeploys({
                 <CardHeader
                     id="deploys-title"
                     title="Deployments"
-                    icon="rocket"
+                    icon="release"
                     className="mb-0! shrink-0"
                     actions={
                         <Link href={`/deployments?project=${project.id}`} className={more}>

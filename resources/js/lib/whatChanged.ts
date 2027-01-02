@@ -13,7 +13,7 @@ import type { IconName } from './status';
 const NEAR_MINUTES = 30;
 
 export const changeIcon: Record<SiteChange['kind'], IconName> = {
-    deploy: 'rocket',
+    deploy: 'release',
     rollback: 'rollback',
     environment: 'env',
     php: 'php',
