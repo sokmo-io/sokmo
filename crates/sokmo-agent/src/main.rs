@@ -350,8 +350,10 @@ fn site_command<'a>(args: &'a [&'a str]) -> Option<SiteCommand<'a>> {
         ["site", "pg-ca", id] => Ca(id, DatabaseKind::Postgresql),
         ["site", "database-ca", id] => Ca(id, DatabaseKind::Mysql),
         ["site", "remove", id, options @ ..] => match options {
-            [] => Remove(id, false),
-            ["--drop-database"] => Remove(id, true),
+            [] => Remove(id, removal::When::Always, false),
+            ["--drop-database"] => Remove(id, removal::When::Always, true),
+            ["--asleep"] => Remove(id, removal::When::Asleep, false),
+            ["--asleep", "--drop-database"] => Remove(id, removal::When::Asleep, true),
             _ => BadRemove(Some(id)),
         },
         ["site", "prepare", id] => Prepare(id),
@@ -1270,7 +1272,15 @@ fn goes_too(drop_database: bool, data: &[u8]) -> Result<Option<Vec<AgreedCopy>>>
 /// A removal in a test, where the database has no copy.
 #[cfg(test)]
 fn unregister(host: &impl Host, records: &[Record], id: u64, drop_database: bool) -> Result<()> {
-    remove_site(host, records, id, drop_database.then_some(&[]), None).map(drop)
+    remove_site(
+        host,
+        records,
+        id,
+        removal::When::Always,
+        drop_database.then_some(&[]),
+        None,
+    )
+    .map(drop)
 }
 
 /// `drop`: the database goes too, with these copies that a person agreed to. `None` keeps it. Returns the names of
@@ -1279,24 +1289,24 @@ fn remove_site(
     host: &impl Host,
     records: &[Record],
     id: u64,
+    when: removal::When,
     drop: Option<&[AgreedCopy]>,
     locks: Option<site_command::Locks>,
 ) -> Result<Vec<String>> {
     let marker = registry::removing(id);
     let pending = host.config(&marker)?;
     let recovered;
+    let mut only_record = false;
     let record = if let Some(record) = records.iter().find(|r| r.site.id == id) {
+        only_record = removal::resume(host, record, pending.as_deref(), when)?;
         record
+    } else if matches!(when, removal::When::Asleep) {
+        bail!(removal::UNKNOWN)
     } else if let Some(record) = interrupted_registration(host, records, id)? {
         recovered = record;
         &recovered
     } else {
-        protection::forget(host, id)?;
-        if pending.is_some() {
-            protection::refresh(host, records)?;
-            host.install(&marker, None)?;
-        }
-        return Ok(Vec::new());
+        return removal::without_record(host, records, id, pending.as_deref(), drop.is_some()).map(|()| Vec::new());
     };
     let hold = change::hold(host, record)?;
     let site = validate(&record.site, records, registry::panel_port()?)?;
@@ -1316,16 +1326,13 @@ fn remove_site(
     if let Some(copies) = drop.filter(|_| local) {
         copies::confirmed(host, &database, copies)?;
     }
-    let mut shared = false;
-    for other in records.iter().filter(|r| r.site.id != id && r.user == record.user) {
-        ensure!(
-            !host.exists(&registry::removing(other.site.id))?,
-            "Finish removing site {} first",
-            other.site.id
-        );
-        shared = true;
-    }
-    if let Some(gid) = pending.as_deref().and_then(|state| state.strip_prefix("account:")) {
+    // A site can be for the other program and have stopped before it got a database.
+    let nothing_yet = !local && database::other(host)?.is_some();
+    ensure!(drop.is_none() || local || nothing_yet, "No local PostgreSQL");
+    let shared = removal::shared_account(host, records, record)?;
+    if only_record {
+        // All before that is done.
+    } else if let Some(gid) = pending.as_deref().and_then(|state| state.strip_prefix("account:")) {
         ensure!(!shared, "Account is still shared");
         delete_account(host, record, gid.parse()?)?;
     } else {
@@ -1341,50 +1348,23 @@ fn remove_site(
         let next = next.as_ref().unwrap_or(&files);
         let legacy = check_files(host, &site, &files, registry::Access::Update(record, next))?;
         let replacement = visitors::after_removal(host, id)?;
-        // A site can be for the other program and have stopped before it got a database.
-        let nothing_yet = !local && database::other(host)?.is_some();
-        ensure!(drop.is_none() || local || nothing_yet, "No local PostgreSQL");
         if pending.is_none() {
             host.save(&marker, if legacy.is_some() { b"cron" } else { b"timer" })?;
+        }
+        if records.iter().all(|known| known.site.id != id) {
+            // Its setup was cut off. Only beside the marker, or a later setup would take it for an awake site.
+            record.save(host)?;
         }
         close_database(None)?;
         close_access(host, records, record, &site, legacy)?;
         if removal::others_can_go_on(host, record, shared, replacement.is_some())?
             && let Some(locks) = locks
         {
-            return removal::stop_first(host, id, drop, (&site, &files), (hold, locks));
+            return removal::stop_first(host, when, drop, (&site, &files), (hold, locks));
         }
         remove_services(host, record, &site, &files, replacement)?;
         if shared {
-            host.exec(
-                "/usr/sbin/runuser",
-                &[
-                    "-u",
-                    &site.user,
-                    "--",
-                    "/usr/bin/rm",
-                    "-rf",
-                    "--one-file-system",
-                    "--",
-                    &site.base_dir,
-                ],
-            )?;
-            let others = |r: &&Record| r.site.id != id && r.user == record.user && r.site.php.is_some();
-            if site.php.is_some() && records.iter().filter(others).count() == 0 {
-                host.exec(
-                    "/usr/sbin/runuser",
-                    &[
-                        "-u",
-                        &site.user,
-                        "--",
-                        php::SETFACL,
-                        "-x",
-                        &format!("u:{}", files.web_server.user()),
-                        "--",
-                        &format!("/home/{}", site.user),
-                    ],
-                )?;
-            }
+            removal::leave_account(host, records, &site, files.web_server)?;
         } else {
             close_account(host, record)?;
             // userdel can remove the private group too. Keep its verified identity across crashes.
@@ -1399,19 +1379,7 @@ fn remove_site(
     if drop.is_some() {
         databases = close_database(drop)?;
     }
-    host.install(&registry::creating(id), None)?;
-    if site.php.is_some() {
-        change::will_share(host)?;
-    }
-    protection::forget(host, id)?;
-    host.forget_builds(id)?;
-    host.install(&registry::path(id), None)?;
-    let left: Vec<_> = records.iter().filter(|r| r.site.id != id).cloned().collect();
-    protection::refresh(host, &left)?;
-    host.install(&marker, None)?;
-    if site.php.is_some() {
-        share_memory(host, None);
-    }
+    removal::finish(host, records, record, when, drop.is_some())?;
     Ok(databases)
 }
 
@@ -1440,16 +1408,14 @@ fn interrupted_registration(host: &impl Host, records: &[Record], id: u64) -> Re
             .is_empty()
         {
             let (uid, _) = account(host, &user, None, Some(&spec), true)?;
-            let record = Record {
+            return Ok(Some(Record {
                 site: spec,
                 user,
                 uid,
                 installed: Default::default(),
                 coming: Default::default(),
                 asleep: false,
-            };
-            record.save(host)?;
-            return Ok(Some(record));
+            }));
         }
         host.install(&pending, None)?;
     }

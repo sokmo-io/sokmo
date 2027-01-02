@@ -7,8 +7,8 @@ use laravel::queue::{Queueable, job};
 use laravel::str::Uuid;
 use serde_json::json;
 use sokmo_engine::copies::{
-    AgreedCopy, ClearJob, Cleared, DatabaseCopies, DropDatabase, MOST_COPIES, NO_SUCH_DATABASE, RemovedDatabases,
-    refused_names,
+    AgreedCopy, ClearJob, Cleared, DatabaseCopies, DropDatabase, MOST_COPIES, NO_SUCH_DATABASE, RECORD_GONE,
+    RemovedDatabases, refused_names,
 };
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::{RemoteCommand, Runner, agent};
@@ -595,9 +595,16 @@ async fn clear_unfinished(ssh: &Connection, site: &Site, jobs: Vec<String>) -> R
     Ok(())
 }
 
-/// The agent compared once more, and refused because of databases that nobody agreed to delete.
+/// Why the agent refused to delete the database: nobody agreed to one that it found, or it lost the name.
 fn refusal(error: &laravel::Error, server: &Server) -> Option<Stopped> {
     let error = error.to_string();
+    if error.contains(RECORD_GONE) {
+        return Some(Stopped::from(format!(
+            "The site is gone from {}, but Sokmo cannot tell whether its database is still there. \
+             Remove the site again and keep the database to finish.",
+            server.name
+        )));
+    }
     let (copies, names) = refused_names(&error)?;
     let names: Vec<&str> = names.split(", ").collect();
     Some(not_agreed(server, copies, &names, NOTHING_DELETED))

@@ -3020,6 +3020,14 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
   and files, but enables and starts nothing of the site. It refuses a site that is awake and changes nothing then.
   Repeat it after an interruption to finish. It is a first part of moving a site to another server, and the panel does
   not use it yet ([#455](https://github.com/sokmo-io/sokmo/issues/455)).
+- For a move, a sleeping PHP site can run `check`, `optimize` and `link`. The database comes from a backup, so
+  `migrate` stays refused, as do all other tasks and commands that somebody wrote. `site remove <id> --asleep`
+  removes only the sleeping site, also with `--drop-database`. It leaves an awake site alone, and one with a unit
+  that still runs or is enabled. Repeat it after a cut. The panel does not use these yet
+  ([#455](https://github.com/sokmo-io/sokmo/issues/455)).
+- `site remove <id> --drop-database` no longer ends well while the database is still there, when an earlier removal
+  without it was cut off after its record went. It refuses when it can no longer tell
+  ([#455](https://github.com/sokmo-io/sokmo/issues/455)).
 - Personal logins can read a restored PostgreSQL database before the switch. Writers can change data only in the live
   database, with their rights ready as soon as the names change. A copy that cannot open for reading no longer blocks
   a restore, a switch or a new login. Extra write rights keep the old database closed to personal logins and

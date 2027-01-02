@@ -340,7 +340,7 @@ fn an_app_that_does_not_restart_does_not_undo_half_of_the_protection() -> Result
 #[test]
 fn removing_a_site_after_a_port_change_forgets_the_restart() -> Result<()> {
     let host = interrupted_port_change()?;
-    crate::remove_site(&host, &host.records()?, 1, None, None)?;
+    crate::remove_site(&host, &host.records()?, 1, crate::removal::When::Always, None, None)?;
     assert!(!host.exists(&registry::restart_path(1))?);
     assert_eq!(app_restarts(&host), 0);
     Ok(())

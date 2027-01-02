@@ -3,7 +3,7 @@ use super::*;
 use sokmo_engine::agent::SiteSpec;
 
 /// A server that never had the site.
-fn empty(web_server: WebServer) -> Result<Machine> {
+pub(super) fn empty(web_server: WebServer) -> Result<Machine> {
     let host = nginx_server()?;
     // With PostgreSQL, so that the checks of its roles run too.
     host.install("/var/lib/sokmo/role.json", None)?;
@@ -19,7 +19,7 @@ fn empty(web_server: WebServer) -> Result<Machine> {
     Ok(host)
 }
 
-fn units() -> Vec<String> {
+pub(super) fn units() -> Vec<String> {
     let mut units: Vec<_> = [
         "web.service",
         "web.socket",
@@ -38,7 +38,7 @@ fn units() -> Vec<String> {
 }
 
 /// Nothing of the site runs or is enabled now, and no command asked for it, also not for a moment.
-fn never_ran(host: &Machine) {
+pub(super) fn never_ran(host: &Machine) {
     for call in host.calls.take() {
         let asks = call.starts_with(SYSTEMCTL)
             && call.split_whitespace().any(|word| {
@@ -54,7 +54,7 @@ fn never_ran(host: &Machine) {
     }
 }
 
-fn prepare(host: &Machine, spec: &SiteSpec) -> Result<()> {
+pub(super) fn prepare(host: &Machine, spec: &SiteSpec) -> Result<()> {
     run(host, "site prepare 1", &spec.owner, &serde_json::to_vec(spec)?)
 }
 
@@ -75,7 +75,7 @@ fn refused(host: &Machine, spec: &SiteSpec, why: &str) {
     assert_eq!(other, None, "{why}");
 }
 
-fn specs() -> [SiteSpec; 3] {
+pub(super) fn specs() -> [SiteSpec; 3] {
     let nginx = |spec| SiteSpec {
         web_server: WebServer::Nginx,
         ..spec
@@ -139,7 +139,7 @@ fn a_prepared_site_stays_asleep_until_it_is_woken() -> Result<()> {
 }
 
 /// An awake PHP site with a release, and with the files of a server where it is alone.
-fn neighbour(host: &Machine, web_server: WebServer) -> Result<()> {
+pub(super) fn neighbour(host: &Machine, web_server: WebServer) -> Result<()> {
     let site = SiteSpec {
         user: None,
         database: None,
@@ -221,6 +221,7 @@ enum Next {
     Repeat,
     UpdateAndRepeat,
     Remove,
+    RemoveAsleep,
 }
 
 fn nothing_is_left(host: &Machine, before: &HashMap<String, String>, cut: usize) {
@@ -250,7 +251,7 @@ fn prepare_can_be_cut_after_every_step() -> Result<()> {
         let steps = usize::MAX - whole.steps.take().unwrap();
         assert!(steps > 20);
         for cut in 0..=steps {
-            for next in [Next::Repeat, Next::UpdateAndRepeat, Next::Remove] {
+            for next in [Next::Repeat, Next::UpdateAndRepeat, Next::Remove, Next::RemoveAsleep] {
                 let host = empty(spec.web_server)?;
                 let before = host.files.borrow().clone();
                 host.steps.set(Some(cut));
@@ -263,6 +264,16 @@ fn prepare_can_be_cut_after_every_step() -> Result<()> {
                 }
                 if next == Next::Remove {
                     send(&host, "site remove 1").with_context(|| format!("remove after step {cut}"))?;
+                    nothing_is_left(&host, &before, cut);
+                    continue;
+                }
+                if next == Next::RemoveAsleep {
+                    if let Err(error) = send(&host, KEEP) {
+                        assert_eq!(error.to_string(), crate::removal::UNKNOWN, "after step {cut}");
+                        assert!(registry::one(&host, 1)?.is_none(), "after step {cut}");
+                        prepare(&host, &spec)?;
+                        send(&host, KEEP)?;
+                    }
                     nothing_is_left(&host, &before, cut);
                     continue;
                 }
@@ -436,5 +447,129 @@ fn prepare_takes_only_the_settings_of_its_own_site() -> Result<()> {
     refused(&host, &foreign, crate::NUMBER_TAKEN);
     send(&host, "site wake 1")?;
     refused(&host, &foreign, crate::NUMBER_TAKEN);
+    Ok(())
+}
+
+pub(super) const KEEP: &str = "site remove 1 --asleep";
+pub(super) const DROP: &str = "site remove 1 --asleep --drop-database";
+pub(super) const NO_COPIES: &[u8] = br#"{"copies":[]}"#;
+
+fn with_database() -> Result<Machine> {
+    let host = empty(WebServer::Caddy)?;
+    host.install("/var/lib/sokmo/role.json", None)?;
+    prepare(&host, &php_spec(1))?;
+    host.calls.take();
+    Ok(host)
+}
+
+fn removal_refused(host: &Machine, line: &str, owner: &str, data: &[u8], why: &str) {
+    let before = host.files.borrow().clone();
+    host.calls.take();
+    let error = run(host, line, owner, data).unwrap_err().to_string();
+    assert!(error.contains(why), "{line}: {error}");
+    assert!(before == *host.files.borrow());
+    assert_eq!(host.calls.take(), Vec::<String>::new());
+}
+
+#[test]
+fn removing_only_asleep_leaves_an_awake_site_and_another_owner_alone() -> Result<()> {
+    let host = with_database()?;
+    for (line, data) in [(KEEP, &[][..]), (DROP, NO_COPIES)] {
+        removal_refused(&host, line, "other", data, crate::NUMBER_TAKEN);
+    }
+    send(&host, "site wake 1")?;
+    for (line, data) in [(KEEP, &[][..]), (DROP, NO_COPIES)] {
+        removal_refused(&host, line, "owner-1", data, "awake");
+    }
+    awake(&host);
+    send(&host, "site remove 1")?;
+    assert!(!host.shop.get());
+    Ok(())
+}
+
+#[test]
+fn removing_only_asleep_still_needs_agreement_to_drop_copies() -> Result<()> {
+    let host = with_database()?;
+    removal_refused(&host, KEEP, "owner-1", NO_COPIES, "Unexpected input");
+    removal_refused(&host, DROP, "owner-1", &[], sokmo_engine::copies::COPIES_NOT_SAID);
+    host.copies.set(COPY_SAID);
+    let error = run(&host, DROP, "owner-1", NO_COPIES).unwrap_err();
+    assert!(error.to_string().contains(COPY));
+    assert!(!host.exists(&registry::removing(1))?);
+    assert!(!host.calls.take().join("\n").contains("NOLOGIN"));
+    let agreed = format!(r#"{{"copies":[{COPY_SAID}]}}"#);
+    run(&host, DROP, "owner-1", agreed.as_bytes())?;
+    assert!(host.calls.take().join("\n").contains(&format!("ARRAY['{COPY}']")));
+    Ok(())
+}
+
+#[test]
+fn removing_only_asleep_needs_proof_after_a_cut() -> Result<()> {
+    let host = empty(WebServer::Caddy)?;
+    send(&host, KEEP)?;
+    host.save(&registry::creating(1), &serde_json::to_vec(&php_spec(1))?)?;
+    removal_refused(&host, KEEP, "owner-1", &[], "asleep");
+    host.install(&registry::creating(1), None)?;
+    for marker in ["timer", "cron", "account:1236", "dropped:owner-1"] {
+        host.save(&registry::removing(1), marker.as_bytes())?;
+        removal_refused(&host, KEEP, "owner-1", &[], crate::removal::BEGUN);
+    }
+    send(&host, "site remove 1")?;
+    assert!(!host.exists(&registry::removing(1))?);
+    Ok(())
+}
+
+#[test]
+fn removing_only_asleep_can_be_cut_after_every_step() -> Result<()> {
+    let kinds = specs()
+        .into_iter()
+        .flat_map(|spec| [(KEEP, &[][..]), (DROP, NO_COPIES)].map(|(line, data)| (spec.clone(), line, data)));
+    for (spec, line, data) in kinds {
+        let prepared = || -> Result<Machine> {
+            let host = empty(spec.web_server)?;
+            prepare(&host, &spec)?;
+            host.calls.take();
+            Ok(host)
+        };
+        let whole = prepared()?;
+        whole.steps.set(Some(usize::MAX));
+        run(&whole, line, "owner-1", data)?;
+        let steps = usize::MAX - whole.steps.take().unwrap();
+        assert!(steps > 20);
+        let mut after_record = false;
+        for cut in 0..=steps {
+            let host = prepared()?;
+            host.steps.set(Some(cut));
+            let result = run(&host, line, "owner-1", data);
+            host.steps.set(None);
+            assert!(result.is_ok() || cut < steps, "{result:?}");
+            let mut calls = host.calls.take();
+            if !host.exists(&registry::path(1))? && host.exists(&registry::removing(1))? {
+                after_record = true;
+                removal_refused(&host, line, "other", data, crate::NUMBER_TAKEN);
+            }
+            if result.is_err() {
+                run(&host, line, "owner-1", data).with_context(|| format!("{line} after step {cut}"))?;
+            }
+            calls.extend(host.calls.take());
+            assert_eq!(
+                calls.join("\n").contains("DROP DATABASE IF EXISTS"),
+                line == DROP,
+                "{cut}"
+            );
+            assert!(!host.shop.get() && !host.exists(&registry::path(1))?);
+            assert!(!host.exists(&registry::removing(1))?);
+            crate::change::share_left(&host)?;
+            assert!(files(&host) == files(&whole), "{line} after step {cut}");
+            if line == DROP {
+                removal_refused(&host, line, "owner-1", data, sokmo_engine::copies::RECORD_GONE);
+                continue;
+            }
+            host.calls.take();
+            run(&host, line, "owner-1", data)?;
+            assert!(host.calls.take().is_empty());
+        }
+        assert!(after_record);
+    }
     Ok(())
 }

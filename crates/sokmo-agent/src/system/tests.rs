@@ -176,6 +176,8 @@ struct Machine {
     cut_before_restart: Cell<bool>,
     four_workers: Cell<bool>,
     deployed: Cell<bool>,
+    /// What systemd says to this question about a unit.
+    answers: Cell<Option<(&'static str, &'static str)>>,
     /// What happens while systemd is at work on the first call with this.
     meanwhile: Cell<Option<Meanwhile>>,
     /// Whether other sites waited for the locks during a restart.
@@ -587,6 +589,9 @@ impl Host for Machine {
                 !files.iter().any(|(path, text)| site(path) && text.contains(bad)),
                 "bad file of a site"
             );
+        }
+        if let Some((_, answer)) = self.answers.get().filter(|(asked, _)| call.ends_with(asked)) {
+            return Ok(format!("{answer}\n"));
         }
         // It only ends a program that takes too long.
         let (program, args) = match args {
@@ -3896,7 +3901,7 @@ fn a_site_goes_on_until_every_copy_is_confirmed() -> Result<()> {
     host.copies.set(COPY_SAID);
     let files = host.files.borrow().clone();
     host.calls.borrow_mut().clear();
-    let refused = crate::remove_site(&host, &records, 1, Some(&[]), None).unwrap_err();
+    let refused = crate::remove_site(&host, &records, 1, crate::removal::When::Always, Some(&[]), None).unwrap_err();
     assert!(refused.to_string().ends_with(&format!(": {COPY}")), "{refused}");
     // It was only read: nothing is closed, stopped or marked as going.
     assert_eq!(*host.files.borrow(), files);
@@ -3906,7 +3911,10 @@ fn a_site_goes_on_until_every_copy_is_confirmed() -> Result<()> {
     }
     let agreed: Vec<_> = serde_json::from_value(serde_json::json!([copy(COPY)]))?;
     // It says only what is gone after that: one of the two is still there.
-    assert_eq!(crate::remove_site(&host, &records, 1, Some(&agreed), None)?, ["shop"]);
+    assert_eq!(
+        crate::remove_site(&host, &records, 1, crate::removal::When::Always, Some(&agreed), None)?,
+        ["shop"]
+    );
     assert!(!host.exists(&registry::path(1))?);
     let history = host.calls.borrow().join("\n");
     assert!(history.contains(&format!("unnest(ARRAY['{COPY}']::text[], ARRAY['sokmo:")));
@@ -6456,6 +6464,7 @@ mod loading;
 mod prepare;
 mod reboots;
 mod records;
+mod remove_asleep;
 mod restart;
 mod sleep;
 mod ssh_policy;
