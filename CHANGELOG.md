@@ -7,6 +7,9 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**The Updates page of a server counts less.** It names up to 100 older entries and then says "More than 100 older
+entries". The page no longer reads a long history only to count it ([#1436](https://github.com/sokmo-io/sokmo/issues/1436)).
+
 **A new site needs a server that answers.** The form shows which servers do not answer and skips them.
 If the site or its database would go on one of them, Sokmo says which one and chooses no other for you. It looks again
 every 15 seconds, goes on when the server answers, and keeps what you typed
