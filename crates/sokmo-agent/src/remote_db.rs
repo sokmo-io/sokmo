@@ -4,6 +4,7 @@ use std::{fs, io::Read, net::IpAddr};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use sokmo_engine::copies::{AgreedCopy, COPIES_NOT_SAID, DatabaseName, RemovedDatabases};
+use sokmo_engine::mysql::account_mark;
 use sokmo_engine::{
     agent::{DATABASE_LEFT, DatabaseIdentity, NewDatabaseLogin, RemoteDatabase, private_pair},
     database::{
@@ -409,15 +410,14 @@ fn name_status(host: &impl Host, site: &DatabaseIdentity) -> Result<String> {
         return query_for(host, "5", "postgres", &sql);
     }
     ensure!(database::other(host)? == Some(*kind), STILL_GRANTED);
-    let accounts = if *kind == DatabaseKind::Mariadb {
-        "mysql.global_priv"
-    } else {
-        "mysql.user"
-    };
+    // The mark of a restored copy is on its account, also while nothing proves whose the database is.
+    let (accounts, mark) = account_mark(*kind);
     let sql = format!(
         "SELECT CASE
     WHEN EXISTS (SELECT 1 FROM information_schema.schemata WHERE schema_name = '{name}') THEN 'database'
     WHEN EXISTS (SELECT 1 FROM {accounts} WHERE user = '{name}') THEN 'login'
+    WHEN EXISTS (SELECT 1 FROM {accounts} WHERE {mark} LIKE 'sokmo:{owner}:%'
+        OR {mark} LIKE 'sokmo-restore:{owner}:%' OR {mark} LIKE 'sokmo-plan:{owner}:%') THEN 'copy'
     ELSE 'free' END;"
     );
     database::look(host, &sql)

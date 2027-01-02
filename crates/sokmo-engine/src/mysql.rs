@@ -61,6 +61,19 @@ pub fn all_tables(name: &str) -> String {
     format!("`{}`.*", name.replace('_', "\\_"))
 }
 
+/// Where the mark of an account of Sokmo that only comes over the socket stands: the table and the value.
+pub fn account_mark(program: DatabaseKind) -> (&'static str, &'static str) {
+    if program == DatabaseKind::Mariadb {
+        // Of two ways in with the same plugin, MariaDB keeps the last one outside the list.
+        ("mysql.global_priv", "JSON_VALUE(priv, '$.authentication_string')")
+    } else {
+        (
+            "mysql.user",
+            "JSON_UNQUOTE(JSON_EXTRACT(user_attributes, '$.metadata.comment'))",
+        )
+    }
+}
+
 /// Asks what the program has under a site's name. [`Found::read`] reads the answer.
 pub fn find_sql(program: DatabaseKind, name: &str) -> Result<String, &'static str> {
     if !is_identifier(name) {

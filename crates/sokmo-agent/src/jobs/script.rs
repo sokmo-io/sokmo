@@ -8,6 +8,10 @@ use std::io::{self, Write};
 
 use sokmo_engine::database::DatabaseKind;
 
+pub use beside::Found;
+
+mod beside;
+
 /// Longer than anything that this looks for. The rest of a line passes without being held.
 const START: usize = 1024;
 
@@ -41,6 +45,7 @@ enum Block {
 enum Use {
     Keep,
     Try,
+    Beside,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -67,6 +72,9 @@ pub struct Script<W> {
     events: bool,
     whole: bool,
     tables: usize,
+    /// The bytes of this line so far.
+    length: usize,
+    found: Found,
 }
 
 impl<W: Write> Script<W> {
@@ -82,6 +90,11 @@ impl<W: Write> Script<W> {
         Self::new(out, Use::Try)
     }
 
+    /// For a copy that stays. Its events come in switched off. What [`Script::keep`] takes away goes here too.
+    pub fn beside(out: W) -> Self {
+        Self::new(out, Use::Beside)
+    }
+
     fn new(out: W, what_for: Use) -> Self {
         Self {
             out,
@@ -95,6 +108,8 @@ impl<W: Write> Script<W> {
             events: false,
             whole: false,
             tables: 0,
+            length: 0,
+            found: Found::default(),
         }
     }
 
@@ -109,6 +124,11 @@ impl<W: Write> Script<W> {
         self.tables
     }
 
+    /// What came by so far, for a copy that stays.
+    pub fn found(self) -> Found {
+        self.found
+    }
+
     /// Passes on a last line without an end.
     pub fn finish(&mut self) -> io::Result<()> {
         if !self.start.is_empty() {
@@ -118,6 +138,11 @@ impl<W: Write> Script<W> {
     }
 
     fn piece(&mut self, mut bytes: &[u8], ends: bool) -> io::Result<()> {
+        self.length += bytes.len();
+        self.found.longest = self.found.longest.max(self.length);
+        if ends {
+            self.length = 0;
+        }
         if self.rest == Rest::Unknown {
             let (first, more) = bytes.split_at(bytes.len().min(START - self.start.len()));
             self.start.extend_from_slice(first);
@@ -165,6 +190,8 @@ impl<W: Write> Script<W> {
         }
         let test = self.what_for == Use::Try;
         let drops = line.starts_with(b"/*!50106 DROP EVENT ");
+        let event =
+            self.what_for == Use::Beside && new && self.block == Block::Header && line.starts_with(b"/*!50106 CREATE");
         if self.block != Block::Outside {
             if new {
                 self.event = test && (drops || line.starts_with(b"/*!50106 CREATE"));
@@ -190,7 +217,6 @@ impl<W: Write> Script<W> {
             self.event = false;
         } else if test {
             self.event = drops;
-            self.tables += usize::from(line.starts_with(b"CREATE TABLE "));
         } else if line.starts_with(b"-- MySQL dump ") {
             self.mysql = true;
         } else if let Some(start) = VIEW.iter().find(|start| line.starts_with(start)) {
@@ -200,6 +226,11 @@ impl<W: Write> Script<W> {
         }
         if self.block == Block::Outside {
             self.events = drops;
+            self.tables += usize::from(line.starts_with(b"CREATE TABLE "));
+            self.found.look(&line);
+        }
+        if event {
+            self.found.switch_off(&mut line);
         }
         self.rest = if self.event { Rest::Skip } else { Rest::Pass };
         self.pass(&line)

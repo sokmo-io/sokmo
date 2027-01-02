@@ -7,6 +7,7 @@ use super::*;
 mod equal;
 mod escape;
 mod events;
+mod keep;
 mod names;
 mod rights;
 mod speed;
@@ -77,7 +78,7 @@ impl Beside {
             let copy = all_tables(&temporary(ID));
             self.sql(&format!("GRANT EVENT ON {copy} TO '{}'@'localhost';", account(ID)));
         }
-        let mut client = mysql.client().unwrap();
+        let mut client = mysql.client(&temporary(ID)).unwrap();
         let mut child = client
             .args(options)
             .stdin(Stdio::piped())
@@ -145,7 +146,11 @@ impl Beside {
 
     /// The answer in the copy, or what the program said about it.
     fn ask(&self, user: &str, sql: &str) -> Result<String, String> {
-        run(self.client(user, &temporary(ID)), sql)
+        self.ask_in(&temporary(ID), user, sql)
+    }
+
+    fn ask_in(&self, database: &str, user: &str, sql: &str) -> Result<String, String> {
+        run(self.client(user, database), sql)
     }
 
     fn pid(&self) -> Result<String> {

@@ -3046,6 +3046,13 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 - `site remove <id> --drop-database` no longer ends well while the database is still there, when an earlier removal
   without it was cut off after its record went. It refuses when it can no longer tell
   ([#455](https://github.com/sokmo-io/sokmo/issues/455)).
+- The agent can restore a backup of MySQL or MariaDB into a new database beside the live one and keep it there. The
+  live database is only read. The events of the copy are off, and the agent notes which ones were on. It refuses a
+  second copy, and it says when a row is too large, or when the backup uses another database or a sequence as a default.
+  It is a first part of restoring these programs: nothing switches to the copy yet, and the panel does not use it
+  ([#1004](https://github.com/sokmo-io/sokmo/issues/1004)).
+- In MariaDB, the test of a backup keeps the comments inside routines
+  ([#1004](https://github.com/sokmo-io/sokmo/issues/1004)).
 - Personal logins can read a restored PostgreSQL database before the switch. Writers can change data only in the live
   database, with their rights ready as soon as the names change. A copy that cannot open for reading no longer blocks
   a restore, a switch or a new login. Extra write rights keep the old database closed to personal logins and

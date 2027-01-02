@@ -270,8 +270,8 @@ impl<H: Host> Jobs<'_, H> {
         } else if request.database.kind == DatabaseKind::Postgresql {
             restore::clear(self.host, &request.id, &request.database)?
         } else if mysql::left(self.host, &request.id)? {
-            // Neither its account nor its copy says for which site the job worked. The next job removes the
-            // account, and the copy with it.
+            // The account of a test does not say for which site it worked. The next job removes it with its copy.
+            // That of a copy that stays does, and nothing here reads it yet.
             Cleared::Unproven
         } else {
             Cleared::Gone
@@ -453,12 +453,7 @@ impl<H: Host> Jobs<'_, H> {
         upload: Option<&Upload>,
     ) -> Result<Option<JobProblem>> {
         let id = status.id.clone();
-        let mysql = Mysql {
-            host: self.host,
-            bin: "/usr/bin",
-            id: &id,
-            database,
-        };
+        let mysql = Mysql::of(self.host, &id, database);
         let Ok(source) = mysql.prepare() else {
             return Ok(Some(JobProblem::DumpFailed));
         };
@@ -504,14 +499,14 @@ impl<H: Host> Jobs<'_, H> {
         };
         let id = status.id.clone();
         let tested = match work {
-            JobWork::RestoreDatabase { database, download, .. } if database.kind != DatabaseKind::Postgresql => {
-                let mysql = Mysql {
-                    host: self.host,
-                    bin: "/usr/bin",
-                    id: &id,
-                    database,
-                };
-                Some(mysql.test(status, download, &mut |status| self.write(status)))
+            JobWork::RestoreDatabase {
+                database,
+                download,
+                keep_as,
+                ..
+            } if database.kind != DatabaseKind::Postgresql => {
+                let mysql = Mysql::of(self.host, &id, database);
+                Some(mysql.restore(status, download, keep_as.as_deref(), &mut |s| self.write(s)))
             }
             _ => None,
         };

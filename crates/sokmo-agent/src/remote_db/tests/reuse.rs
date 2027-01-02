@@ -327,6 +327,25 @@ fn a_copy_or_a_personal_login_left_in_postgresql_keeps_the_name() -> Result<()> 
 }
 
 #[test]
+fn a_copy_left_in_mysql_or_mariadb_keeps_the_name() -> Result<()> {
+    for kind in [Mysql, Mariadb] {
+        for mark in ["sokmo:old:%", "sokmo-restore:old:%", "sokmo-plan:old:%"] {
+            let answer = |sql: &str| {
+                let looks = sql.contains(&format!("LIKE '{mark}'"));
+                Ok(if looks { "copy\n" } else { FREE }.into())
+            };
+            let server = Server {
+                catalogue: Some(&answer),
+                ..Server::new(kind)
+            };
+            server.refused();
+            assert_eq!(server.questions.get(), 1);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn even_a_locked_account_on_another_host_keeps_the_name() -> Result<()> {
     for kind in [Mysql, Mariadb] {
         let account = |sql: &str| {
@@ -402,6 +421,18 @@ fn every_mysql_or_mariadb_host_counts_even_after_the_database_goes() -> Result<(
         ask(&format!("CREATE USER 'shop_report'@'{host}' ACCOUNT LOCK"))?;
         server.refused();
         ask(&format!("DROP USER 'shop_report'@'{host}'"))?;
+    }
+    for mark in ["sokmo", "sokmo-restore", "sokmo-plan"] {
+        let mark = format!("{mark}:old:shop_report_restored_20270103_040506");
+        let identity = match kind {
+            Mariadb => format!("IDENTIFIED VIA unix_socket AS 'root' OR unix_socket AS '{mark}'"),
+            _ => format!("COMMENT '{mark}'"),
+        };
+        ask(&format!(
+            "CREATE USER '019b4d3c7a007c3e9b1a0123456789ab'@'localhost' {identity}"
+        ))?;
+        server.refused();
+        ask("DROP USER '019b4d3c7a007c3e9b1a0123456789ab'@'localhost'")?;
     }
     server.request()
 }
