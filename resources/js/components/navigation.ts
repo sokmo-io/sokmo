@@ -63,7 +63,7 @@ export const groups: NavLink[][] = [
         },
         { label: 'Projects', href: '/projects', icon: 'folder', match: ['/projects'] },
         {
-            label: 'Deploys',
+            label: 'Deployments',
             href: '/deployments',
             icon: 'deploy',
             match: ['/deployments'],

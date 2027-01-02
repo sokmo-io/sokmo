@@ -67,7 +67,7 @@ restored release fails, the message and the site card say so. That check alone c
 problem is on the server or at the public address.
 
 If the command after going live fails, the release stays live. The **Deploy succeeded** message, the
-**Deploys** list and the **Releases** card on the site page all link to the failed step in the log.
+**Deployments** list and the **Releases** card on the site page all link to the failed step in the log.
 
 ## When something comes and goes
 

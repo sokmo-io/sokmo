@@ -155,7 +155,7 @@ export default function DeploymentsIndex(props: DeploymentsIndexPageProps) {
     if (nothing && !filtering && !newer_page && !new URLSearchParams(url.split('?')[1]).has('cursor')) {
         return (
             <>
-                <PageHeader title="Deploys" />
+                <PageHeader title="Deployments" />
                 <ProjectFilter project={project} />
                 {run && buildStep(run)?.key !== 'deploy' ? (
                     <FirstRunEmpty run={run} art="deploys" title="No deploys yet">
@@ -190,7 +190,7 @@ export default function DeploymentsIndex(props: DeploymentsIndexPageProps) {
 
     return (
         <>
-            <PageHeader title="Deploys" description={roomy && about} actions={roomy && deployButton()} />
+            <PageHeader title="Deployments" description={roomy && about} actions={roomy && deployButton()} />
 
             <div role="search" aria-label="Filter deploys" className="flex flex-wrap items-center gap-2">
                 <FilterSheet

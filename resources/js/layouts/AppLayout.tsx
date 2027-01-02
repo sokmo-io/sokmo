@@ -241,7 +241,7 @@ function useGlobalHotkeys() {
     useHotkey('g o', () => router.visit('/'), { description: 'Overview', group: 'Go to' });
     useHotkey('g s', () => router.visit('/sites'), { description: 'Sites', group: 'Go to' });
     useHotkey('g v', () => router.visit('/servers'), { description: 'Servers', group: 'Go to' });
-    useHotkey('g p', () => router.visit('/deployments'), { description: 'Deploys', group: 'Go to' });
+    useHotkey('g p', () => router.visit('/deployments'), { description: 'Deployments', group: 'Go to' });
     useHotkey('g b', () => router.visit('/storage'), { description: 'Storage', group: 'Go to' });
     useHotkey('g h', () => router.visit('/github'), { description: 'GitHub', group: 'Go to', enabled: manage });
     useHotkey('g a', () => router.visit('/agents'), { description: 'AI clients', group: 'Go to' });
@@ -263,7 +263,7 @@ const pageTitles: Record<string, string> = {
     'Sites/Index': 'Sites',
     'Sites/Create': 'Create a site',
     'Sites/Protection': 'Protection',
-    'Deployments/Index': 'Deploys',
+    'Deployments/Index': 'Deployments',
     'Backups/Index': 'Backups',
     'Connections/Index': 'Connections',
     'Storage/Index': 'Storage',

@@ -311,7 +311,7 @@ pub async fn index(
         .collect();
     let finished = listed_deployments(&finished).await?;
 
-    head::merge(Head::new().title("Deploys"));
+    head::merge(Head::new().title("Deployments"));
 
     Ok(inertia::render(
         "Deployments/Index",

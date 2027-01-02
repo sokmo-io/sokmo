@@ -7,6 +7,9 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**The page Deploys is now called Deployments,** the name that it already had in the menu of a site. Its address stays the
+same ([#1410](https://github.com/sokmo-io/sokmo/issues/1410)).
+
 **The font for code is for code only.** Commits, addresses and commands keep it. States, times and counts are in the
 normal font, so they are easier to read ([#1409](https://github.com/sokmo-io/sokmo/issues/1409)).
 
