@@ -6,6 +6,7 @@ use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
 use laravel::{db, queue};
+use serde_json::json;
 
 use crate::server_builds::{FIRST, SECOND, build_of, deliver, github, head, push, shop, team};
 
@@ -495,5 +496,30 @@ async fn commits_that_begin_alike_are_told_apart(app: Application) -> laravel::R
         .map(|push| push.state)
         .collect();
     assert_eq!(states, [PushState::Waiting, PushState::Nothing]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_deployments_page_shows_the_pushes_and_other_tabs_do_not_ask(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, team) = team().await?;
+    let site = shop(&team).await?;
+    deliver(&app, "p-1", &push(&site, "next", FIRST, at(0)))
+        .await
+        .assert_ok();
+    let page = format!("/sites/{}", site.public_id);
+    app.get(format!("{page}/deployments"))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .has_count("pushes", 1)
+        .equals("pushes.0.sha", &FIRST[..7])
+        .equals("pushes.0.state", "nothing")
+        .equals("pushes.0.text", "This push went to next. The site deploys main.");
+    app.get(page)
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("pushes", json!(null));
     Ok(())
 }

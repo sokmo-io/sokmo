@@ -1,10 +1,12 @@
 mod creation;
 mod deployments;
+mod page;
 mod tabs;
 mod workers;
 
 pub use creation::create;
 use deployments::recent_deployments;
+use page::SitePage;
 use tabs::{SiteAddress, SiteTab, moved};
 use workers::{daemons, refuse_workers};
 
@@ -27,7 +29,7 @@ use crate::actions::browser_values;
 use crate::actions::database_answers::SiteDatabaseStopped;
 use crate::actions::environments::PlainSettings;
 use crate::actions::health::Unchecked;
-use crate::actions::horizon::{HorizonChoice, HorizonNow};
+use crate::actions::horizon::HorizonNow;
 use crate::actions::log_channels::AppOutput;
 use crate::actions::php_extensions::SiteExtensions;
 use crate::actions::php_settings::PhpValues;
@@ -59,7 +61,7 @@ use crate::http::handlers::site_database_passwords::PasswordChange;
 use crate::http::handlers::site_database_people::DatabaseLogins;
 use crate::http::handlers::site_domains::SiteDomains;
 use crate::http::handlers::site_php::SitePhp;
-use crate::http::handlers::site_redis::{RedisChangeRow, RedisNow, SiteRedisPage};
+use crate::http::handlers::site_redis::{RedisChangeRow, RedisNow};
 use crate::http::handlers::site_ssh_keys::SshAccess;
 use crate::http::outages::OutageRow;
 use crate::http::php_sites::{PhpChoices, PhpFilter, PhpQuery};
@@ -72,7 +74,7 @@ use crate::http::site_protection::SiteProtection;
 use crate::jobs::SetUpSite;
 use crate::models::{
     AuditLog, HealthCheck, OUT_OF_REACH, PULSE_LENGTH, Project, Runtime, Server, ServerMetric, ServerStatus,
-    SetupStatus, Site, SitePolicy, SiteStatus, StorageOption, Team, TeamRole, User, VisitorAnswer, shown_teams,
+    SetupStatus, Site, SitePolicy, SiteStatus, StorageOption, Team, User, VisitorAnswer,
 };
 use crate::support::writes::boxed_transaction;
 
@@ -553,6 +555,7 @@ pub async fn show(
             releases_kept => inertia::lazy(page.callback(async |page| {
                 Ok::<_, laravel::Error>(crate::actions::releases::kept_on_page(page.site.id).await?.len())
             })),
+            pushes => inertia::lazy(page.callback(async move |page| page.pushes(tab).await)),
             rollback_target => inertia::lazy(page.callback(async |page| {
                 let target = crate::actions::deployments::rollback_on_page(&page.site).await?;
                 Ok::<_, laravel::Error>(target.map(|r| json!({
@@ -699,70 +702,6 @@ pub async fn show(
         },
     )
     .into_response())
-}
-
-/// Inertia resolves requested callbacks concurrently. Share their common queries within this request.
-struct SitePage {
-    site: Site,
-    user: User,
-    with_server: OnceCell<Site>,
-    role: OnceCell<Option<TeamRole>>,
-}
-
-impl SitePage {
-    fn callback<F, Fut>(self: &Arc<Self>, load: F) -> impl FnOnce() -> Fut + use<F, Fut>
-    where
-        F: FnOnce(Arc<Self>) -> Fut,
-    {
-        let page = self.clone();
-        move || load(page)
-    }
-
-    async fn with_server(&self) -> laravel::Result<&Site> {
-        self.with_server
-            .get_or_try_init(async || {
-                let mut site = self.site.clone();
-                site.load(Site::server).await?;
-                Ok(site)
-            })
-            .await
-    }
-
-    async fn redis(&self, tab: SiteTab) -> laravel::Result<Option<SiteRedisPage>> {
-        match tab {
-            SiteTab::Redis => SiteRedisPage::load(self.with_server().await?).await.map(Some),
-            _ => Ok(None),
-        }
-    }
-
-    async fn horizon(&self, tab: SiteTab) -> laravel::Result<Option<HorizonChoice>> {
-        match tab {
-            SiteTab::Settings | SiteTab::Queue => HorizonChoice::load(self.with_server().await?).await,
-            _ => Ok(None),
-        }
-    }
-
-    /// Which buttons the page shows comes from one look at the role. Each action asks its policy again.
-    async fn role(&self) -> laravel::Result<Option<TeamRole>> {
-        self.role
-            .get_or_try_init(async || {
-                let teams = shown_teams(self.user.id).await?;
-                Ok(teams
-                    .iter()
-                    .find(|team| team.team_id == self.site.team_id)
-                    .map(|team| team.role))
-            })
-            .await
-            .copied()
-    }
-
-    async fn can_manage(&self) -> laravel::Result<bool> {
-        Ok(self.role().await?.is_some_and(TeamRole::can_manage))
-    }
-
-    async fn can_deploy(&self) -> laravel::Result<bool> {
-        Ok(self.role().await?.is_some_and(TeamRole::can_deploy))
-    }
 }
 
 async fn pulse(site_id: u64) -> laravel::Result<Vec<PulseCheck>> {

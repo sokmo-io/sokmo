@@ -16,6 +16,7 @@ import { QueuePanel } from '@/pages/Sites/Queue';
 import { RedisPanel } from '@/pages/Sites/Redis';
 import { SettingsPanel } from '@/pages/Sites/Settings';
 import type { SiteShowPageProps } from '@/types/pages';
+import { Pushes } from './Pushes';
 import { Releases } from './Releases';
 
 interface Props {
@@ -138,7 +139,12 @@ export function SiteTabPanel(props: Props & { rollingBack: boolean }) {
         case 'overview':
             return null;
         case 'deployments':
-            return <Releases {...page} state={state} canDeploy={canDeploy} />;
+            return (
+                <>
+                    <Releases {...page} state={state} canDeploy={canDeploy} />
+                    {page.pushes && <Pushes key={site.id} site={site} pushes={page.pushes} />}
+                </>
+            );
         case 'logs':
             return <Logs {...props} locked={rollingBack} />;
         case 'environment':

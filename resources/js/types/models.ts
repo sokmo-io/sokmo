@@ -1375,6 +1375,18 @@ export interface DomainCheck extends DnsFacts {
     certificate?: CertificateReason | null;
 }
 
+/** A push to the repository of a site, and what came of it. */
+export interface SitePush {
+    /** The branch, or the tag when `decision` says so. */
+    ref_name: string;
+    /** A push that deletes a branch has none. */
+    sha: string | null;
+    received_at: string;
+    decision: string;
+    state: 'started' | 'waiting' | 'nothing';
+    text: string;
+}
+
 export interface DeploymentRow {
     release_id?: number;
     id: PublicId;

@@ -62,6 +62,7 @@ import type {
     ServerProgram,
     SiteArrival,
     SiteDetail,
+    SitePush,
     MissingExtension,
     NamedExtension,
     PhpExtensions,
@@ -965,6 +966,8 @@ export interface SiteShowPageProps {
     answers_week?: SiteAnswerTimes;
     answers_month?: SiteAnswerTimes;
     releases_kept: number;
+    /** The last pushes to its repository, newest first. Only on the Deployments tab. */
+    pushes?: SitePush[] | null;
     rollback_target: {
         release_id: number;
         live_id: number;
