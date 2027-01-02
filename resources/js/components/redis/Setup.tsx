@@ -11,7 +11,6 @@ import { sshCommand } from '@/components/Ident';
 import { FixDialog } from '@/components/server/FixDialog';
 import { Skeleton } from '@/components/Skeleton';
 import { StepRow } from '@/components/StepRow';
-import { cn } from '@/lib/cn';
 import {
     cannot,
     changedPlaces,
