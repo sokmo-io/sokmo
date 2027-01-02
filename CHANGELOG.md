@@ -518,9 +518,9 @@ at work after the panel is gone ([#1167](https://github.com/sokmo-io/sokmo/issue
 missing, and the way back stays. The name of the site is no longer typed
 ([#1169](https://github.com/sokmo-io/sokmo/issues/1169)).
 
-**A site says when its version of Laravel stops getting security fixes.** The page shows the version, such as Laravel 12.
-From two months before the last day it says until when, and after that day it warns. It is read when a new
-release is deployed, so a site shows it from its next release on. Nothing is changed or blocked ([#787](https://github.com/sokmo-io/sokmo/issues/787)).
+**Laravel security fixes.** The site overview now shows the last day of security fixes as soon as Sokmo knows it.
+In the last two months it asks you to update the app. After that day the site shows a warning. Choose
+**No more security fixes** in **Sites** to find the apps to update ([#787](https://github.com/sokmo-io/sokmo/issues/787)).
 
 **Backups and restores go on about two minutes after a crash of the panel.** Before, a crash at one exact moment could
 make one backup or restore wait for 31 minutes and other backups of the same team for 8.

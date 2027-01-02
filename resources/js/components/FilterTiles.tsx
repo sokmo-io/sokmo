@@ -16,6 +16,7 @@ interface Tile<T extends string> {
     value: T;
     label: string;
     count?: number;
+    full?: boolean;
     /** Before the label, such as the dot of a state. */
     mark?: ReactNode;
 }
@@ -33,6 +34,7 @@ export function FilterTiles<T extends string>({
     onChange: (value: T) => void;
 }) {
     const heading = useId();
+    const singles = options.filter((option) => !option.full).length;
     const { row, item } = useRovingFocus(options.some((option) => option.value === value) ? value : options[0].value);
     return (
         <div className="flex flex-col gap-2 border-t border-line-muted px-4 py-4 first:border-t-0 first:pt-0 sm:px-5">
@@ -43,7 +45,7 @@ export function FilterTiles<T extends string>({
                 {...row}
                 role="toolbar"
                 aria-labelledby={heading}
-                className={cn('grid grid-cols-2 gap-2', options.length % 2 === 1 && '[&>:first-child]:col-span-2')}
+                className={cn('grid grid-cols-2 gap-2', singles % 2 === 1 && '[&>:first-child]:col-span-2')}
             >
                 {options.map((option) => (
                     <button
@@ -54,6 +56,7 @@ export function FilterTiles<T extends string>({
                         onClick={() => onChange(option.value)}
                         className={cn(
                             'ui-press flex h-11 min-w-0 items-center gap-2 rounded-md border px-3 text-left text-[13px] text-fg transition-colors duration-100',
+                            option.full && 'col-span-2',
                             value === option.value
                                 ? 'border-accent-line bg-accent-muted font-medium'
                                 : 'border-line-strong/70 bg-subtle light:bg-panel',

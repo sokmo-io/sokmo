@@ -7,6 +7,7 @@ use app::models::{Release, Runtime, Site, SiteAppReading, Team, User};
 use app::services::github::GitHub;
 use laravel::model::update;
 use laravel::testing::prelude::*;
+use laravel::time::Timestamp;
 use sokmo_github::FakeHttpClient;
 
 const TOKEN: &str = r#"{"token":"ghs_test","expires_at":"2026-12-19T12:00:00Z"}"#;
@@ -263,6 +264,56 @@ async fn a_site_says_how_long_its_live_laravel_gets_security_fixes(app: Applicat
     let said = page().await;
     assert_eq!(said["laravel_major"], 14);
     assert!(said.get("laravel_support").is_none());
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_list_and_site_agree_on_the_last_day_and_after_a_laravel_upgrade(app: Application) -> laravel::Result<()> {
+    let (user, mut site, releases, http) = php_site(&app).await?;
+    let path = format!("/sites/{}", site.public_id);
+    let support = async || {
+        let page = app.get(&path).acting_as(&user).await;
+        page.assert_ok().assert_inertia().page().props["site"]["laravel_support"].clone()
+    };
+    let listed = async || {
+        let page = app.get("/sites").acting_as(&user).await;
+        page.assert_ok().assert_inertia().page().props["sites"][0].clone()
+    };
+
+    locked(&http, "v12.1.0");
+    read(&app, &site, &releases[1]).await;
+    for day in ["2027-02-23", "2027-02-24"] {
+        app.travel_to(format!("{day}T23:59:59Z").parse::<Timestamp>()?);
+        assert_eq!(support().await["state"], "ending");
+        assert!(listed().await.get("laravel_ended").is_none());
+    }
+    let open_since = laravel::now().timestamp().to_string();
+    app.travel_to("2027-02-25T00:00:00Z".parse::<Timestamp>()?);
+    // A list that stayed open hears of it too, although no row changed.
+    let open = app
+        .get("/sites")
+        .header("x-sokmo-since", open_since)
+        .acting_as(&user)
+        .await;
+    open.assert_inertia().equals("sites.0.laravel_ended", true);
+    assert_eq!(support().await["state"], "ended");
+    assert_eq!(listed().await["laravel_ended"], true);
+
+    let mut next = Release::factory().for_(Release::site, &site).create().await?;
+    update!(next {
+        github_installation_id: Some(77u64)
+    })
+    .await?;
+    locked(&http, "v13.0.1");
+    read(&app, &site, &next).await;
+    assert_eq!(listed().await["laravel_ended"], true);
+    update!(site { current_release: &next }).await?;
+    read(&app, &site, &next).await;
+    assert_eq!(
+        support().await,
+        json!({"until": "2028-03-17", "state": "supported", "newer": null})
+    );
+    assert!(listed().await.get("laravel_ended").is_none());
     Ok(())
 }
 

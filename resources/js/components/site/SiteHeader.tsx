@@ -23,6 +23,7 @@ import type { Readiness } from '@/lib/siteReadiness';
 import { lookFor, siteStatus } from '@/lib/status';
 import type { HealthCheck, SiteDetail } from '@/types/models';
 import type { SiteShowPageProps, SiteTab } from '@/types/pages';
+import { LaravelSecurity } from './LaravelSecurity';
 import { SiteAddress } from './SiteAddress';
 
 /** The pages about something else than the release. Beside backups, "Roll back" would even read as one of data. */
@@ -119,6 +120,7 @@ function SiteFacts({ site }: { site: SiteDetail }) {
                 )}
                 <DetailsToggle open={facts} controls="site-facts" onToggle={() => setFacts(!facts)} />
             </span>
+            <LaravelSecurity site={site} />
         </div>
     );
 }

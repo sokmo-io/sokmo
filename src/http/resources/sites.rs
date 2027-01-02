@@ -10,11 +10,12 @@ use serde::Serialize;
 use sokmo_engine::php::{LaravelSupport, laravel_support};
 
 use super::deployments::{note, release_sha};
+use crate::actions::app_readings::live_laravel;
 use crate::actions::build_frontends::has_one;
 use crate::actions::health::Unchecked;
 use crate::actions::php_versions::today;
 use crate::actions::server_builds::builds_here;
-use crate::actions::site_protection::{self, live_code};
+use crate::actions::site_protection;
 use crate::models::{
     BuildsOn, Deployment, GitHubApp, HealthCheck, OUT_OF_REACH, Project, ProtectionMode, Provider, Runtime,
     ServerStatus, SetupStatus, Site, SiteStatus, VisitorAnswer, VisitorQuestion,
@@ -255,7 +256,7 @@ async fn out_of_reach(site: &Site) -> laravel::Result<bool> {
 
 impl From<&Site> for SiteDetail {
     fn from(site: &Site) -> Self {
-        let laravel_major = live_code(site).and_then(|code| code.laravel_major);
+        let laravel_major = live_laravel(site);
         Self {
             laravel_major,
             laravel_support: laravel_major.and_then(|major| laravel_support(major, today())),

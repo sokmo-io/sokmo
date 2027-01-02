@@ -195,7 +195,7 @@ The PHP source deletes the old version at once: 8.4.28 answers 404 (M). So a cop
 - **How long:** the page shows how long the last restart of that server took. Before the first, "usually about a minute" (A). At 5 minutes per server, 20 servers end at about 05:10.
 - **Today's automatic restart** happens at 03:30 on every server that has it on, also on a database and its app servers together. The agent will set a different minute for each server between 03:30 and 05:00. That needs no panel.
 
-## 9. A new PHP version
+## 9. A new PHP or Laravel version
 
 **What would have broken us**
 
@@ -208,12 +208,18 @@ The PHP source deletes the old version at once: 8.4.28 answers 404 (M). So a cop
 
 All 13 packages exist for 8.5 and 8.6 on both Ubuntu versions, `redis` included, and all 14 for 8.3 and 8.4 (M).
 
-**The routine**
+**The routine for PHP**
 
 1. **Weekly, in CI:** on `ubuntu-24.04` and `ubuntu-26.04` runners, install the newest PHP the source has, also a test version. Run the sample app: install, deploy, rollback, workers, scheduler, change of version and back. Also compare the package list, the libraries against the pin, and warnings of PHP-FPM about our settings. A failure opens one issue, not one per week.
 2. **Release day:** one small change with the version, its dates, its packages and the oldest agent that knows it. Then a new agent and a new panel.
 3. **Within a day** servers install the agent. In the panel: "PHP 8.7 needs sokmo-agent 0.15.0. This server has 0.14.2. **Update the agent**."
 4. **A guide** in `docs/`, written by doing it for 8.7.
+
+**The routine for Laravel on PHP** ([#787](https://github.com/sokmo-io/sokmo/issues/787))
+
+1. **Weekly**, check the [Laravel support policy](https://laravel.com/docs/13.x/releases#support-policy) for a new major version or a changed date. Check the release notes of the newest major too. Use the last day of **security** fixes. Leave the date unknown until Laravel publishes it.
+2. **On release day**, add the major and its last day to `LARAVEL` in `crates/sokmo-engine/src/php.rs`, newest last. Update the policy link and the [table of supported versions](../supported-versions.md#laravel-on-php) in the same change. Keep older dates for sites still on those versions. A change of date follows the same steps. Only the panel needs a release.
+3. **Before publishing**, test the day before, the last day and the day after. Check the suggested upgrade and move the unknown-version test to a later major. Deploy the sample app with the new version in `composer.lock`. Check that the site shows the new date and leaves **No more security fixes**. Without the lock file neither page should give a warning.
 
 **Old and new together.** Servers update the agent by themselves; the panel waits for a person. So a new agent with an old panel is the normal case, and today it breaks: `PhpVersion` accepts only known versions, so a single "8.7" makes the whole answer of `php status` unreadable (C). An old panel must skip what it does not know and say "1 version this panel does not know". The same goes for new words in a job's status. This cannot be repaired later in panels that are already installed.
 

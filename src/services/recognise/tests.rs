@@ -460,6 +460,8 @@ fn the_main_version_of_laravel_in_a_php_app() {
     let composer = r#"{"require":{"laravel/framework":"<12"}}"#;
     let project = seen(&[("composer.json", composer), ("composer.lock", locked)]);
     assert_eq!(project.laravel_major, Some(10));
+    assert_eq!(project.locked_laravel_major(), Some(10));
+    assert_eq!(seen(&[("composer.json", composer)]).locked_laravel_major(), None);
     assert_eq!(seen(&[("Cargo.toml", CARGO_TOML)]).laravel_major, None);
 }
 
