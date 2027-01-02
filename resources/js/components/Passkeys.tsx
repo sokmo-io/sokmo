@@ -130,7 +130,7 @@ export function Passkeys({ keys, keepLast }: { keys: SavedPasskey[]; keepLast: b
                 )}
                 {supported ? (
                     <Button
-                        className="self-start"
+                        className="self-end"
                         variant="default"
                         icon="token"
                         disabled={keys.length >= 10}

@@ -1,6 +1,7 @@
 import { router } from '@inertiajs/react';
 import { useState } from 'react';
 
+import { ActionBar } from '@/components/ActionBar';
 import { ConfirmButton } from '@/components/Actions';
 import { Button } from '@/components/Button';
 import { Card, CardHeader, CardBody } from '@/components/Card';
@@ -89,7 +90,7 @@ export function RememberedDevices({ devices }: { devices: RememberedDevice[] }) 
                         )}
                     </ul>
                 )}
-                <div>
+                <ActionBar>
                     <ConfirmButton
                         variant="danger"
                         question="Sign out everywhere?"
@@ -102,7 +103,7 @@ export function RememberedDevices({ devices }: { devices: RememberedDevice[] }) 
                     >
                         Sign out everywhere
                     </ConfirmButton>
-                </div>
+                </ActionBar>
             </CardBody>
         </Card>
     );

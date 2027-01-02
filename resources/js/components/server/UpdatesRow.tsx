@@ -252,7 +252,7 @@ export function UpdatesRow({
     if (onFix && early) action = <FixButton onClick={() => onFix('updates')}>Get the install command</FixButton>;
     return (
         <div className="flex min-h-11 flex-col gap-1 px-4 py-2 sm:min-h-12 sm:flex-row sm:gap-4">
-            <dt className="lbl w-20 shrink-0 pt-1.5 sm:w-28 sm:pt-2">Updates</dt>
+            <dt className="w-20 shrink-0 pt-1 text-[12.5px] text-fg-muted sm:w-28 sm:pt-1.5">Updates</dt>
             <dd className="min-w-0 flex-1 text-[13px]">
                 <div className="flex min-h-8 flex-wrap items-center gap-x-3 gap-y-1.5">
                     {updates.state === 'unknown' && (

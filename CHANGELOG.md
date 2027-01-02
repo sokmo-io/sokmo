@@ -7,6 +7,9 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**Pages look more alike.** Cards stand the same distance apart on every page, names of rows are in normal letters, and
+the buttons on the Security page stand at the right ([#1407](https://github.com/sokmo-io/sokmo/issues/1407)).
+
 **Servers, sites and projects open faster from their lists.** The panel fetches a page when the pointer rests on its
 name, so the click only has to show it. When the sidebar folds, its links stay where they are, and search stands below
 them ([#1402](https://github.com/sokmo-io/sokmo/issues/1402)).

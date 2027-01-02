@@ -337,7 +337,7 @@ function Pending({ state, takesFocus }: { state: TwoFactorState; takesFocus: boo
                     </ol>
                     {state.secret && (
                         <div className="flex flex-col gap-1.5">
-                            <span id="secret-label" className="lbl">
+                            <span id="secret-label" className="text-[12.5px] text-fg-muted">
                                 Setup key
                             </span>
                             <div className="flex flex-wrap items-center gap-2">

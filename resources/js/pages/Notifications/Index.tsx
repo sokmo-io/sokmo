@@ -551,7 +551,7 @@ function ChannelCard({
 
     const hears = (
         <div className="flex flex-col gap-1.5 sm:pl-10">
-            <span className="lbl" title={hearsAll ? shownEvents.join(', ') : undefined}>
+            <span className="text-[12.5px] text-fg-muted" title={hearsAll ? shownEvents.join(', ') : undefined}>
                 {hearsAll
                     ? `Hears about every event (${eventTypes.length})`
                     : `Hears about ${shownEvents.length} of ${eventTypes.length}`}

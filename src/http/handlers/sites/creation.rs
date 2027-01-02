@@ -176,7 +176,7 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
         servers.push(option);
     }
 
-    head::merge(Head::new().title("New site"));
+    head::merge(Head::new().title("Create a site"));
 
     let github_connected = GitHubApp::connected(user.current_team_id).await?;
     let mut props = props! {

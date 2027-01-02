@@ -1088,12 +1088,12 @@ function DiaryRow({ entry, href, open, onToggle, onPick, ...keys }: DiaryRowProp
     const chip = tone !== 'ok' && (
         <span
             className={cn(
-                'inline-flex h-[18px] items-center gap-1.5 rounded-full px-1.5 text-[11px] font-medium capitalize',
+                'inline-flex h-[18px] items-center gap-1.5 rounded-full px-1.5 text-[11px] font-medium',
                 resultChip[tone],
             )}
         >
             <i aria-hidden="true" className="size-1.5 rounded-full bg-current" />
-            {entry.result.replace(/_/g, ' ')}
+            <span className="inline-block first-letter:uppercase">{entry.result.replace(/_/g, ' ')}</span>
         </span>
     );
     if (onPick) {
@@ -1251,7 +1251,7 @@ function EntryFacts({ entry }: { entry: AuditEntry }) {
             <dl className="grid grid-cols-[5.5rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-[12px]">
                 {rows.map((row) => (
                     <Fragment key={row.label}>
-                        <dt className="lbl pt-0.5">{row.label}</dt>
+                        <dt className="text-fg-muted">{row.label}</dt>
                         <dd className="min-w-0 text-fg [overflow-wrap:anywhere]">{row.value}</dd>
                     </Fragment>
                 ))}

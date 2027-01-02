@@ -120,7 +120,7 @@ export function HostKeyCard({ server, mismatch }: { server: ServerDetail; mismat
 
                 {fingerprint ? (
                     <div className="flex flex-col gap-1.5">
-                        <span id="fingerprint-label" className="lbl">
+                        <span id="fingerprint-label" className="text-[12.5px] text-fg-muted">
                             {mismatch ? 'The key Sokmo trusts' : 'Fingerprint'}
                         </span>
                         <div className="flex flex-wrap items-start gap-2">

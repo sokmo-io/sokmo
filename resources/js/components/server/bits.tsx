@@ -72,7 +72,9 @@ export function InfoRow({
                 tall ? 'flex-col gap-1 sm:flex-row' : 'items-center gap-3',
             )}
         >
-            <dt className={cn('lbl w-20 shrink-0 sm:w-28', tall && 'pt-1.5 sm:pt-2')}>{label}</dt>
+            <dt className={cn('w-20 shrink-0 text-[12.5px] text-fg-muted sm:w-28', tall && 'pt-1 sm:pt-1.5')}>
+                {label}
+            </dt>
             <dd className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-4 gap-y-2 text-[13px]">
                 <span className="min-w-0">{children}</span>
                 {action && <span className="ml-auto">{action}</span>}

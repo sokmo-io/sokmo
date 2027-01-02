@@ -117,7 +117,7 @@ export default function SitesCreate(page: SiteCreatePageProps) {
         <>
             <PageHeader
                 icon="site"
-                crumbs={[{ label: 'Sites', href: '/sites' }, { label: 'New site' }]}
+                crumbs={[{ label: 'Sites', href: '/sites' }, { label: 'Create a site' }]}
                 title="Create a site"
             />
             {!page.site_names.length && <FirstSiteWay at={page.servers.some(isReady) ? 1 : 0} />}

@@ -593,7 +593,7 @@ fn the_example_environment_gives_names_and_no_values() {
     assert_eq!((environment.asked.len(), environment.more), (12, 28));
 }
 
-/// What the page "New site" and the card of the first deploy say, which is the same.
+/// What the page "Create a site" and the card of the first deploy say, which is the same.
 fn asked(example: &str) -> Vec<String> {
     let environment = seen(&[("Cargo.toml", CARGO_TOML), (".env.example", example)])
         .environment

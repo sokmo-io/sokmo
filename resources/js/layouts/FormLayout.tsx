@@ -22,8 +22,8 @@ export function FormLayout({ children, aside, asideAt = 'xl', asideFirst = false
                 'grid min-w-0 grid-cols-1 items-start',
                 Boolean(aside) &&
                     (asideAt === '2xl'
-                        ? 'gap-3.5 2xl:grid-cols-[minmax(0,1fr)_21rem] 2xl:gap-6'
-                        : 'gap-3.5 xl:grid-cols-[minmax(0,1.75fr)_minmax(19rem,1fr)] xl:gap-6'),
+                        ? 'gap-3.5 2xl:grid-cols-[minmax(0,1fr)_21rem]'
+                        : 'gap-3.5 xl:grid-cols-[minmax(0,1.75fr)_minmax(19rem,1fr)]'),
                 level && 'xl:items-stretch xl:*:*:grow',
             )}
         >
