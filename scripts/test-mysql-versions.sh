@@ -7,6 +7,9 @@
 #   scripts/test-mysql-versions.sh --throwaway [version...]
 #
 # 8.4 and 9.7 are MySQL, 11.8 and 12.3 are MariaDB. MySQL needs a processor of the kind amd64.
+#
+# Where the sources of the packages cannot be reached, SOKMO_TEST_MYSQL_UNPACKED names a folder that has the
+# unpacked packages of each version, such as <folder>/9.7/usr/sbin/mysqld. Then nothing is installed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -41,6 +44,7 @@ data=$work/data
 pid=
 stop() {
     [ -n "$pid" ] || return 0
+    touch "$work/stopped"
     sudo "$admin" --no-defaults --protocol=socket "--socket=$socket" shutdown || sudo pkill -x 'mysqld|mariadbd' || true
     wait "$pid" || true
     pid=
@@ -71,21 +75,40 @@ unpack() { # <version> <what its line of the source says> <package…>
     done
 }
 
-for version in ${mysql[@]+"${mysql[@]}"}; do
-    add_source mysql https://repo.mysql.com/apt/ubuntu/ "$suite" "mysql-$version-lts"
-done
-for version in ${mariadb[@]+"${mariadb[@]}"}; do
-    add_source mariadb "https://deb.mariadb.org/$version/ubuntu/" "$suite" main
-done
-sudo apt-get update -q >/dev/null
-# What the programs need of Ubuntu.
-sudo apt-get install -y -q libaio1t64 libmecab2 libnuma1 liburing2 >/dev/null
-for version in ${mysql[@]+"${mysql[@]}"}; do
-    unpack "$version" "/mysql-$version-lts" mysql-community-{client,client-core,client-plugins,server-core}
-done
-for version in ${mariadb[@]+"${mariadb[@]}"}; do
-    unpack "$version" "deb.mariadb.org/$version/" libmariadb3 mariadb-{client,client-core,server,server-core}
-done
+# Starts the server again when a test stopped it, as systemd does.
+serve() { # <command…>
+    rm -f "$work/stopped"
+    while [ ! -e "$work/stopped" ]; do
+        sudo "$@" 2>>"$work/log" || true
+        sleep 0.2
+    done
+}
+
+get_packages() {
+    local version
+    for version in ${mysql[@]+"${mysql[@]}"}; do
+        add_source mysql https://repo.mysql.com/apt/ubuntu/ "$suite" "mysql-$version-lts"
+    done
+    for version in ${mariadb[@]+"${mariadb[@]}"}; do
+        add_source mariadb "https://deb.mariadb.org/$version/ubuntu/" "$suite" main
+    done
+    sudo apt-get update -q >/dev/null
+    # What the programs need of Ubuntu.
+    sudo apt-get install -y -q libaio1t64 libmecab2 libnuma1 liburing2 >/dev/null
+    for version in ${mysql[@]+"${mysql[@]}"}; do
+        unpack "$version" "/mysql-$version-lts" mysql-community-{client,client-core,client-plugins,server-core}
+    done
+    for version in ${mariadb[@]+"${mariadb[@]}"}; do
+        unpack "$version" "deb.mariadb.org/$version/" libmariadb3 mariadb-{client,client-core,server,server-core}
+    done
+}
+if [ -n "${SOKMO_TEST_MYSQL_UNPACKED:-}" ]; then
+    for version in "$@"; do
+        ln -s "$(realpath "$SOKMO_TEST_MYSQL_UNPACKED")/$version" "$work/$version"
+    done
+else
+    get_packages
+fi
 
 # Built once, and run as root: the accounts of a job let in only root of the server.
 export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo -E" CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER="sudo -E"
@@ -102,7 +125,7 @@ start_mysql() { # <version>
     printf '%s\n' "INSTALL PLUGIN auth_socket SONAME 'auth_socket.so';" \
         "ALTER USER 'root'@'localhost' IDENTIFIED WITH auth_socket;" >"$work/first.sql"
     sudo "$root/usr/sbin/mysqld" "${options[@]}" --initialize-insecure 2>"$work/log"
-    sudo "$root/usr/sbin/mysqld" "${options[@]}" "--init-file=$work/first.sql" 2>>"$work/log" &
+    serve "$root/usr/sbin/mysqld" "${options[@]}" "--init-file=$work/first.sql" &
     pid=$!
 }
 start_mariadb() { # <version>
@@ -111,9 +134,9 @@ start_mariadb() { # <version>
     # Its package makes the first data this way too.
     sudo "$programs/mariadb-install-db" --no-defaults --user=root "--basedir=$root/usr" "--datadir=$data" \
         --auth-root-authentication-method=socket --auth-root-socket-user=root --skip-test-db 2>&1 | tee "$work/log" >/dev/null
-    sudo "$root/usr/sbin/mariadbd" --no-defaults --user=root "--basedir=$root/usr" "--datadir=$data" \
+    serve "$root/usr/sbin/mariadbd" --no-defaults --user=root "--basedir=$root/usr" "--datadir=$data" \
         "--plugin-dir=$root/usr/lib/mysql/plugin" "--lc-messages-dir=$root/usr/share/mysql" \
-        --skip-networking --skip-log-bin "--socket=$socket" "--pid-file=$folder/mysqld.pid" 2>>"$work/log" &
+        --skip-networking --skip-log-bin "--socket=$socket" "--pid-file=$folder/mysqld.pid" &
     pid=$!
 }
 start() { # <program> <version>
@@ -133,18 +156,23 @@ start() { # <program> <version>
 failed=()
 # Each version has the backups of the ones before it. At the end the first one gets those of all others.
 test_with() { # <program> <version…>
-    local version program=$1
+    local version program=$1 skip
     shift
     [ $# -gt 0 ] || return 0
     # A backup of one program is not for the other.
     export SOKMO_TEST_DUMPS=$work/dumps-$program
     mkdir "$SOKMO_TEST_DUMPS"
-    for version in "$@" "$1"; do
+    for version in "$@" again; do
+        skip=()
+        # The second time is only about the backups of the others.
+        if [ "$version" = again ]; then
+            version=$1 skip=(--skip real::beside)
+        fi
         echo "== $program $version"
         start "$program" "$version"
-        SOKMO_TEST_MYSQL_BIN=$programs \
+        SOKMO_TEST_MYSQL_BIN=$programs SOKMO_TEST_MYSQL_DATA=$data \
             cargo test --locked -p sokmo-agent --bins -- jobs::mysql::real remote_db::tests::reuse::every_mysql \
-            --ignored --nocapture --test-threads=1 ||
+            --ignored --nocapture --test-threads=1 ${skip[@]+"${skip[@]}"} ||
             failed+=("$program $version")
         stop
     done

@@ -130,6 +130,18 @@ Settled 2026-12-24, with sokmo-agent 0.15.0 ([#50](https://github.com/sokmo-io/s
 - **A dump of a newer main version is refused.** MySQL does not promise that it reads.
 - **No limit for a lock.** `mysqldump` waits behind a long `ALTER TABLE` as long as the job may run. Deploys stop the backup first, so this is only about changes by hand.
 
+### What a restore beside the live database can rely on
+
+The panel cannot restore MySQL or MariaDB yet ([#1004](https://github.com/sokmo-io/sokmo/issues/1004)). These answers came first. The tests in `crates/sokmo-agent/src/jobs/mysql/real/beside/` ask for them on MySQL 8.4 and 9.7 and MariaDB 11.8 and 12.3, and `scripts/test-mysql-versions.sh` runs them.
+
+- **The account that loaded the copy stays, locked.** It owns every view, trigger, routine and event in the copy, and they work without anybody coming in as it, also after a restart. It needs the rights that they use, so it keeps its rights on the copy, and it has none anywhere else. If it is dropped, everything with `SQL SECURITY DEFINER` stops. The next job removes a copy whose account still has the mark of a job.
+- **Nothing of a copy is called as root.** A routine with `SQL SECURITY INVOKER` has the rights of its caller.
+- **A lock ends no session, and neither does `REVOKE`** for one that has the database open. Only closing it does.
+- **Events can come in switched off,** when each `ENABLE` in the dump becomes `DISABLE`. The list of those that were on has to be kept outside the database. `ALTER EVENT` must name the `DEFINER`, or the event belongs to root from then on. When all statements are done again after a cut, the end is right, and no event is on in both databases if the old ones go off first. An event for one moment is different: loaded after its moment it is gone, and switched on after its moment it runs at once.
+- **The old name can stay in the copy.** The body of a routine, trigger or event can hold it, and a search finds it there when a dot follows. Nobody finds a name that a routine puts together itself. It fails with the rights of the locked account, and with those of the app once the app has lost the old database.
+- **What a dump cannot bring back** is lost in the backup itself: all but six digits of a `FLOAT`, and the plain backslash in a column with the character set `sjis`. Only a sum of the bytes on the server shows it, because a second dump of the copy is the same text.
+- **What does not load with the client and the limits of today:** a row that is larger as text than `max_allowed_packet`, a view or a foreign key into another database, and in MariaDB a column that takes its default from a sequence. MariaDB's client also takes comments out of routines, unless it is started with `--comments`.
+
 ## 6. Alerts
 
 Three events on the existing channels: **Backup failed** (after the second try), **No good backup** for 2 days, and **Restore test failed**. One message follows when a copy in the place of the schedule works again. "No good backup" looks only at the date of the last good one, so it also covers a stopped queue or an unreachable server. Backups never pause after failures; this replaces the pause in the December plan. A panel that is down cannot send alerts.

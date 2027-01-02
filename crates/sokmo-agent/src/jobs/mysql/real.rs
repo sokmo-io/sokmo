@@ -1,6 +1,7 @@
 //! With a real MySQL or MariaDB, which `scripts/test-mysql-versions.sh` starts: its root is the current
-//! user, over the socket that the programs know. `SOKMO_TEST_MYSQL_BIN` has the folder of the programs, and
-//! `SOKMO_TEST_DUMPS` one for the backups that another version reads.
+//! user, over the socket that the programs know. `SOKMO_TEST_MYSQL_BIN` has the folder of the programs,
+//! `SOKMO_TEST_MYSQL_DATA` the one of the data, and `SOKMO_TEST_DUMPS` one for the backups that another
+//! version reads. The tests change nothing in a server whose data is in another folder.
 
 use std::cell::RefCell;
 use std::fs;
@@ -16,6 +17,8 @@ use super::super::restore::tests::{Storage, download, seal, status};
 use super::tests::packed;
 use super::*;
 use crate::host::System;
+
+mod beside;
 
 const ID: &str = "019b4d3c-7a00-7c3e-9b1a-0123456789ab";
 const SHOP: &str = "sokmo_test_shop";
@@ -124,10 +127,18 @@ struct Fixture {
     _alone: MutexGuard<'static, ()>,
 }
 
+/// Whether the script made this server for the tests. Any other one can hold the data of somebody.
+fn made_for_tests(host: &Real) -> bool {
+    let made = std::env::var("SOKMO_TEST_MYSQL_DATA").unwrap_or_default();
+    let here = ask(host, "SELECT @@datadir;").unwrap();
+    !made.is_empty() && here.trim().trim_end_matches('/') == made
+}
+
 impl Fixture {
     fn new() -> Self {
         static ALONE: Mutex<()> = Mutex::new(());
         let host = Real::new();
+        assert!(made_for_tests(&host), "this server was not made for the tests");
         let kind = host.kind();
         let more = if kind == DatabaseKind::Mariadb {
             MORE_OF_MARIADB
