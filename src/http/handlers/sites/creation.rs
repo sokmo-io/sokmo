@@ -18,8 +18,8 @@ use crate::http::handlers::{local_server, servers::setup};
 use crate::http::resources::METRICS_FRESH_SECONDS;
 use crate::http::server_programs::DatabaseHost;
 use crate::models::{
-    GitHubApp, KeptDatabase, Server, ServerComposer, ServerMetric, ServerPair, ServerProgram, ServerStatus,
-    SetupStatus, Site, SiteDatabaseLogin, SitePolicy, User,
+    GitHubApp, Installation, KeptDatabase, Server, ServerComposer, ServerMetric, ServerPair, ServerProgram,
+    ServerStatus, SetupStatus, Site, SiteDatabaseLogin, SiteMove, SitePolicy, User,
 };
 
 #[derive(Serialize)]
@@ -199,6 +199,7 @@ struct Choices {
     public_ids: HashMap<u64, Uuid>,
     pairs: HashMap<u64, u64>,
     taken: HashMap<u64, BTreeSet<String>>,
+    installations: HashMap<u64, Vec<Installation>>,
     composers: Vec<ServerComposer>,
     newest_composer: Option<String>,
     redis: HashMap<u64, Offer>,
@@ -225,7 +226,14 @@ impl Choices {
             .filter(KeptDatabase::server_id.is_in(public_ids.keys().copied().collect::<Vec<_>>()))
             .get()
             .await?;
-        let taken = names_in_use(team_servers, kept).await?;
+        let mut taken = names_in_use(team_servers, kept).await?;
+        let installations = SiteMove::installations(&public_ids.keys().copied().collect::<Vec<_>>()).await?;
+        for (&id, copies) in &installations {
+            taken
+                .entry(id)
+                .or_default()
+                .extend(copies.iter().flat_map(Installation::names));
+        }
         let composers = ServerComposer::query()
             .filter(ServerComposer::server_id.is_in(public_ids.keys().copied().collect::<Vec<_>>()))
             .get()
@@ -239,6 +247,7 @@ impl Choices {
             public_ids,
             pairs,
             taken,
+            installations,
             composers,
             newest_composer,
             redis,
@@ -274,6 +283,7 @@ impl Choices {
         if let Some(offer) = &mut offer {
             offer.php_full = php_full(offer.kept_with_this());
         }
+        let copies = self.installations.remove(&server.id).unwrap_or_default();
         ServerOption {
             runs_panel: server.runs_panel,
             local_setup: None,
@@ -297,6 +307,7 @@ impl Choices {
                 .iter()
                 .filter(|site| site.setup_status == SetupStatus::Ok)
                 .filter_map(|site| site.php_version.clone())
+                .chain(copies.iter().filter_map(Installation::installed_php))
                 .collect(),
             project_id: server.project.public_id,
             role: server.role,
@@ -305,7 +316,11 @@ impl Choices {
             database_server_id: database_server.and_then(|id| self.public_ids.get(&id).copied()),
             site_users: shared_users(server),
             users_refusal: users_refusal(server),
-            taken_slugs: sites.iter().map(|site| site.slug.clone()).collect(),
+            taken_slugs: sites
+                .iter()
+                .map(|site| site.slug.clone())
+                .chain(copies.into_iter().map(|copy| copy.slug))
+                .collect(),
             taken_names,
             ip_address: server.ip_address,
             id: server.public_id,

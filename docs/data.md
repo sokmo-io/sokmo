@@ -10,6 +10,7 @@ years as on the first day, so every kind of data has a limit, or a reason not to
 | Deploys, with the output of their steps | 1 year, and always the last 50 of each site and those of releases that are still on the server |
 | Releases (which commit, when) | 1 year after their last deploy is gone. The live one and those on the server always stay |
 | Builds on a server: memory, how they ended, who stopped one | As long as their deploy |
+| Site moves, including the user, folder, database name, port, domains and PHP version of an installation left behind | Until the team is removed, even after the site is gone |
 | Commands of a site and its sign-in for private packages, encrypted | Until somebody removes them. They go with the site |
 | The commands that a deploy began with, encrypted | As long as the deploy, also after somebody removed them from the site: its log hides their lines |
 | Backups | For the days you choose (7, 14, 30 or 90), and always the last 3 good ones. Copies you made yourself stay until you delete them |
@@ -67,10 +68,12 @@ that name only when Sokmo sends a new job. If the panel has no record of sending
 ## After a site is removed
 
 Gone from the panel at once: the site, its settings and `.env`, its deploys, releases, checks, outages, incidents, icon,
-and its place on status pages. Gone from the server: its files, its workers, and its Linux user when no other site uses it.
+and its place on status pages. Gone from the current server: its files, its workers, and its Linux user when no other site uses it.
 
 What stays:
 
+- **Installations left by a move.** The panel keeps the site identifiers, the names, the port and the domains in use, and the PHP version.
+  The record contains no passwords or keys. Removing the site leaves these installations alone.
 - **The database**, unless you choose to delete it too. It stays on its server with its login switched off. The logins that
   you made for people and tools are deleted in any case. The panel remembers its name, its domain and the day: the
   **Databases** page of the server lists it, and a new site gets another name, such as `shop_2`. A SQLite database is a file of the site, so it goes with the site.
@@ -118,6 +121,9 @@ you can add it again. Otherwise the name stays under **Not finished**. Choose **
 
 The panel forgets the server, its readings and its setup. Nothing on the server itself changes: it goes on running with
 your sites, the agent and the panel's SSH key, until you delete it at its provider. Backups and diary lines stay as above.
+The removal dialog lists the folders left by site moves. Removing the server leaves those folders on the machine
+and clears the link to the server in the move history.
+
 A server that no longer answers can be removed together with its sites. Then the panel forgets those too. If one of them
 keeps its database on another server, Sokmo closes its login there. The data stays, but a site that still runs stops
 working. The dialog names these sites first. While that server does not answer, Sokmo keeps the name of the login and the

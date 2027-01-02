@@ -70,6 +70,9 @@ pub async fn store(
     if !server_builds::builds_here(&site) {
         invalid!(build => "This site builds with GitHub Actions now. Push a commit, or change it in its settings.");
     }
+    if build.server_id != Some(site.server_id) && (input.memory_mib.is_some() || input.extension.is_some()) {
+        invalid!(build => "This build ran on another server. Check the current build settings before trying again.");
+    }
     let mut help = Help::Nothing;
     if let Some(memory_mib) = input.memory_mib {
         let server = Server::find_or_fail(site.server_id).await?;
@@ -148,6 +151,8 @@ pub async fn destroy(
 
 #[derive(Serialize)]
 pub struct DeploymentBuild {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    another_server: bool,
     state: BuildState,
     waits_for: Option<WaitsFor>,
     can_stop: bool,
@@ -207,12 +212,13 @@ impl DeploymentBuild {
         };
         let problem = build.problem.as_ref().map(|problem| problem.0.clone());
         let offer = match (&problem, build.server_id) {
-            (Some(trouble), Some(id)) => offer(trouble, &build, site, Memory::of(id).await?),
+            (Some(trouble), Some(id)) if id == site.server_id => offer(trouble, &build, site, Memory::of(id).await?),
             _ => None,
         };
         let server = Server::find_or_fail(site.server_id).await?;
         let no_such_node = problem.as_ref().and_then(|trouble| trouble.said) == Some(JobProblem::NodeVersion);
         Ok(Some(Self {
+            another_server: build.server_id != Some(site.server_id),
             node_file: build_frontends::node_file(&build, deployment).filter(|_| no_such_node),
             packages: kept_packages::used(build.state, build.packages.as_deref()),
             can_build_fresh: kept_packages::can_do_without(&build, deployment, site, &server).await?

@@ -13,7 +13,7 @@ use sokmo_engine::database::DatabaseKind;
 
 use super::{database_programs, kept_databases, open_logins, restores, server_pairs};
 use crate::models::{
-    AuditLog, Droplet, ProvisionStep, Server, ServerRole, ServerStatus, Site, SiteBuild, StepStatus, User,
+    AuditLog, Droplet, ProvisionStep, Server, ServerRole, ServerStatus, Site, SiteBuild, SiteMove, StepStatus, User,
 };
 use crate::services::remote::Remote;
 
@@ -30,6 +30,16 @@ pub async fn remove(
     server: &Server,
     confirmation: Option<&str>,
     logins: Option<&[LoginElsewhere]>,
+) -> laravel::Result<usize> {
+    remove_confirmed(user, server, confirmation, logins, &[]).await
+}
+
+pub async fn remove_confirmed(
+    user: &User,
+    server: &Server,
+    confirmation: Option<&str>,
+    logins: Option<&[LoginElsewhere]>,
+    seen: &[String],
 ) -> laravel::Result<usize> {
     server.ensure_removable()?;
     let missing = if server.unreachable_since().is_some() && confirmation == Some(&server.name) {
@@ -100,8 +110,11 @@ pub async fn remove(
         if let Some(reason) = server_pairs::keeps(&server).await? {
             invalid!(server => reason);
         }
-        // Nothing is connected to a draft yet.
-        if server.known_status() != ServerStatus::Waiting {
+        let left = installations(server.id).await?;
+        if left != seen {
+            invalid!(installations => "The site installations left on this server changed. Reload the page and check the list again.");
+        }
+        if !left.is_empty() || server.known_status() != ServerStatus::Waiting {
             check_name(&server, confirmation)?;
         }
 
@@ -194,6 +207,17 @@ async fn check_unreachable(server: &Server, sites: &[Site], confirmation: Option
         invalid!(server => "Sokmo is still working on this server or its sites. Wait for that to finish, then remove it.");
     }
     Ok(())
+}
+
+pub(crate) async fn installations(server_id: u64) -> laravel::Result<Vec<String>> {
+    let mut folders: Vec<_> = SiteMove::left_on(server_id)
+        .await?
+        .into_iter()
+        .map(|copy| format!("/home/{}/{}", copy.user, copy.slug))
+        .collect();
+    folders.sort_unstable();
+    folders.dedup();
+    Ok(folders)
 }
 
 async fn check_builds(server: &Server) -> laravel::Result<()> {

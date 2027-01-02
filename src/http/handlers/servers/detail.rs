@@ -85,6 +85,8 @@ struct FoundDetail {
 
 #[derive(Serialize)]
 pub(super) struct ServerDetail {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    installations: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     found: Option<FoundDetail>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -230,6 +232,11 @@ impl ServerDetail {
                 asks: server.needs_an_answer(),
                 programs: programs_there,
             }),
+            installations: if can_manage && open.shows(ServerTab::Settings) {
+                crate::actions::server_removal::installations(server.id).await?
+            } else {
+                Vec::new()
+            },
             droplet,
             runs_panel: server.runs_panel,
             project_id: server.project.public_id,

@@ -134,7 +134,7 @@ pub use site_domain_change::{DomainChangeState, DomainRole, SiteDomainChange};
 pub use site_favicon::{FaviconVersion, SiteFavicon};
 pub use site_frontend::{AskedNode, FoundFrontend, FrontendChoice, NamedManager};
 pub use site_incident::{IncidentNote, IncidentState, SiteIncident, SiteIncidentPolicy};
-pub use site_move::{MoveState, SiteMove};
+pub use site_move::{Installation, MoveState, SiteMove, SiteMoveLeft};
 pub use site_password_change::{PasswordChangeState, SitePasswordChange};
 pub use site_php_change::{PhpChangeState, PhpLeftover, PhpLine, SitePhpChange};
 pub use site_php_usage::SitePhpUsage;

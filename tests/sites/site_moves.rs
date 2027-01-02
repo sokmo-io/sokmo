@@ -14,6 +14,7 @@ use laravel::testing::prelude::*;
 use laravel::{db, queue};
 
 mod backups;
+mod installations;
 mod requests;
 
 const MESSAGE: &str = "shop is moving to web-2. Try again when it is done.";
@@ -182,7 +183,7 @@ async fn a_deploy_and_move_cannot_pass_each_other(_app: Application) -> laravel:
         let refused = deploy().await.unwrap_err();
         assert!(refused.is::<SiteBusy>());
         assert_eq!(refused.to_string(), MESSAGE);
-        site_move::finish(&row).await?;
+        site_move::call_off(&row, "Stay here.").await?;
         deploy().await?;
     }
     assert!(begin().await.is_err());
@@ -227,8 +228,8 @@ async fn a_push_waits_then_builds_once_on_the_new_server(_app: Application) -> l
     Box::pin(server_builds::begin(site.id)).await?;
     assert!(Site::find_or_fail(site.id).await?.next_push.is_some());
     assert!(!Deployment::query().exists().await?);
-    update!(site { server_id: to.id }).await?;
     site_move::finish(&row).await?;
+    site.refresh().await?;
     for _ in 0..2 {
         Box::pin(server_builds::begin(site.id)).await?;
     }
@@ -292,8 +293,8 @@ async fn a_workflow_delivery_waits_then_deploys_once(app: Application) -> larave
     let row = site_move::begin(&site, &to, &user).await?;
     app.job(job()).await.assert_released();
     assert!(!Deployment::query().exists().await?);
-    update!(site { server_id: to.id }).await?;
     site_move::finish(&row).await?;
+    site.refresh().await?;
     app.job(job()).attempt(2).await.assert_succeeded();
     queue.assert_pushed_times::<RunDeployment>(1);
     // A second delivery sends the message of the same deployment again.

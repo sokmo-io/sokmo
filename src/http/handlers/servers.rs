@@ -398,6 +398,7 @@ pub struct DeleteServer {
     pub confirmation: Option<String>,
     /// The logins on other servers that the dialog named. A page from before an update leaves them out.
     pub logins: Option<Vec<LoginElsewhere>>,
+    pub installations: Option<Vec<String>>,
 }
 
 /// Takes the server off the panel: its provisioning record, metrics and SSH key go with it. The
@@ -410,11 +411,12 @@ pub async fn destroy(
     let droplet = Droplet::for_server(server.id)
         .await?
         .is_some_and(|droplet| droplet.may_still_run());
-    let removed = Box::pin(server_removal::remove(
+    let removed = Box::pin(server_removal::remove_confirmed(
         &user,
         &server,
         input.confirmation.as_deref(),
         input.logins.as_deref(),
+        input.installations.as_deref().unwrap_or_default(),
     ))
     .await?;
     let name = &server.name;

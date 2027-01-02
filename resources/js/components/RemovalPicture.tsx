@@ -68,10 +68,10 @@ export function Line({ icon, children }: { icon: IconName; children: ReactNode }
 /** What to know before the removal, above or below the two boxes. */
 export function Note({ icon, children }: { icon: IconName; children: ReactNode }) {
     return (
-        <p className="flex items-start gap-2.5 rounded-lg border border-attention-line bg-attention-muted p-3 text-[12.5px] leading-5 text-pretty text-fg">
+        <div className="flex items-start gap-2.5 rounded-lg border border-attention-line bg-attention-muted p-3 text-[12.5px] leading-5 text-pretty text-fg">
             <Icon name={icon} size={16} className="mt-0.5 shrink-0 text-attention-fg" />
-            <span>{children}</span>
-        </p>
+            <div className="min-w-0">{children}</div>
+        </div>
     );
 }
 

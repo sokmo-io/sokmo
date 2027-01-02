@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use laravel::model::{create, update};
+use laravel::str::Uuid;
 use laravel::time::{Timestamp, ToSpan};
 use laravel::{cache, db};
 use sokmo_engine::Runner;
@@ -15,7 +16,7 @@ use tokio::time::{Instant, timeout_at};
 
 use super::agent_updates::keep_current_now;
 use super::{claims, databases, restores, sites};
-use crate::models::{KeptDatabase, Server, Site, SiteDatabaseLogin};
+use crate::models::{Installation, KeptDatabase, Server, Site, SiteDatabaseLogin, SiteMove};
 use crate::services::commands;
 use crate::services::remote::Remote;
 
@@ -351,25 +352,63 @@ pub(crate) async fn listed(server_id: u64, site: &Site) -> laravel::Result<Vec<S
 
 /// The names that a new site or login on this server cannot have, whichever program they are in.
 pub async fn names_on(server_id: u64) -> laravel::Result<Vec<String>> {
-    KeptDatabase::query()
+    let mut names = KeptDatabase::query()
         .filter(KeptDatabase::server_id.eq(server_id))
         .pluck(KeptDatabase::name)
-        .await
+        .await?;
+    for copy in SiteMove::left_on(server_id).await? {
+        names.extend(copy.names());
+    }
+    Ok(names)
+}
+
+#[derive(Default)]
+pub(super) struct Reservations {
+    pub names: Vec<String>,
+    pub folders: Vec<String>,
+    pub ports: Vec<i32>,
+    pub php: Vec<String>,
+    pub has_installation: bool,
+}
+
+impl Reservations {
+    fn reserve(&mut self, copy: Installation, returning: Option<Uuid>) {
+        if Some(copy.owner) == returning {
+            self.has_installation = true;
+        } else {
+            self.names.extend(copy.names());
+            self.folders.push(copy.slug.clone());
+            self.ports.push(copy.port);
+        }
+        self.php.extend(copy.installed_php());
+    }
+}
+
+pub(super) async fn for_site(server_id: u64, sites: &[Site]) -> laravel::Result<Reservations> {
+    let mut taken = taken_on_all([(server_id, sites)], None).await?;
+    Ok(taken.remove(&server_id).unwrap_or_default())
 }
 
 /// The names in use on the app server, for databases and Linux users.
 pub async fn taken_on(server_id: u64, sites: &[Site]) -> laravel::Result<Vec<String>> {
-    let mut names = taken_on_all([(server_id, sites)]).await?;
-    Ok(names.remove(&server_id).unwrap_or_default())
+    Ok(for_site(server_id, sites).await?.names)
 }
 
 pub(super) async fn taken_on_all<'a>(
     servers: impl IntoIterator<Item = (u64, &'a [Site])>,
-) -> laravel::Result<HashMap<u64, Vec<String>>> {
+    returning: Option<Uuid>,
+) -> laravel::Result<HashMap<u64, Reservations>> {
     let mut names = HashMap::new();
     let mut hosts = HashMap::new();
     for (id, sites) in servers {
-        names.insert(id, sites::reserved_on_server(sites));
+        names.insert(
+            id,
+            Reservations {
+                names: sites::reserved_on_server(sites),
+                folders: sites.iter().map(|site| site.slug.clone()).collect(),
+                ..Default::default()
+            },
+        );
         hosts.extend(sites.iter().map(|site| (site.id, id)));
     }
     let logins: Vec<(i64, String)> = SiteDatabaseLogin::query()
@@ -379,7 +418,7 @@ pub(super) async fn taken_on_all<'a>(
         .get()
         .await?;
     for (site, user) in logins {
-        names.entry(hosts[&site.cast_unsigned()]).or_default().push(user);
+        names.entry(hosts[&site.cast_unsigned()]).or_default().names.push(user);
     }
     let kept: Vec<(i64, String)> = KeptDatabase::query()
         .filter(KeptDatabase::server_id.is_in(names.keys().copied()))
@@ -388,7 +427,13 @@ pub(super) async fn taken_on_all<'a>(
         .get()
         .await?;
     for (server, name) in kept {
-        names.entry(server.cast_unsigned()).or_default().push(name);
+        names.entry(server.cast_unsigned()).or_default().names.push(name);
+    }
+    for (id, copies) in SiteMove::installations(&names.keys().copied().collect::<Vec<_>>()).await? {
+        let taken = names.entry(id).or_default();
+        for copy in copies {
+            taken.reserve(copy, returning);
+        }
     }
     Ok(names)
 }
@@ -562,6 +607,36 @@ mod tests {
     use super::*;
     use sokmo_engine::{FakeResponse, FakeRunner, RemoteCommand, RunnerError, RunningCommand};
     use std::time::Duration;
+
+    #[test]
+    fn returning_ignores_only_the_same_installations_names() {
+        let shop = Installation {
+            owner: Uuid::nil(),
+            user: "merchant".into(),
+            slug: "store".into(),
+            database: "orders".into(),
+            php: Some("8.4".into()),
+            port: 8001,
+            hostnames: vec!["shop.example.com".into()],
+            complete: true,
+        };
+        for owner in [None, Some(Uuid::from_u128(1)), Some(shop.owner)] {
+            let mut taken = Reservations::default();
+            taken.names.push("reports".into());
+            taken.reserve(shop.clone(), owner);
+            assert_eq!(taken.php, ["8.4"]);
+            if owner == Some(shop.owner) {
+                assert!(taken.has_installation);
+                assert_eq!(taken.names, ["reports"]);
+                assert!(taken.folders.is_empty() && taken.ports.is_empty());
+            } else {
+                assert!(!taken.has_installation);
+                assert_eq!(taken.names, ["reports", "merchant", "orders"]);
+                assert_eq!(taken.folders, ["store"]);
+                assert_eq!(taken.ports, [8001]);
+            }
+        }
+    }
 
     struct Slow(FakeRunner);
 

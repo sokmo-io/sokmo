@@ -21,6 +21,7 @@ pub(super) struct Host<'a> {
     pub conflict: Option<String>,
     pub away: Option<String>,
     pub postgres: Option<i16>,
+    pub has_installation: bool,
     pub has_php: bool,
     pub reading: Option<Reading>,
 }
@@ -76,6 +77,7 @@ impl Host<'_> {
             reason,
             installs,
             suggested: false,
+            has_installation: self.has_installation,
         }
     }
 

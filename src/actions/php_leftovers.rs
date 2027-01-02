@@ -12,7 +12,9 @@ use sokmo_engine::php::PhpVersion;
 
 use super::php_versions::{self, News};
 use super::restore_tests;
-use crate::models::{ActorType, AuditLog, LineTone, PhpLeftover, PhpLine, Server, Site, SitePhpChange, User};
+use crate::models::{
+    ActorType, AuditLog, LineTone, PhpLeftover, PhpLine, Server, Site, SiteMove, SiteMoveLeft, SitePhpChange, User,
+};
 use crate::services::jobs::{self, Next, Start};
 use crate::services::remote::Remote;
 use crate::support::writes::{boxed_transaction, won};
@@ -67,8 +69,36 @@ async fn protected(server_id: u64, version: &str) -> laravel::Result<bool> {
         .await
 }
 
+/// PHP versions in use, including installations left after a move. Both in one question, because pages of a
+/// site ask it.
+pub async fn installed(server_id: u64) -> laravel::Result<Vec<String>> {
+    #[derive(db::FromRow)]
+    struct Found {
+        php_version: Option<String>,
+        left: Option<SiteMoveLeft>,
+    }
+    let server = i64::try_from(server_id)?;
+    let found = db::query!(
+        "SELECT php_version, NULL::jsonb AS left FROM sites
+         WHERE server_id = {server} AND php_version IS NOT NULL AND setup_status = 'ok'
+         UNION ALL
+         SELECT NULL, jsonb_build_object('state', state, 'from', from_server_id, 'to', to_server_id,
+            'installation', installation) FROM site_moves
+         WHERE (from_server_id = {server} OR to_server_id = {server}) AND installation IS NOT NULL AND removed_at IS NULL"
+    )
+    .select_as::<Found>()
+    .await?;
+    Ok(found
+        .into_iter()
+        .filter_map(|row| row.php_version.or_else(|| row.left?.installed_php(server_id)))
+        .collect())
+}
+
 /// Whether a site of the server runs the version or is on its way to it.
 async fn used(server_id: u64, version: &str) -> laravel::Result<bool> {
+    if used_by_copy(server_id, version).await? {
+        return Ok(true);
+    }
     // In one question: a change that ends in between is either still under way or the site has the version.
     let changes =
         SitePhpChange::on_server(server_id).filter(SitePhpChange::to_version.eq(version) & SitePhpChange::busy());
@@ -76,6 +106,13 @@ async fn used(server_id: u64, version: &str) -> laravel::Result<bool> {
         .filter((Site::server_id.eq(server_id) & Site::php_version.eq(version)) | db::exists(changes))
         .exists()
         .await
+}
+
+async fn used_by_copy(server_id: u64, version: &str) -> laravel::Result<bool> {
+    Ok(SiteMove::left_on(server_id)
+        .await?
+        .iter()
+        .any(|copy| copy.php.as_deref() == Some(version)))
 }
 
 /// Whether an earlier try that failed left the version on the server.
@@ -199,6 +236,10 @@ pub(super) async fn advance(remote: &dyn Remote, change: SitePhpChange) -> larav
         if SitePhpChange::waiting_on(server.id).await? || super::site_move::server_reason(server.id).await?.is_some() {
             return Ok(Next::Later);
         }
+        if used_by_copy(server.id, &change.to_version).await? {
+            let reason = "A site installation still uses this version. Keep it on the server.";
+            return over(change.id, Some(reason.into())).await;
+        }
         return match Box::pin(send(remote, &change, &site, &server)).await {
             Ok(next) => Ok(next),
             Err(reason) => over(change.id, Some(reason)).await,
@@ -274,7 +315,9 @@ async fn send(remote: &dyn Remote, change: &SitePhpChange, site: &Site, server: 
     );
     let saved = db::transaction(async |_| {
         Server::query().lock_for_update().find_or_fail(server.id).await?;
-        if super::site_move::server_reason(server.id).await?.is_some() {
+        if super::site_move::server_reason(server.id).await?.is_some()
+            || used_by_copy(server.id, &change.to_version).await?
+        {
             return Ok(0);
         }
         update!(waiting {

@@ -168,3 +168,20 @@ it('asks once for a draft that nothing is connected to', () => {
     press('Remove server', dialog());
     expect(remove).toHaveBeenCalledTimes(1);
 });
+
+it('confirms only the installations shown before typing the server name', () => {
+    const installations = ['/home/merchant/shop'];
+    open(server({ installations }));
+    expect(dialog().textContent).toContain('may have left files, services and databases');
+    expect(dialog().textContent).toContain(installations[0]);
+    press('Continue', dialog());
+    show(server({ installations: [...installations, '/home/writer/blog'] }));
+    type('web-1');
+    press('Remove server', dialog());
+    expect(remove.mock.calls[0][1]).toEqual({ confirmation: 'web-1', logins: [], installations });
+    act(() => {
+        remove.mock.calls[0][2]({ installations: 'Check the list again.' });
+    });
+    expect(dialog().textContent).toContain('/home/writer/blog');
+    expect(dialog().querySelector('input')).toBeNull();
+});

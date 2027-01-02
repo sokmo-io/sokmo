@@ -447,3 +447,15 @@ it('links the serving commit in the build story and the attempted commit outside
     );
     expect(document.querySelector('button a, a a, .track a[href*="/commit/"]')).toBeNull();
 });
+
+it('keeps the problem without attributing old memory readings to the new server', () => {
+    show({
+        state: 'failed',
+        another_server: true,
+        problem: { code: 'server_memory', text: 'Too little.', missing: [], needed_mib: 900, free_mib: 600 },
+        offer: null,
+    });
+    expect(text()).toContain('Too little.');
+    expect(text()).not.toContain('Free on fra-app-1');
+    expect(text()).not.toContain('Needed for a build');
+});

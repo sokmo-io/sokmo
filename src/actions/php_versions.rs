@@ -23,6 +23,7 @@ use sokmo_engine::php::settings::PhpSettings;
 use sokmo_engine::php::{self, Day, PhpState, PhpStatus, PhpVersion, SiteExtensions};
 
 use super::php_extensions::{self, Ask};
+pub use super::php_leftovers::installed;
 use super::{
     agent_updates, backups, database_programs, deployments, php_leftovers, php_settings, restore_tests, restores,
     site_changes, sites,
@@ -152,15 +153,6 @@ pub fn cannot_extend(server: &Server) -> Option<String> {
 /// Why a version cannot be removed from this server now.
 pub(super) fn cannot_remove(server: &Server) -> Option<String> {
     agent_refusal(server, "Removing a PHP version needs", CHANGE_PHP_AGENT)
-}
-
-/// The versions that set-up sites of this server run, so it has them.
-pub async fn installed(server_id: u64) -> laravel::Result<Vec<String>> {
-    let sites = Site::query()
-        .filter(Site::server_id.eq(server_id) & Site::php_version.is_not_null())
-        .filter(Site::setup_status.eq(SetupStatus::Ok));
-    let versions: Vec<Option<String>> = sites.pluck(Site::php_version).await?;
-    Ok(versions.into_iter().flatten().collect())
 }
 
 /// The version the live release was built with, such as `8.5`.
@@ -572,6 +564,9 @@ async fn ask_for(user: &User, site: &Site, want: Want<'_>) -> laravel::Result<Si
             .first_or_fail()
             .await?;
         let site = site.lock_for_work(server.team_id).await?;
+        if site.server_id != server.id {
+            invalid!(server => "The site moved to another server. Reload the page and try again.");
+        }
         let (from, to) = match possible(&server, &site, want).await? {
             Ok(versions) => versions,
             Err(reason) => match want {
@@ -756,6 +751,11 @@ pub async fn advance(remote: &dyn Remote, id: u64) -> laravel::Result<Next> {
     let Some(site) = Site::for_job(change.site_id).await? else {
         return Ok(Next::Over);
     };
+    if change.changed_on(site.server_id) != site.server_id {
+        let reason = "The site moved to another server. Check its PHP settings and try again.";
+        Box::pin(settle(id, End::failed(reason.into()))).await?;
+        return Ok(Next::Over);
+    }
     let server = Server::find_or_fail(site.server_id).await?;
     if change.job_id.is_some() {
         return Box::pin(follow(remote, change, &site, &server)).await;
