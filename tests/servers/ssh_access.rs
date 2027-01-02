@@ -595,6 +595,76 @@ async fn a_server_whose_helper_cannot_be_updated_gets_no_keys(app: Application) 
 }
 
 #[laravel::test]
+async fn a_late_answer_about_keys_belongs_to_the_server_asked(_app: Application) -> laravel::Result<()> {
+    use app::actions::site_keys;
+
+    let (_, team) = support::owner().await?;
+    for (pause, failed) in [("agent.version", false), ("site.keys", false), ("site.keys", true)] {
+        let mut site = agent_site(&team).await?;
+        update!(site { ssh_keys_version: 1 }).await?;
+        let next = agent_site(&team).await?;
+        let mut remote = support::FakeRemote::new();
+        current_helper(&remote.runner);
+        if failed {
+            remote.runner.on_key("site.keys", sokmo_engine::FakeResponse::exit(1));
+        }
+        let paused = remote.pause(pause);
+        let sync = site_keys::sync(&remote, &site);
+        tokio::pin!(sync);
+        tokio::select! {
+            result = &mut sync => panic!("sync ended before {pause}: {result:?}"),
+            () = paused.started.notified() => {}
+        }
+        update!(Site::query().filter(Site::id.eq(site.id)) {
+            server_id: next.server_id,
+            ssh_keys_error: "The new server is waiting."
+        })
+        .await?;
+        paused.resume.notify_one();
+        assert_eq!(sync.await.is_err(), failed);
+        let moved = Site::find_or_fail(site.id).await?;
+        assert_eq!(moved.ssh_keys_synced_version, 0);
+        assert_eq!(moved.ssh_keys_error.as_deref(), Some("The new server is waiting."));
+
+        let current = support::FakeRemote::new();
+        current_helper(&current.runner);
+        site_keys::sync(&current, &moved).await?;
+        assert_eq!(sent_version(&current.runner), 1);
+        let saved = Site::find_or_fail(site.id).await?;
+        assert_eq!(saved.ssh_keys_synced_version, 1);
+        assert_eq!(saved.ssh_keys_error, None);
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_late_failure_during_reconcile_stays_off_the_new_server(_app: Application) -> laravel::Result<()> {
+    let (_, team) = support::owner().await?;
+    let mut site = agent_site(&team).await?;
+    update!(site { ssh_keys_version: 1 }).await?;
+    let next = agent_site(&team).await?;
+    let mut server = Server::find_or_fail(site.server_id).await?;
+    let mut remote = support::FakeRemote::new();
+    remote.runner.on_key("site.keys", sokmo_engine::FakeResponse::exit(1));
+    let paused = remote.pause("site.keys");
+    let connection = remote.connect(&server).await?;
+    let sync = app::actions::site_keys::reconcile(&connection, &mut server, Some((0, 7, 1)));
+    tokio::pin!(sync);
+    tokio::select! {
+        result = &mut sync => panic!("reconcile ended before sending keys: {result:?}"),
+        () = paused.started.notified() => {}
+    }
+    update!(site {
+        server_id: next.server_id
+    })
+    .await?;
+    paused.resume.notify_one();
+    sync.await?;
+    assert_eq!(Site::find_or_fail(site.id).await?.ssh_keys_error, None);
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_revoke_the_server_missed_is_applied_by_the_next_reconcile(app: Application) -> laravel::Result<()> {
     let (owner, team) = support::owner().await?;
     let mut site = agent_site(&team).await?;

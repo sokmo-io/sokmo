@@ -201,12 +201,16 @@ fn new_enough(server: &Server, version: Option<(u64, u64, u64)>) -> laravel::Res
     Ok(())
 }
 
+fn on_server(site: &Site) -> db::Builder<Site> {
+    Site::query().filter(Site::id.eq(site.id) & Site::server_id.eq(site.server_id))
+}
+
 /// `agent` is the version that the server just said.
-async fn send_keys(connection: &Connection, agent: Option<(u64, u64, u64)>, site: &Site) -> laravel::Result<usize> {
+async fn send_keys(connection: &Connection, agent: Option<(u64, u64, u64)>, target: &Site) -> laravel::Result<usize> {
     // The version is read before the list. The agent refuses a version older than the last it
     // applied, so if a later change was applied meanwhile this list is ignored, never applied
     // over it.
-    let site = Site::find_or_fail(site.id).await?;
+    let site = Site::find_or_fail(target.id).await?;
     if agent.is_none_or(|agent| agent < agent_for(&site)) {
         return Err(laravel::Error::msg(
             "The setup of this site did not finish, so no SSH key was changed. Finish the setup first.",
@@ -224,8 +228,8 @@ async fn send_keys(connection: &Connection, agent: Option<(u64, u64, u64)>, site
     };
     let connection = connection.of_site(agent, &site);
     require(&connection, &agent::site_keys(site.id, request)?).await?;
-    Site::query()
-        .filter(Site::id.eq(site.id) & Site::ssh_keys_synced_version.lt(version))
+    on_server(target)
+        .filter(Site::ssh_keys_synced_version.lt(version))
         .update()
         .ssh_keys_synced_version(version)
         .ssh_keys_error(None::<String>)
@@ -251,11 +255,7 @@ async fn connect_and_sync(remote: &dyn Remote, site: &Site, now: bool) -> larave
         Err(error) => Err(error),
     };
     if let Err(error) = &result {
-        Site::query()
-            .filter(Site::id.eq(site.id))
-            .update()
-            .ssh_keys_error(Some(error.to_string()))
-            .await?;
+        on_server(site).update().ssh_keys_error(Some(error.to_string())).await?;
     }
     result
 }
@@ -301,8 +301,7 @@ pub async fn reconcile(
         };
         if let Err(error) = result {
             tracing::warn!(site_id = site.id, %error, "could not sync SSH keys");
-            Site::query()
-                .filter(Site::id.eq(site.id))
+            on_server(&site)
                 .update()
                 .ssh_keys_error(Some(error.to_string()))
                 .await?;

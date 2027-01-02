@@ -1113,7 +1113,7 @@ async fn run_again(site: &Site, ended: &Backup) -> laravel::Result<Option<String
     create!(Backup {
         team_id: ended.team_id,
         site_id: ended.site_id,
-        server_id: ended.server_id,
+        server_id: Some(database_server(site)),
         storage_connection_id: ended.storage_connection_id,
         kind: ended.kind,
         site_name: &ended.site_name,

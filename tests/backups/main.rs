@@ -10,6 +10,7 @@ mod backup_nights;
 mod backup_parts;
 mod backup_plans;
 mod backup_retention;
+mod backup_retries;
 mod backup_seals;
 mod backups;
 mod copies;
