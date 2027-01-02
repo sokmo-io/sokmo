@@ -97,6 +97,7 @@ pub mod site_domains;
 pub mod site_keys;
 pub mod site_logs;
 pub mod site_look;
+pub mod site_move;
 pub mod site_protection;
 pub mod site_redis;
 pub mod sites;

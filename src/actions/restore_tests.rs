@@ -300,7 +300,7 @@ async fn plan_of(site_id: u64) -> laravel::Result<Option<BackupPlan>> {
 }
 
 /// Whether a test of this site waits or runs.
-async fn open(site: &Site) -> laravel::Result<bool> {
+pub(super) async fn open(site: &Site) -> laravel::Result<bool> {
     BackupRestore::query()
         .filter(BackupRestore::site_id.eq(site.id) & BackupRestore::finished_at.is_null())
         .filter(BackupRestore::purpose.ne(RestorePurpose::Keep) | !BackupRestore::known_names())

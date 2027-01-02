@@ -1,6 +1,8 @@
 //! Databases that stayed on a server without their site. The server refuses their names to a new site,
 //! and that is right, so the panel gives it another one.
 
+use std::collections::HashMap;
+
 use laravel::model::{create, update};
 use laravel::time::{Timestamp, ToSpan};
 use laravel::{cache, db};
@@ -12,7 +14,7 @@ use sokmo_engine::target::suggest_name;
 use tokio::time::{Instant, timeout_at};
 
 use super::agent_updates::keep_current_now;
-use super::{claims, database_people, databases, restores, sites};
+use super::{claims, databases, restores, sites};
 use crate::models::{KeptDatabase, Server, Site, SiteDatabaseLogin};
 use crate::services::commands;
 use crate::services::remote::Remote;
@@ -357,10 +359,38 @@ pub async fn names_on(server_id: u64) -> laravel::Result<Vec<String>> {
 
 /// The names in use on the app server, for databases and Linux users.
 pub async fn taken_on(server_id: u64, sites: &[Site]) -> laravel::Result<Vec<String>> {
-    let mut taken = sites::reserved_on_server(sites);
-    taken.extend(database_people::names_of(sites).await?);
-    taken.extend(names_on(server_id).await?);
-    Ok(taken)
+    let mut names = taken_on_all([(server_id, sites)]).await?;
+    Ok(names.remove(&server_id).unwrap_or_default())
+}
+
+pub(super) async fn taken_on_all<'a>(
+    servers: impl IntoIterator<Item = (u64, &'a [Site])>,
+) -> laravel::Result<HashMap<u64, Vec<String>>> {
+    let mut names = HashMap::new();
+    let mut hosts = HashMap::new();
+    for (id, sites) in servers {
+        names.insert(id, sites::reserved_on_server(sites));
+        hosts.extend(sites.iter().map(|site| (site.id, id)));
+    }
+    let logins: Vec<(i64, String)> = SiteDatabaseLogin::query()
+        .filter(SiteDatabaseLogin::site_id.is_in(hosts.keys().copied()))
+        .select_column(SiteDatabaseLogin::site_id)
+        .add_select(["username"])
+        .get()
+        .await?;
+    for (site, user) in logins {
+        names.entry(hosts[&site.cast_unsigned()]).or_default().push(user);
+    }
+    let kept: Vec<(i64, String)> = KeptDatabase::query()
+        .filter(KeptDatabase::server_id.is_in(names.keys().copied()))
+        .select_column(KeptDatabase::server_id)
+        .add_select(["name"])
+        .get()
+        .await?;
+    for (server, name) in kept {
+        names.entry(server.cast_unsigned()).or_default().push(name);
+    }
+    Ok(names)
 }
 
 /// Those in use on a server that keeps databases for others.

@@ -450,8 +450,8 @@ impl Server {
         self.known_status() == ServerStatus::Provisioning && !self.maintenance_claimed
     }
 
-    pub async fn required_agent(&self) -> laravel::Result<(u64, u64, u64)> {
-        let mut version = self.required_agent_for_databases().await?;
+    pub(crate) fn agent_for_settings(&self, added: Option<DatabaseKind>) -> (u64, u64, u64) {
+        let mut version = sokmo_engine::agent::REQUIRED_AGENT;
         if self.runs_panel {
             version = version.max((0, 23, 0));
         }
@@ -461,9 +461,16 @@ impl Server {
         if self.role != ServerRole::App && self.postgres_version < 17 {
             version = version.max(sokmo_engine::agent::OLDER_POSTGRES_AGENT);
         }
-        if let Some(added) = ServerDatabase::on(self.id).await? {
-            version = version.max(agent_for(added.program()));
+        if let Some(kind) = added {
+            version = version.max(agent_for(kind));
         }
+        version
+    }
+
+    pub async fn required_agent(&self) -> laravel::Result<(u64, u64, u64)> {
+        let mut version = self.required_agent_for_databases().await?;
+        let added = ServerDatabase::on(self.id).await?;
+        version = version.max(self.agent_for_settings(added.as_ref().map(ServerDatabase::program)));
         if self.role.can_create_site() {
             let sites = Site::query().filter(Site::server_id.eq(self.id));
             let queues: Vec<Json<Vec<String>>> = sites.pluck(Site::queues).await?;

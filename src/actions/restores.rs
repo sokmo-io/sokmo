@@ -1177,7 +1177,7 @@ async fn job_request(
     })
 }
 
-fn check_promotion(site: &Site, server: &Server) -> Result<(), String> {
+pub(super) fn check_promotion(site: &Site, server: &Server) -> Result<(), String> {
     if let Some(environment) = &site.environment
         && OwnDatabase::on(site, server).is_used(environment, site.runtime) == Some(false)
     {

@@ -304,8 +304,8 @@ impl RemoveSite {
             removal_id: None::<Uuid>,
             removal_claimed: false,
             removal_error: Some(reason),
-            // An attempt that never got to the server does not undo what it said before.
-            removal_begun: begun.or(site.removal_begun),
+            // A removal that began stays so. That an earlier attempt did not begin says nothing about this one.
+            removal_begun: begun.or(site.removal_begun.filter(|begun| *begun)),
         })
         .await?;
         create!(AuditLog {
