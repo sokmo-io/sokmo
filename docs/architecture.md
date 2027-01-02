@@ -3,7 +3,7 @@
 ## Parts
 
 ```
- you / agent ──HTTPS──▶ Sokmo panel (own droplet)
+ you / agent ──HTTPS──▶ Sokmo panel (own server, or together with sites)
                          ├─ Laravel for Rust + Inertia React
                          ├─ PostgreSQL (panel data)
                          ├─ Queued jobs: provision, deploy, rollback
@@ -22,6 +22,15 @@
 
 A Laravel PHP site, also one with a JavaScript frontend, can be built on its own server instead. The push then starts a job of the agent there, and
 the deploy takes the release that it packed: [decision 0036](decisions/0036-builds-on-the-server.md).
+
+**Panel and sites on one server.** The panel can also set up the server it runs on. That row has `servers.runs_panel`, and there is at
+most one. The panel reaches it like every other server, as the user `sokmo` over SSH, on `127.0.0.1`. The agent knows such a server
+by `sokmo-web.service`. There it waits with a restart of PostgreSQL until a person starts one, and limits only the login `sokmo`
+to its key. The panel keeps memory for itself when it works out the limits of the sites, and it refuses to remove this server:
+[decision 0043](decisions/README.md), [how the setup starts](../ops/README.md#on-this-server).
+
+**In Docker.** One image holds the panel and its PostgreSQL. Sites never run in it, and it cannot set up its own machine:
+[decision 0044](decisions/README.md), [the guide](docker.md).
 
 ## Server access
 

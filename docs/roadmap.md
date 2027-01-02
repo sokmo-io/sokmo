@@ -1,6 +1,6 @@
 # Roadmap
 
-> Updated 2026-12-29. Each version is published only after it has been used on real apps. Each item is tracked as an issue on the [roadmap board](https://github.com/orgs/sokmo-io/projects/2).
+> Updated 2027-01-02. **The first public release will be 1.0.** Earlier versions are candidates for testing. An item can already be in a candidate while its issue is still open for the remaining work. Each item is tracked as an issue on the [roadmap board](https://github.com/orgs/sokmo-io/projects/2).
 
 ## v0.1: own use (done)
 
@@ -11,7 +11,7 @@
 - MCP for agents, with OAuth sign-in or access tokens (read, deploy, admin)
 - Accounts with passkeys and 2FA, teams with invitations and roles, and an audit log (the Diary)
 
-## v0.2: first public release (PHP, backups and the installer ship together)
+## v0.2: PHP, backups and the installer (candidates are out)
 
 - Laravel PHP sites (php-fpm, Composer, `artisan migrate`, workers, scheduler), PHP 8.3 to 8.6 for each site ([#4](https://github.com/sokmo-io/sokmo/issues/4))
 - PHP settings for each site, with what the site really used beside them ([#316](https://github.com/sokmo-io/sokmo/issues/316)), and PHP extensions ([#361](https://github.com/sokmo-io/sokmo/issues/361))
@@ -36,13 +36,15 @@
 
 ## v0.3: move your app in, and sleep
 
-- Try Sokmo on your own computer with Docker ([#851](https://github.com/sokmo-io/sokmo/issues/851))
+- The panel and the sites on one server ([#493](https://github.com/sokmo-io/sokmo/issues/493)). The setup is ready. Updates and recovery are not finished
+- Look at a restored database before you switch to it ([#1305](https://github.com/sokmo-io/sokmo/issues/1305))
+- Sokmo in Docker, which is ready, and a public demo on the website ([#851](https://github.com/sokmo-io/sokmo/issues/851))
 - Deploys without a gap for Rust and Go apps too: the new release starts beside the old one ([#173](https://github.com/sokmo-io/sokmo/issues/173))
 - Restore MySQL and MariaDB from the panel ([#1004](https://github.com/sokmo-io/sokmo/issues/1004)), and move data in from another server ([#50](https://github.com/sokmo-io/sokmo/issues/50))
 - A check of all sites after an automatic update, with what changed ([#453](https://github.com/sokmo-io/sokmo/issues/453))
 - Uploaded files in the backups, not only the database ([#265](https://github.com/sokmo-io/sokmo/issues/265))
 - Bring an existing app in step by step ([#454](https://github.com/sokmo-io/sokmo/issues/454)), from any Git address with a deploy key and a Webhook URL ([#287](https://github.com/sokmo-io/sokmo/issues/287))
-- An address with HTTPS for each site before its real domain points at the server ([#41](https://github.com/sokmo-io/sokmo/issues/41))
+- Test addresses below a name of your own, beside the temporary address of today ([#41](https://github.com/sokmo-io/sokmo/issues/41))
 - Move a site to another server ([#455](https://github.com/sokmo-io/sokmo/issues/455))
 - A plain answer when something breaks: which service stopped ([#253](https://github.com/sokmo-io/sokmo/issues/253)), and what uses the memory and the disk ([#211](https://github.com/sokmo-io/sokmo/issues/211))
 - Waiting and failed queue jobs ([#299](https://github.com/sokmo-io/sokmo/issues/299)), and one command from the site page ([#210](https://github.com/sokmo-io/sokmo/issues/210))
@@ -73,6 +75,11 @@
 - A terminal in the browser, as the site's own user ([#43](https://github.com/sokmo-io/sokmo/issues/43))
 - What companies ask for: exports, time limits for data, privacy ([#257](https://github.com/sokmo-io/sokmo/issues/257))
 
+## v1.0: first public release
+
+- Most of the items above, used on real apps
+- A review of the security by somebody outside the project
+
 ## Later
 
 - Put one site's database back to a chosen minute ([#178](https://github.com/sokmo-io/sokmo/issues/178))
@@ -80,10 +87,10 @@
 - SSH access that ends by itself ([#180](https://github.com/sokmo-io/sokmo/issues/180))
 - [Pitu](https://github.com/sokmo-io/pitu), our own web server in Rust, as a third choice beside Caddy and Nginx ([#292](https://github.com/sokmo-io/sokmo/issues/292))
 
-## Sokmo Cloud (after v0.2 is stable)
+## Sokmo Cloud (after v1.0)
 
 - A panel hosted by us; customers connect their own servers (they still pay their own VPS provider)
-- Monthly subscription per connected server (Stripe); pricing TBD
+- A monthly subscription. Prices are not decided
 - The same code as the open-source version; the code has no paid-only features
 - Needs first: teams and roles, per-team encryption of SSH keys, billing, usage limits, status page, and backups of the panel itself
 

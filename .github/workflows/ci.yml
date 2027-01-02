@@ -173,6 +173,9 @@ jobs:
                   node scripts/check-size.mjs
                   node scripts/check-ways.mjs pages
 
+            - name: Documentation fits the repository
+              run: node scripts/check-docs.mjs
+
             - name: Test pages
               run: npx vp test run
               env:

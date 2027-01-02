@@ -46,6 +46,10 @@ flowchart TB
 The numbers are those in the picture. It shows a server that has the agent, as every new one does. Until a server has it,
 during its setup or when the switch of an old one failed, the panel signs in there as root.
 
+The panel and the sites can also share one server. Then both boxes are the same machine, and the lines stay as they are. Two
+things are different. The setup does not use root over SSH: a service that the installer made as root takes one public key from
+the panel. And PostgreSQL holds the data of the panel beside that of the sites, each with a login of its own.
+
 | | From, to | What it rests on | What it allows |
 |---|---|---|---|
 | 1 | Browser to panel | A password or a passkey, then a session cookie. Owners and admins need a second step, unless the panel turns that off. Deployers and viewers may have one. Sensitive actions ask again after 15 minutes. [More](architecture.md#sign-in-and-sessions) | What the role of the person allows: owner, admin, deployer or viewer. It is read again for each request |
@@ -68,12 +72,13 @@ during its setup or when the switch of an old one failed, the panel signs in the
 | The account of an owner or admin | Every site and server of the team | Other teams |
 | The server of the panel, or its database together with its `.env` | Every site on every server, and the keys in the panel | A shell as root on servers with the agent |
 | The database of the panel without its `.env` | Names, email and IP addresses, the diary, the output of deploys, and hashes of passwords and tokens | The keys, tokens and environments, which are encrypted |
-| One app, through a fault in its own code | That app, its database and its files, and the same of every site under the same user | Sites of other users, and root |
+| One app, through a fault in its own code | That app, its database and its files, and the same of every site under the same user | Sites of other users, and root. On a server shared with the panel: also not the `.env` of the panel, or the data in its tables |
+| A way to root on a server | Everything on that server. When the panel runs there too, every site on every server | Without the panel on it: the other servers |
 | The files in your storage | How large backups are and when they were made | What is in them |
 | A signing key of Sokmo | What it signs: the agent, or the panel | |
 
-So the server of the panel matters most. Give it a machine of its own when you can, let few people sign in there, and keep
-the [recovery file](backups.md#sokmo-itself) somewhere else.
+So the server of the panel matters most. Sharing one server with your sites is simpler and costs less. A server of its own is safer.
+In both cases let few people sign in there, and keep the [recovery file](backups.md#sokmo-itself) somewhere else.
 
 An app and its build run code that you chose. A build on your own server runs beside your sites, as a user without rights to
 them, but it can use the network. A build with GitHub Actions runs at GitHub. Build only code you trust.

@@ -11,11 +11,14 @@ These pages describe how Sokmo works inside and what it does on your servers. Th
 | [Server scripts](../ops/README.md) | Every script and template that runs on a server |
 | [Checking the layout](responsive.md) | Finding layout problems on phones, tablets and zoomed pages |
 | [Decisions](decisions/) | The design decisions so far, and why |
+| [Roadmap](roadmap.md) | What is done, and what comes next |
+| [When a page needs to react again](research/hook-dependencies.md) | Why some React effects leave out a dependency on purpose |
 
 ## Servers and sites
 
 | Page | What it covers |
 |---|---|
+| [Builds on your own server](builds.md) | How a Laravel PHP app is built on its server, and what that needs |
 | [Rust, Go and PHP versions](build-versions.md) | Pinning and raising the version that builds an app |
 | [The panel in Docker](docker.md) | The demo, a panel of your own, its address, updates and copies |
 | [Connect servers](connect-servers.md) | What a server needs, and what happens to programs that run there already |

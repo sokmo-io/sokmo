@@ -1,6 +1,5 @@
 /*
- * Props of each Inertia page, one interface per page in
- * docs/build/CONTRACT.md. Shared props come from ./shared.
+ * Props of each Inertia page, one interface per page. Shared props come from ./shared.
  */
 import type { PanelSecurity } from './shared';
 import type { SecurityFleet, SecurityReport } from './security';

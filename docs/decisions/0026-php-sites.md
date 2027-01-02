@@ -1,6 +1,6 @@
 # 0026: Laravel PHP sites
 
-2026-12-22. Proposed, for [#4](https://github.com/sokmo-io/sokmo/issues/4). Numbers were measured on two test servers (Ubuntu 24.04 and 26.04, 2 CPU, 4 GB) with a bare Laravel 13 app.
+Accepted, 2026-12-22, for [#4](https://github.com/sokmo-io/sokmo/issues/4). Numbers were measured on two test servers (Ubuntu 24.04 and 26.04, 2 CPU, 4 GB) with a bare Laravel 13 app.
 
 **Decision.** A PHP site runs its own PHP-FPM, as its own systemd unit and Linux user, behind Caddy over a Unix socket that systemd holds open. Each site chooses its PHP version and can change it while live. GitHub Actions builds the release with `vendor` and the assets inside. Deploy, health check, rollback, workers, scheduler, environment and logs keep the names and steps they have today. Octane comes later.
 
