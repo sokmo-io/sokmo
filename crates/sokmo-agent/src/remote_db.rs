@@ -641,20 +641,20 @@ const PSQL: [&str; 11] = [
     "-d",
 ];
 
-/// Where a session looks for names. A site chooses that for its own database, and could put something of its own in the
-/// place of what PostgreSQL has.
-const OWN_NAMES: &str = "options='-c search_path=pg_catalog,pg_temp'";
+/// Where a session looks for names, and no limit for a statement. A site chooses both for its own database. It could put
+/// something of its own in the place of what PostgreSQL has, and a short limit ends even the `SET` that would lift it.
+const OWN_SETTINGS: &str = "options='-c search_path=pg_catalog,pg_temp -c statement_timeout=0'";
 
 /// The database for a `psql` of the superuser. What the connection asks for wins over the settings of a database.
 pub(crate) fn safely(db: &str) -> String {
-    format!("dbname={db} {OWN_NAMES}")
+    format!("dbname={db} {OWN_SETTINGS}")
 }
 
 /// Goes on in the same `psql` as this login. A superuser that only takes another role can take its own back, and so
 /// could a function of the site: what a site made is read only after this.
 pub(crate) fn signed_in(port: u16, db: &str, login: &str, password: &str) -> String {
     format!(
-        "\\connect \"host=127.0.0.1 port={port} dbname={db} user={login} password={password} connect_timeout=5 {OWN_NAMES}\"\n"
+        "\\connect \"host=127.0.0.1 port={port} dbname={db} user={login} password={password} connect_timeout=5 {OWN_SETTINGS}\"\n"
     )
 }
 
