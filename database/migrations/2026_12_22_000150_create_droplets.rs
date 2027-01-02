@@ -29,7 +29,7 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
             table.string("price_monthly").length(30);
             table.boolean("maybe_created").default(false);
             table.big_integer("droplet_id").nullable();
-            table.ip_address("ip_address").nullable();
+            table.string("ip_address").length(45).nullable();
             table.timestamp("sent_at").nullable();
             table.timestamp("active_at").nullable();
             table.timestamp("claimed_until").nullable();

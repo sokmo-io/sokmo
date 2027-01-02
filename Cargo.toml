@@ -24,7 +24,7 @@ hex = "0.4"
 toml = "1"
 http = "1"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
-laravel-rust = { version = "0.5", features = ["database-postgres", "redis", "sqs"] }
+laravel-rust = { version = "0.7", features = ["database-postgres", "redis", "sqs"] }
 mimalloc = "0.1"
 qrcodegen = "1.8"
 regex = "1"
@@ -80,6 +80,7 @@ zeroize.opt-level = 3
 
 # Why each copy is there: vendor/README.md.
 [patch.crates-io]
+laravel-rust-database = { path = "vendor/laravel-rust-database" }
 webauthn-rs-core = { path = "vendor/webauthn-rs-core" }
 
 [workspace]

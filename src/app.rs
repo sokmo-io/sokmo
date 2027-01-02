@@ -15,7 +15,11 @@ laravel::db::migrations!(fn migrations = "database/migrations");
 
 pub fn configure() -> ApplicationBuilder {
     Application::configure()
-        .with_config(|config, _| cookies::configure_session(config))
+        .with_config(|config, _| {
+            cookies::configure_session(config);
+            // The panel serves its own files: public status pages allow scripts and styles from nowhere else.
+            config.app.asset_url = None;
+        })
         .with_ticks(|ticks, _| crate::notifications::worker_signs(ticks))
         .with_migrations(migrations())
         .with_schema(laravel::db::schema!("database/schema"))

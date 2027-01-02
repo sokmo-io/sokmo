@@ -7,6 +7,9 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**Sokmo now runs on Laravel for Rust 0.7.** Sign-in, its limits and your sessions stay as they were
+([#1380](https://github.com/sokmo-io/sokmo/issues/1380)).
+
 **With one server that also runs the panel, Sokmo opens Sites after you sign in.** A row above the list shows the
 server and how it is, and leads to its page. **Overview** stays in the menu
 ([#493](https://github.com/sokmo-io/sokmo/issues/493)).

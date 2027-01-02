@@ -475,7 +475,7 @@ Sites have CPU priority while curl downloads the parts and `cat` joins them. The
 part and shows curl errors. The signed address stays out of the log and process list. Before unpacking,
 the server checks the size and SHA-256 when available. A failed download leaves the live release in place.
 
-These follow `docs/deployment.md` in laravel-rust 0.5.0 and go.laravel.com 0.4.0.
+These follow `docs/deployment.md` in laravel-rust 0.7.0 and go.laravel.com 0.4.0.
 
 1. Download the artifact into `releases/<sha>/`, or take the release that the server built.
 2. Link `shared/.env` and `shared/storage/` into it.

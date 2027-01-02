@@ -18,6 +18,7 @@ pub mod own_settings;
 pub mod panel_dump;
 pub mod panel_updater;
 pub mod passkeys;
+pub mod passwords;
 pub mod public_http;
 pub mod recognise;
 pub mod release_signature;

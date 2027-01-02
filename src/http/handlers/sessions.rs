@@ -8,7 +8,7 @@ use laravel::validation::{ValidRequest, invalid};
 
 use crate::http::handlers::two_factor_challenges::{self, PendingLogin};
 use crate::models::User;
-use crate::services::{known_browsers, trusted_devices};
+use crate::services::{known_browsers, passwords, trusted_devices};
 
 /// Sign-in attempts per email and client IP. One IPv6 customer has a whole /64, so that counts as one.
 const LOGIN_PER_CLIENT: Limit = Limit::per_minute(5);
@@ -74,7 +74,7 @@ pub async fn store(auth: Auth<User>, login: ValidRequest<Login>) -> laravel::Res
         within(rate_limit::attempt(key, *limit).await?)?;
     }
 
-    let Some(user) = auth.validate(&form.email, &form.password).await? else {
+    let Some(user) = passwords::check(email, &form.password).await? else {
         for (key, limit) in &failed {
             rate_limit::hit(key, *limit).await?;
         }

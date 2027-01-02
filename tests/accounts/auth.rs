@@ -288,6 +288,56 @@ async fn failed_logins_of_one_network_count_together(app: Application) -> larave
     Ok(())
 }
 
+/// A hash from another `BCRYPT_ROUNDS` still works, and the next sign-in replaces it.
+#[laravel::test]
+async fn a_password_from_other_rounds_gets_a_new_hash(app: Application) -> laravel::Result<()> {
+    const OLD: &str = "$2y$06$UXqmWSOfvu93M2yY4Z01q.q0TQKRiD5spnpmtk5oscsbB9Fy7crsa";
+    let mut user = User::factory().with_role(TeamRole::Owner).create().await?;
+    let email = user.email.clone();
+    laravel::db::query!("update users set password = {OLD} where id = {user.id}")
+        .update()
+        .await?;
+    let sign_in = |password: &str| {
+        app.post("/login")
+            .form([("email", email.as_str()), ("password", password)])
+    };
+
+    sign_in("not-a-real-secret").await.assert_invalid(&["email"]);
+    user.refresh().await?;
+    assert_eq!(user.password.as_str(), OLD);
+
+    sign_in("password").await.assert_authenticated_as(&user);
+    user.refresh().await?;
+    assert_ne!(user.password.as_str(), OLD);
+    assert!(!laravel::hash::needs_rehash(&user.password));
+    assert!(laravel::hash::check("password", &user.password).await);
+    Ok(())
+}
+
+#[laravel::test]
+async fn guesses_in_the_same_network_do_not_keep_a_known_browser_out(app: Application) -> laravel::Result<()> {
+    app.freeze_time();
+    let user = User::factory().with_role(TeamRole::Owner).create().await?;
+    let sign_in = |password: &str| {
+        app.post("/login")
+            .form([("email", user.email.as_str()), ("password", password)])
+    };
+    let known = sign_in("password").await;
+    let signed_out = app.post("/logout").with_cookies_from(&known).await;
+    for _ in 0..5 {
+        sign_in("not-a-real-secret").await.assert_invalid(&["email"]);
+    }
+    sign_in("password")
+        .await
+        .assert_invalid_messages(&[("email", "Too many login attempts")]);
+    sign_in("password")
+        .with_cookies_from(&known)
+        .with_cookies_from(&signed_out)
+        .await
+        .assert_authenticated_as(&user);
+    Ok(())
+}
+
 /// Somebody else's guesses do not keep out a person whose browser signed in to the account before.
 #[laravel::test]
 async fn a_browser_that_signed_in_before_has_its_own_limit(app: Application) -> laravel::Result<()> {
