@@ -39,11 +39,15 @@ to send.
 | 11 | 12 March 2026 |
 | 10 | 4 February 2025 |
 
-When a new release is deployed, Sokmo reads the version from `composer.lock` at the root of the repository. The page of
-the site shows it. If your own workflow packs an app from a folder, the version at the root can be another one.
-From two months before the last day it also says until when that version gets security fixes, and after that day it
-warns. Nothing is changed or blocked. Without a `composer.lock` there, or with a version that is not in this list, Sokmo
-says nothing about the date.
+At the first deploy of a release Sokmo reads the Laravel version from `composer.lock` at the root of the repository. If your own
+workflow packs an app from a folder, the version at the root can be another one.
+
+The site overview shows the last day of security fixes beside the version of the live app. That day still counts.
+In the last two months, and after that day, the line is a warning that asks you to update the app. In **Sites**, choose
+**No more security fixes** in the status filters to see which sites need that update. The warning and the site’s place in that list go away
+when a release with a supported version goes live. Nothing is changed or blocked.
+
+Without a locked version or a known date, Sokmo shows no line and leaves the site out of that filter.
 
 The dates come from the [Laravel support policy](https://laravel.com/docs/13.x/releases#support-policy).
 

@@ -1,35 +1,45 @@
 import { renderToStaticMarkup } from 'react-dom/server';
-import { expect, it, vi } from 'vite-plus/test';
+import { expect, it } from 'vite-plus/test';
 
-import type { LaravelSupport } from '@/types/models';
+import type { LaravelSupport, Runtime } from '@/types/models';
 
 import { LaravelSecurity } from './LaravelSecurity';
 
-vi.mock('@inertiajs/react', () => ({ Link: 'a', router: {}, usePage: () => ({ url: '/', props: {} }) }));
-
-const text = (support?: Partial<LaravelSupport>, major = 12) =>
+const markup = (support?: Partial<LaravelSupport>, major = 12, runtime: Runtime = 'php') =>
     renderToStaticMarkup(
         <LaravelSecurity
             site={{
+                runtime,
                 laravel_major: major,
-                laravel_support: support && { until: '2020-02-24', state: 'supported', newer: 13, ...support },
+                laravel_support: support && { until: '2027-02-24', state: 'supported', newer: 13, ...support },
             }}
         />,
-    )
-        .replace(/<title>.*?<\/title>/g, '')
-        .replace(/<[^>]*>/g, '');
+    );
+const text = (...site: Parameters<typeof markup>) => markup(...site).replace(/<[^>]*>/g, '');
 
-it('says nothing while the version has time, or when Sokmo does not know it', () => {
-    expect(text({ state: 'supported' })).toBe('');
+it('says nothing without a known end date or outside Laravel on PHP', () => {
     expect(text(undefined, 14)).toBe('');
+    expect(text({ state: 'ended' }, 12, 'rust')).toBe('');
+    expect(renderToStaticMarkup(<LaravelSecurity site={{ runtime: 'php' }} />)).toBe('');
 });
 
-it('says until when, and after that day what to do', () => {
+it('gives the full date even before the last two months and through the last day', () => {
+    expect(text({ state: 'supported' })).toBe('Laravel 12 gets security fixes until 24 February 2027.');
     expect(text({ state: 'ending' })).toBe(
-        'Laravel 12 gets security fixes until 24 Feb 2020. Plan the update to Laravel 13 by then. Nothing changes by itself.',
+        'Laravel 12 gets security fixes until 24 February 2027. Update the app to Laravel 13 before then.',
     );
+    expect(text({ until: '2028-03-17', newer: null }, 13)).toBe('Laravel 13 gets security fixes until 17 March 2028.');
+});
+
+it('gives one next step after the last day', () => {
     expect(text({ state: 'ended' })).toBe(
-        'Laravel 12 gets no security fixes any more. The last day was 24 Feb 2020. Sokmo does not stop the site. Update the app to Laravel 13 and deploy it.',
+        'Laravel 12 got its last security fixes on 24 February 2027. Update the app to Laravel 13 and deploy it.',
     );
     expect(text({ state: 'ended', newer: null }, 13)).toContain('Update the app to a newer version of Laravel');
+});
+
+it('has the mark of a warning as soon as there is something to do', () => {
+    const mark = (state: LaravelSupport['state']) => markup({ state }).split('<b')[0];
+    expect(mark('ending')).toBe(mark('ended'));
+    expect(mark('supported')).not.toBe(mark('ended'));
 });

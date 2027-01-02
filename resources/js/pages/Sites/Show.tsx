@@ -13,7 +13,6 @@ import { UnknownProgram } from '@/components/server/ServerPrograms';
 import { useSiteRestart } from '@/components/site/restart';
 import { RestartDialog } from '@/components/site/RestartDialog';
 import { SetupBanner } from '@/components/site/SetupBanner';
-import { LaravelSecurity } from '@/components/site/LaravelSecurity';
 import { RemovalFailed, RepositoryLost, SiteUnknown } from '@/components/site/SiteBanners';
 import { SiteHeader, type ReleaseActions } from '@/components/site/SiteHeader';
 import { SiteTabPanel } from '@/components/site/SiteTabPanel';
@@ -213,7 +212,6 @@ function SitesShow(page: SiteShowPageProps) {
                 <RemovalFailed page={page} setup={setup} needsSetup={state.needsSetup} canManage={canManage} />
             )}
             {site.repository_lost && <RepositoryLost site={site} canManage={canManage} />}
-            {overview && <LaravelSecurity site={site} />}
             {overview && page.php_limit && <RanOut siteId={site.id} limit={page.php_limit} />}
             {overview && page.app_news && (
                 <AppNews siteId={site.id} repo={site.repository} news={page.app_news} canManage={canManage} />

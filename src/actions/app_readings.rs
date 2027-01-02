@@ -16,6 +16,14 @@ use crate::models::{
 use crate::services::github::GitHub;
 use crate::services::recognise::{Certainty, Feature, Kind, Project};
 
+/// Only a PHP site's live release can tell us which version of Laravel runs.
+pub fn live_laravel(site: &Site) -> Option<u32> {
+    if site.runtime != Runtime::Php {
+        return None;
+    }
+    live_code(site)?.laravel_major
+}
+
 /// Reads the app of a release. A release that was read already is not read again.
 pub async fn read(github: &GitHub, site: &Site, release: &Release) -> laravel::Result<()> {
     let last = SiteAppReading::first_where(SiteAppReading::site_id.eq(site.id)).await?;

@@ -21,14 +21,18 @@ pub struct Changes {
 }
 
 impl Changes {
-    /// Make it before the list is read.
+    /// Make it before the list is read. A list from another day comes whole, because what it says about a date, such as
+    /// the last security fixes of a version, changes at midnight and not with a row.
     pub fn asked_by(request: &Request) -> Self {
+        let read_at = laravel::now().timestamp();
+        let day = |at: Timestamp| at.as_second().div_euclid(24 * 60 * 60);
         Self {
             since: request
                 .header(SINCE_HEADER)
                 .and_then(|since| since.parse::<Timestamp>().ok())
+                .filter(|since| day(*since) == day(read_at))
                 .map(|since| since.minus(OVERLAP_SECONDS.seconds())),
-            read_at: laravel::now().timestamp(),
+            read_at,
         }
     }
 

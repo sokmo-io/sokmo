@@ -23,6 +23,7 @@ use laravel::time::Timestamp;
 use laravel::validation::{Sometimes, invalid};
 use serde::Serialize;
 use serde_json::json;
+use sokmo_engine::php::{LaravelState, laravel_support};
 use tokio::sync::OnceCell;
 
 use crate::actions::browser_values;
@@ -162,6 +163,8 @@ pub(crate) struct SiteRow {
     /// Left out before the first health check.
     #[serde(skip_serializing_if = "Option::is_none")]
     pulse: Option<PulseStrip>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    laravel_ended: bool,
     /// Which PHP values somebody changed. Only in a list of those sites.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     php_changed: Vec<String>,
@@ -254,6 +257,7 @@ pub(crate) async fn site_rows(sites: Vec<Site>, servers: &HashMap<u64, Server>) 
         Some(site) => Unchecked::of_team(site.team_id).await?,
         None => Unchecked::default(),
     };
+    let today = php_versions::today();
     // A site that was deleted since the first query has no details, and no row.
     Ok(sites
         .into_iter()
@@ -263,6 +267,9 @@ pub(crate) async fn site_rows(sites: Vec<Site>, servers: &HashMap<u64, Server>) 
             let pulse = strips.remove(&site.id.cast_signed());
             let status = unchecked.status(site.id, site.status);
             Some(SiteRow {
+                laravel_ended: app_readings::live_laravel(&site)
+                    .and_then(|major| laravel_support(major, today))
+                    .is_some_and(|support| support.state == LaravelState::Ended),
                 favicon_url: details.favicon_version.map(|version| site.favicon_path(&version)),
                 id: site.public_id,
                 project_id: details.project_id,

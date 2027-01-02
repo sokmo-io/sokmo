@@ -499,6 +499,8 @@ export interface SiteRow {
     response_ms?: number | null;
     /** Missing before the first check. */
     pulse?: PulseStrip;
+    /** The live Laravel version no longer gets security fixes. */
+    laravel_ended?: boolean;
     /** The PHP values that somebody changed, only in a list of such sites. */
     php_changed?: string[];
 }

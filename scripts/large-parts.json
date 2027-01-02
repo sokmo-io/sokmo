@@ -16,7 +16,7 @@
         "resources/js/components/OwnPairOrder.tsx > OwnPairOrder": 340,
         "resources/js/components/PairOrder.tsx > PairOrder": 380,
         "resources/js/components/SiteDomains.tsx > SiteDomainsCard": 310,
-        "resources/js/components/SitesList.tsx > SitesList": 360,
+        "resources/js/components/SitesList.tsx > SitesList": 330,
         "resources/js/components/backups/BackupSites.tsx > SitesView": 410,
         "resources/js/components/charts/LineChart.tsx > LineChart": 500,
         "resources/js/components/deploy/LogViewer.tsx > LogViewer": 350,

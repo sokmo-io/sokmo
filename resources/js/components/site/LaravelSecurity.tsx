@@ -1,35 +1,24 @@
-import { Banner } from '@/components/Banner';
-import type { GlyphComponent } from '@/components/icons';
-import { PartMark } from '@/components/icons/Chips';
-import { calendarDay } from '@/lib/format';
+import { StatusMark } from '@/components/StatusLed';
+import { formatFullDay } from '@/lib/format';
 import type { SiteDetail } from '@/types/models';
 
-const Laravel: GlyphComponent = () => <PartMark part="laravel" size={16} />;
-
-/** The live version of Laravel gets its last security fixes soon, or gets none any more. Sokmo only says so. */
-export function LaravelSecurity({ site }: { site: Pick<SiteDetail, 'laravel_major' | 'laravel_support'> }) {
+export function LaravelSecurity({ site }: { site: Pick<SiteDetail, 'runtime' | 'laravel_major' | 'laravel_support'> }) {
     const { laravel_major: major, laravel_support: support } = site;
-    if (!major || !support || support.state === 'supported') return null;
+    if (site.runtime !== 'php' || !major || !support) return null;
     const newer = support.newer ? `Laravel ${support.newer}` : 'a newer version of Laravel';
-    const day = calendarDay(support.until);
     const ended = support.state === 'ended';
     return (
-        <Banner
-            tone={ended ? 'warn' : 'info'}
-            icon={Laravel}
-            folded
-            title={
-                ended
-                    ? `Laravel ${major} gets no security fixes any more.`
-                    : `Laravel ${major} gets security fixes until ${day}.`
-            }
-            detail={
-                <p className="text-[12.5px] leading-snug text-fg-2">
-                    {ended
-                        ? `The last day was ${day}. Sokmo does not stop the site. Update the app to ${newer} and deploy it.`
-                        : `Plan the update to ${newer} by then. Nothing changes by itself.`}
-                </p>
-            }
-        />
+        <p className="flex min-w-0 items-start gap-2 text-[13px] leading-5 text-fg-2">
+            <span className="grid h-5 place-items-center">
+                <StatusMark tone={support.state === 'supported' ? 'ok' : 'warn'} />
+            </span>
+            <span>
+                <b className="font-medium text-fg">Laravel {major}</b>{' '}
+                {ended
+                    ? `got its last security fixes on ${formatFullDay(support.until)}. Update the app to ${newer} and deploy it.`
+                    : `gets security fixes until ${formatFullDay(support.until)}.`}
+                {support.state === 'ending' && ` Update the app to ${newer} before then.`}
+            </span>
+        </p>
     );
 }

@@ -55,7 +55,8 @@ import { Picker } from '@/components/Picker';
 /** Links from other lists lead to these; they are no choices of their own. */
 type LinkedFilter = 'problem' | 'after-deploy' | 'worker-stopped' | `answer-${number}`;
 type SiteState = SiteStatus | 'slow' | 'failed-deploy';
-type StateFilter = 'all' | SiteState;
+type MarkedFilter = SiteState | 'laravel-ended';
+type StateFilter = 'all' | MarkedFilter;
 type StatusFilter = StateFilter | LinkedFilter;
 
 const stateFilters: Array<{ value: StateFilter; label: string }> = [
@@ -68,6 +69,7 @@ const stateFilters: Array<{ value: StateFilter; label: string }> = [
     { value: 'unknown', label: 'Unknown' },
     { value: 'up', label: 'Up' },
     { value: 'waiting', label: 'Waiting' },
+    { value: 'laravel-ended', label: 'No more security fixes' },
 ];
 
 /** The answer of a site that is down; 0 when there was none. */
@@ -95,6 +97,50 @@ function linkedFilter(status: string): { label: string; matches: (site: SiteRow)
 function stateOf(site: SiteRow): SiteState {
     const cell = siteCellState(site);
     return cell === 'warn' ? 'slow' : cell === 'failed' ? 'failed-deploy' : site.status;
+}
+
+function matchesStatus(site: SiteRow, status: StatusFilter) {
+    if (status === 'laravel-ended') return Boolean(site.laravel_ended);
+    return status === 'all' || stateOf(site) === status;
+}
+
+function statusCounts(sites: SiteRow[], wanted: (site: SiteRow) => boolean) {
+    const result = Object.fromEntries(stateFilters.map(({ value }) => [value, 0])) as Record<StateFilter, number>;
+    sites.forEach((site) => {
+        if (!wanted(site)) return;
+        result.all += 1;
+        if (matchesStatus(site, 'laravel-ended')) result['laravel-ended'] += 1;
+        const state = stateOf(site);
+        if (state in result) {
+            result[state] += 1;
+        }
+    });
+    return result;
+}
+
+/**
+ * A link can open a short list with a filter: it says so, and how to get out of it. A short list also has the bar when
+ * an app needs an update, because no row says that.
+ */
+function hasBar(sites: SiteRow[], filter: string | null) {
+    return sites.length >= SEARCH_FROM || filter !== null || sites.some((site) => site.laravel_ended);
+}
+
+/** The states that some site has. `linked` has the count of a filter that only a link gives. */
+function statusChoices(chosen: StatusFilter, counts: Record<StateFilter, number>, linked: number | null) {
+    const isLaravel = (value: StateFilter) => value === 'laravel-ended';
+    const choices = stateFilters
+        .filter(({ value }) => value === 'all' || counts[value] > 0 || (isLaravel(value) && value === chosen))
+        .map(({ value, label }) => ({
+            value: value as StatusFilter,
+            label,
+            count: counts[value],
+            full: isLaravel(value),
+            dot: value === 'all' ? undefined : statusDot[value],
+        }));
+    const label = linkedFilter(chosen)?.label;
+    if (linked === null || !label) return choices;
+    return [...choices, { value: chosen, label, count: linked, full: false, dot: 'bg-danger-fg' }];
 }
 
 /** Past this many sites, the search box, filters and server select appear. */
@@ -209,18 +255,7 @@ export function SitesList(props: SitesListProps) {
     );
 
     const linked = linkedFilter(status);
-    const counts = useMemo(() => {
-        const result = Object.fromEntries(stateFilters.map(({ value }) => [value, 0])) as Record<StateFilter, number>;
-        sites.forEach((site) => {
-            if (!wanted(site)) return;
-            result.all += 1;
-            const state = stateOf(site);
-            if (state in result) {
-                result[state] += 1;
-            }
-        });
-        return result;
-    }, [sites, wanted]);
+    const counts = useMemo(() => statusCounts(sites, wanted), [sites, wanted]);
 
     const statusFilter = (linked || stateFilters.some((f) => f.value === status) ? status : 'all') as StatusFilter;
     const sorting = urlSort || savedSort;
@@ -262,11 +297,7 @@ export function SitesList(props: SitesListProps) {
 
     const shown = useMemo(() => {
         const matching = sites
-            .filter(
-                (site) =>
-                    (linked ? linked.matches(site) : statusFilter === 'all' || stateOf(site) === statusFilter) &&
-                    wanted(site),
-            )
+            .filter((site) => (linked ? linked.matches(site) : matchesStatus(site, statusFilter)) && wanted(site))
             .sort(grouped ? byGroup : byProblem);
         return sortRows(searchSites(matching, deferredQuery), shownColumns, sorting);
     }, [sites, deferredQuery, statusFilter, wanted, sorting, grouped, byGroup, shownColumns]);
@@ -353,8 +384,7 @@ export function SitesList(props: SitesListProps) {
                 : 'name',
     } as const;
 
-    /** A link can open a short list with a filter: it says so, and how to get out of it. */
-    const bar = sites.length >= SEARCH_FROM || filter !== null;
+    const bar = hasBar(sites, filter);
     const headless = bar && !roomy;
     const state = linked ?? stateFilters.find(({ value }) => value === statusFilter);
     const active: ActiveFilter[] = [
@@ -362,7 +392,7 @@ export function SitesList(props: SitesListProps) {
             ? [
                   {
                       label: state.label,
-                      mark: <StateDot className={linked ? 'bg-danger-fg' : statusDot[statusFilter as SiteState]} />,
+                      mark: <StateDot className={linked ? 'bg-danger-fg' : statusDot[statusFilter as MarkedFilter]} />,
                       off: () => setStatusRaw('all'),
                   },
               ]
@@ -401,26 +431,11 @@ export function SitesList(props: SitesListProps) {
                     query={query}
                     onQuery={setQuery}
                     status={statusFilter}
-                    statuses={[
-                        ...stateFilters
-                            .filter(({ value }) => value === 'all' || counts[value] > 0)
-                            .map(({ value, label }) => ({
-                                value: value as StatusFilter,
-                                label,
-                                count: counts[value],
-                                dot: value === 'all' ? undefined : statusDot[value],
-                            })),
-                        ...(linked
-                            ? [
-                                  {
-                                      value: statusFilter,
-                                      label: linked.label,
-                                      count: sites.filter((site) => linked.matches(site) && wanted(site)).length,
-                                      dot: 'bg-danger-fg',
-                                  },
-                              ]
-                            : []),
-                    ]}
+                    statuses={statusChoices(
+                        statusFilter,
+                        counts,
+                        linked && sites.filter(wanted).filter(linked.matches).length,
+                    )}
                     onStatus={setStatusRaw}
                     active={active}
                     left={plural(shown.length, 'site')}
@@ -552,7 +567,8 @@ function marksOf(sites: SiteRow[], unreachable: boolean): Pick<ComponentProps<ty
     };
 }
 
-const statusDot: Record<SiteState, string> = {
+const statusDot: Record<MarkedFilter, string> = {
+    'laravel-ended': 'bg-attention-fg',
     up: 'bg-success-fg',
     down: 'bg-danger-fg',
     slow: 'bg-attention-fg',

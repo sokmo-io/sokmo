@@ -393,6 +393,12 @@ export function formatAbsolute(value: string): string {
         : value;
 }
 
+/** A calendar date including the year, such as "24 February 2027". */
+export function formatFullDay(value: string): string {
+    const date = toDate(value);
+    return date ? day(date, { month: 'long', year: 'numeric', timeZone: 'UTC' }) : value;
+}
+
 /** "Nov 2030", for a day such as "2030-11-14" that is the same everywhere. */
 export function formatMonth(value: string): string {
     const date = toDate(value);

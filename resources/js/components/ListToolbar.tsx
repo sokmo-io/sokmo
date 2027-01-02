@@ -19,6 +19,8 @@ export interface StatusOption {
     value: string;
     label: string;
     count: number;
+    /** A long label needs both columns in the filter sheet. */
+    full?: boolean;
     /** The colour of its dot. */
     dot?: string;
 }

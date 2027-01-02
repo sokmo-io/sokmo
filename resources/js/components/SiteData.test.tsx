@@ -10,6 +10,7 @@ import { siteDetail } from '@/lib/siteTesting';
 import type { SiteQueue, QueueStatus, SiteShowPageProps, SiteTab } from '@/types/pages';
 
 const mock = vi.hoisted(() => ({
+    props: {} as Record<string, unknown>,
     request: vi.fn(),
     reload: vi.fn(),
     post: vi.fn(),
@@ -21,7 +22,7 @@ vi.mock('@inertiajs/react', () => ({
     Link: 'a',
     router: mock,
     http: { getClient: () => mock },
-    usePage: () => ({ url: location.pathname + location.search + location.hash, props: {} }),
+    usePage: () => ({ url: location.pathname + location.search + location.hash, props: mock.props }),
     usePoll: () => mock,
     useForm: (data: object) => ({ data, errors: {} }),
 }));
@@ -566,6 +567,42 @@ it('has sort buttons for the queues only when there is something to sort', () =>
     if (status.state !== 'ready') throw new Error('the test needs a status that was read');
     show({ ...status, queues: [...status.queues, { ...status.queues[0], queue: 'low' }] });
     expect(heads()).toBeGreaterThan(0);
+});
+
+describe.each(['light', 'dark'])('Laravel support in %s mode', (theme) => {
+    it.each([390, 1440].flatMap((width) => [1, 10, 400].map((count) => [width, count])))(
+        'shows the date beside the site facts at %i px among %i sites',
+        (width, count) => {
+            document.documentElement.dataset.theme = theme;
+            const counts = { sites_up: count, sites_down: 0, sites_deploying: 0, sites_waiting: 0 };
+            mock.props = { fleet: { counts } };
+            vi.stubGlobal('matchMedia', (query: string) => ({
+                matches: width >= Number(/min-width: (\d+)/.exec(query)?.[1]),
+                addEventListener() {},
+                removeEventListener() {},
+            }));
+            const php = { ...site, runtime: 'php' as const, php_version: '8.4', release_id: 1 };
+            const facts = () => document.getElementById('site-facts')!.parentElement!;
+            const show = (major: number, laravel_support: typeof site.laravel_support) => {
+                const live = { ...php, laravel_major: major, laravel_support };
+                act(() => root.render(<Show {...props} tab="overview" site={live} />));
+            };
+            show(12, { state: 'ended', until: '2027-02-24', newer: 13 });
+            expect(facts().textContent).toContain('Laravel 12 got its last security fixes on 24 February 2027.');
+            expect(facts().querySelector('[data-mark="look"]')?.classList.contains('text-attention-fg')).toBe(true);
+            show(13, { state: 'supported', until: '2028-03-17', newer: null });
+            expect(facts().textContent).toContain('Laravel 13 gets security fixes until 17 March 2028.');
+            expect(facts().querySelector('[data-mark="up"]')?.classList.contains('text-success-fg')).toBe(true);
+            expect(document.body.textContent).not.toContain('last security fixes');
+            show(14, undefined);
+            expect(document.body.textContent).not.toContain('security fixes');
+        },
+    );
+
+    afterEach(() => {
+        mock.props = {};
+        delete document.documentElement.dataset.theme;
+    });
 });
 
 it('folds the facts of a site on a phone until somebody asks for them', () => {
