@@ -54,7 +54,7 @@ export function InEachBackup({ backups }: { backups: SiteBackups }) {
     const broken = backups.last_good !== null && backups.tests.failed?.of_last_good === true;
     return (
         <Card as="section" aria-labelledby="in-each-backup-title">
-            <CardHeader id="in-each-backup-title" title="What is in each backup" icon="release" />
+            <CardHeader id="in-each-backup-title" title="What is in each backup" icon="backup" />
             <ul className="grid px-4 pb-4 grid-cols-2 gap-x-3 gap-y-4 max-[359px]:grid-cols-1 max-[359px]:gap-y-3 md:grid-cols-4 md:gap-x-0">
                 <Part
                     icon="database"

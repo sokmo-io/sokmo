@@ -181,7 +181,7 @@ export function DeploysCard({ days, foot }: { days: DeployDay[]; foot?: ReactNod
             id="deploys-title"
             foot={foot}
             empty={empty}
-            icon="rocket"
+            icon="release"
             title="Deployments"
             range={`${days.length} days`}
             figure={count > 0 ? `${formatNumber(count)} today` : 'None today'}

@@ -65,7 +65,7 @@ export const groups: NavLink[][] = [
         {
             label: 'Deployments',
             href: '/deployments',
-            icon: 'deploy',
+            icon: 'release',
             match: ['/deployments'],
             keys: 'g p',
             keywords: 'deployments releases running failed rolled back',

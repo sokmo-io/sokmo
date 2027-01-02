@@ -147,9 +147,9 @@ export function keyCaps(keys: string): string[] {
     });
 }
 
-/** "Deploy now · D", for a button's title. */
+/** "Deploy now (press D)", for a button's title. */
 export function withShortcut(label: string, keys: string): string {
-    return on ? `${label} · ${keyCaps(keys).join(' then ')}` : label;
+    return on ? `${label} (press ${keyCaps(keys).join(' then ')})` : label;
 }
 
 /** The aria-keyshortcuts value: "g s" → "G S" is not valid, so sequences are left out. */

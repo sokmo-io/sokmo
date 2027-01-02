@@ -205,7 +205,7 @@ function Line({ row, onFix }: { row: Row; onFix?: (kind: FixKind) => void }) {
     return (
         <li className="grid grid-cols-[32px_minmax(0,1fr)] items-center gap-x-3 gap-y-2 py-2.5 sm:grid-cols-[32px_minmax(0,1fr)_auto]">
             <span aria-hidden="true" className={cn(tile.md, 'border border-line bg-raised text-fg-2')}>
-                {row.logo ? <PartMark part={row.logo} size={18} /> : <Icon name="release" size={16} />}
+                {row.logo ? <PartMark part={row.logo} size={18} /> : <Icon name="package" size={16} />}
             </span>
             <span className="min-w-0 [overflow-wrap:anywhere]">
                 <span className="block text-ui text-fg">{row.name}</span>

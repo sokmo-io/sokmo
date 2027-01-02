@@ -64,6 +64,8 @@ export type IconName =
     | 'php'
     | 'price'
     | 'refresh'
+    | 'build'
+    | 'package'
     | 'release'
     | 'restart'
     | 'rocket'

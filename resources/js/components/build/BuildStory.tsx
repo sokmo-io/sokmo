@@ -4,7 +4,7 @@ import { useState, type ReactNode } from 'react';
 
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
-import { CircleCheck, CircleX, Package, Stop, Warning } from '@/components/icons';
+import { CircleCheck, CircleX, Release, Stop, Warning } from '@/components/icons';
 import { PartMark } from '@/components/icons/Chips';
 import { GuideLink } from '@/components/GuideLink';
 import { StepButton } from '@/components/SiteStoryBanner';
@@ -386,7 +386,7 @@ function pictureOf(build: DeploymentBuild, sha: string, server = 'the server'): 
     if (problem?.code === 'extension' && problem.missing.length > 0) {
         return (
             <div className="grid grid-cols-[minmax(0,1fr)_64px_minmax(0,1fr)] max-lg:order-1 lg:w-[360px]">
-                <Part mark={<Package size={20} />} name={shortSha(sha)} note="the new code" />
+                <Part mark={<Release size={20} />} name={shortSha(sha)} note="the new code" />
                 <span className="relative grid place-items-center">
                     <i
                         aria-hidden="true"

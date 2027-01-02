@@ -26,7 +26,7 @@ export const siteParts: Part[] = [
     {
         key: 'deployments',
         label: 'Deployments of',
-        icon: 'deploy',
+        icon: 'release',
         keywords: 'deploys releases history',
         at: '/deployments',
     },

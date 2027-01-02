@@ -121,7 +121,7 @@ function InstallRow({ one }: { one: ServerInstall }) {
     return (
         <li>
             <ChangeRow
-                icon={one.restarted ? 'restart' : 'release'}
+                icon={one.restarted ? 'restart' : 'package'}
                 logo={logoOf(one)}
                 title={installedTitle(one)}
                 under={

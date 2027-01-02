@@ -3,7 +3,7 @@ import { useId, useState, type ReactNode } from 'react';
 import { Button } from '@/components/Button';
 import { Card, CardBody, CardHeader } from '@/components/Card';
 import { TextArea, ValidationMessage } from '@/components/Field';
-import { Package } from '@/components/icons';
+import { Monitor } from '@/components/icons';
 import { PartMark, partName } from '@/components/icons/Chips';
 import { Custom, quietLink } from '@/components/php/Rows';
 import {
@@ -37,7 +37,7 @@ export function BuildFrontend({ frontend, ...props }: Props & { frontend: SiteFr
             <CardHeader
                 id="build-frontend-title"
                 title="Frontend"
-                icon={Package}
+                icon={Monitor}
                 beside
                 description={
                     library ? (

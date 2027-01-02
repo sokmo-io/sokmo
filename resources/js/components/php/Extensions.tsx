@@ -4,7 +4,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
-import { Clock, Release, Trash } from '@/components/icons';
+import { Clock, Package, Trash } from '@/components/icons';
 import { Spinner } from '@/components/Spinner';
 import { StatusMark } from '@/components/StatusLed';
 import { Tip } from '@/components/Tip';
@@ -97,7 +97,7 @@ export function Extensions({
         <Card as="section" aria-label="PHP extensions">
             <CardHeader
                 title="Extensions"
-                icon={Release}
+                icon={Package}
                 description={<Sentence all={all} site={site} version={version} until={until} />}
                 actions={roomy && buttons}
             />
@@ -319,7 +319,7 @@ function NotOffered({ one: { name, by } }: { one: MissingExtension }) {
     return (
         <li className={cn(problemRow, 'border-dashed border-line-strong')}>
             <MarkTile>
-                <Release size={20} className="text-fg-subtle" />
+                <Package size={20} className="text-fg-subtle" />
             </MarkTile>
             <div className="grid min-w-0 gap-0.5 sm:col-span-2">
                 <h3 className="text-[13.5px] leading-5 font-semibold [overflow-wrap:anywhere] text-fg">{name}</h3>

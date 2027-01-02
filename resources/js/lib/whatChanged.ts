@@ -23,7 +23,7 @@ export const changeIcon: Record<SiteChange['kind'], IconName> = {
     restart: 'restart',
     backup: 'backup',
     server: 'server',
-    packages: 'release',
+    packages: 'package',
 };
 
 const tabs = {
