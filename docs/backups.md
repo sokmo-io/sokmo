@@ -492,7 +492,7 @@ Without this key the app starts, and most of the data is there. But it cannot re
 
 ## Sokmo itself
 
-When the panel's server is lost, your sites go on, but nobody can manage them from the panel. Two things bring Sokmo back on a new server: a copy of its database in your storage, and a **recovery file** that you keep. Neither works alone. Only the owner of the panel, who is the owner of its first team, sees this card on **Backups** and can use it.
+When the panel's server is lost, nobody can manage your sites from the panel. Sites on other servers go on. Sites on the same server stop with it, and their databases come back from their own backups. Two things bring Sokmo back on a new server: a copy of its database in your storage, and a **recovery file** that you keep. Neither works alone. Only the owner of the panel, who is the owner of its first team, sees this card on **Backups** and can use it.
 
 1. Press **Copy Sokmo every night**. The first copy starts at once.
 2. Press **Download the file** and confirm who you are. Until then the page says **Almost safe**.

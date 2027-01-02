@@ -330,6 +330,8 @@ async fn the_recovery_file_has_all_but_the_way_into_the_storage(app: Application
         "Bucket:   acme-files",
         "Folder:   shop/sokmo/panel/",
         "restore.sh $copy",
+        // The server that step 1 switches off can have sites too.
+        "First save their databases, uploaded files and .env.",
         "Connections > GitHub",
         "Send pushes here",
         "APP_CIPHER=aes-256-cbc",

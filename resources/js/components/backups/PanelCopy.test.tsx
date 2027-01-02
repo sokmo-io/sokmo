@@ -92,6 +92,8 @@ it('is only for the owner of the panel, and the others keep the card of their ke
     // The key of the team stays in reach until the recovery file takes its place.
     show(never);
     expect(text()).toContain('Sokmo has no copy of itself');
+    // Sites on the server of the panel stop with it.
+    expect(text()).not.toContain('your sites go on');
     expect(text()).toContain('Backup key');
     show(well);
     expect(text()).toContain('Sokmo can come back');

@@ -313,9 +313,12 @@ fn text(
 #
 # HOW TO COME BACK
 #
-# Your sites go on without Sokmo, so take your time.
+# Sites on other servers go on without Sokmo, so take your time. Sites on the server of the panel stopped with
+# it. This file and the copy bring back Sokmo only. The databases of those sites come
+# back from their own backups.
 #
 # 1. If the old server still runs, switch it off. Two panels must never work at the same time.
+#    Do sites run on it too? They stop then. First save their databases, uploaded files and .env.
 #
 # 2. In the bucket, open the folder above and download the newest copy. Its name says when it was made (UTC)
 #    and with which version: sokmo-20260102T031000Z-v0.2.0.dump.1a2b3c4d.age
