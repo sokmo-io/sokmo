@@ -54,7 +54,7 @@ database. If the app has left that database, the queued work ends before it can 
 Recovery of a missing database stays tied to the server where its absence was confirmed.
 
 Upkeep corrects PHP settings, versions and extensions only for sites still on the reporting server, after any
-move ends. Neither server can start removing a PHP version during the move. Removal of a site checks both
+move ends. It keeps what PHP used only for sites that are still there when the server answers. Neither server can start removing a PHP version during the move. Removal of a site checks both
 server assignments again under lock. If visitors need a replacement, removal waits for the server to apply it.
 Visitor changes check the hold again after connecting, under the server lock, before saving the choice.
 

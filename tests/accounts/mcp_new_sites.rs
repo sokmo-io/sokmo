@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use app::jobs::{InstallDatabase, SetUpSite};
 use app::models::{
-    AccessToken, AuditLog, BuildsOn, Membership, Runtime, Server, ServerMetric, ServerRole, ServerStatus, Site, Team,
-    TeamRole, TokenScope, User,
+    AccessToken, AuditLog, BuildsOn, Installation, Membership, MoveState, Runtime, Server, ServerMetric, ServerRole,
+    ServerStatus, Site, SiteMove, Team, TeamRole, TokenScope, User,
 };
 use app::services::github::GitHub;
 use app::services::ssh_keys;
@@ -299,6 +299,43 @@ async fn a_repository_and_a_domain_are_enough_for_a_site(app: Application) -> la
     assert_eq!((site.branch.as_str(), site.health_path.as_str()), ("next", "/ready"));
     assert_eq!(site.binary_name, "shop");
     queue.assert_pushed_times::<SetUpSite>(2);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_folder_that_a_move_left_behind_is_not_suggested(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, team) = support::owner().await?;
+    let server = server(&team, "web-1").await?;
+    // The site moved away and was deleted since.
+    create!(SiteMove {
+        team_id: team.id,
+        site_id: 4_000_000_u64,
+        from_server_id: server.id,
+        state: MoveState::Done,
+        started_at: laravel::now(),
+        finished_at: laravel::now(),
+        installation: Some(Installation {
+            owner: laravel::str::uuid7(),
+            user: "merchant".into(),
+            slug: "shop".into(),
+            database: "sales".into(),
+            php: None,
+            port: 8001,
+            hostnames: vec!["old.example.com".into()],
+            complete: true,
+        }),
+    })
+    .await?;
+    let agent = Agent::new(app, &user, &team, TokenScope::Admin).await?;
+    agent.holds("composer.json", LARAVEL_13);
+    let made = agent
+        .answer(
+            "create_site",
+            json!({"repository":"acme/shop","domain":"shop.example.com","database_kind":"postgresql"}),
+        )
+        .await;
+    assert_eq!(made["name"], "shop-2", "{made}");
     Ok(())
 }
 

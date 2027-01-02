@@ -1,8 +1,10 @@
 use super::*;
 use crate::support::SignsIn as _;
-use app::actions::{after_restore, kept_databases, php_versions, releases};
-use app::models::{PhpChangeState, PhpLeftover, SitePhpChange};
+use app::actions::{after_restore, kept_databases, php_usage, php_versions, releases};
+use app::models::{PhpChangeState, PhpLeftover, SitePhpChange, SitePhpUsage};
+use app::services::remote::Remote as _;
 use laravel::time::ToSpan;
+use sokmo_engine::{FakeResponse, FakeRunner, RemoteCommand, Runner, RunnerError, RunningCommand};
 
 #[laravel::test]
 async fn a_return_finds_the_installation_and_forgets_only_the_old_rollback_places(
@@ -352,6 +354,47 @@ async fn a_php_change_for_the_previous_server_cannot_overwrite_the_new_one(_app:
         SitePhpChange::find_or_fail(change.id).await?.state,
         PhpChangeState::Failed
     );
+    Ok(())
+}
+
+/// The move ends while the server answers.
+struct MovesAway {
+    runner: FakeRunner,
+    row: SiteMove,
+}
+
+#[async_trait::async_trait]
+impl Runner for MovesAway {
+    async fn run(&self, command: &RemoteCommand) -> Result<RunningCommand, RunnerError> {
+        site_move::finish(&self.row)
+            .await
+            .map_err(|error| RunnerError::Refused(error.to_string()))?;
+        self.runner.run(command).await
+    }
+}
+
+#[laravel::test]
+async fn what_php_used_on_the_previous_server_does_not_arrive_late(_app: Application) -> laravel::Result<()> {
+    let (user, mut site, to) = shop().await?;
+    let from = Server::find_or_fail(site.server_id).await?;
+    let report = json!([{ "site": site.id, "read_at": 10_000_000, "since": 9_990_000, "requests": 1200 }]);
+    let remote = support::FakeRemote::new();
+    remote
+        .runner
+        .on_key("php.usage", FakeResponse::ok().stdout(report.to_string()));
+    let mut connection = remote.connect(&from).await?;
+    php_usage::refresh(&connection, &from).await?;
+    assert_eq!(SitePhpUsage::query().count().await?, 1);
+    SitePhpUsage::query().delete().await?;
+
+    connection.runner = std::sync::Arc::new(MovesAway {
+        runner: remote.runner(),
+        row: site_move::begin(&site, &to, &user).await?,
+    });
+    php_usage::refresh(&connection, &from).await?;
+    site.refresh().await?;
+    assert_eq!(site.server_id, to.id);
+    assert_eq!(SitePhpUsage::query().count().await?, 0);
     Ok(())
 }
 
