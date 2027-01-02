@@ -65,7 +65,7 @@ Without `SOKMO_DEMO` the same image opens an empty panel of your own, which keep
 
 ## Install it on a server
 
-There is no stable release yet. To test a candidate, take an empty server with Ubuntu 24.04 or 26.04 and name a tag from the [releases](https://github.com/sokmo-io/sokmo/releases), such as `v0.2.0-rc.16`:
+There is no stable release yet. To test a candidate, take an empty server with Ubuntu 24.04 or 26.04 and name a tag from the [releases](https://github.com/sokmo-io/sokmo/releases), such as `v0.2.0-rc.17`:
 
 ```shell
 curl -fsSL https://sokmo.io/install.sh | sudo bash -s -- --version <tag>
