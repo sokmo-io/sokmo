@@ -54,6 +54,18 @@ describe('reading time', () => {
         expect(staying()).toEqual(['Saving…']);
     });
 
+    it('has no end for a message that lasts', () => {
+        const id = notify('warning', 'Check this', { lasting: true });
+        vi.advanceTimersByTime(60_000);
+        expect(staying()).toEqual(['Check this']);
+        pauseToasts('hover');
+        resumeToasts('hover');
+        vi.advanceTimersByTime(60_000);
+        expect(staying()).toEqual(['Check this']);
+        dismissToast(id);
+        expect(staying()).toEqual([]);
+    });
+
     it('fades the toast out when the time is up', () => {
         notify('success', 'Saved');
         vi.advanceTimersByTime(3999);

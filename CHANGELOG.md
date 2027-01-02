@@ -15,6 +15,10 @@ way, and the names of servers stand in the font for code. "Add a server" and "Ad
 Sites already there keep running. MCP still lists the server and shows whether it accepts new sites.
 Turn it back on at any time ([#455](https://github.com/sokmo-io/sokmo/issues/455)).
 
+**A change without an answer says so.** When the connection breaks while you save, Sokmo says that it could not confirm
+the change, and asks you to check whether it is there before you try again. The message stays until you close it, also in
+an open dialog, and what you typed stays too ([#1450](https://github.com/sokmo-io/sokmo/issues/1450)).
+
 **Restoring MySQL by hand says where to run it.** The steps for a backup of MySQL or MariaDB now say to sign in to the
 database server as `root`, as those for PostgreSQL do. Without that, the commands ended with "Access denied"
 ([#1445](https://github.com/sokmo-io/sokmo/issues/1445)).

@@ -1,13 +1,12 @@
 import { AuthFrame } from '@/components/AuthFrame';
 import { Button } from '@/components/Button';
 import { CommandBox } from '@/components/CommandBox';
-import { ToastViewport } from '@/components/Toast';
 import { INSTALL } from '@/lib/installer';
 
 /** For every private link of the installer that does not work. It must not say why, nor whether there is an owner. */
 export default function SetupLink({ docker }: { docker: boolean }) {
     return (
-        <AuthFrame aside={false}>
+        <AuthFrame aside={false} flash>
             <div className="flex flex-col gap-6">
                 <div className="flex flex-col gap-1.5 text-center">
                     <h1 className="text-display text-balance">This link no longer works</h1>
@@ -25,7 +24,6 @@ export default function SetupLink({ docker }: { docker: boolean }) {
                     <Button href="/login">Sign in</Button>
                 </div>
             </div>
-            <ToastViewport />
         </AuthFrame>
     );
 }

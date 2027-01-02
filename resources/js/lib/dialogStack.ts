@@ -38,6 +38,9 @@ export function subscribeDialogs(listener: () => void): () => void {
     return () => void listeners.delete(listener);
 }
 
+/** The dialog on the screen. What is outside of it cannot be pressed or read aloud. */
+export const topDialog = () => open.at(-1) ?? null;
+
 /** Whether this dialog opened from another one that is still there. */
 export function isNextStep(dialog: HTMLElement | null): boolean {
     return dialog !== null && open.indexOf(dialog) > 0;

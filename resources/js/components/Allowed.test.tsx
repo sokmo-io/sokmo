@@ -9,6 +9,7 @@ import Allowed from '@/pages/OAuth/Allowed';
 vi.mock('@inertiajs/react', async (original) => ({
     ...(await original<typeof import('@inertiajs/react')>()),
     Link: 'a',
+    usePage: () => ({ flash: {} }),
 }));
 
 const app = {

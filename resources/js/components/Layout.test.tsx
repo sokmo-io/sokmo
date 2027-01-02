@@ -153,6 +153,8 @@ it('pairs the sign-in column with what Sokmo does, not a decorative fleet', () =
     expect(html).toMatch(/aria-label="What Sokmo does".*?Push to deploy.*?Safe releases.*?Built for agents/s);
     expect(html).not.toContain('Example fleet');
     expect(html).toContain('max-w-[380px]');
+    // The place for a message that waits, such as a change that Sokmo could not confirm.
+    expect(html).toContain('aria-label="Messages"');
 });
 it.each([1, 3, 4, 200])('names up to three sites on a server card and counts the rest (%i sites)', (count) => {
     const sites = Array.from({ length: count }, (_, i) => ({

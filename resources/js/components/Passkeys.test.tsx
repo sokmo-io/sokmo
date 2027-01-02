@@ -96,7 +96,7 @@ it('submits one pasted code with its leading zero, then clears and refocuses on 
     expect(document.activeElement).toBe(fields[0]);
     expect(document.querySelector('[role=alert]')?.textContent).toBe('Try again.');
     type(fields[0], '1');
-    expect(document.querySelector('[role=alert]')).toBeNull();
+    expect(document.querySelector('form [role=alert]')).toBeNull();
 });
 
 it('switches to a recovery code and back without a passkey button on unsupported browsers', () => {
