@@ -236,7 +236,7 @@ The owner of the team can save it as a file. Open the site, choose **Backups**, 
 | Download the app key of a site | | | | Yes |
 | Copy Sokmo itself, download the recovery file | | | | Yes, of the panel's first team |
 
-A shorter time deletes older backups, so it needs the same role as deleting one. Deleting a backup, downloading the key, an app key or the recovery file, switching to a restored database and removing one ask you to confirm who you are.
+A shorter time deletes older backups, so it needs the same role as deleting one. Deleting a backup, keeping backups for a shorter time, downloading the key, an app key or the recovery file, switching to a restored database and removing one ask you to confirm who you are.
 
 ## Restore a backup
 
@@ -245,9 +245,9 @@ Open the site and choose **Backups**. **Restore** at the top takes the newest co
 Restoring from the panel works for PostgreSQL. A backup of [MySQL or MariaDB](#mysql-and-mariadb) you restore [by hand](#restore-by-hand) for now.
 
 1. **Restore.** First you see what happens, and how much room there is on the server's disk now. If the server does not answer, the page says so here, and offers **By hand** and **Create a new site**. The room it needs has a reserve in it. Then the server makes a new database beside the one the site uses, fills it and counts every row. The site works on as before. You see each step with the time it took, and may stop it.
-2. **Look.** Both databases stand side by side, with their sizes. If the number of tables differs, find out why first. Use a personal login from **Database** and change only the database name in your usual connection to the restored name, such as `shop_restored_20261223_040506`. You can read tables, views and sequence values, even with a login added later. You cannot change the data or advance sequences. Weekly tests and copies made when the live database was missing stay closed to personal logins.
+2. **Look.** Both databases stand side by side, with their sizes. If the number of tables differs, find out why first. To look at the data, use `psql` on the server of the database, as in step 4 of [Restore by hand](#postgresql-on-a-sokmo-server), with the restored name. From sokmo-agent 0.24.0, which is not out yet, a personal login can read it too: take one from **Database** and change only the database name in your usual connection to the restored name, such as `shop_restored_20261223_040506`. You can read tables, views and sequence values, even with a login added later. You cannot change the data or advance sequences. Weekly tests, copies made by an older agent and copies made when the live database was missing stay closed to personal logins.
 
-   **On a separate database server**, use the same tunnel through the app server. Reading a kept copy this way needs PostgreSQL 16 or later. On 15 the tunnel reaches only the live database. The update of the database server's agent to 0.24.0 also opens this way for the sites that were connected before. The app's own login still reaches only the live database.
+   **On a separate database server**, use the same tunnel through the app server. Reading a kept copy this way needs agent 0.24.0 too, and PostgreSQL 16 or later. On 15 the tunnel reaches only the live database. Once it is out, the update of the database server's agent to 0.24.0 also opens this way for the sites that were connected before. The app's own login still reaches only the live database.
 3. **Switch.** A line of time shows how much data will be missing, with the deploys since the backup. It asks once. Sokmo closes open connections so the two databases can change names. The app needs no new setting and has no database for a few seconds. Once the names change, the switch leaves new connections alone.
 4. **Look at the site.** If something is wrong, choose **Go back to the old data**. It shows what will be missing then, and asks once. If all is well, **Remove the old one** to get its disk space back. It says how much that is.
 
@@ -265,7 +265,7 @@ Good to know:
 - The server needs free disk for a second copy. While the data goes in, Sokmo checks the free space about every five seconds, also when the database is busy with one long step. If less than 512 MiB remains, it stops the restore, removes the unfinished copy and says that the disk is too full.
 - The backup may come from the same or an older PostgreSQL, not from a newer one.
 - PostgreSQL extensions must be on the server. The panel names a missing one. One that only a superuser may add must be in the site's database already.
-- A personal login can write only if you gave it that right and only in the live database. After a switch or **Go back to the old data**, live rights are ready as soon as the names change. Sokmo then tries to open the other database for reading. If a lock, a change of owner or an extra write right such as `TRUNCATE` prevents that, the copy stays closed and the switch still succeeds. Check PostgreSQL locks, owners and grants on the server. Extra rights are still there when you go back. Removing the copy removes its grants. The app keeps its own login and rights.
+- A personal login can write only if you gave it that right. From agent 0.24.0, which is not out yet, it can write only in the live database. After a switch or **Go back to the old data**, live rights are then ready as soon as the names change. Sokmo then tries to open the other database for reading. If a lock, a change of owner or an extra write right such as `TRUNCATE` prevents that, the copy stays closed and the switch still succeeds. Check PostgreSQL locks, owners and grants on the server. Extra rights are still there when you go back. Removing the copy removes its grants. The app keeps its own login and rights.
 - Rights that you gave other PostgreSQL users by hand are not in the restored database. Add them again.
 - A server runs one backup or restore at a time. A restore test makes way for yours. During a switch Sokmo starts no new deploy, and a switch cannot start during a deploy. A rollback runs no migrations, so it goes on. A push waits until the switch is done, for about 4 hours. After that Sokmo tells you that it was not deployed, and you deploy it with **Deploy now**. A switch that could not start within a few minutes is called off, and nothing is changed.
 - If the first answer to a backup or restore gets lost, the server may still be checking the request. Sokmo gives it three minutes from the start to recognise the job. For a backup, the upload stays open and a deploy may ask you to try again in a few minutes. During a switch, Sokmo keeps both database names and waits to learn which one the site uses.
@@ -286,7 +286,8 @@ Good to know:
 | The program is not running | An owner or admin can start it on the server page |
 | The program is running but is not accepting connections | Check its log on the server, then try again |
 | The program could not prepare a temporary database | Check its log on the server, then try again |
-| The database of this site is not on the server any more | The panel needs the site's database for a restore. [Put the backup back by hand](#restore-by-hand) |
+| The database of this site is not on the server any more | A restore test, MySQL and MariaDB need the site's database. [Put the backup back by hand](#restore-by-hand) |
+| The database is missing | For PostgreSQL with sokmo-agent 0.22.0 or later: choose **Restore into a new database**, then switch. There is no old database to go back to. If the page asks for a newer agent, update it first |
 | The database owner or the mark on the login does not match this site | Check that the site's PostgreSQL login owns the database and still has the mark Sokmo gave it |
 | PostgreSQL, MySQL or MariaDB could not read the database of this site | Check the log of the database program on the server, then try again |
 | The file is damaged or cut off | Restore an older backup |
