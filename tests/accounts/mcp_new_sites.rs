@@ -786,6 +786,77 @@ async fn mariadb_for_a_php_app_is_checked_in_its_files(app: Application) -> lara
 }
 
 #[laravel::test]
+async fn a_silent_server_stays_in_the_question_but_cannot_take_a_site(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (user, team) = support::owner().await?;
+    let mut alpha = server(&team, "alpha").await?;
+    update!(alpha {
+        metrics_failed_at: laravel::now().minus(1.hours()).timestamp(),
+        metrics_failures: 9
+    })
+    .await?;
+    let agent = Agent::new(app, &user, &team, TokenScope::Admin).await?;
+    let mut site = json!({
+        "repository":"acme/shop","domain":"shop.example.com","branch":"main",
+        "runtime":"rust","binary_name":"shop","name":"shop","database":"none"
+    });
+    let reason = "alpha does not answer now. Try again when it does.";
+    let refused = agent.refusal("create_site", site.clone()).await;
+    assert!(refused.contains(reason), "{refused}");
+
+    let mut beta = server(&team, "beta").await?;
+    update!(beta {
+        metrics_failed_at: laravel::now().minus(1.hours()).timestamp(),
+        metrics_failures: 2
+    })
+    .await?;
+    let refused = agent.refusal("create_site", site.clone()).await;
+    assert!(
+        refused.contains("None of the servers for this site answers now."),
+        "{refused}"
+    );
+    update!(beta { metrics_failures: 0 }).await?;
+    let question = agent.refusal("create_site", site.clone()).await;
+    assert!(question.contains("On which server?"), "{question}");
+    assert!(
+        question.contains(&format!("alpha (id {}) does not answer now", alpha.id)),
+        "{question}"
+    );
+    assert!(question.contains(&format!("beta (id {})", beta.id)), "{question}");
+    assert!(!question.contains("are ready"), "{question}");
+
+    let list = agent.answer("list_servers", json!({})).await;
+    let servers = &list["servers"];
+    assert_eq!(servers[0]["id"], alpha.id);
+    assert_eq!(servers[0]["status"], "unreachable");
+    assert_eq!(servers[0]["accepts_new_sites"], false);
+    assert_eq!(servers[0]["new_site_refusal"], reason);
+    assert_eq!(servers[1]["id"], beta.id);
+    assert_eq!(servers[1]["status"], "ready");
+    assert_eq!(servers[1]["accepts_new_sites"], true);
+    assert!(servers[1]["new_site_refusal"].is_null());
+
+    site["server_id"] = json!(alpha.id);
+    let refused = agent.refusal("create_site", site.clone()).await;
+    assert!(refused.contains(reason), "{refused}");
+    queue.assert_nothing_pushed();
+    assert_eq!(Site::query().count().await?, 0);
+
+    update!(alpha {
+        role: ServerRole::Database
+    })
+    .await?;
+    let refused = agent.refusal("create_site", site.clone()).await;
+    assert!(refused.contains("Choose an App or App + database server."), "{refused}");
+
+    site["server_id"] = json!(beta.id);
+    let made = agent.answer("create_site", site).await;
+    assert_eq!(made["server_id"], beta.id, "{made}");
+    queue.assert_pushed_times::<SetUpSite>(1);
+    Ok(())
+}
+
+#[laravel::test]
 async fn new_sites_skip_the_panel_even_when_the_agent_names_it(app: Application) -> laravel::Result<()> {
     let queue = queue::fake();
     let (user, team) = support::owner().await?;
@@ -793,6 +864,8 @@ async fn new_sites_skip_the_panel_even_when_the_agent_names_it(app: Application)
     update!(panel {
         runs_panel: true,
         allow_new_sites: false,
+        metrics_failed_at: laravel::now().minus(1.hours()).timestamp(),
+        metrics_failures: 9,
         agent_version: "0.23.0"
     })
     .await?;
@@ -800,9 +873,11 @@ async fn new_sites_skip_the_panel_even_when_the_agent_names_it(app: Application)
     let list = agent.answer("list_servers", json!({})).await;
     let listed = &list["servers"][0];
     assert_eq!(listed["id"], panel.id);
-    assert_eq!(listed["status"], "ready");
+    assert_eq!(listed["status"], "unreachable");
     assert!(listed["visitors"].is_object());
     assert_eq!(listed["accepts_new_sites"], false);
+    let why = listed["new_site_refusal"].as_str().unwrap();
+    assert!(why.contains("New sites are turned off"), "{why}");
     let site = json!({
         "repository":"acme/shop","domain":"shop.example.com","branch":"main",
         "runtime":"rust","binary_name":"shop","name":"shop","database":"none"
@@ -831,7 +906,11 @@ async fn new_sites_skip_the_panel_even_when_the_agent_names_it(app: Application)
     queue.assert_nothing_pushed();
     let made = agent.answer("create_site", site).await;
     assert_eq!(made["server_id"], other.id, "{made}");
-    update!(panel { allow_new_sites: true }).await?;
+    update!(panel {
+        allow_new_sites: true,
+        metrics_failures: 0
+    })
+    .await?;
     let list = agent.answer("list_servers", json!({})).await;
     assert_eq!(list["servers"].as_array().unwrap().len(), 2);
     assert_eq!(list["servers"][0]["accepts_new_sites"], true);

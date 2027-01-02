@@ -654,9 +654,12 @@ pub(super) async fn fill_in(caller: &Caller, site: &sokmo_mcp::NewSite) -> Resul
     }
     let runtime = asked.or(found);
     let server = match site.server_id {
-        Some(id) => Some(chosen_server(caller, id).await?),
+        Some(id) => Some(team_server(caller, id).await?),
         None => pick_server(caller, runtime, &mut questions).await?,
     };
+    if let Some(reason) = server.as_ref().filter(|it| it.role.can_create_site()).and_then(refusal) {
+        return Err(PanelError::Conflict(reason));
+    }
     let database_server_id = match &server {
         Some(server) => pick_database(caller, site, server, &mut questions).await?,
         None => None,
@@ -789,12 +792,10 @@ pub(super) async fn listed_servers(caller: &Caller) -> Result<Vec<Server>> {
 const CLOSED: &str =
     "New sites are turned off on this server. Turn them on in this server’s settings or add another server.";
 
-async fn chosen_server(caller: &Caller, id: i64) -> Result<Server> {
-    let server = team_server(caller, id).await?;
-    if server.new_site_refusal().is_some() {
-        return Err(PanelError::Conflict(CLOSED.into()));
-    }
-    Ok(server)
+/// The setting comes first: waiting for the server to answer would not help.
+pub(super) fn refusal(server: &Server) -> Option<String> {
+    let closed = server.new_site_refusal().map(|_| CLOSED.to_owned());
+    closed.or_else(|| server.unreachable_refusal())
 }
 
 /// The only server that can take the site. With several, a person has to say which.
@@ -828,12 +829,25 @@ async fn pick_server(caller: &Caller, runtime: Option<Runtime>, questions: &mut 
     if fit.len() == 1 {
         return Ok(fit.pop());
     }
+    if fit.iter().all(|server| server.unreachable_since().is_some()) {
+        return Err(PanelError::Conflict(
+            "None of the servers for this site answers now. Try again when one does.".into(),
+        ));
+    }
     questions.push(format!(
-        "On which server? {} are ready: {}. Pass the answer as server_id.",
-        fit.len(),
+        "On which server? {}. Pass the answer as server_id.",
         numbered(&fit)
     ));
     Ok(None)
+}
+
+fn server_choice(server: &Server) -> String {
+    let name = format!("{} (id {})", server.name, server.id);
+    if server.unreachable_since().is_some() {
+        format!("{name} {}", Server::NO_ANSWER)
+    } else {
+        name
+    }
 }
 
 /// What happens first when the server of the database does not have the program yet. Setup brings PostgreSQL.
@@ -887,8 +901,7 @@ async fn pick_database(
         .map_err(internal)?;
     if hosts.len() > 1 {
         questions.push(format!(
-            "On which database server? {} are ready: {}. Pass the answer as database_server_id, or database as none.",
-            hosts.len(),
+            "On which database server? {}. Pass the answer as database_server_id, or database as none.",
             numbered(&hosts)
         ));
         return Ok(None);
@@ -898,9 +911,7 @@ async fn pick_database(
 
 fn numbered(servers: &[Server]) -> String {
     let names = servers.iter().take(NAMED);
-    let names: Vec<String> = names
-        .map(|server| format!("{} (id {})", server.name, server.id))
-        .collect();
+    let names: Vec<String> = names.map(server_choice).collect();
     let more = servers.len().saturating_sub(NAMED);
     let more = if more > 0 {
         format!(" and {more} more in list_servers")

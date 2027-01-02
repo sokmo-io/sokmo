@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**Choosing a server for a new site.** When you ask over MCP, Sokmo still lists every choice and says which servers
+do not answer now. You can choose another or try again later. `list_servers` gives such a server the status
+`unreachable`, and `new_site_refusal` says why a server takes no new site ([#1442](https://github.com/sokmo-io/sokmo/issues/1442)).
+
 **The same thing looks the same everywhere.** "Change" is a button with a border on every card, ages are written one
 way, and the names of servers stand in the font for code. "Add a server" and "Add sites" on a project are buttons too
 ([#1443](https://github.com/sokmo-io/sokmo/issues/1443)).

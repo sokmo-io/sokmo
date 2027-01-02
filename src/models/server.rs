@@ -411,6 +411,13 @@ impl Server {
             .filter(|_| self.known_status() == ServerStatus::Ready && self.metrics_failures >= 2)
     }
 
+    pub(crate) const NO_ANSWER: &str = "does not answer now";
+
+    pub(crate) fn unreachable_refusal(&self) -> Option<String> {
+        self.unreachable_since()
+            .map(|_| format!("{} {}. Try again when it does.", self.name, Self::NO_ANSWER))
+    }
+
     /// How far its next check is. A result moves [`Self::next_metrics_at`] into the future.
     pub fn check_state(&self) -> CheckState {
         let now = laravel::now();

@@ -1231,11 +1231,16 @@ impl PanelApi for Panel {
 
                 Ok(servers
                     .into_iter()
-                    .map(|server| sokmo_mcp::Server {
-                        accepts_new_sites: server.new_site_refusal().is_none(),
+                    .map(|server| (new_sites::refusal(&server), server))
+                    .map(|(new_site_refusal, server)| sokmo_mcp::Server {
+                        accepts_new_sites: new_site_refusal.is_none(),
+                        new_site_refusal,
                         status: match server.known_status() {
                             ServerStatus::Waiting => sokmo_mcp::ServerStatus::Waiting,
                             ServerStatus::Provisioning => sokmo_mcp::ServerStatus::Provisioning,
+                            ServerStatus::Ready if server.unreachable_since().is_some() => {
+                                sokmo_mcp::ServerStatus::Unreachable
+                            }
                             ServerStatus::Ready => sokmo_mcp::ServerStatus::Ready,
                             ServerStatus::Failed => sokmo_mcp::ServerStatus::Failed,
                             ServerStatus::Unknown => sokmo_mcp::ServerStatus::Unknown,
