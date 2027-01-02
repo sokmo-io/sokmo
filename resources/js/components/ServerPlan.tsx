@@ -59,7 +59,7 @@ export function ServerPlan({ value, onChange }: { value: Plan; onChange: (plan: 
                 <ChevronRight
                     size={16}
                     aria-hidden="true"
-                    className="shrink-0 text-fg-muted transition-[rotate] duration-150 ease-out group-has-checked/part:rotate-90"
+                    className="ui-chevron shrink-0 text-fg-muted group-has-checked/part:rotate-90"
                 />
             </label>
         </fieldset>

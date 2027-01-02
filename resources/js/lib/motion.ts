@@ -58,6 +58,17 @@ export function markVisited(page: string): void {
 /** The curves of app.css, for the Web Animations API. */
 export const EASE_OUT = 'cubic-bezier(0.23, 1, 0.32, 1)';
 
+/** How far down a transform has an element at this moment, also halfway through a transition. */
+export function shownDown(element: HTMLElement): number {
+    const { transform } = getComputedStyle(element);
+    return transform && transform !== 'none' ? new DOMMatrixReadOnly(transform).m42 : 0;
+}
+
+/** How far right `translate` has an element at this moment, also halfway through a transition. */
+export function shownRight(element: HTMLElement): number {
+    return parseFloat(getComputedStyle(element).translate) || 0;
+}
+
 /** Whether data that arrives may move: not with reduced motion, after a key press, or in a tab nobody sees. */
 export function canMove(): boolean {
     return (

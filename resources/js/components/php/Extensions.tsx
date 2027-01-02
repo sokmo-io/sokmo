@@ -178,28 +178,27 @@ export function Extensions({
                     retry([id]);
                 }}
             />
-            {longer && until && !locked && (
-                <LongerTime site={site} all={all} until={until} close={() => setLonger(false)} />
-            )}
-            {change && (
-                <ChangeExtensions
-                    site={site}
-                    version={version}
-                    all={all}
-                    neighbours={neighbours}
-                    until={until}
-                    change={change}
-                    locked={!!asked && locked}
-                    onStart={() => setSubmitted(true)}
-                    close={(done) => {
-                        setChange(null);
-                        setSubmitted(false);
-                        setAsked('');
-                        // The progress stands at the top of the page.
-                        if (done) setFinding(false);
-                    }}
-                />
-            )}
+            <LongerTime
+                running={longer && until && !locked ? { site, all, until } : null}
+                close={() => setLonger(false)}
+            />
+            <ChangeExtensions
+                site={site}
+                version={version}
+                all={all}
+                neighbours={neighbours}
+                until={until}
+                change={change}
+                locked={!!asked && locked}
+                onStart={() => setSubmitted(true)}
+                close={(done) => {
+                    setChange(null);
+                    setSubmitted(false);
+                    setAsked('');
+                    // The progress stands at the top of the page.
+                    if (done) setFinding(false);
+                }}
+            />
         </Card>
     );
 }
