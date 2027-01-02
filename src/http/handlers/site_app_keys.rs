@@ -39,6 +39,7 @@ pub async fn store(
     mut site: Site,
 ) -> laravel::Result<Redirect> {
     user.authorize(SitePolicy::deploy, &site).await?;
+    crate::actions::site_move::check(&site, "app_key").await?;
     if environments::app_key_saved(&site) {
         return Ok(Redirect::back());
     }

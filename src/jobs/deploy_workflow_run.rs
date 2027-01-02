@@ -7,7 +7,7 @@ use serde_json::json;
 
 use crate::actions;
 use crate::actions::deployments::{Build, FoundBuild, NotForThisSite, SiteBusy};
-use crate::models::{ActorType, AuditLog, GitHubApp, GitHubDelivery, Site, short_sha};
+use crate::models::{ActorType, AuditLog, GitHubApp, GitHubDelivery, Site, SiteMove, short_sha};
 use crate::notifications;
 use crate::services::github::{GitHub, GitHubError, RepositoryLost, RunBuild};
 
@@ -49,18 +49,15 @@ impl DeployWorkflowRun {
         let Some(ref site) = Site::for_job(self.site_id).await? else {
             return Ok(());
         };
+        if SiteMove::open().filter(SiteMove::site_id.eq(site.id)).exists().await? {
+            return self.wait_for_move(attempt).await;
+        }
         let build = self.build().await?;
         if actions::deployments::resume_build(site, build).await?.is_some() {
             return Ok(());
         }
-        if self.branch.as_ref().is_some_and(|branch| *branch != site.branch) {
-            self.record_once(site, build, "skipped", NotForThisSite::OTHER_BRANCH)
-                .await?;
-            return Ok(());
-        }
-        if actions::server_builds::builds_here(site) {
-            self.record_once(site, build, "skipped", NotForThisSite::SERVER_BUILDS)
-                .await?;
+        if let Some(reason) = self.skipped(site) {
+            self.record_once(site, build, "skipped", reason).await?;
             return Ok(());
         }
         let Some(app) = GitHubApp::first_where(GitHubApp::team_id.eq(site.team_id)).await? else {
@@ -114,35 +111,7 @@ impl DeployWorkflowRun {
             return actions::missed_builds::forget(site, build.run_id, build.run_attempt).await;
         }
 
-        let (message, installation) = (&self.message, self.installation_id);
-        let begun = async {
-            let release = actions::deployments::release_of(site, &self.sha, message, installation, build, &artifact);
-            actions::deployments::deploy_build(site, &Box::pin(release).await?, build).await
-        };
-        match Box::pin(begun).await {
-            Ok(_) => Ok(()),
-            Err(error) if error.is::<SiteBusy>() => {
-                self.record_once(site, build, "waiting", "The site is busy.").await?;
-                attempt.release(30.seconds());
-                Ok(())
-            }
-            // The first push often comes before the setup is done. Its build goes live after that.
-            Err(error) if error.is::<actions::deployments::NotSetUp>() => {
-                self.record_once(site, build, "waiting", &error.to_string()).await?;
-                attempt.release(30.seconds());
-                Ok(())
-            }
-            Err(error)
-                if error.is::<actions::deployments::NewerBuildLive>()
-                    || error.is::<actions::deployments::AgeUnknown>()
-                    || error.is::<NotForThisSite>()
-                    || error.is::<actions::deployments::NoLongerWanted>() =>
-            {
-                self.record_once(site, build, "skipped", &error.to_string()).await?;
-                Ok(())
-            }
-            Err(error) => Err(error),
-        }
+        self.deploy(site, build, &artifact, attempt).await
     }
 
     pub async fn failed(self, error: &laravel::Error) -> laravel::Result<()> {
@@ -178,6 +147,64 @@ impl DeployWorkflowRun {
 }
 
 impl DeployWorkflowRun {
+    async fn deploy(
+        self,
+        site: &Site,
+        build: Build,
+        artifact: &sokmo_github::Artifact,
+        attempt: &Attempt,
+    ) -> laravel::Result<()> {
+        let (message, installation) = (&self.message, self.installation_id);
+        let begun = async {
+            let release = actions::deployments::release_of(site, &self.sha, message, installation, build, artifact);
+            actions::deployments::deploy_build(site, &Box::pin(release).await?, build).await
+        };
+        match Box::pin(begun).await {
+            Ok(_) => Ok(()),
+            Err(error) if matches!(error.downcast_ref(), Some(SiteBusy::Moving(_))) => {
+                self.wait_for_move(attempt).await
+            }
+            Err(error) if error.is::<SiteBusy>() => {
+                self.record_once(site, build, "waiting", "The site is busy.").await?;
+                attempt.release(30.seconds());
+                Ok(())
+            }
+            // The first push often comes before the setup is done. Its build goes live after that.
+            Err(error) if error.is::<actions::deployments::NotSetUp>() => {
+                self.record_once(site, build, "waiting", &error.to_string()).await?;
+                attempt.release(30.seconds());
+                Ok(())
+            }
+            Err(error)
+                if error.is::<actions::deployments::NewerBuildLive>()
+                    || error.is::<actions::deployments::AgeUnknown>()
+                    || error.is::<NotForThisSite>()
+                    || error.is::<actions::deployments::NoLongerWanted>() =>
+            {
+                self.record_once(site, build, "skipped", &error.to_string()).await?;
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    // Try a short move once. For a longer one, queue the whole delivery before acknowledging this job.
+    async fn wait_for_move(self, attempt: &Attempt) -> laravel::Result<()> {
+        if attempt.number() == 1 {
+            attempt.release(30.seconds());
+        } else {
+            self.dispatch().delay(1.minutes()).await?;
+        }
+        Ok(())
+    }
+
+    fn skipped(&self, site: &Site) -> Option<&'static str> {
+        if self.branch.as_ref().is_some_and(|branch| *branch != site.branch) {
+            return Some(NotForThisSite::OTHER_BRANCH);
+        }
+        actions::server_builds::builds_here(site).then_some(NotForThisSite::SERVER_BUILDS)
+    }
+
     async fn build(&self) -> laravel::Result<Build> {
         let run_attempt = match self.run_attempt {
             Some(run_attempt) => run_attempt,

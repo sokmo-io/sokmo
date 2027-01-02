@@ -41,6 +41,7 @@ pub async fn store(
             .lock_for_update()
             .first_or_fail()
             .await?;
+        crate::actions::site_move::check(&site, "ssh_key").await?;
         // Removing a member holds the team too, so a key cannot slip in behind it.
         Team::lock(site.team_id).await?;
         // Only keys of people in the site's team.

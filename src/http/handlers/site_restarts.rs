@@ -30,6 +30,7 @@ pub async fn store(
 
     let done = match actions::sites::restart_for(&user, &*remote, &site, &kinds).await {
         Ok(done) => done,
+        Err(error) if error.is::<actions::deployments::SiteBusy>() => invalid!(daemon => error.to_string()),
         Err(refused) => invalid!(daemon => format!("Couldn't restart it: {refused}")),
     };
     let mut states = Vec::new();

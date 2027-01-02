@@ -34,6 +34,7 @@ mod site_databases;
 mod site_log_streams;
 mod site_logs;
 mod site_look;
+mod site_moves;
 mod site_protection;
 mod site_redis;
 mod site_services;

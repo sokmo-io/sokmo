@@ -3,6 +3,8 @@
 /// The site already has a deploy queued or running; only one runs at a time...
 #[derive(Debug, thiserror::Error)]
 pub enum SiteBusy {
+    #[error("{0}")]
+    Moving(String),
     #[error("A deploy, setup or command is in progress for this site. Wait for it to finish.")]
     Work,
     #[error("The database of this site is being switched. Try again when that is done.")]

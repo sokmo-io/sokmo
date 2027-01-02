@@ -272,6 +272,7 @@ impl From<laravel::Error> for Failure {
 /// The site as it is now, when a login can be changed, and the switch to another database that is not over.
 async fn locked(site: &Site) -> laravel::Result<(Site, Option<BackupRestore>)> {
     let site = databases::lock_placement(site).await?;
+    crate::actions::site_move::check(&site, "login").await?;
     if let Some(reason) = site.finish_removal() {
         invalid!(login => reason);
     }
@@ -294,7 +295,7 @@ async fn taken(site: &Site) -> laravel::Result<Vec<String>> {
     let sites = if let Some(host) = site.database_server_id {
         Site::query().filter(Site::database_server_id.eq(host)).get().await?
     } else {
-        Site::query().filter(Site::server_id.eq(site.server_id)).get().await?
+        super::sites::reserving_names(site.server_id).get().await?
     };
     let mut names = super::sites::reserved_on_server(&sites);
     names.extend(names_of(&sites).await?);

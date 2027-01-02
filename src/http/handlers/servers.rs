@@ -223,11 +223,7 @@ pub async fn update(
     Valid(input): Valid<EditServer>,
 ) -> laravel::Result<Redirect> {
     laravel::db::transaction(async |_| {
-        let mut current = Server::query()
-            .filter(Server::id.eq(server.id))
-            .lock_for_update()
-            .first_or_fail()
-            .await?;
+        let mut current = Server::query().lock_for_update().find_or_fail(server.id).await?;
         if current.adding_root_key() {
             return Err(laravel::abort(423));
         }
@@ -237,8 +233,11 @@ pub async fn update(
             invalid!(role => "You can only change the role before setup starts.");
         }
         let web_server = input.web_server.unwrap_or(current.web_server).on(role);
-        if web_server != current.web_server && status != ServerStatus::Waiting {
-            invalid!(web_server => "You can only pick the web server before setup starts.");
+        if web_server != current.web_server {
+            crate::actions::site_move::check_server(current.id, "web_server").await?;
+            if status != ServerStatus::Waiting {
+                invalid!(web_server => "You can only pick the web server before setup starts.");
+            }
         }
         let connection_changed =
             input.name != current.name || input.ip_address != current.ip_address || input.ssh_port != current.ssh_port;

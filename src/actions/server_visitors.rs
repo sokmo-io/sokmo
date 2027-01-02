@@ -288,6 +288,7 @@ pub async fn change(
     remote: &dyn Remote,
     dns: &dyn Resolver,
 ) -> laravel::Result<Arrival> {
+    crate::actions::site_move::check_server(server.id, "visitors").await?;
     if let Some(why) = refusal(server) {
         invalid!(visitors => why);
     }
@@ -311,6 +312,7 @@ pub async fn change(
     let done = turn(server.id)?
         .block(10.seconds())
         .get(async || {
+            super::site_move::check_server(server.id, "visitors").await?;
             let given = hand_over(remote, server, &checked).await?;
             let outcome = match given {
                 Given::Done => "succeeded",
@@ -340,7 +342,7 @@ pub async fn change(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Arrival {
     Now,
-    /// Its reply was lost. The upkeep sends them again.
+    /// The answers are still waiting. Upkeep tries again.
     Later,
 }
 
@@ -353,6 +355,11 @@ enum Given {
     Refused(laravel::Error),
     /// The connection broke or the time was over. The server may have finished.
     Unsure,
+}
+
+async fn lock_for_handover(server_id: u64) -> laravel::Result<()> {
+    Server::query().lock_for_update().find_or_fail(server_id).await?;
+    super::site_move::check_server(server_id, "visitors").await
 }
 
 /// Saves these answers as waiting and then sends them. When the reply is lost, or the panel stops before it
@@ -380,6 +387,7 @@ async fn hand_over(
         Err(error) => return Ok(Given::NotSent(error)),
     };
     db::transaction(async |_| {
+        lock_for_handover(server.id).await?;
         for (question, answer) in checked {
             answer.keep(server.id, *question, None).await?;
         }
@@ -454,24 +462,25 @@ async fn put_back(
 pub async fn apply_waiting(connection: &Connection, server: &Server) -> laravel::Result<()> {
     turn(server.id)?
         .block(3.minutes())
-        .get(async || send_waiting(connection, server).await)
+        .get(async || send_waiting(connection, server).await.map(|_| ()))
         .await
 }
 
 /// Only for who has the [`turn`] of this server.
-async fn send_waiting(connection: &Connection, server: &Server) -> laravel::Result<()> {
-    if !supported(server) {
-        return Ok(());
-    }
+async fn send_waiting(connection: &Connection, server: &Server) -> laravel::Result<Arrival> {
     let answers = VisitorAnswer::on(server.id).await?;
     if answers.iter().all(|answer| answer.applied_at.is_some()) {
-        return Ok(());
+        return Ok(Arrival::Now);
+    }
+    if !supported(server) || super::site_move::server_reason(server.id).await?.is_some() {
+        return Ok(Arrival::Later);
     }
     let Some(wanted) = all(&answers) else {
-        return Ok(());
+        return Ok(Arrival::Later);
     };
     commands::require(connection, &agent::visitors(&wanted)?).await?;
-    arrived(server.id).await
+    arrived(server.id).await?;
+    Ok(Arrival::Now)
 }
 
 /// A new server starts with the short page for both questions. The upkeep a few minutes later brings it
@@ -518,6 +527,7 @@ pub async fn replace(
                     if questions.is_empty() {
                         return Ok(());
                     }
+                    lock_for_handover(server.id).await?;
                     for question in &questions {
                         answer.keep(server.id, *question, None).await?;
                     }
@@ -539,7 +549,12 @@ pub async fn replace(
                 })
                 .await?;
             }
-            send_waiting(connection, server).await
+            match send_waiting(connection, server).await? {
+                Arrival::Now => Ok(()),
+                Arrival::Later => Err(laravel::Error::msg(
+                    "The visitor change is still waiting. Retry removal after the server applies it.",
+                )),
+            }
         })
         .await
 }

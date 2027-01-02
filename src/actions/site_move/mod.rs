@@ -1,4 +1,4 @@
-//! Read-only checks before choosing a server for a site.
+//! Choosing a server and holding the site while it moves.
 //!
 //! Call [`load`] with a site the caller can view. A refusal ends the check. Otherwise the owner
 //! still has to say whether the site keeps uploads on this server. No saved value rules them out.
@@ -17,6 +17,7 @@
 //! that need PHP installed, the most free memory wins. Ties keep the first server in name order.
 
 mod fit;
+mod hold;
 mod loader;
 mod site;
 
@@ -39,6 +40,8 @@ use serde::Serialize;
 
 use crate::models::Provider;
 
+pub use hold::{begin, call_off, finish, reason};
+pub(crate) use hold::{check, check_server, check_sites, ensure_idle, server_reason};
 pub use loader::load;
 
 #[derive(Debug, Serialize)]

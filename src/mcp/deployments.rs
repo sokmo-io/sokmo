@@ -1,9 +1,33 @@
 //! The deployment shown in the deploy log and the site's status.
 
-use super::{signed, status, time};
+use super::{PanelError, internal, signed, status, time};
+use crate::actions::deployments::{NotSetUp, ReleaseChanged, RollbackRefused, SiteBusy};
+use crate::actions::server_builds;
 use crate::models::{Deployment, Site, Trigger};
 use crate::support::outside::one_line;
 use crate::support::redact::Redactor;
+
+/// Maps the errors of queueing a deploy: a busy site is a conflict the agent can wait out.
+pub(super) fn queue_error(error: laravel::Error) -> PanelError {
+    if matches!(error.downcast_ref(), Some(SiteBusy::Moving(_))) {
+        return PanelError::Conflict(error.to_string());
+    }
+    if error.is::<SiteBusy>() {
+        PanelError::Conflict(
+            "Wait for the active deploy, setup, command or switch of its database to finish. Follow deploys with deploy_log.".to_owned(),
+        )
+    } else if error.is::<NotSetUp>()
+        || error.is::<ReleaseChanged>()
+        || error.is::<server_builds::NewerCommit>()
+        || error.is::<server_builds::SiteChanged>()
+    {
+        PanelError::Conflict(error.to_string())
+    } else if error.is::<RollbackRefused>() {
+        PanelError::InvalidInput(error.to_string())
+    } else {
+        internal(error)
+    }
+}
 
 pub(super) async fn latest(site: &Site) -> laravel::Result<Option<sokmo_mcp::Deployment>> {
     let last = site

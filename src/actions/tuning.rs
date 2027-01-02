@@ -395,6 +395,7 @@ pub async fn start(
             .lock_for_update()
             .first_or_fail()
             .await?;
+        super::site_move::check_server(server.id, "tuning").await?;
         if ServerTuning::open()
             .filter(ServerTuning::server_id.eq(server.id))
             .exists()
@@ -720,6 +721,13 @@ impl Run {
             let Some(mut site) = site else {
                 return self.without_site(&mut row).await;
             };
+            if let Some(reason) = super::site_move::reason(&site).await? {
+                return Ok(Turn::Wait(reason));
+            }
+            if site.server_id != self.server.id {
+                leave_out(&mut row, "The site moved to another server.").await?;
+                return Ok(Turn::Next);
+            }
             if row.state == TunedState::Checking && !row.write_tried {
                 // A worker stopped while it only looked.
                 hold(&mut site, false).await?;

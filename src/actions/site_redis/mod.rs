@@ -403,6 +403,7 @@ fn still_leads(site: &Site) -> Option<String> {
 /// Saves what a person asks for, and sends it. Nothing is on the server when this returns.
 pub async fn start(remote: &dyn Remote, user: &User, site: &Site, wish: Wish) -> laravel::Result<SiteRedisChange> {
     // The server can take seconds to answer, so its questions come before the locks. The change counts again.
+    super::site_move::check(site, "redis").await?;
     doubt::settle(remote, site, &Server::find_or_fail(site.server_id).await?).await?;
     if queue_moves(site, wish.kind(), wish.places(places(site))) {
         let server = Server::find_or_fail(site.server_id).await?;

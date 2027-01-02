@@ -95,6 +95,7 @@ pub async fn configure(
         }
 
         let site_ids: Vec<u64> = sites.iter().map(|site| site.id).collect();
+        super::site_move::check_sites(&site_ids, "plan").await?;
         let with_database = SiteDatabase::query()
             .filter(SiteDatabase::site_id.is_in(&site_ids))
             .pluck(SiteDatabase::site_id)
@@ -498,8 +499,7 @@ async fn plan_new_sites() -> laravel::Result<()> {
 async fn plan_new_site(site_id: u64) -> laravel::Result<()> {
     let first = db::transaction(async |_| {
         // The lock that `configure` and a second scheduler wait for.
-        let site = backups::lock_for_backup(&[site_id]).await?.pop();
-        let Some(site) = site.filter(|site| !site.removing()) else {
+        let Some(site) = backups::lock_for_schedule(site_id).await? else {
             return Ok(Vec::new());
         };
         let default = async || BackupDefault::first_where(BackupDefault::team_id.eq(site.team_id)).await;
@@ -615,6 +615,7 @@ pub async fn start_due() -> laravel::Result<()> {
         tracing::error!(%error, "could not plan the backups of new sites");
     }
     let due = BackupPlan::query()
+        .filter(BackupPlan::site_id.is_not_in(crate::models::SiteMove::sites()))
         .filter(BackupPlan::site_id.is_in(Site::work_ids()))
         .filter(BackupPlan::site_id.is_in(Server::database_site_ids()))
         .filter(BackupPlan::next_run_at.le(laravel::now().timestamp()))
@@ -633,14 +634,13 @@ pub async fn start_due() -> laravel::Result<()> {
 /// The locks make a second scheduler wait, and then find that the next run is in the future.
 async fn start_one(site_id: u64) -> laravel::Result<()> {
     db::transaction(async |_| {
-        let site = backups::lock_for_backup(&[site_id]).await?.pop();
+        let site = backups::lock_for_schedule(site_id).await?;
         let plan = BackupPlan::query()
             .filter(BackupPlan::site_id.eq(site_id))
             .lock_for_update()
             .first()
             .await?;
         let now = laravel::now().timestamp();
-        let site = site.filter(|site| !site.removing());
         let (Some(site), Some(mut plan)) = (site, plan) else {
             return Ok(());
         };

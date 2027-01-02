@@ -5,7 +5,7 @@ use laravel::container::Inject;
 use laravel::db;
 use laravel::model::{create, update};
 use laravel::queue::{Queueable, job};
-use laravel::time::Timestamp;
+use laravel::time::{Timestamp, ToSpan};
 use serde_json::json;
 use sokmo_engine::{DeployOptions, HealthChecker};
 
@@ -45,6 +45,10 @@ impl ChangeMainDomain {
     ) -> laravel::Result<()> {
         let (change, site) = match Box::pin(self.claim()).await? {
             Claim::Taken(taken) => *taken,
+            Claim::Wait => {
+                self.dispatch().delay(1.minutes()).await?;
+                return Ok(());
+            }
             Claim::Refused(reason) => return self.give_up(reason).await,
             Claim::Gone => return Ok(()),
         };
@@ -62,6 +66,7 @@ impl ChangeMainDomain {
 }
 
 enum Claim {
+    Wait,
     Taken(Box<(SiteDomainChange, Site)>),
     Refused(&'static str),
     Gone,
@@ -97,6 +102,13 @@ impl ChangeMainDomain {
             }
             if !change.unfinished() {
                 return Ok(Claim::Refused(SiteDomainChange::TOO_LATE));
+            }
+            if site.server_id != server.id || crate::actions::site_move::reason(&site).await?.is_some() {
+                update!(change {
+                    updated_at: laravel::now()
+                })
+                .await?;
+                return Ok(Claim::Wait);
             }
             if site.domain != change.from_domain || Domains::of(&site).role(&change.to_domain).is_none() {
                 return Ok(Claim::Refused("The domains of this site changed in the meantime."));

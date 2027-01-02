@@ -15,12 +15,12 @@ use super::site_protection::{self, Known};
 use super::site_redis;
 use crate::models::{
     AccountRescue, ActorType, AuditLog, Backup, BackupRestore, BackupStatus, BuildState, BuildTrouble, Deployment,
-    DeploymentStatus, DomainChangeState, Droplet, DropletProblem, DropletState, GitHubDelivery, OwedNotice,
+    DeploymentStatus, DomainChangeState, Droplet, DropletProblem, DropletState, GitHubDelivery, MoveState, OwedNotice,
     PairProblem, PairState, PanelCopy, PanelCopyPlan, PanelUpdate, PanelUpdateStatus, PasswordChangeState,
     PendingBuild, PhpChangeState, PhpLeftover, ProgramState, RedisChangeState, RestorePurpose, RestoreStatus, Server,
     ServerComposer, ServerDatabase, ServerPair, ServerStatus, ServerTuning, ServerTuningSite, SetupStatus, Site,
-    SiteBuild, SiteDomainChange, SitePasswordChange, SitePhpChange, SiteRedisChange, SiteStatus, Team, TroubleCode,
-    TunedState, TuningState, VisitorAnswer,
+    SiteBuild, SiteDomainChange, SiteMove, SitePasswordChange, SitePhpChange, SiteRedisChange, SiteStatus, Team,
+    TroubleCode, TunedState, TuningState, VisitorAnswer,
 };
 use crate::notifications::{Delivery, DeliveryStatus};
 
@@ -136,6 +136,14 @@ async fn backups(closed: &mut Closed) -> laravel::Result<()> {
 
 /// The changes that hold a site while they run. They let it go here, without a word at the site itself.
 async fn site_changes(closed: &mut Closed) -> laravel::Result<()> {
+    let ended = update!(SiteMove::query().filter(SiteMove::state.eq(MoveState::Open)) {
+        state: MoveState::CalledOff,
+        reason: Some(WENT_BACK),
+        finished_at: laravel::now(),
+    })
+    .await?;
+    closed.push(("site moves", ended));
+
     let let_go = db::query!(
         "UPDATE sites SET environment_pending_at = NULL, environment_claimed = false
          WHERE id IN (SELECT site_id FROM site_password_changes WHERE finished_at IS NULL AND holds_site)

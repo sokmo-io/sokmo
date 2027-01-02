@@ -17,6 +17,7 @@ pub(super) async fn server(team: &Team, number: u8) -> laravel::Result<Server> {
     update!(server {
         ssh_user: sokmo_engine::agent::USER,
         agent_version: "0.14.0",
+        host_key: "ssh-ed25519 AAAA",
         postgres_version: 18_i16,
     })
     .await?;

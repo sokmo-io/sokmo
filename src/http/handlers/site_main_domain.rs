@@ -61,6 +61,7 @@ async fn change(
     http: &public_http::Resolver,
     remote: &dyn Remote,
 ) -> laravel::Result<Redirect> {
+    crate::actions::site_move::check(site, "domain").await?;
     if choice.domain == site.domain {
         invalid!(domain => "This is the main domain already.");
     }

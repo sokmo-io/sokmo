@@ -14,7 +14,7 @@ use sokmo_github::webhook::WorkflowRun;
 use crate::actions::deployments::{FoundBuild, check_set_up};
 use crate::actions::server_builds::builds_here;
 use crate::jobs::{DeployWorkflowRun, LookForBuilds};
-use crate::models::{GitHubApp, Site};
+use crate::models::{GitHubApp, Site, SiteMove};
 use crate::services::github::{Builds, GitHub, Repository, RunBuild};
 
 /// Two questions each, for pushes and for runs that a person started: 1,080 an hour with six checks. GitHub
@@ -73,7 +73,10 @@ pub async fn look_everywhere() -> laravel::Result<()> {
 }
 
 pub async fn look(github: &GitHub, app: &GitHubApp) -> laravel::Result<()> {
-    let sites = Site::for_build().filter(Site::team_id.eq(app.team_id)).get().await?;
+    let sites = Site::for_build()
+        .filter(Site::team_id.eq(app.team_id) & Site::id.is_not_in(SiteMove::sites()))
+        .get()
+        .await?;
     let sites: Vec<_> = sites
         .into_iter()
         .filter(|site| !site.removing() && !builds_here(site) && check_set_up(site).is_ok())

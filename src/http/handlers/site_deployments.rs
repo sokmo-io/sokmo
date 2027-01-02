@@ -328,13 +328,9 @@ pub struct DeploySite {
     pub builds_on: Option<BuildsOn>,
 }
 
-pub async fn store(
-    Authenticated(user): Authenticated<User>,
-    mut site: Site,
-    github: Inject<GitHub>,
-    Valid(input): Valid<DeploySite>,
-) -> laravel::Result<Redirect> {
-    if let Err(error) = deployments::check_build_place(&site) {
+async fn check_live(site: &mut Site, input: &DeploySite) -> laravel::Result<()> {
+    crate::actions::site_move::check(site, "deploy").await?;
+    if let Err(error) = deployments::check_build_place(site) {
         invalid!(deploy => error.to_string());
     }
     site.load(Site::current_release).await?;
@@ -344,6 +340,16 @@ pub async fn store(
     {
         invalid!(deploy => "The live release changed. Review the deploy again.");
     }
+    Ok(())
+}
+
+pub async fn store(
+    Authenticated(user): Authenticated<User>,
+    mut site: Site,
+    github: Inject<GitHub>,
+    Valid(input): Valid<DeploySite>,
+) -> laravel::Result<Redirect> {
+    check_live(&mut site, &input).await?;
     if input.chosen != Some(true) && input.branch.as_ref() != Some(&site.branch) {
         invalid!(deploy => ANOTHER_BRANCH);
     }

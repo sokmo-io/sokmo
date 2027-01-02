@@ -6,7 +6,7 @@ use laravel::model::update;
 use laravel::time::{Dates, ToSpan};
 
 use crate::jobs::DeployWorkflowRun;
-use crate::models::{GitHubDelivery, PendingBuild, Site};
+use crate::models::{BuildsOn, GitHubDelivery, PendingBuild, Site, SiteMove};
 
 /// The webhook request schedules its own delivery first; only one it left behind is finished here.
 const LEFT_BEHIND_AFTER_MINUTES: i64 = 1;
@@ -26,8 +26,15 @@ pub async fn schedule(delivery: &mut GitHubDelivery) -> laravel::Result<usize> {
             "EXISTS (SELECT FROM github_deliveries WHERE id = {id} AND pending_build IS NOT NULL
                 AND (pending_build->'waiting_sites' IS NULL OR pending_build->'waiting_sites' @> jsonb_build_array(sites.id)))"
         ));
-    let waiting = matching.clone().filter(!Site::known_build()).pluck(Site::id).await?;
-    let sites = matching.filter(Site::known_build()).get().await?;
+    let waiting = matching
+        .clone()
+        .filter(!Site::known_build() | (Site::builds_on.eq(BuildsOn::Github) & Site::id.is_in(SiteMove::sites())))
+        .pluck(Site::id)
+        .await?;
+    let sites = matching
+        .filter(Site::known_build() & Site::id.is_not_in(&waiting))
+        .get()
+        .await?;
 
     let mut queued = 0;
     for site in sites {

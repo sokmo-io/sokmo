@@ -28,13 +28,13 @@ use super::{
     agent_updates, backup_plans,
     backup_seals::{self, File},
     backups, claims, database_copies, database_people, database_programs, deployments, php_versions, restore_leftovers,
-    restore_tests, site_changes, site_data, storage,
+    restore_tests, site_data, storage,
 };
 use crate::jobs::MoveRestore;
 use crate::models::{
     ActorType, AuditLog, Backup, BackupKey, BackupRestore, BackupStatus, Deployment, DeploymentStep, LineTone,
-    RestoreHelp, RestoreLine, RestorePurpose, RestoreStatus, RestoreStep, Server, ServerStatus, SetupStatus, Site,
-    StepStatus, StopCause, StorageConnection, User,
+    RestoreHelp, RestoreLine, RestorePurpose, RestoreStatus, RestoreStep, Server, SetupStatus, Site, StepStatus,
+    StopCause, StorageConnection, User,
 };
 use crate::services::backup_files::{self, Unopened};
 use crate::services::commands;
@@ -46,11 +46,14 @@ use crate::support::writes::won;
 
 mod deploys;
 mod follow;
+mod locks;
 mod outcome;
+
 pub(crate) use deploys::overdue_switch;
 pub use deploys::{held_by_switch, switching, wait_for_switch};
 pub(crate) use follow::cleaning_up;
 use follow::follow;
+use locks::{Claim, claim, locked};
 use outcome::{Happened, happened, wait_with, without_record};
 
 const RECOVERY_AGENT: (u64, u64, u64) = (0, 22, 0);
@@ -107,6 +110,7 @@ pub(crate) async fn request_for(
 ) -> laravel::Result<(Site, BackupRestore)> {
     let (site, restore) = db::transaction(async |_| {
         let site = Box::pin(lock_its_site(backup)).await?;
+        crate::actions::site_move::check(&site, "restore").await?;
         // Locked, so its file is not deleted while a restore gets in line.
         let backup = Backup::query()
             .filter(Backup::id.eq(backup.id))
@@ -460,7 +464,8 @@ pub async fn go_back(user: &User, restore: &BackupRestore) -> laravel::Result<()
 pub async fn remove_copy(user: &User, restore: &BackupRestore, database: &str) -> laravel::Result<()> {
     let id = restore.id;
     db::transaction(async |_| {
-        let (_, _, mut restore) = Box::pin(locked(id)).await?.or_abort(404)?;
+        let (_, site, mut restore) = Box::pin(locked(id)).await?.or_abort(404)?;
+        super::site_move::check(&site, "restore").await?;
         let status = match restore.status {
             RestoreStatus::Ready | RestoreStatus::Live => RestoreStatus::Removing,
             RestoreStatus::Recovered => RestoreStatus::Discarding,
@@ -479,6 +484,9 @@ pub async fn remove_copy(user: &User, restore: &BackupRestore, database: &str) -
 
 /// Stops a restore that has no database yet. The server removes what it had.
 pub async fn stop(user: &User, remote: &dyn Remote, restore: &BackupRestore) -> laravel::Result<()> {
+    if let Some(id) = restore.site_id {
+        super::site_move::check_sites(&[id], "restore").await?;
+    }
     if !for_work().filter(BackupRestore::id.eq(restore.id)).exists().await? {
         invalid!(restore => "Sokmo cannot read this restore or its site. Update Sokmo before stopping it.");
     }
@@ -675,6 +683,7 @@ async fn clean_up(restore: &BackupRestore) -> laravel::Result<bool> {
 }
 
 async fn refuse_when_busy(server: &Server, site: &Site, restore: &BackupRestore) -> laravel::Result<()> {
+    crate::actions::site_move::check(site, "restore").await?;
     if site.removing() || php_versions::site_busy(site).await? {
         invalid!(restore => "A deploy of this site is running. Try again when it is done.");
     }
@@ -688,33 +697,6 @@ async fn refuse_when_busy(server: &Server, site: &Site, restore: &BackupRestore)
         invalid!(restore => format!("{} is installing a database. Try again when it is done.", server.name));
     }
     Ok(())
-}
-
-/// The server, the site and the restore, locked in the order that deploys and backups use.
-async fn locked(id: u64) -> laravel::Result<Option<(Server, Site, BackupRestore)>> {
-    let known = BackupRestore::known().find(id).await?;
-    let Some((server_id, site_id)) = known.and_then(|restore| Some((restore.server_id?, restore.site_id?))) else {
-        return Ok(None);
-    };
-    let server = Server::query()
-        .filter(Server::id.eq(server_id))
-        .lock_for_update()
-        .first()
-        .await?;
-    let site = Site::for_work()
-        .filter(Site::id.eq(site_id))
-        .lock_for_update()
-        .first()
-        .await?;
-    let restore = BackupRestore::known()
-        .filter(BackupRestore::id.eq(id))
-        .lock_for_update()
-        .first()
-        .await?;
-    Ok(server
-        .zip(site)
-        .zip(restore)
-        .map(|((server, site), restore)| (server, site, restore)))
 }
 
 async fn begin(restore: &mut BackupRestore, status: RestoreStatus) -> laravel::Result<()> {
@@ -793,7 +775,11 @@ pub async fn move_along() -> laravel::Result<()> {
 }
 
 pub(super) fn for_work() -> db::Builder<BackupRestore> {
-    BackupRestore::known().filter(BackupRestore::site_id.is_null() | BackupRestore::site_id.is_in(Site::work_ids()))
+    BackupRestore::known().filter(
+        BackupRestore::site_id.is_null()
+            | (BackupRestore::site_id.is_in(Site::work_ids())
+                & BackupRestore::site_id.is_not_in(crate::models::SiteMove::sites())),
+    )
 }
 
 async fn move_one(restore: BackupRestore) -> laravel::Result<()> {
@@ -872,19 +858,10 @@ pub async fn advance(remote: &dyn Remote, resolver: &Resolver, id: u64) -> larav
         Box::pin(settle(&restore, End::Failed(restore_tests::never_started(&restore)))).await?;
         return Ok(false);
     }
-    // A cleanup can wait for its server for days, and then it still has time until a test is over.
-    let cleans_up = restore.status.phase() == RestoreStatus::Removing && restore.compares_job();
-    if !restore.purpose.is_test()
-        && !cleans_up
-        && let Some(server_id) = restore.server_id
-        && let Err(error) = Box::pin(restore_tests::make_way_for_restore(remote, server_id, &restore)).await
-    {
-        tracing::warn!(restore_id = id, %error, "could not stop a test for a restore");
-    }
     if Box::pin(call_off_late_switch(&restore)).await? {
         return Ok(false);
     }
-    let mut restore = match Box::pin(claim(id)).await? {
+    let mut restore = match Box::pin(claim(remote, id)).await? {
         Claim::Taken(restore) => *restore,
         Claim::Over => return Ok(false),
         Claim::Waits => {
@@ -943,60 +920,6 @@ impl claims::Claim for Mine {
         }
         Ok(!waiting.filter(BackupRestore::claimed_at.is_not_null()).exists().await?)
     }
-}
-
-enum Claim {
-    Taken(Box<BackupRestore>),
-    Waits,
-    /// It ended here, because it is not wanted any more.
-    Over,
-    /// A person pressed a button for now, not for some time later.
-    Refused(&'static str),
-}
-
-async fn claim(id: u64) -> laravel::Result<Claim> {
-    db::transaction(async |_| {
-        let Some((server, site, mut restore)) = Box::pin(locked(id)).await? else {
-            return Ok(Claim::Waits);
-        };
-        let taken = restore.claimed_at.is_some_and(|at| at > claims::lost());
-        if taken || restore.job_id.is_some() || !RestoreStatus::MOVING.contains(&restore.status) {
-            return Ok(Claim::Waits);
-        }
-        if restore.purpose == RestorePurpose::WeeklyTest
-            && backup_plans::called_off(site.id, restore.created_at, restore_tests::of_first(&restore).await?).await?
-        {
-            let end = End::Stopped(backup_plans::TURNED_OFF.to_owned());
-            Box::pin(restore_tests::ended(restore, &end)).await?;
-            return Ok(Claim::Over);
-        }
-        let switches = RestoreStatus::SWITCHES.contains(&restore.status);
-        let in_the_way = server.known_status() != ServerStatus::Ready
-            || server.switch_holds_work()
-            || site.removing()
-            || site.setup_status.is_busy()
-            || site_changes::running(site.id).await?
-            || database_programs::installing(server.id).await?
-            || (switches && (site.environment_pending_at.is_some() || deployments::active(&site).await?))
-            || (switches && super::tuning::address_waits(site.id).await?.is_some())
-            || backups::busy(server.id).await?
-            || busy(server.id, Some(id)).await?
-            || BackupRestore::unknown_on(&site).exists().await?
-            || (restore.purpose.is_test() && restore_tests::in_the_way(server.id, &restore).await?);
-        if in_the_way {
-            return Ok(if switches {
-                Claim::Refused("The server or a deploy was in the way, so nothing was changed. Try again.")
-            } else {
-                Claim::Waits
-            });
-        }
-        update!(restore {
-            claimed_at: Some(claims::time())
-        })
-        .await?;
-        Ok(Claim::Taken(Box::new(restore)))
-    })
-    .await
 }
 
 /// Whose fault it is that a step did not work.

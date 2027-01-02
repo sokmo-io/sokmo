@@ -325,6 +325,7 @@ async fn with_rows<T>(site: &Site, work: impl AsyncFnOnce(Server, Site) -> larav
         .first_or_fail()
         .await?;
     deployments::check_build_place(&site)?;
+    super::site_move::ensure_idle(&site).await?;
     Box::pin(work(server, site)).await
 }
 

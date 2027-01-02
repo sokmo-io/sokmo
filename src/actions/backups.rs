@@ -5,6 +5,7 @@
 //! well and storage has every byte. So half a dump never becomes a backup.
 //! See `docs/decisions/0025-backups.md`.
 
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use laravel::db::{self, Json};
@@ -19,6 +20,9 @@ use sokmo_engine::job::{BACKUP_AGENT, JobAnswer, JobLimits, JobProblem, JobReque
 use sokmo_engine::mysql::{agent_for, main_version};
 use tokio::time::timeout;
 
+pub(crate) use super::backup_locks::database_server;
+use super::backup_locks::lock_sites;
+pub(super) use super::backup_locks::{lock_for_backup, lock_for_schedule};
 use super::status_report::array;
 use super::{
     agent_updates,
@@ -31,7 +35,7 @@ use super::{
 use crate::jobs::{FollowBackup, StartBackup};
 use crate::models::{
     ActorType, AuditLog, Backup, BackupKey, BackupKind, BackupPart, BackupStatus, BackupTrigger, Deployment, FirstTry,
-    Server, ServerStatus, Site, StopCause, StorageConnection, User, ending,
+    Server, ServerStatus, SetupStatus, Site, StopCause, StorageConnection, User, ending,
 };
 use crate::services::jobs::{self, Start};
 use crate::services::object_storage::{Bucket, StorageError};
@@ -101,53 +105,12 @@ impl BackupPart {
     }
 }
 
-/// The server a site's database is on.
-pub(crate) fn database_server(site: &Site) -> u64 {
-    site.database_server_id.unwrap_or(site.server_id)
-}
-
-/// Locks sites that get a backup or a restore. Their servers come first, as for a deploy: a new row holds
-/// its server, so the other way round this and a deploy could wait for each other.
-pub(super) async fn lock_sites(ids: &[u64]) -> laravel::Result<Vec<Site>> {
-    lock_in(ids, Site::query()).await
-}
-
-pub(super) async fn lock_for_backup(ids: &[u64]) -> laravel::Result<Vec<Site>> {
-    lock_in(ids, Site::for_work()).await
-}
-
-async fn lock_in(ids: &[u64], sites: db::Builder<Site>) -> laravel::Result<Vec<Site>> {
-    let listed = array(ids);
-    let servers: Vec<(i64,)> = db::query!(
-        "SELECT id FROM servers WHERE id IN (
-            SELECT COALESCE(database_server_id, server_id) FROM sites WHERE id = ANY({listed}::bigint[])
-         ) ORDER BY id FOR KEY SHARE"
-    )
-    .select_as()
-    .await?;
-    let sites = sites
-        .filter(Site::id.is_in(ids))
-        .order_by(Site::id)
-        .lock_for_update()
-        .get()
-        .await?;
-    let held = |site: &Site| {
-        servers
-            .iter()
-            .any(|(id,)| u64::try_from(*id) == Ok(database_server(site)))
-    };
-    if !sites.iter().all(held) {
-        // Its database went to another server a moment ago. The next try sees that.
-        return Err(laravel::abort(409));
-    }
-    Ok(sites)
-}
-
 /// Puts a backup in line. It starts as soon as no deploy and no other backup is in its way.
 pub async fn request(user: &User, site: &Site, connection: Uuid) -> laravel::Result<Backup> {
     // Boxed: with the request around it, the future would be too large for the stack of a worker.
     let backup = Box::pin(db::transaction(async |_| {
         let site = lock_for_backup(&[site.id]).await?.pop().or_abort(404)?;
+        crate::actions::site_move::check(&site, "backup").await?;
         // Locked, so it cannot be removed or pointed elsewhere while it gets a backup.
         let connection = StorageConnection::query()
             .filter(StorageConnection::public_id.eq(connection) & StorageConnection::team_id.eq(site.team_id))
@@ -391,29 +354,36 @@ async fn claim(id: u64) -> laravel::Result<Claim> {
     let lost = claims::lost();
     db::transaction(async |_| {
         let waiting = Backup::for_work().find(id).await?;
-        let Some((server_id, site_id)) = waiting.and_then(|backup| Some((backup.server_id?, backup.site_id?))) else {
+        let Some(site_id) = waiting.and_then(|backup| backup.site_id) else {
+            return Ok(Claim::Waits);
+        };
+        let Some(current) = Site::for_work().find(site_id).await? else {
             return Ok(Claim::Waits);
         };
         let server = Server::query()
-            .filter(Server::id.eq(server_id))
             .lock_for_update()
-            .first()
+            .find(database_server(&current))
             .await?;
-        let site = Site::for_work()
-            .filter(Site::id.eq(site_id))
-            .lock_for_update()
-            .first()
-            .await?;
-        let backup = Backup::for_work()
-            .filter(Backup::id.eq(id))
-            .lock_for_update()
-            .first()
-            .await?;
+        let site = Site::for_work().lock_for_update().find(site_id).await?;
+        let backup = Backup::for_work().lock_for_update().find(id).await?;
         let (Some(server), Some(site), Some(mut backup)) = (server, site, backup) else {
             return Ok(Claim::Waits);
         };
-        if !server.known() || backup.status != BackupStatus::Queued || backup.claimed_at.is_some_and(|at| at >= lost) {
+        if database_server(&site) != server.id
+            || !server.known()
+            || backup.status != BackupStatus::Queued
+            || backup.claimed_at.is_some_and(|at| at >= lost)
+        {
             return Ok(Claim::Waits);
+        }
+        if !site.uses_program() {
+            Box::pin(end(
+                id,
+                BackupStatus::Stopped,
+                Some("This site has no database to back up."),
+            ))
+            .await?;
+            return Ok(Claim::Over);
         }
         if backup.trigger == BackupTrigger::Schedule
             && backup_plans::called_off(site.id, backup.created_at, backup.first).await?
@@ -443,6 +413,7 @@ async fn claim(id: u64) -> laravel::Result<Claim> {
             return Ok(Claim::Waits);
         }
         update!(backup {
+            server_id: Some(server.id),
             claimed_at: Some(claims::time())
         })
         .await?;
@@ -1395,8 +1366,14 @@ pub async fn move_along(resolver: &Resolver) -> laravel::Result<()> {
         .filter(
             Backup::server_id.is_null()
                 | Backup::server_id.is_in(Server::known_ids())
+                | (Backup::status.eq(BackupStatus::Queued) & Backup::site_id.is_in(Server::database_site_ids()))
                 | Backup::job_ended_at.is_not_null()
                 | Backup::finished_at.is_not_null(),
+        )
+        .filter(
+            Backup::status.ne(BackupStatus::Queued)
+                | Backup::site_id.is_null()
+                | Backup::site_id.is_not_in(crate::models::SiteMove::sites()),
         )
         .filter(
             Backup::status.is_in(BackupStatus::ACTIVE)
@@ -1405,37 +1382,44 @@ pub async fn move_along(resolver: &Resolver) -> laravel::Result<()> {
         .order_by(Backup::id)
         .get()
         .await?;
-    let busy: Vec<_> = unfinished
-        .iter()
-        .filter(|backup| backup.status == BackupStatus::Running && backup.job_ended_at.is_none())
-        .filter_map(|backup| backup.server_id)
-        .collect();
-    let unfamiliar: Vec<u64> = Site::unfamiliar_setup().pluck(Site::id).await?;
+    let ready = ready_sites(&unfinished).await?;
     for backup in unfinished {
         let backup_id = backup.id;
+        let can_start = backup.site_id.is_some_and(|site| ready.contains(&site));
         // One backup's trouble must not keep the others waiting.
-        if let Err(error) = Box::pin(move_one(resolver, &backup, &busy, &unfamiliar, &now)).await {
+        if let Err(error) = Box::pin(move_one(resolver, &backup, can_start, &now)).await {
             tracing::error!(backup_id, %error, "could not go on with a backup");
         }
     }
     Ok(())
 }
 
-/// `busy` are the servers that worked on a backup when it was read, at `now`, and `unfamiliar` the sites whose setup
-/// only a newer panel knows.
-async fn move_one(
-    resolver: &Resolver,
-    backup: &Backup,
-    busy: &[u64],
-    unfamiliar: &[u64],
-    now: &ZonedDateTime,
-) -> laravel::Result<()> {
+/// A running backup keeps its server. A queued one uses the site's current database server.
+async fn ready_sites(unfinished: &[Backup]) -> laravel::Result<HashSet<u64>> {
+    let queued = unfinished.iter().filter(|b| b.status == BackupStatus::Queued);
+    let queued = array(queued.filter_map(|b| b.site_id));
+    let running = unfinished
+        .iter()
+        .filter(|b| b.status == BackupStatus::Running && b.job_ended_at.is_none());
+    let busy = array(running.filter_map(|b| b.server_id));
+    let sites = Site::query()
+        .filter(db::raw!("id = ANY({queued}::bigint[])"))
+        .filter(Site::setup_status.is_in(SetupStatus::KNOWN))
+        .filter(db::raw!(
+            "COALESCE(database_server_id, server_id) <> ALL({busy}::bigint[])"
+        ))
+        .pluck(Site::id)
+        .await?;
+    Ok(sites.into_iter().collect())
+}
+
+async fn move_one(resolver: &Resolver, backup: &Backup, can_start: bool, now: &ZonedDateTime) -> laravel::Result<()> {
     let backup_id = backup.id;
     if backup.status != BackupStatus::Queued {
         if backup.status != BackupStatus::Running || backup.store_after.is_none_or(|at| at <= now.timestamp()) {
             FollowBackup { backup_id }.dispatch().await?;
         }
-    } else if backup.site_id.is_none() || backup.server_id.is_none() {
+    } else if backup.site_id.is_none() {
         let reason = "The site or its server was removed before the backup started.";
         Box::pin(finish(resolver, backup_id, BackupStatus::Stopped, Some(reason))).await?;
     } else if backup.trigger != BackupTrigger::Schedule
@@ -1443,10 +1427,7 @@ async fn move_one(
     {
         let reason = "It could not start for a day. Check the server, its deploys and its other backups.";
         Box::pin(finish(resolver, backup_id, BackupStatus::Failed, Some(reason))).await?;
-    } else if backup.start_after.is_none_or(|at| at <= now.timestamp())
-        && !backup.server_id.is_some_and(|server| busy.contains(&server))
-        && !backup.site_id.is_some_and(|site| unfamiliar.contains(&site))
-    {
+    } else if can_start && backup.start_after.is_none_or(|at| at <= now.timestamp()) {
         StartBackup { backup_id }.dispatch().await?;
     }
     Ok(())
@@ -1589,6 +1570,27 @@ async fn note_delete(user: &User, backup: &Backup, result: &str, keep_file: bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[laravel::test(app = crate::testing::create)]
+    async fn a_backup_queue_can_exceed_the_parameter_limit(_app: Application) -> laravel::Result<()> {
+        let site = Site::factory().create().await?;
+        let backup = create!(Backup {
+            team_id: site.team_id,
+            site_id: site.id,
+            server_id: site.server_id,
+            kind: BackupKind::Database,
+            site_name: &site.name,
+            domain: &site.domain,
+            database_name: site.database_name(),
+            actor: "Owner",
+            status: BackupStatus::Queued,
+            public_key: "example",
+        })
+        .await?;
+        let queue = vec![backup; 65_536];
+        assert_eq!(ready_sites(&queue).await?, HashSet::from([site.id]));
+        Ok(())
+    }
 
     #[test]
     fn a_domain_cannot_leave_its_folder() {

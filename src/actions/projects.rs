@@ -108,9 +108,10 @@ pub async fn move_servers(user: &User, mut ids: Vec<Uuid>, to: Destination) -> l
         if servers.len() != ids.len() {
             return Err(laravel::abort(404));
         }
+        let server_ids: Vec<_> = servers.iter().map(|server| server.id).collect();
         if servers.iter().any(|server| !server.known()) { invalid!(servers => Server::UNKNOWN); }
         Site::query()
-            .filter(Site::server_id.is_in(servers.iter().map(|server| server.id).collect::<Vec<_>>()))
+            .filter(Site::server_id.is_in(server_ids))
             .order_by(Site::id)
             .lock_for_update()
             .pluck(Site::id)
@@ -168,6 +169,11 @@ pub async fn move_sites(user: &User, mut ids: Vec<Uuid>, to: Destination) -> lar
         if sites.len() != ids.len() {
             return Err(laravel::abort(404));
         }
+        let site_ids = sites
+            .iter()
+            .map(|(id, _, _)| u64::try_from(*id))
+            .collect::<Result<Vec<_>, _>>()?;
+        super::site_move::check_sites(&site_ids, "sites").await?;
         Team::lock(team_id).await?;
         let project = to.resolve(user).await?;
 

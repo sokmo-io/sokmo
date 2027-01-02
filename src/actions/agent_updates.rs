@@ -61,6 +61,12 @@ struct Reported {
     database_unreachable: Vec<(DatabaseKind, IpAddr)>,
 }
 
+impl Reported {
+    fn works(&self, required: (u64, u64, u64)) -> bool {
+        self.version >= required && self.configured && self.unfinished != Some(true)
+    }
+}
+
 async fn read(connection: &Connection, server: &mut Server) -> laravel::Result<Option<Reported>> {
     let result = capture_data(&*connection.runner, &agent::version()).await.map(report);
     if matches!(result, Ok(Some(_))) {
@@ -154,6 +160,23 @@ pub async fn keep_current_for(
     minimum: (u64, u64, u64),
 ) -> laravel::Result<Option<(u64, u64, u64)>> {
     reconcile(connection, server, minimum, Some(RETRY_AFTER_MINUTES)).await
+}
+
+/// A move prevents an upgrade, but an unrelated feature must not hold up a revocation.
+pub(super) async fn keys_during_move(
+    connection: &Connection,
+    server: &mut Server,
+    minimum: (u64, u64, u64),
+) -> laravel::Result<Option<(u64, u64, u64)>> {
+    let Some(reason) = super::site_move::server_reason(server.id).await? else {
+        return Ok(None);
+    };
+    let helper = look(connection, server).await?;
+    let Some(helper) = helper.filter(|agent| server.newer_agent().is_none() && agent.works(minimum)) else {
+        return Err(laravel::Error::msg(reason));
+    };
+    let required = server.required_agent().await?;
+    save(connection, server, required, helper, None).await
 }
 
 /// [`keep_current`] for a change of SSH keys.
@@ -343,7 +366,7 @@ async fn reconcile(
         return Ok(None);
     }
     let required = server.required_agent().await?.max(minimum);
-    let works = helper.version >= required && helper.configured && helper.unfinished != Some(true);
+    let works = helper.works(required);
     if works && helper.tuning_errors.unwrap_or_default() == 0 {
         return save(connection, server, required, helper, None).await;
     }
@@ -386,6 +409,12 @@ async fn repair(
     mut helper: Reported,
     open: &mut bool,
 ) -> laravel::Result<Option<(u64, u64, u64)>> {
+    if let Some(reason) = super::site_move::server_reason(server.id).await? {
+        if helper.works(required) {
+            return save(connection, server, required, helper, None).await;
+        }
+        return Err(laravel::Error::msg(reason));
+    }
     // Another job can have done it since the server answered.
     let now = Server::find_or_fail(server.id).await?;
     let same = now.agent_update_tried_at == server.agent_update_tried_at

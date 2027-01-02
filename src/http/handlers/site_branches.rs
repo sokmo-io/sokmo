@@ -53,6 +53,7 @@ pub async fn update(
 ) -> laravel::Result<Redirect> {
     let (site, ended) = boxed_transaction(async || {
         let mut site = Site::query().lock_for_update().find_or_fail(site.id).await?;
+        crate::actions::site_move::check(&site, "branch").await?;
         if site.removing() {
             invalid!(branch => "This site is being removed.");
         }

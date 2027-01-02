@@ -7,6 +7,7 @@ use sokmo_mcp::{AppCommand, CommandResult, FailedStore, QueueState, QueueStatus}
 
 use crate::actions::example_answers;
 use crate::actions::log_sources::has_agent;
+use crate::actions::sites::{RestartBusy, Turn};
 use crate::models::{DaemonStatus, Runtime, ServerStatus, Site, SiteStatus};
 use crate::services::remote::Remote;
 use crate::services::site_data::{JobId, QueueAction, Report};
@@ -307,6 +308,7 @@ pub async fn run_command(site: &Site, command: AppCommand) -> laravel::Result<Co
                 .with(Site::server)
                 .first_or_fail()
                 .await?;
+            super::site_move::ensure_idle(&site).await?;
             if site.server.team_id != site.team_id
                 || site.current_release_id.is_none()
                 || site.status == SiteStatus::Deploying
@@ -385,22 +387,33 @@ async fn with_failures_here(site: &Site) -> laravel::Result<Site> {
 }
 
 pub async fn run(site: &Site, action: &QueueAction) -> laravel::Result<()> {
+    super::site_move::ensure_idle(site).await?;
     let site = with_failures_here(site).await?;
     limit_actions(&site).await?;
     let remote = laravel::resolve::<dyn Remote>().await?;
     let connection = remote.connect(&site.server).await?;
-    // A server can take seconds to answer, and somebody can save another setting in that time.
-    let site = with_failures_here(&site).await?;
-    let command = action.command(&site.target()?, connection.agent());
-    let mut running = connection.runner.run(&command).await?;
-    while running.next_line().await.is_some() {}
-    let exit = running.wait().await;
-    // A bulk retry can change some rows even if the application exits with an error.
-    cache::forget(&queue_key(&site)).await?;
-    if !exit?.success() {
-        return Err(laravel::abort(502));
+    let mut turn = match Turn::take(&site).await {
+        Err(error) if error.is::<RestartBusy>() => return Err(super::deployments::SiteBusy::Work.into()),
+        result => result?,
+    };
+    let result = async {
+        // A server can take seconds to answer, and somebody can save another setting in that time.
+        let current = with_failures_here(&site).await?;
+        if current.server_id != site.server_id {
+            return Err(laravel::abort(409));
+        }
+        let command = action.command(&current.target()?, connection.agent());
+        let answer = turn.run(&*connection.runner, &command).await;
+        // A bulk retry can change some rows even if the application exits with an error.
+        cache::forget(&queue_key(&current)).await?;
+        if !answer?.succeeded {
+            return Err(laravel::abort(502));
+        }
+        Ok(())
     }
-    Ok(())
+    .await;
+    turn.give_back().await;
+    result
 }
 
 #[cfg(test)]

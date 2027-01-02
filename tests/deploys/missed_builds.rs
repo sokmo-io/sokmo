@@ -1124,3 +1124,32 @@ async fn each_team_with_the_app_has_its_own_check(app: Application) -> laravel::
     assert_eq!(checks, [world.connected.id]);
     Ok(())
 }
+
+#[laravel::test]
+async fn a_missed_build_is_found_after_the_move(app: Application) -> laravel::Result<()> {
+    use app::models::{MoveState, Server, SiteMove};
+
+    let world = world(&app).await?;
+    let queue = queue::fake();
+    world.has(&[run(555, SHA, "push", 15)], &[(9001, 555, 20)]);
+    let to = Server::factory().recycle(&world.team).create().await?;
+    let row = laravel::model::create!(SiteMove {
+        team_id: world.team.id,
+        site_id: world.site.id,
+        from_server_id: world.site.server_id,
+        to_server_id: to.id,
+        user_id: world.owner.id,
+        state: MoveState::Open,
+        started_at: laravel::now(),
+    })
+    .await?;
+    world.look(&app).await;
+    world.look(&app).await;
+    queue.assert_not_pushed::<DeployWorkflowRun>();
+    assert_eq!(world.asked(), 0);
+    app::actions::site_move::finish(&row).await?;
+    world.look(&app).await;
+    queue.assert_pushed_times::<DeployWorkflowRun>(1);
+    queue.assert_pushed_where::<DeployWorkflowRun>(|job| job.site_id == world.site.id && job.run_id == 555);
+    Ok(())
+}

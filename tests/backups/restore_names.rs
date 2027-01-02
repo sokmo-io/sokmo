@@ -128,13 +128,12 @@ async fn an_unfamiliar_restore_holds_the_site_until_it_ends(app: Application) ->
         finished_at: Some(now),
     })
     .await?;
-    let other = site(&team).await?;
+    let mut other = site(&team).await?;
+    update!(other {
+        server_id: shop.server_id
+    })
+    .await?;
     let waiting = queued(&other).await?;
-    let other_id = i64::try_from(waiting)?;
-    let server = i64::try_from(shop.server_id)?;
-    db::query!("UPDATE backup_restores SET server_id = {server} WHERE id = {other_id}")
-        .update()
-        .await?;
     for (status, purpose, stopping) in [
         ("queued", "new_purpose", None),
         ("switching", "weekly_test", Some("new_cause")),

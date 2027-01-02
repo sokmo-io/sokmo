@@ -43,6 +43,7 @@ pub async fn store(
     if input.memory_mib.is_some() || input.extension.is_some() {
         user.authorize(SitePolicy::update, &site).await?;
     }
+    crate::actions::site_move::check(&site, "build").await?;
     if site.builds_on == BuildsOn::Unknown {
         invalid!(build => BuildsOn::UNKNOWN);
     }
@@ -137,6 +138,7 @@ pub async fn destroy(
     deployment: Deployment,
     Valid(_): Valid<StopBuild>,
 ) -> laravel::Result<Redirect> {
+    crate::actions::site_move::check_sites(&[deployment.site_id], "build").await?;
     if let Err(reason) = Box::pin(server_builds::stop(&*remote, &user, &deployment)).await? {
         invalid!(build => reason);
     }
