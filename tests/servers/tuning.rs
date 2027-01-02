@@ -2209,6 +2209,18 @@ async fn the_page_shows_only_values_that_are_known(app: Application) -> laravel:
         report["values"],
         json!({ "database_memory": 768, "connections": 150, "php_processes": 16, "php_code_cache": 256 })
     );
+    // With 1 GB beside the panel, both places still name the same memory for the database.
+    update!(world.server { runs_panel: true }).await?;
+    let measured = || ServerMetric::query().filter(ServerMetric::server_id.eq(world.server.id));
+    update!(measured() { mem_total_bytes: 961 * MIB }).await?;
+    let small = world.report(&app).await;
+    assert_eq!(
+        small["memory"],
+        json!({ "total": 961, "system": 321, "panel": 256, "databases": 128, "two": false, "sites": 256 })
+    );
+    assert_eq!(small["values"]["database_memory"], 128);
+    update!(measured() { mem_total_bytes: 3900 * MIB }).await?;
+    update!(world.server { runs_panel: false }).await?;
     // PostgreSQL reads these only at its start.
     update!(world.server {
         postgres_restart_pending: true

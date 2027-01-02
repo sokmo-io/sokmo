@@ -77,8 +77,9 @@ pub fn check(local: &LocalServer, report: &Report) -> Result<(), &'static str> {
     if !local.is_installed() || report.state == State::Unknown {
         return Err("The local setup service is unavailable, so check the panel installation and try again.");
     }
-    if report.memory_mib < 1900 {
-        return Err("This server has too little memory, so choose one with at least 1,900 MiB.");
+    // As the installer asks. A React app was built beside the panel on a server that is sold with 1 GB (#493).
+    if report.memory_mib < 900 {
+        return Err("This server has less than 1 GB of memory, so choose a larger one.");
     }
     Ok(())
 }

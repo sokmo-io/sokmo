@@ -51,17 +51,17 @@ async fn the_service_memory_and_address_are_checked_together() -> laravel::Resul
     let dir = tempfile::tempdir_in(".")?;
     let local = LocalServer::in_directory(dir.path().to_owned());
     let mut facts = json!({"version":1, "state":"ready", "boot_id":"now", "web_server":"caddy",
-        "address":"2001:db8::1", "memory_mib":1900});
+        "address":"2001:db8::1", "memory_mib":900});
     let write = |facts: &Value| std::fs::write(dir.path().join("status.json"), facts.to_string());
     write(&facts)?;
     let check = || async { local_server::first(&local, &local.report().await) };
     assert!(check().await.unwrap_err().contains("service"));
     std::fs::write(dir.path().join("socket"), "")?;
     assert_eq!(check().await.unwrap().to_string(), "2001:db8::1");
-    facts["memory_mib"] = json!(1899);
+    facts["memory_mib"] = json!(899);
     write(&facts)?;
-    assert!(check().await.unwrap_err().contains("1,900"));
-    facts["memory_mib"] = json!(1900);
+    assert!(check().await.unwrap_err().contains("less than 1 GB"));
+    facts["memory_mib"] = json!(900);
     for address in [
         Value::Null,
         json!("0.0.0.0"),
@@ -220,7 +220,7 @@ async fn refused_before_saving_anything(app: Application) -> laravel::Result<()>
     app.swap(LocalServer::in_directory(absent.path().to_owned()));
     for (changes, reason) in [
         (json!({"state":"ready"}), "service"),
-        (json!({"state":"ready","memory_mib":1899}), "1,900"),
+        (json!({"state":"ready","memory_mib":899}), "less than 1 GB"),
         (json!({"state":"ready","address":null}), "address"),
     ] {
         machine.write(changes)?;
@@ -261,7 +261,16 @@ async fn the_first_site_offers_the_same_machine_as_add_server(app: Application) 
         .equals("first_run.steps.1.key", "server")
         .equals("first_run.steps.1.href", "/sites/create");
 
-    machine.write(json!({"state":"ready","memory_mib":1024}))?;
+    // A server that is sold with 1 GB is enough.
+    machine.write(json!({"state":"ready","memory_mib":961}))?;
+    app.get("/sites/create")
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .equals("local_server.refusal", Value::Null)
+        .equals("first_run.steps.1.href", "/sites/create");
+
+    machine.write(json!({"state":"ready","memory_mib":899}))?;
     app.get("/sites/create")
         .acting_as(&owner)
         .await
