@@ -75,6 +75,11 @@ pub trait Host {
         self.check_directory(path)
     }
 
+    /// Makes a folder that only root can look into.
+    fn private_folder(&self, path: &str) -> Result<()> {
+        private_dir(path)
+    }
+
     fn exists(&self, path: &str) -> Result<bool> {
         Ok(metadata(path)?.is_some())
     }

@@ -3040,6 +3040,11 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 - `site remove <id> --drop-database` no longer ends well while the database is still there, when an earlier removal
   without it was cut off after its record went. It refuses when it can no longer tell
   ([#455](https://github.com/sokmo-io/sokmo/issues/455)).
+- The agent can copy the live release of a site to another server: it sends the release sealed to storage, without
+  `.env` and uploads, and the agent of a second server checks all of it and keeps it for a deploy. It is another part of
+  that move, and the panel does not use it yet ([#455](https://github.com/sokmo-io/sokmo/issues/455)).
+- Packed releases that no deploy took go after a day also on servers that build nothing
+  ([#455](https://github.com/sokmo-io/sokmo/issues/455)).
 - Personal logins can read a restored PostgreSQL database before the switch. Writers can change data only in the live
   database, with their rights ready as soon as the names change. A copy that cannot open for reading no longer blocks
   a restore, a switch or a new login. Extra write rights keep the old database closed to personal logins and
