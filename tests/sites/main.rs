@@ -19,6 +19,7 @@ mod kept_removal;
 mod log_channels;
 mod missing_certificates;
 mod new_site_redis;
+mod new_site_servers;
 mod php_leftovers;
 mod php_sites;
 mod protected_files;

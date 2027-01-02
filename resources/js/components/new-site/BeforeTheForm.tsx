@@ -40,7 +40,8 @@ export function NoServer({ onlyDatabases, closedPanel }: { onlyDatabases: boolea
 export function NoGitHub({ site }: { site: NewSite }) {
     const { start, form, domain } = site;
     const query = new URLSearchParams({ new_site: 'true' });
-    if (form.data.server_id) query.set('server', form.data.server_id);
+    const wanted = form.data.server_id || start.from?.id;
+    if (wanted) query.set('server', wanted);
     if (start.fromHost) query.set('database_server', start.fromHost.id);
     if (domain) query.set('domain', domain);
     return (
@@ -91,7 +92,7 @@ export function ChooseRepository({ site }: { site: NewSite }) {
                             ? 'Server · ' + server.name
                             : start.ready.length
                               ? plural(start.ready.length, 'server') + ' ready'
-                              : 'Finish setting up a server before creating the site.'}
+                              : (start.noAnswer ?? 'Finish setting up a server before creating the site.')}
                     </p>
                 </Context>
             }

@@ -12,8 +12,8 @@ import {
 import { createPortal } from 'react-dom';
 
 import { useHotkey } from '@/hooks/useHotkeys';
+import { useRestingDialog } from '@/hooks/useRestingDialog';
 import { cn } from '@/lib/cn';
-import { subscribeDialogs, topDialog } from '@/lib/dialogStack';
 import { shownRight } from '@/lib/motion';
 import {
     dismissToast,
@@ -248,17 +248,22 @@ function overlaps(a: DOMRect, b: DOMRect): boolean {
 
 /**
  * The controls a toast must not cover: the one the user just used and the
- * rest of its form (a Save button next to the field that kept focus).
+ * rest of its form (a Save button next to the field that kept focus), or
+ * all of the dialog that the toast is in.
  */
-function busyRects(): DOMRect[] {
+function busyRects(dialog: HTMLElement | null): DOMRect[] {
+    const controlsOf = (place: Element) =>
+        [...place.querySelectorAll('button, input, select, textarea, a[href]')].filter((one) => !inToasts(one));
+    const shown = (elements: Element[]) =>
+        elements.map((element) => element.getBoundingClientRect()).filter((rect) => rect.width > 0);
+    if (dialog) return shown(controlsOf(dialog));
     const active = document.activeElement;
     const anchor = active && active !== document.body && !inToasts(active) ? active : lastTarget;
     if (!anchor || !anchor.isConnected) {
         return [];
     }
     const form = anchor.closest('form');
-    const controls = form ? [...form.querySelectorAll('button, input, select, textarea, a[href]')] : [];
-    return [anchor, ...controls].map((element) => element.getBoundingClientRect()).filter((rect) => rect.width > 0);
+    return shown([anchor, ...(form ? controlsOf(form) : [])]);
 }
 
 /** What the live regions say: one for news, one that interrupts for errors. */
@@ -298,7 +303,9 @@ export function ToastViewport({
     const { flash } = usePage();
     const items = useSyncExternalStore(subscribeToasts, getToasts, () => noToasts);
     const spoken = useSpoken(items);
-    const dialog = useSyncExternalStore(subscribeDialogs, topDialog, () => null);
+    const resting = useRestingDialog();
+    // A message that waits for the person has to be in reach, also while a dialog is open.
+    const dialog = items.some((item) => item.lasting) ? resting : null;
     const list = useRef<HTMLOListElement>(null);
     const returnTo = useRef<Element | null>(null);
     const [heights, setHeights] = useState<Record<number, number>>({});
@@ -376,6 +383,8 @@ export function ToastViewport({
         };
     }, [tapped]);
 
+    // In another place, and back from it, the room is looked for again.
+    useLayoutEffect(() => setTop(false), [dialog]);
     useLayoutEffect(() => {
         if (items.length === 0) {
             setTop(false);
@@ -385,10 +394,10 @@ export function ToastViewport({
             return;
         }
         const stack = list.current.getBoundingClientRect();
-        if (busyRects().some((rect) => overlaps(rect, stack))) {
+        if (busyRects(dialog).some((rect) => overlaps(rect, stack))) {
             setTop(true);
         }
-    }, [items, top, stackHeight]);
+    }, [items, top, stackHeight, dialog]);
 
     useHotkey('g n', () => list.current?.querySelector<HTMLElement>(`[data-toast="${front?.id}"] button`)?.focus(), {
         description: 'Message in the corner',
@@ -472,6 +481,5 @@ export function ToastViewport({
             </ol>
         </section>
     );
-    // A message that waits for the person has to be in reach, also while a dialog is open.
-    return dialog && items.some((item) => item.lasting) ? createPortal(messages, dialog) : messages;
+    return dialog ? createPortal(messages, dialog) : messages;
 }

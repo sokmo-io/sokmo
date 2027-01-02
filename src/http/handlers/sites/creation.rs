@@ -165,7 +165,9 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
             has_database_servers |= server.role == crate::models::ServerRole::Database;
             if server.known_status() == ServerStatus::Ready {
                 database_servers.push(
-                    json!({"project_id":server.project.public_id,"id": server.public_id, "name":server.name,"private_ip_address":server.private_ip_address,"databases":databases,"taken_names":taken_names}),
+                    json!({"project_id":server.project.public_id,"id": server.public_id, "name":server.name,
+                        "unreachable":server.unreachable_since().is_some(), "private_ip_address":server.private_ip_address,
+                        "databases":databases,"taken_names":taken_names}),
                 );
             }
             continue;

@@ -792,10 +792,8 @@ pub(super) async fn listed_servers(caller: &Caller) -> Result<Vec<Server>> {
 const CLOSED: &str =
     "New sites are turned off on this server. Turn them on in this server’s settings or add another server.";
 
-/// The setting comes first: waiting for the server to answer would not help.
 pub(super) fn refusal(server: &Server) -> Option<String> {
-    let closed = server.new_site_refusal().map(|_| CLOSED.to_owned());
-    closed.or_else(|| server.unreachable_refusal())
+    crate::actions::sites::server_refusal(server, Some(CLOSED))
 }
 
 /// The only server that can take the site. With several, a person has to say which.

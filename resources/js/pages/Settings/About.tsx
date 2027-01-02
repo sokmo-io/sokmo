@@ -109,7 +109,6 @@ function Updates({ updates }: { updates: PanelUpdates }) {
     const check = useForm({});
     /** Only a setting of the panel, so the switch moves at once and goes back if it could not be saved. */
     function checkDaily(check_daily: boolean) {
-        const undone = () => void notify('error', 'Couldn’t save this. The switch is back where it was.');
         router
             .optimistic<AboutPageProps>(({ updates }) => ({ updates: updates && { ...updates, check_daily } }))
             .put(
@@ -118,9 +117,7 @@ function Updates({ updates }: { updates: PanelUpdates }) {
                 {
                     preserveScroll: true,
                     showProgress: false,
-                    onError: undone,
-                    onNetworkError: undone,
-                    onHttpException: undone,
+                    onError: () => void notify('error', 'Couldn’t save this. The switch is back where it was.'),
                 },
             );
     }

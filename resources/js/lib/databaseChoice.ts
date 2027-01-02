@@ -116,16 +116,17 @@ export interface DatabaseCard {
 
 /**
  * How a database stands on the server that is to have it. Without a server only a file is possible. `guest`
- * is why the server of the site cannot use one on another server.
+ * is why the server of the site cannot use one on another server, and `none` why there is no server.
  */
 export function databaseCard(
     kind: NewDatabase,
     host: DatabaseHost | undefined,
     project?: Project | null,
     guest?: DatabaseRefusals,
+    none = 'This project has no database server that is ready.',
 ): DatabaseCard {
     if (kind === 'sqlite') return { kind, state: 'file' };
-    if (!host) return { kind, state: 'new', refusal: 'This project has no database server that is ready.' };
+    if (!host) return { kind, state: 'new', refusal: none };
     const program = host.programs.find((program) => program.kind === kind && program.state !== 'failed');
     if (program?.state === 'unknown') {
         return {
