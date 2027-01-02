@@ -7,6 +7,7 @@ pub(super) enum SiteCommand<'a> {
     Look(&'a str, &'a str, &'a str),
     Answer(&'a str, &'a str),
     Apply,
+    Prepare(&'a str),
     Removal(&'a str),
     Owner(&'a str),
     Keys(&'a str),
@@ -79,10 +80,9 @@ impl SiteCommand<'_> {
         match self {
             Follow(..) | BadFollow => None,
             Remove(..) | BadRemove(..) => Some(REMOVAL_LIMIT),
-            Diagnose(..) | BadDiagnosis | Look(..) | Answer(..) | Apply | Removal(..) | Owner(..) | Keys(..)
-            | Ca(..) | Sleep(..) | Wake(..) | Release(..) | Command(..) | Try(..) | Unit(..) | Journal(..) => {
-                Some(LIMIT)
-            }
+            Diagnose(..) | BadDiagnosis | Look(..) | Answer(..) | Apply | Prepare(..) | Removal(..) | Owner(..)
+            | Keys(..) | Ca(..) | Sleep(..) | Wake(..) | Release(..) | Command(..) | Try(..) | Unit(..)
+            | Journal(..) => Some(LIMIT),
         }
     }
 
@@ -100,10 +100,9 @@ impl SiteCommand<'_> {
                     }
                 }
             },
-            Diagnose(..) | BadDiagnosis | Look(..) | Answer(..) | Apply | Removal(..) | Owner(..) | Keys(..)
-            | Ca(..) | Sleep(..) | Wake(..) | Remove(..) | Journal(..) | Follow(..) | BadRemove(..) | BadFollow => {
-                Preparation::None
-            }
+            Diagnose(..) | BadDiagnosis | Look(..) | Answer(..) | Apply | Prepare(..) | Removal(..) | Owner(..)
+            | Keys(..) | Ca(..) | Sleep(..) | Wake(..) | Remove(..) | Journal(..) | Follow(..) | BadRemove(..)
+            | BadFollow => Preparation::None,
         }
     }
 
@@ -122,6 +121,7 @@ impl SiteCommand<'_> {
             | BadFollow => None,
             Unit(id, Verb::Start | Verb::Stop | Verb::Restart | Verb::Reload | Verb::Refresh | Verb::Unknown(_), _)
             | Remove(id, _)
+            | Prepare(id)
             | Sleep(id)
             | Wake(id)
             | BadRemove(Some(id))
@@ -161,8 +161,9 @@ impl SiteCommand<'_> {
             Apply => {
                 let spec: SiteSpec = serde_json::from_slice(data)?;
                 let records = registry::for_apply(host, &spec)?;
-                return apply_site(host, spec, &records, (own, locks));
+                return apply_site(host, spec, &records, false, (own, locks));
             }
+            Prepare(id) => return prepare(host, id.parse()?, owner, data, (own, locks)),
             Owner(id)
             | Keys(id)
             | Ca(id, _)
@@ -277,6 +278,18 @@ impl SiteCommand<'_> {
             _ => bail!("Unknown operation"),
         }
     }
+}
+
+fn prepare(host: &impl Host, id: u64, owner: Option<&str>, data: &[u8], locks: Locks) -> Result<()> {
+    let spec: SiteSpec = serde_json::from_slice(data)?;
+    ensure!(
+        spec.id == id && owner.is_none_or(|owner| owner == spec.owner),
+        "These settings are for another site. Send the ones of site {id}."
+    );
+    let records = registry::for_apply(host, &spec)?;
+    same_owner(host, &records, id, Some(&spec.owner))?;
+    system::restart::may_prepare(host, &records, &spec)?;
+    apply_site(host, spec, &records, true, locks)
 }
 
 fn release_task(

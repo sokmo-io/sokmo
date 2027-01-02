@@ -159,7 +159,7 @@ export default function Projects({ rows, can_manage }: { rows: Row[]; can_manage
                                             href={`/servers/${server.id}`}
                                             className="flex min-h-11 items-center justify-between gap-3 px-4 text-ui text-fg hover:text-accent-fg"
                                         >
-                                            <span className="min-w-0 truncate">{server.name}</span>
+                                            <span className="min-w-0 truncate font-mono">{server.name}</span>
                                             <RoleChip role={server.role} />
                                         </Link>
                                     </li>
@@ -180,12 +180,9 @@ export default function Projects({ rows, can_manage }: { rows: Row[]; can_manage
                             <p className="flex min-h-11 flex-wrap items-center gap-x-2 px-4 py-2 text-ui text-fg-muted">
                                 No servers of its own.
                                 {can_manage && (
-                                    <Link
-                                        href={`/servers/create?project=${project.id}`}
-                                        className="inline-flex items-center text-accent-fg hover:underline pointer-coarse:min-h-11"
-                                    >
+                                    <Button size="sm" variant="default" href={`/servers/create?project=${project.id}`}>
                                         Add a server
-                                    </Link>
+                                    </Button>
                                 )}
                             </p>
                         )}

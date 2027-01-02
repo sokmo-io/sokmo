@@ -6453,6 +6453,7 @@ fn a_command_for_another_owner_of_the_number_is_refused() -> Result<()> {
 
 mod horizon;
 mod loading;
+mod prepare;
 mod reboots;
 mod records;
 mod restart;

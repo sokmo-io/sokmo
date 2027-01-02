@@ -361,7 +361,8 @@ it('says what a copy of MySQL is, what it could not hold still, and how to resto
     const restore = Array.from(dialog()!.querySelectorAll('button')).find((one) => one.textContent === 'Restore')!;
     expect(restore.disabled).toBe(true);
     inDialog('By hand');
-    expect(text()).toContain('a machine with MySQL 9.7 or newer');
+    expect(text()).toContain('/root of the server with the database. It needs MySQL 9.7 or newer.');
+    expect(text()).toContain('Sign in to that server as root');
     expect(text()).toContain(
         'age --decrypt -i sokmo-backup-key.txt -o restore.sql.gz shop.example.com-2026.sql.gz.age',
     );
@@ -372,6 +373,23 @@ it('says what a copy of MySQL is, what it could not hold still, and how to resto
     expect(text()).not.toContain('pg_restore');
     expect(text()).toContain('apt install age');
     expect(text()).toContain('before its first deploy');
+});
+
+it('says that MariaDB by hand needs root too', () => {
+    const mariadb: Backup = {
+        ...saved,
+        postgres_version: null,
+        program: 'mariadb',
+        release: '12.3.1',
+        restore_off: 'Sokmo cannot restore a backup of MariaDB yet.',
+        file_name: 'shop.example.com-2026.sql.gz.age',
+    };
+    act(() => root.render(<BackupsIndex {...props} backups={[mariadb]} />));
+    openCopy();
+    inDialog('By hand');
+    expect(text()).toContain('It needs MariaDB 12.3 or newer.');
+    expect(text()).toContain('Sign in to that server as root');
+    expect(text()).toContain('There, mariadb needs a login that may make databases.');
 });
 
 it('shows where a copy stopped, and how a tested one did', () => {

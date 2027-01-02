@@ -26,7 +26,7 @@ export function ByHandDialog({ backup, onClose }: { backup: Backup | null; onClo
                 postgres
                     ? shown.site_id !== null &&
                       'You type these commands on a server. The old database stays there until you delete it.'
-                    : 'Steps 1 to 4 make a new database next to the old one, and change nothing you have.'
+                    : 'Steps 1 to 5 make a new database next to the old one, and change nothing you have.'
             }
         >
             {shown &&
@@ -262,10 +262,19 @@ function MysqlSteps({ backup, program }: { backup: Backup; program: 'mysql' | 'm
         <Steps>
             <li>
                 <p>
-                    Download the backup, and get your backup key. Put both in one folder on a machine with{' '}
-                    {readBy(backup)} or newer and <Age />. To install age: <Code>apt install age</Code> on Ubuntu,{' '}
-                    <Code>brew install age</Code> on a Mac.
+                    Download the backup, and get your backup key. Put both in the folder <Code>/root</Code> of the
+                    server with the database. It needs {readBy(backup)} or newer.
                 </p>
+                <p>
+                    On your own computer, any folder will do. There, <Code>{program}</Code> needs a login that may make
+                    databases.
+                </p>
+            </li>
+            <li>
+                <p>
+                    Sign in to that server as <Code>root</Code>, and install <Age />. It opens the backup.
+                </p>
+                <CommandBox label="Copy the install command" value="apt install age" />
             </li>
             <li>
                 <p>Open the backup with your key.</p>

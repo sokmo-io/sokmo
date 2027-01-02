@@ -192,7 +192,7 @@ function Message({
                 <span
                     className={cn(
                         'mt-0.5 max-w-full text-[12.5px] leading-[18px] whitespace-pre-line text-fg-muted [overflow-wrap:anywhere]',
-                        large ? 'sm:max-w-[320px] sm:text-[13.5px] sm:leading-5' : 'line-clamp-2',
+                        large ? 'sm:max-w-[320px] sm:text-[13px] sm:leading-5' : 'line-clamp-2',
                     )}
                 >
                     {text}

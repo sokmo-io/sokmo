@@ -11,9 +11,17 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 do not answer now. You can choose another or try again later. `list_servers` gives such a server the status
 `unreachable`, and `new_site_refusal` says why a server takes no new site ([#1442](https://github.com/sokmo-io/sokmo/issues/1442)).
 
+**The same thing looks the same everywhere.** "Change" is a button with a border on every card, ages are written one
+way, and the names of servers stand in the font for code. "Add a server" and "Add sites" on a project are buttons too
+([#1443](https://github.com/sokmo-io/sokmo/issues/1443)).
+
 **Keep a server for Sokmo.** On the server that runs Sokmo, an owner or admin can turn off **New sites** in Settings.
 Sites already there keep running. MCP still lists the server and shows whether it accepts new sites.
 Turn it back on at any time ([#455](https://github.com/sokmo-io/sokmo/issues/455)).
+
+**Restoring MySQL by hand says where to run it.** The steps for a backup of MySQL or MariaDB now say to sign in to the
+database server as `root`, as those for PostgreSQL do. Without that, the commands ended with "Access denied"
+([#1445](https://github.com/sokmo-io/sokmo/issues/1445)).
 
 **Sheets and messages follow your finger at once.** On a phone you can take a sheet while it still opens, or a message
 while it slides back, and it goes on from where it is instead of jumping. The dialogs for the branch, the health path,
@@ -2997,6 +3005,10 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
   the site at boot before stopping it. Setup and updates keep it disabled. Repeat an interrupted sleep to
   finish stopping the site. If setup was interrupted, repeat it before waking the site
   ([#455](https://github.com/sokmo-io/sokmo/issues/455)).
+- The agent can create a site asleep: `site prepare` takes the settings of a setup and makes the same account, folders
+  and files, but enables and starts nothing of the site. It refuses a site that is awake and changes nothing then.
+  Repeat it after an interruption to finish. It is a first part of moving a site to another server, and the panel does
+  not use it yet ([#455](https://github.com/sokmo-io/sokmo/issues/455)).
 - Personal logins can read a restored PostgreSQL database before the switch. Writers can change data only in the live
   database, with their rights ready as soon as the names change. A copy that cannot open for reading no longer blocks
   a restore, a switch or a new login. Extra write rights keep the old database closed to personal logins and

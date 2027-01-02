@@ -38,8 +38,6 @@ const liveProps = [
     'fleet',
 ];
 
-const action = 'tap-compact rounded-sm text-accent-fg hover:underline';
-
 /** One product or client: what is wrong with it, then its servers, sites and databases in one picture. */
 export default function ProjectShow(props: ProjectShowPageProps) {
     const { project, making, counts, servers, links, sites, deployments, status_page, backups } = props;
@@ -155,21 +153,24 @@ export default function ProjectShow(props: ProjectShowPageProps) {
                             {says.more && <span className="max-sm:sr-only"> {says.more}</span>}
                         </span>
                     </p>
-                    <div className="flex shrink-0 gap-[18px] text-[12.5px]">
+                    <div className="flex shrink-0 items-center gap-3 text-[12.5px]">
                         {canAdd && (
-                            <button type="button" onClick={() => setAdding(true)} className={action}>
+                            <Button size="sm" variant="default" onClick={() => setAdding(true)}>
                                 Add sites
-                            </button>
+                            </Button>
                         )}
                         {!sites && (
-                            <Link href={'/sites' + query} className={action}>
+                            <Link
+                                href={'/sites' + query}
+                                className="tap-compact rounded-sm text-accent-fg hover:underline"
+                            >
                                 See all sites
                             </Link>
                         )}
                         {manage && (
-                            <Link href={'/servers/create' + query} className={action}>
+                            <Button size="sm" variant="default" href={'/servers/create' + query}>
                                 Add a server
-                            </Link>
+                            </Button>
                         )}
                     </div>
                 </div>

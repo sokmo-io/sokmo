@@ -89,7 +89,7 @@ function Frame({
                 <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
                     <Link
                         href={href}
-                        className="tap-compact min-w-0 text-ui font-medium [overflow-wrap:anywhere] text-fg hover:underline"
+                        className="tap-compact min-w-0 font-mono text-ui font-medium [overflow-wrap:anywhere] text-fg hover:underline"
                     >
                         {name}
                     </Link>

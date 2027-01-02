@@ -153,7 +153,7 @@ function PhoneOutage({ outage, canReact }: { outage: Outage; canReact: boolean }
                     {outage.name}
                 </Link>
                 <span className="truncate text-[12px] leading-[18px] text-fg-muted">
-                    {look(outage).short ?? <Time at={outage.since} mode="short" />} · <Who outage={outage} />
+                    {look(outage).short ?? <Time at={outage.since} />} · <Who outage={outage} />
                 </span>
             </span>
             {canReact && (

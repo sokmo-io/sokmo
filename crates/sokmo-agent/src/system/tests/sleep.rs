@@ -60,7 +60,7 @@ fn all_off(host: &Machine) {
     }
 }
 
-fn awake(host: &Machine) {
+pub(super) fn awake(host: &Machine) {
     let spec = saved(host).unwrap().site;
     let site = spec.target().unwrap();
     let mut boot = site.app_units();
@@ -170,14 +170,14 @@ fn sleeping_sites_refuse_unit_starts_including_deploy_and_environment() -> Resul
     Ok(())
 }
 
-fn run(host: &Machine, line: &str, owner: &str, data: &[u8]) -> Result<()> {
+pub(super) fn run(host: &Machine, line: &str, owner: &str, data: &[u8]) -> Result<()> {
     let args: Vec<_> = line.split_whitespace().collect();
     let command = crate::site_command(&args).context("Unknown operation")?;
     let locks = command.locks(host, data)?.unwrap();
     command.on_site(host, Some(owner), data, locks)
 }
 
-fn send(host: &Machine, line: &str) -> Result<()> {
+pub(super) fn send(host: &Machine, line: &str) -> Result<()> {
     run(host, line, "owner-1", &[])
 }
 

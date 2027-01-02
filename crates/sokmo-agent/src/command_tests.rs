@@ -11,7 +11,7 @@ enum Locks {
 
 #[test]
 fn site_and_unit_commands() -> Result<()> {
-    use Locks::{Both, None as NoLocks, SiteThenBoth};
+    use self::Locks::{Both, None as NoLocks, SiteThenBoth};
     use Preparation::{None as NoPrep, Php, Settle};
     let apply = serde_json::to_vec(&tests::spec(7))?;
     // Command, locks in order, input limit (None skips stdin), preparation before registration checks.
@@ -27,6 +27,7 @@ fn site_and_unit_commands() -> Result<()> {
         ("site pg-ca 7", Both, Some(LIMIT), NoPrep),
         ("site database-ca 7", Both, Some(LIMIT), NoPrep),
         ("site apply", SiteThenBoth, Some(LIMIT), NoPrep),
+        ("site prepare 7", SiteThenBoth, Some(LIMIT), NoPrep),
         ("site sleep 7", SiteThenBoth, Some(LIMIT), NoPrep),
         ("site wake 7", SiteThenBoth, Some(LIMIT), NoPrep),
         ("site remove 7", SiteThenBoth, Some(REMOVAL_LIMIT), NoPrep),
@@ -150,7 +151,7 @@ fn invalid_commands_keep_their_input_and_lock_order() -> Result<()> {
 
 #[test]
 fn sleep_and_wake_accept_only_the_site_number_after_the_verb() -> Result<()> {
-    for verb in ["wake", "sleep"] {
+    for verb in ["wake", "sleep", "prepare"] {
         let args = ["--owner", "owner-7", "site", verb, "7"];
         let (owner, command) = owner_in(&args)?;
         assert_eq!(owner, Some("owner-7"));

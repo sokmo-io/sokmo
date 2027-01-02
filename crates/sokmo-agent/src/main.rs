@@ -59,7 +59,7 @@ use php::Php;
 use registry::{Record, check_files, render, validate};
 #[cfg(test)]
 use site_command::Preparation;
-use site_command::{SiteCommand, Verb};
+use site_command::{Locks, SiteCommand, Verb};
 
 const SYSTEMCTL: &str = "/usr/bin/systemctl";
 const JOURNALCTL: &str = "/usr/bin/journalctl";
@@ -354,6 +354,7 @@ fn site_command<'a>(args: &'a [&'a str]) -> Option<SiteCommand<'a>> {
             ["--drop-database"] => Remove(id, true),
             _ => BadRemove(Some(id)),
         },
+        ["site", "prepare", id] => Prepare(id),
         ["site", "sleep", id] => Sleep(id),
         ["site", "wake", id] => Wake(id),
         ["site", "release", id, folder, task] => Release(id, folder, task),
@@ -656,10 +657,11 @@ fn check_old_files(
 
 #[cfg(test)]
 fn apply(host: &impl Host, spec: SiteSpec, records: &[Record]) -> Result<()> {
-    apply_site(host, spec, records, (None, host::site_locks(host)?))
+    apply_site(host, spec, records, false, (None, host::site_locks(host)?))
 }
 
-fn apply_site(host: &impl Host, mut spec: SiteSpec, records: &[Record], locks: site_command::Locks) -> Result<()> {
+/// `asleep` is for a site that is not here yet. One that is here stays as it is.
+fn apply_site(host: &impl Host, mut spec: SiteSpec, records: &[Record], asleep: bool, locks: Locks) -> Result<()> {
     same_owner(host, records, spec.id, Some(&spec.owner))?;
     keep_settings(&mut spec, records)?;
     system::restart::require_stopped(host, records, spec.id)?;
@@ -685,7 +687,7 @@ fn apply_site(host: &impl Host, mut spec: SiteSpec, records: &[Record], locks: s
     if site.arrival == Arrival::Cloudflare {
         cloudflare::ready(host, web_server)?;
     }
-    let mut record = register(host, spec, records, import)?;
+    let mut record = register(host, spec, records, import, asleep)?;
     system::peer(host, records.iter().filter(|r| r.site.id != site.id).chain([&record]))?;
     if site.php.is_some() {
         close_folders(host, web_server, &site)?;
@@ -817,7 +819,7 @@ fn close_folders(host: &impl Host, web_server: WebServer, site: &SiteTarget) -> 
     Ok(())
 }
 
-fn register(host: &impl Host, spec: SiteSpec, records: &[Record], import: bool) -> Result<Record> {
+fn register(host: &impl Host, spec: SiteSpec, records: &[Record], import: bool, asleep: bool) -> Result<Record> {
     let site = validate(&spec, records, None)?;
     let user = site.user.as_str();
     let old = records.iter().find(|r| r.site.id == spec.id);
@@ -889,7 +891,7 @@ fn register(host: &impl Host, spec: SiteSpec, records: &[Record], import: bool) 
         uid,
         installed: Default::default(),
         coming: Default::default(),
-        asleep: old.is_some_and(|record| record.asleep),
+        asleep: old.map_or(asleep, |record| record.asleep),
     };
     system::guard(host, records.iter().filter(|r| r.site.id != site.id).chain([&record]))?;
     if old.is_none() {

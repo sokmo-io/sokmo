@@ -17,7 +17,7 @@ The agent does not know which of these called. "Called by" says who does it in o
 - **Root.** The commands of the panel and of the units stop when they do not run as root. They drop every environment variable, set a fixed `PATH` and work from `/`. `build fetch` and `build unpack` are the other way round: they run inside a build, and refuse to run as root. So does `redis mend`, which runs before a Redis starts.
 - **Size.** It reads its input up to a limit and refuses more: 64 KiB, but 1 MiB for `job start`, `build start` and `visitors apply`, and 256 KiB for `site remove` and `db remote`. `journal … follow` and `log … follow` read no input: it stays open for as long as somebody watches.
 - **Form.** Requests are JSON on standard input, except for four commands. `site pg-ca` and `site database-ca` read the certificate itself, `site command` reads the text of the command, and both forms of `build fetch` read one line with an address, at most 8 KiB. An unknown field is refused, and so is input for a command that takes none.
-- **Owner.** `--owner <public ID>` can stand before `unit`, `site owner`, `site remove`, `site sleep`, `site wake`, `site keys`, `site release`, `site try`, `site command`, `site pg-ca`, `site database-ca`, `db create`, `db login`, `db failures`, `protection apply` and `redis status`. When the number belongs to another site, the command changes nothing and says "The server has another site under this number". Before any other command it is refused. The panel sends it to every agent from 0.17.0 on.
+- **Owner.** `--owner <public ID>` can stand before `unit`, `site owner`, `site remove`, `site prepare`, `site sleep`, `site wake`, `site keys`, `site release`, `site try`, `site command`, `site pg-ca`, `site database-ca`, `db create`, `db login`, `db failures`, `protection apply` and `redis status`. When the number belongs to another site, the command changes nothing and says "The server has another site under this number". Before any other command it is refused. The panel sends it to every agent from 0.17.0 on.
 - **Role.** On a database server, the commands for sites are refused. `db remote` works only there.
 
 **Locks.** A command that changes sites or databases holds `/run/sokmo-agent.lock` and `/run/sokmo-configure.lock`, so two of them never run at once: the second waits. A command that changes the units of a site first takes `/run/sokmo-site-<id>.lock`. Jobs have locks of their own, so a deploy does not wait for them. The tables say where a command lets go of a lock early or has another one.
@@ -124,9 +124,30 @@ takes only the two main locks and releases them before asking for its state.
 | `site release <id> <folder> <task>` | Panel, in a deploy | What the task does, as the site's user in its sandbox | A registered PHP site. A task from a fixed list. The name of the folder. That no other task of the site runs. The main locks go before it runs | Runs again. A migration that ran has nothing left to do |
 | `site command <id> <folder>` | Panel, in a deploy | What the command does that somebody wrote for the site, as the site's user in its sandbox, for at most 10 minutes | The same, and the form of the text | **Not safe by itself.** It runs again, and only its author knows what that does |
 | `site try <id> <folder> <path>` | Panel, in a deploy | Starts a second PHP beside the live one, asks it for a page and ends it. When that went well, asks the live PHP for the same page of this release and lets it compile the files that visitors use now, so that it is ready before the switch. Reloads the live PHP when it knew the folder from before, and fails when it cannot | A registered PHP site, the folder, the path and the free memory. Keeps the lock of the site | Safe, a new trial |
+| `site prepare <id>` | Nobody yet, from 0.24.0 | Creates the site asleep, with the same request as `site apply`. Makes and reloads the same, but enables and starts nothing of the site | The same as `site apply`, and that the request is for this number and owner. Refuses a site that is awake, and one from before the agent, before it changes anything | Safe. Finishes a run that was cut off, and the site stays asleep |
 | `site sleep <id>` | By hand, from 0.24.0 | Disables this site at boot, then stops it. Keeps its data and Redis | A registered site with a scheduler timer. No PHP change, release task or custom command in progress. The server has finished its switch to the agent. Empty input | Safe. Finishes an interrupted stop |
 | `site wake <id>` | By hand, from 0.24.0 | Enables the units in the latest settings. Starts the timer and any hold socket, and starts the app and workers if a release is live | The same, and setup must be complete | Safe. Does nothing if already awake. After an interrupted wake or sleep it refuses until `site sleep` has finished |
 | `site remove <id> [--drop-database]` | Panel | Units, web server file, keys, protection, Redis and folder of the site, and the account of its last site. Closes a database on this server. `--drop-database` deletes it with its copies. For a database on another server the panel sends `revoke` there | A registered site, but files may be missing. With the option, the list of copies that a person agreed to, before anything stops and again before the delete. Another copy ends it | Safe. It goes on where it was cut off. Without the site it changes nothing and ends well |
+
+### Prepare a site on another server
+
+`site prepare <id>` is for a move. It makes a second installation of a site that still runs on its old
+server. The account, folders, units and web server file are the ones of `site apply`. It does not make the
+role in PostgreSQL. It checks that the name is free, and `db create` makes the role and the database later.
+The record says `"asleep": true` from its first save, before the first unit file is there. So nothing of
+the site is enabled or started at any moment, and a reboot, an agent update or a later `site apply` keep
+it asleep. `site wake` starts it. The command writes no `.env` and brings no release and no database.
+
+There is one exception: the job `set_redis` does not ask whether the site sleeps. It enables and starts the
+Redis of the site, and nothing else of it.
+
+During a move the site has the same number and owner on both servers, so `--owner` cannot tell them
+apart. On a server where the site is awake, the agent says "This site is already here and awake, so
+nothing was changed." A setup that was cut off after it saved the record counts as awake too.
+
+If it was cut off, send the same request again. The web server loads the site's file as in a setup. Caddy
+then orders certificates at once, which fails while the names still lead to the old server. The other PHP
+sites of the server share the memory anew, as they do for every new PHP site.
 
 ### While a site is asleep
 
