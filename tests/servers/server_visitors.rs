@@ -546,6 +546,7 @@ async fn an_older_agent_is_named_and_nothing_is_sent(app: Application) -> larave
 
 #[laravel::test]
 async fn a_new_server_starts_with_the_short_page(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake().only::<app::jobs::CollectServerMetrics>();
     for agent in ["0.15.0", "0.14.2"] {
         let runner = support::FakeRemote::new().install(&app);
         let says = |version: &str| FakeResponse::ok().stdout(format!("sokmo-agent {version} protocol 1 configured"));

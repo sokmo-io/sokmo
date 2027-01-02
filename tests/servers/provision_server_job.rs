@@ -1,6 +1,6 @@
 use crate::support;
 
-use app::jobs::ProvisionServer;
+use app::jobs::{CollectServerMetrics, ProvisionServer};
 use app::models::{AuditLog, ProvisionStep, Server, ServerRole, ServerStatus, StepStatus, TeamRole, User, WebServer};
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
@@ -27,6 +27,7 @@ async fn statuses(server: &Server) -> laravel::Result<Vec<StepStatus>> {
 
 #[laravel::test]
 async fn provisioning_bootstraps_root_and_verifies_the_agent(app: Application) -> laravel::Result<()> {
+    let queue = laravel::queue::fake().only::<CollectServerMetrics>();
     let runner = support::FakeRemote::new().install(&app);
     runner.on_key(
         "agent.version",
@@ -72,6 +73,9 @@ async fn provisioning_bootstraps_root_and_verifies_the_agent(app: Application) -
 
     let server = Server::find_or_fail(server.id).await?;
     assert_eq!(server.status, ServerStatus::Ready);
+    queue.assert_pushed_where::<CollectServerMetrics>(|job| job.server.id == server.id);
+    app::actions::metrics::collect_all().await?;
+    queue.assert_pushed_times::<CollectServerMetrics>(1);
     assert_eq!(server.provision_step, 8);
     assert!(server.provision_started_at.is_none() && !server.maintenance_claimed);
     assert_eq!(server.ssh_user, "sokmo");
@@ -147,6 +151,7 @@ async fn split_roles_keep_eight_rows_and_enroll_the_agent(app: Application) -> l
 
 #[laravel::test]
 async fn a_failed_step_stops_provisioning_and_a_retry_continues_there(app: Application) -> laravel::Result<()> {
+    let queue = laravel::queue::fake().only::<CollectServerMetrics>();
     let runner = support::FakeRemote::new().install(&app);
     runner.on_key(
         "agent.version",
@@ -162,6 +167,7 @@ async fn a_failed_step_stops_provisioning_and_a_retry_continues_there(app: Appli
 
     let mut failed = Server::find_or_fail(server.id).await?;
     assert_eq!(failed.status, ServerStatus::Failed);
+    queue.assert_not_pushed::<CollectServerMetrics>();
     assert_eq!(failed.provision_step, 4);
     assert!(
         failed
@@ -203,9 +209,25 @@ async fn a_failed_step_stops_provisioning_and_a_retry_continues_there(app: Appli
     );
     let ready = Server::find_or_fail(server.id).await?;
     assert_eq!(ready.status, ServerStatus::Ready);
+    queue.assert_pushed_times::<CollectServerMetrics>(1);
     assert!(ready.provision_error.is_none());
     assert_eq!(statuses(&ready).await?, vec![StepStatus::Ok; 8]);
 
+    Ok(())
+}
+
+#[laravel::test(app = support::unavailable_queue)]
+async fn a_server_stays_ready_when_its_first_check_cannot_be_queued(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    runner.on_key(
+        "agent.version",
+        FakeResponse::ok().stdout("sokmo-agent 0.23.0 protocol 1 configured"),
+    );
+    let server = new_server().await?;
+    app.job(ProvisionServer::new(server.clone())).await.assert_succeeded();
+    let ready = Server::find_or_fail(server.id).await?;
+    assert_eq!(ready.status, ServerStatus::Ready);
+    assert!(ready.next_metrics_at.is_none());
     Ok(())
 }
 

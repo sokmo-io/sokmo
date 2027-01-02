@@ -10,6 +10,7 @@ use sokmo_engine::{ProvisionOutcome, ProvisionPlan, ProvisionScripts, ServerTarg
 use crate::actions::local_server::{self, STEPS};
 use crate::actions::{found_programs, own_pairs, server_agents, server_pairs, server_visitors};
 use crate::config::sokmo::Sokmo;
+use crate::jobs::CollectServerMetrics;
 use crate::models::{ActorType, AuditLog, ProvisionStep, Server, ServerStatus, StepStatus, WebServer};
 
 use crate::notifications;
@@ -251,6 +252,11 @@ async fn sign_in(
         server_agents::finish(server).await
     })
     .await?;
+    // Setup is committed. If the queue is down, the check stays due for the schedule.
+    let check = CollectServerMetrics { server: server.clone() };
+    if let Err(error) = check.dispatch().await {
+        tracing::warn!(server_id = server.id, %error, "could not queue the first server check");
+    }
     Ok(ProvisionOutcome::Succeeded)
 }
 

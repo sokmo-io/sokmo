@@ -182,6 +182,7 @@ async fn nginx_server(role: ServerRole) -> laravel::Result<Server> {
 
 #[laravel::test]
 async fn the_setup_installs_nginx_and_a_retry_keeps_it(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake().only::<app::jobs::CollectServerMetrics>();
     let agent = || FakeResponse::ok().stdout("sokmo-agent 0.15.0 protocol 1 configured");
     let runner = support::FakeRemote::new().install(&app);
     runner.on_key(
