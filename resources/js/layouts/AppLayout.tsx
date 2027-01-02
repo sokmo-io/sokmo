@@ -430,7 +430,7 @@ function TopBar({ slotRef }: { slotRef: (element: HTMLElement | null) => void })
                 >
                     <span aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', look.dot, look.ring)} />
                     <span className="trim-text truncate py-1">{team.name}</span>
-                    <span className="trim-text num text-[11px] text-fg-muted">{state}</span>
+                    <span className="trim-text nums text-[11.5px] text-fg-muted">{state}</span>
                 </Link>
             )}
             <Tip text="Keyboard shortcuts and help">

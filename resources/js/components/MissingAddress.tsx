@@ -81,7 +81,7 @@ function Step({ number, children }: { number: number; children: ReactNode }) {
         <li className="flex gap-2.5">
             <span
                 aria-hidden="true"
-                className="grid size-5 shrink-0 place-items-center rounded-full font-mono text-[10.5px] text-fg-2 ring-1 ring-attention-line ring-inset"
+                className="grid size-5 shrink-0 place-items-center rounded-full text-[10.5px] text-fg-2 ring-1 ring-attention-line ring-inset"
             >
                 {number}
             </span>

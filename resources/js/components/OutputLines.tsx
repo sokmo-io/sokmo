@@ -57,7 +57,7 @@ export function OutputLines({
                     const now = live && index === current && line.tone === 'step';
                     return (
                         <li key={index} className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3">
-                            <time dateTime={line.at} className="num text-code-muted">
+                            <time dateTime={line.at} className="nums text-code-muted">
                                 {formatClock(line.at)}
                             </time>
                             <span className={cn('[overflow-wrap:anywhere]', now ? 'text-info-fg' : tones[line.tone])}>

@@ -320,7 +320,7 @@ function DeployGroups({
                         icon="rocket"
                         title={
                             <>
-                                In progress <span className="num text-fg-muted">{formatNumber(active.length)}</span>
+                                In progress <span className="nums text-fg-muted">{formatNumber(active.length)}</span>
                             </>
                         }
                         description="Updates by itself"
@@ -403,7 +403,7 @@ function DeployRow({ deployment, changed, ...keys }: DeployRowProps) {
                     {firstLine(deployment.message) || 'Commit message unavailable'}
                 </Link>
                 <AfterLiveWarning deployment={deployment} />
-                <small className="mt-0.5 block font-mono text-[11px] text-fg-subtle [overflow-wrap:anywhere]">
+                <small className="mt-0.5 block nums text-[11.5px] text-fg-subtle [overflow-wrap:anywhere]">
                     <span className="max-sm:sr-only">
                         {site.branch} · {byWhom(deployment.trigger, deployment.actor)} ·{' '}
                     </span>
@@ -422,7 +422,7 @@ function DeployRow({ deployment, changed, ...keys }: DeployRowProps) {
             </Cell>
             <Cell
                 className={cn(
-                    'num text-[11px] text-fg-muted sm:@max-[50rem]:row-start-3 @min-[50rem]:text-right',
+                    'nums text-[11.5px] text-fg-muted sm:@max-[50rem]:row-start-3 @min-[50rem]:text-right',
                     live ? 'max-sm:col-start-2 max-sm:row-start-2 max-sm:text-right' : 'max-sm:sr-only',
                 )}
             >
@@ -430,7 +430,7 @@ function DeployRow({ deployment, changed, ...keys }: DeployRowProps) {
             </Cell>
             <Cell
                 className={cn(
-                    'num text-right text-[11px] text-fg-subtle @max-[50rem]:col-start-2 max-sm:row-start-2 sm:@max-[50rem]:row-start-3',
+                    'nums text-right text-[11.5px] text-fg-subtle @max-[50rem]:col-start-2 max-sm:row-start-2 sm:@max-[50rem]:row-start-3',
                     live && 'max-sm:sr-only',
                 )}
             >

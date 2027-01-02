@@ -77,7 +77,7 @@ export default function SettingsSshKeys({ keys }: SettingsSshKeysPageProps) {
                                             at={key.created_at}
                                             mode="date"
                                             prefix="added "
-                                            className="font-mono text-[11px] text-fg-muted"
+                                            className="nums text-[11.5px] text-fg-muted"
                                         />
                                         <Button
                                             className="ml-auto"

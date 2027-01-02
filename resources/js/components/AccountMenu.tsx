@@ -86,7 +86,7 @@ export function AccountMenu({ user, rail, tip }: { user: AuthUser; rail: boolean
                         <Link
                             href="/settings/about"
                             onClick={close}
-                            className="tap-compact inline-flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1 font-mono text-[11px] text-fg-muted hover:text-fg"
+                            className="tap-compact inline-flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1 text-[11.5px] text-fg-muted hover:text-fg"
                             aria-label={`About Sokmo v${panel_version}${panel_release ? (panel_release.security ? ', it has a security problem' : `, ${panel_release.version} is ready`) : ''}`}
                         >
                             {panel_release && (
@@ -112,7 +112,7 @@ function Avatar({ name, large = false }: { name: string; large?: boolean }) {
         <span
             aria-hidden="true"
             className={cn(
-                'grid shrink-0 place-items-center rounded-full bg-raised font-mono text-fg-2',
+                'grid shrink-0 place-items-center rounded-full bg-raised text-fg-2',
                 large ? 'size-8 text-xs' : 'size-6 text-[11px]',
             )}
         >

@@ -436,7 +436,7 @@ function Step({
             <span
                 aria-hidden="true"
                 className={cn(
-                    'num grid size-6 place-items-center rounded-full border text-[11.5px] font-semibold',
+                    'nums grid size-6 place-items-center rounded-full border text-[11.5px] font-semibold',
                     progress === 'done' && 'border-success-line',
                     progress === 'failed' && 'border-danger-line bg-danger-muted',
                     progress === 'now' && 'border-info-fg text-info-fg ring-1 ring-info-fg',

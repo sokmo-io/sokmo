@@ -106,14 +106,14 @@ function ReleaseLineage({
                                     {firstLine(deployment.message) || 'Commit message unavailable'}
                                 </Link>
                                 <AfterLiveWarning deployment={deployment} />
-                                <small className="block font-mono text-[11px] text-fg-subtle max-sm:hidden">
+                                <small className="block nums text-[11.5px] text-fg-subtle max-sm:hidden">
                                     {byWhom(deployment.trigger, deployment.actor)}
                                     {deployment.duration_ms !== null &&
                                         deployment.duration_ms !== undefined &&
                                         ` · ${formatDuration(deployment.duration_ms)}`}
                                 </small>
                             </Cell>
-                            <Cell className="num text-right text-[11px] text-fg-subtle @max-[36rem]:col-start-3 @max-[36rem]:row-start-1">
+                            <Cell className="nums text-right text-[11.5px] text-fg-subtle @max-[36rem]:col-start-3 @max-[36rem]:row-start-1">
                                 <Time at={deployment.live_at ?? deployment.created_at} mode="short" />
                             </Cell>
                         </Row>

@@ -144,7 +144,7 @@ export function MakingCard({
             title={title}
             text={words}
             aside={
-                <span className="shrink-0 font-mono text-[12px] text-fg-muted tabular-nums">
+                <span className="shrink-0 text-[12px] text-fg-muted tabular-nums">
                     {unclear ? done : Math.min(done + 1, steps.length)} of {steps.length}
                 </span>
             }
@@ -197,9 +197,7 @@ function Step({ step, stopped }: { step: MakingStep; stopped: boolean }) {
                 <Ticking since={step.started_at} />
             ) : (
                 step.duration_ms !== undefined && (
-                    <span className="shrink-0 font-mono text-[11.5px] text-fg-muted">
-                        {formatDuration(step.duration_ms)}
-                    </span>
+                    <span className="shrink-0 nums text-[12px] text-fg-muted">{formatDuration(step.duration_ms)}</span>
                 )
             )}
         </li>

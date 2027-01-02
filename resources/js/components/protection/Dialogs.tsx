@@ -331,7 +331,7 @@ function RaiseForm({
                                                 style={{ width: at(most) }}
                                             />
                                         </span>
-                                        <span className="num text-right text-[12.5px]">{formatNumber(most)}</span>
+                                        <span className="nums text-right text-[12.5px]">{formatNumber(most)}</span>
                                     </li>
                                 ))}
                             </ul>

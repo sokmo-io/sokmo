@@ -92,7 +92,7 @@ export function Banner({
             >
                 {children}
                 {detail}
-                {meta && <p className="num mt-1 text-[12px] text-fg-muted">{meta}</p>}
+                {meta && <p className="nums mt-1 text-[12px] text-fg-muted">{meta}</p>}
                 {guide && <GuideLink to={guide} className="mt-2 flex" />}
             </FoldedNotice>
         );
@@ -116,7 +116,7 @@ export function Banner({
                     <b className="font-semibold">{title}</b> {children}
                 </p>
                 {detail}
-                {meta && <p className="num mt-0.5 text-[11.5px] [overflow-wrap:anywhere] text-fg-muted">{meta}</p>}
+                {meta && <p className="nums mt-0.5 text-[12px] [overflow-wrap:anywhere] text-fg-muted">{meta}</p>}
                 {guide && <GuideLink to={guide} className="mt-1 flex" />}
             </div>
             {actions && (

@@ -303,7 +303,7 @@ function Trouble({ states }: { states: NightState[] }) {
     return (
         <span
             className={cn(
-                'num absolute font-mono text-[10px] leading-3 whitespace-nowrap max-sm:top-full max-sm:left-1/2 max-sm:-translate-x-1/2 sm:top-1/2 sm:left-full sm:-translate-y-1/2 sm:pl-0.5',
+                'nums absolute text-[10.5px] leading-3 whitespace-nowrap max-sm:top-full max-sm:left-1/2 max-sm:-translate-x-1/2 sm:top-1/2 sm:left-full sm:-translate-y-1/2 sm:pl-0.5',
                 toneText[nightWords[worst(states)].tone],
             )}
         >
@@ -394,7 +394,7 @@ export function ServerNights({ sites, nights }: { sites: BackupSite[]; nights: T
                         />
                     ))}
                 </ul>
-                <div aria-hidden="true" className={cn(rowGrid, 'num pt-1 font-mono text-[10px] text-fg-subtle')}>
+                <div aria-hidden="true" className={cn(rowGrid, 'nums pt-1 text-[10.5px] text-fg-subtle')}>
                     <span className="max-sm:hidden" />
                     <span className="flex justify-between px-1">
                         <span>{calendarDay(nights.dates[0])}</span>

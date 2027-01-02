@@ -139,7 +139,7 @@ export function DiaryList({
                                 )}
                             </p>
                             {extra && (
-                                <p className="mt-[3px] truncate font-mono text-[11px] text-fg-subtle" title={extra}>
+                                <p className="mt-[3px] truncate nums text-[11.5px] text-fg-subtle" title={extra}>
                                     {extra}
                                 </p>
                             )}
@@ -147,7 +147,7 @@ export function DiaryList({
                         <Time
                             at={entry.time}
                             mode="short"
-                            className="num pt-px text-[11px] whitespace-nowrap text-fg-subtle"
+                            className="nums pt-px text-[11.5px] whitespace-nowrap text-fg-subtle"
                         />
                     </li>
                 );

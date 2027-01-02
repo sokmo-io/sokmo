@@ -190,7 +190,7 @@ function ProcessLine({
                             <span className="ml-1.5 text-[12px] font-normal text-fg-muted">port {site.port}</span>
                         )}
                         {countOf(daemon, site) && (
-                            <span className="num ml-1.5 text-[11px] font-normal text-fg-muted">
+                            <span className="nums ml-1.5 text-[11.5px] font-normal text-fg-muted">
                                 {countOf(daemon, site)}
                             </span>
                         )}

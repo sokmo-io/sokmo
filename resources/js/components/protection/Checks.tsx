@@ -344,7 +344,7 @@ function LimitRow({
             >
                 <span className="flex w-full items-center gap-3">
                     {words}
-                    <span className="num text-[14px] font-medium">{formatNumber(value)}</span>
+                    <span className="nums text-[14px] font-medium">{formatNumber(value)}</span>
                     <ChevronRight size={16} aria-hidden="true" className="-mr-1 shrink-0 text-fg-muted" />
                 </span>
                 {below}
@@ -369,7 +369,7 @@ function LimitRow({
                         onChange={onChange}
                     />
                 ) : (
-                    <span className="num text-[14px] font-medium">{formatNumber(value)}</span>
+                    <span className="nums text-[14px] font-medium">{formatNumber(value)}</span>
                 )}
             </div>
             {below}
@@ -426,7 +426,7 @@ function LimitSheet({
                             onChange={onChange}
                         />
                     ) : (
-                        <p className="num text-[20px] font-medium">{formatNumber(value)}</p>
+                        <p className="nums text-[20px] font-medium">{formatNumber(value)}</p>
                     )}
                     <div>
                         <LimitBar steps={limit.steps} value={value} className="mb-1" />

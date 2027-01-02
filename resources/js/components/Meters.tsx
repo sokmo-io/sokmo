@@ -109,7 +109,7 @@ export function MiniMeter({ href, label, icon, percent, amount, className }: Min
     const row = (
         <div
             className={cn(
-                'grid items-center gap-2.5 font-mono text-[10.5px] text-fg-muted',
+                'grid items-center gap-2.5 nums text-[11px] text-fg-muted',
                 icon ? 'grid-cols-[52px_minmax(0,1fr)_auto_30px]' : 'grid-cols-[34px_minmax(0,1fr)_auto_30px]',
                 // In a narrow card the bar gets a line of its own.
                 '@max-[17rem]:grid-cols-[minmax(0,1fr)_auto_30px] @max-[17rem]:gap-y-1',

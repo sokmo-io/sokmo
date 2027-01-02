@@ -212,7 +212,7 @@ function StepsFoot({ now, children }: { now: 1 | 2; children: ReactNode }) {
                             <span
                                 aria-hidden="true"
                                 className={cn(
-                                    'num grid size-[22px] shrink-0 place-items-center rounded-full border text-[11px] font-medium',
+                                    'nums grid size-[22px] shrink-0 place-items-center rounded-full border text-[11px] font-medium',
                                     done
                                         ? 'border-transparent bg-success-muted'
                                         : current

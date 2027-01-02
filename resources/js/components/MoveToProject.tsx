@@ -198,7 +198,7 @@ export function ChosenBar({ selection, shown, children }: ChosenBarProps) {
                 Cancel
             </Button>
             <div className="mr-auto flex min-w-0 text-ui max-sm:flex-col sm:gap-2">
-                <span role="status" className="num text-fg-2">
+                <span role="status" className="nums text-fg-2">
                     {formatNumber(chosen.size)} selected
                     {hidden > 0 && <span className="text-fg-muted"> · {formatNumber(hidden)} not shown</span>}
                 </span>

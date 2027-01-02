@@ -7,6 +7,9 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**The font for code is for code only.** Commits, addresses and commands keep it. States, times and counts are in the
+normal font, so they are easier to read ([#1409](https://github.com/sokmo-io/sokmo/issues/1409)).
+
 **Pages look more alike.** Cards stand the same distance apart on every page, names of rows are in normal letters, and
 the buttons on the Security page stand at the right ([#1407](https://github.com/sokmo-io/sokmo/issues/1407)).
 

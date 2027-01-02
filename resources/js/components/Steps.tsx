@@ -223,7 +223,7 @@ export function StepChecklist({
                                     </span>
                                 </span>
                                 {item.detail && (
-                                    <span className="font-mono text-[10.5px] text-fg-subtle [overflow-wrap:anywhere]">
+                                    <span className="nums text-[11px] text-fg-subtle [overflow-wrap:anywhere]">
                                         {item.detail}
                                     </span>
                                 )}
@@ -249,10 +249,7 @@ export function StepChecklist({
                                 </span>
                             ) : hasTime ? (
                                 <span
-                                    className={cn(
-                                        'nums text-right font-mono text-xs',
-                                        textTone[item.state] ?? 'text-fg-muted',
-                                    )}
+                                    className={cn('nums text-right text-xs', textTone[item.state] ?? 'text-fg-muted')}
                                 >
                                     {formatDuration(item.duration_ms)}
                                 </span>
@@ -277,7 +274,7 @@ export function StepChecklist({
                 >
                     <span />
                     <span>One clock, from the first step</span>
-                    <span className="num flex justify-between border-t border-line pt-1 font-mono">
+                    <span className="nums flex justify-between border-t border-line pt-1">
                         <span>{formatDuration(0)}</span>
                         <span>{formatDuration(total / 2)}</span>
                         <span>{formatDuration(total)}</span>

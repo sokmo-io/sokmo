@@ -57,7 +57,7 @@ function Way({
                 >
                     <b
                         className={cn(
-                            'num text-[14px] leading-[18px] font-semibold tracking-[-0.01em] text-fg @min-[540px]:text-[16px] @min-[540px]:leading-5 @max-[319px]:text-[12px]',
+                            'nums text-[14px] leading-[18px] font-semibold tracking-[-0.01em] text-fg @min-[540px]:text-[16px] @min-[540px]:leading-5 @max-[319px]:text-[12px]',
                             // Its line is shorter there, but the number may stand above the mark too.
                             stops && '@max-[539px]:-mt-[3px] @max-[539px]:-mr-[18px] @max-[539px]:mb-[3px]',
                         )}

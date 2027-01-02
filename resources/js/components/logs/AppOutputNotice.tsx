@@ -117,7 +117,7 @@ export function AppOutputNotice({
                 }
             >
                 {text && <p>{text}</p>}
-                {place && <p className="num text-[11.5px] text-fg-muted">{breaks(place)}</p>}
+                {place && <p className="nums text-[12px] text-fg-muted">{breaks(place)}</p>}
                 {mailText && <p className={title ? 'mt-1' : undefined}>{mailText}</p>}
             </Banner>
             <FormAlert title="Couldn’t change the log" messages={[error]} />

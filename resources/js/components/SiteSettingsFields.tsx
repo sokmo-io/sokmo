@@ -305,7 +305,7 @@ export function ChipsField({
         <div className="flex flex-col gap-1.5">
             <label htmlFor={id} className="text-[12.5px] font-medium text-fg">
                 {label}
-                <span className="num ml-2 text-[11px] font-normal text-fg-muted">
+                <span className="nums ml-2 text-[11.5px] font-normal text-fg-muted">
                     {items.length}/{max}
                 </span>
             </label>
@@ -499,7 +499,7 @@ export function Stepper({ label, value, min, max, onChange, hint, error, disable
                 </Tip>
                 <output
                     aria-live="polite"
-                    className="num flex min-w-12 items-center justify-center gap-1 bg-sunken px-2 text-[12.5px] font-medium"
+                    className="nums flex min-w-12 items-center justify-center gap-1 bg-sunken px-2 text-[12.5px] font-medium"
                 >
                     {value}
                     <span className="sr-only pointer-coarse:not-sr-only"> {pluralWord(value, ...unit)}</span>

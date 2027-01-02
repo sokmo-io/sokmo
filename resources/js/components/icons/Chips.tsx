@@ -199,7 +199,7 @@ export function RuntimeChip({
                       : undefined
             }
             markClassName={runtimeTints[runtime.toLowerCase()]}
-            className={cn('font-mono text-[11px] leading-none whitespace-nowrap text-fg-2', className)}
+            className={cn('nums text-[11.5px] leading-none whitespace-nowrap text-fg-2', className)}
         />
     );
 }

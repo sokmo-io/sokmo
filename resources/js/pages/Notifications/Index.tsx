@@ -586,7 +586,7 @@ function ChannelCard({
             ) : last ? (
                 <DeliveryLine delivery={last} label={label} prefix="Last" />
             ) : (
-                <p className="font-mono text-[11px] text-fg-subtle">nothing sent here yet</p>
+                <p className="nums text-[11.5px] text-fg-subtle">nothing sent here yet</p>
             )}
         </div>
     );
@@ -708,7 +708,7 @@ function ChannelCard({
                         >
                             {channel.name}
                         </h3>
-                        <span className="inline-flex h-[17px] items-center rounded-[3px] border border-line-strong/70 px-[5px] font-mono text-[10px] text-fg-muted">
+                        <span className="inline-flex h-[17px] items-center rounded-[3px] border border-line-strong/70 px-[5px] text-[10.5px] text-fg-muted">
                             {typeLabel}
                         </span>
                         {unreached && <StatusPill tone="warn">Needs a mail server</StatusPill>}
@@ -746,7 +746,7 @@ function DeliveryLine({
     const look = deliveryLook[delivery.status] ?? deliveryLook.unknown;
     return (
         <>
-            <p className="flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[11px] text-fg-subtle">
+            <p className="flex flex-wrap items-center gap-x-2 gap-y-1 nums text-[11.5px] text-fg-subtle">
                 <span className="lbl">{prefix}</span>
                 <StatusPill tone={look.tone}>{look.label}</StatusPill>
                 <span className="font-sans text-[12px] text-fg">{label(delivery.event)}</span>
@@ -1256,7 +1256,7 @@ function Deliveries({ deliveries, label }: { deliveries: NotificationDelivery[];
                             </span>
                             <span className="trim-text">Failed only</span>
                             <span
-                                className={cn('trim-text num', failedCount > 0 ? 'text-danger-fg' : 'text-fg-subtle')}
+                                className={cn('trim-text nums', failedCount > 0 ? 'text-danger-fg' : 'text-fg-subtle')}
                             >
                                 {failedCount}
                             </span>
@@ -1305,7 +1305,7 @@ function Deliveries({ deliveries, label }: { deliveries: NotificationDelivery[];
                                     <span className="text-[12.5px] leading-[1.35] font-medium [overflow-wrap:anywhere]">
                                         {delivery.title}
                                     </span>
-                                    <span className="flex flex-wrap items-center gap-x-1.5 font-mono text-[11px] text-fg-subtle">
+                                    <span className="flex flex-wrap items-center gap-x-1.5 nums text-[11.5px] text-fg-subtle">
                                         <span className="text-fg-2 [overflow-wrap:anywhere]">
                                             {delivery.channel_name}
                                         </span>
@@ -1324,7 +1324,7 @@ function Deliveries({ deliveries, label }: { deliveries: NotificationDelivery[];
                                     <StatusPill tone={look.tone}>{look.label}</StatusPill>
                                     <span
                                         className={cn(
-                                            'font-mono text-[11px] text-fg-subtle',
+                                            'nums text-[11.5px] text-fg-subtle',
                                             !delivery.response_code && delivery.attempts <= 1 && 'sr-only',
                                         )}
                                     >

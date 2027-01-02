@@ -42,15 +42,15 @@ export function UsedWords({ of, value, values }: { of: PhpNumber; value: number;
     if (of === 'memory' && most && most.value > value && !hit) {
         return (
             <span>
-                <b className="num font-medium text-fg-2">{sayPhp(of, Math.ceil(most.value))}</b> for the largest page,{' '}
+                <b className="nums font-medium text-fg-2">{sayPhp(of, Math.ceil(most.value))}</b> for the largest page,{' '}
                 <Time at={most.at} />
             </span>
         );
     }
     const shown = most && (
         <>
-            <b className="num font-medium text-fg-2">{of === 'processes' ? most.value : amount(most.value)}</b> of{' '}
-            <span className="num">{sayPhp(of, value)}</span>
+            <b className="nums font-medium text-fg-2">{of === 'processes' ? most.value : amount(most.value)}</b> of{' '}
+            <span className="nums">{sayPhp(of, value)}</span>
         </>
     );
     if (hit) {

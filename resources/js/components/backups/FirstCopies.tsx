@@ -90,7 +90,7 @@ function ServerLine({ run }: { run: ServerRun }) {
                     <p className="-my-1 truncate py-1 text-[13px] leading-5 font-medium text-fg" title={name}>
                         {name}
                     </p>
-                    <p className="num font-mono text-[11.5px] leading-4 text-fg-muted">
+                    <p className="nums text-[12px] leading-4 text-fg-muted">
                         {formatNumber(opened)} of {formatNumber(sites.length)} done
                     </p>
                 </div>

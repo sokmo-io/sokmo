@@ -100,7 +100,7 @@ export function DeploySteps({
                 description={releases.length > 0 && <Releases releases={releases} />}
                 actions={
                     steps.length > 0 && (
-                        <span className="num text-fg-muted">
+                        <span className="nums text-fg-muted">
                             <Roll value={done} text={String(done)} /> of {steps.length} done
                         </span>
                     )

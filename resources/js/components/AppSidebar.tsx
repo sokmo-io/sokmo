@@ -276,7 +276,7 @@ export function AppSidebar({
                                                       <span
                                                           aria-hidden="true"
                                                           className={cn(
-                                                              'num ml-auto shrink-0 text-[10.5px] font-medium',
+                                                              'nums ml-auto shrink-0 text-[11px] font-medium',
                                                               hint
                                                                   ? cn(
                                                                         'rounded-full px-1.5 py-0.5',

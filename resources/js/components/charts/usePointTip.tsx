@@ -39,7 +39,7 @@ export function usePointTip(): {
                     <span className="block truncate" title={point.name}>
                         {point.name}
                     </span>
-                    <small className="mt-0.5 block font-mono text-[10.5px] text-fg-muted">{point.detail}</small>
+                    <small className="mt-0.5 block nums text-[11px] text-fg-muted">{point.detail}</small>
                 </Tooltip>,
                 document.body,
             ),

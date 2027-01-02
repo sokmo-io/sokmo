@@ -41,7 +41,7 @@ export function Memory({ page, now, site, canManage, locked }: Props) {
                     <p className="flex flex-wrap items-baseline gap-x-2 text-[12.5px] leading-[18px] text-fg-2">
                         <b
                             className={cn(
-                                'num text-[19px] leading-7 font-semibold tracking-[-0.03em] text-fg',
+                                'nums text-[19px] leading-7 font-semibold tracking-[-0.03em] text-fg',
                                 high && 'text-attention-fg',
                             )}
                         >

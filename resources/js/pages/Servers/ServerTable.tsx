@@ -369,7 +369,7 @@ function ServerLine({ server, sites, picked, onPick, ...keys }: ServerLineProps)
                             {server.name}
                         </label>
                     )}
-                    <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 font-mono text-[11px] text-fg-muted">
+                    <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 nums text-[11.5px] text-fg-muted">
                         <ServerAddress ip={server.ip_address} />
                         {size && <span>{knownAddress(server.ip_address) ? `· ${size}` : size}</span>}
                         {place && (
@@ -386,7 +386,7 @@ function ServerLine({ server, sites, picked, onPick, ...keys }: ServerLineProps)
             </Cell>
             <Cell className="flex flex-col items-start gap-0.5 text-[12px] @max-[50rem]:flex-row @max-[50rem]:gap-x-3">
                 {server.role === 'database' ? (
-                    <span className="num text-fg-2">{plural(server.database_count ?? 0, 'database')}</span>
+                    <span className="nums text-fg-2">{plural(server.database_count ?? 0, 'database')}</span>
                 ) : (
                     <>
                         <SitesLink server={server} sites={sites.total} />
@@ -418,12 +418,12 @@ function ServerLine({ server, sites, picked, onPick, ...keys }: ServerLineProps)
 
 function SitesLink({ server, sites, down }: { server: ServerSummary; sites: number; down?: boolean }) {
     const text = down ? `${formatNumber(sites)} down` : plural(sites, 'site');
-    if (sites === 0) return <span className="num text-fg-subtle">{text}</span>;
+    if (sites === 0) return <span className="nums text-fg-subtle">{text}</span>;
     return (
         <Link
             href={`/sites?server=${encodeURIComponent(server.name)}${down ? '&status=down' : ''}`}
             className={cn(
-                'num tap-compact relative z-[1] rounded-sm hover:underline',
+                'nums tap-compact relative z-[1] rounded-sm hover:underline',
                 down ? 'font-medium text-danger-fg' : 'text-fg-2 hover:text-fg',
             )}
         >
@@ -454,7 +454,7 @@ function Level({
             <span
                 title={has ? `${label}: ${formatPercent(percent)} used` : undefined}
                 className={cn(
-                    'num text-[11.5px] whitespace-nowrap',
+                    'nums text-[12px] whitespace-nowrap',
                     tone === 'bad' ? 'text-danger-fg' : tone === 'warn' ? 'text-attention-fg' : 'text-fg-2',
                 )}
             >

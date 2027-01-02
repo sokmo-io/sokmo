@@ -84,7 +84,7 @@ export function SegBar({
                             <span key={s.key} className="inline-flex items-center gap-1.5">
                                 <i className={cn('size-[9px] rounded-[2px]', bg[s.tone])} />
                                 {s.label}
-                                <b className="num font-medium text-fg">{formatNumber(s.value)}</b>
+                                <b className="nums font-medium text-fg">{formatNumber(s.value)}</b>
                             </span>
                         ))}
                 </div>

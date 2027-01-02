@@ -138,7 +138,7 @@ export function Uploads({
                     <div className="grid grid-cols-[78px_minmax(0,1fr)] px-4 py-4 @min-[540px]:grid-cols-[148px_minmax(0,1fr)] @min-[540px]:py-[26px]">
                         <div className="flex min-w-0 flex-col items-center justify-center rounded-tile border border-line-strong bg-raised px-1 py-3 text-center">
                             <FileStack height={82} className="h-auto w-[62px] @min-[540px]:w-[110px]" />
-                            <b className="num mt-3 text-[18px] leading-6 font-semibold tracking-[-0.01em] @min-[540px]:mt-4 @min-[540px]:text-[20px]">
+                            <b className="nums mt-3 text-[18px] leading-6 font-semibold tracking-[-0.01em] @min-[540px]:mt-4 @min-[540px]:text-[20px]">
                                 <Count>{shown.sent}</Count>
                             </b>
                             <span className="text-[12px] leading-4 text-fg-muted">
@@ -210,7 +210,7 @@ function WayRow({ way: { File, count, word, title, about, line, mark } }: { way:
             <File height={45} className="h-auto w-8 shrink-0 @min-[540px]:w-9 @max-[319px]:hidden" />
             <div className="min-w-0 flex-1">
                 <p title={title} className={cn('text-[13px] leading-5', title && '-my-1 truncate py-1')}>
-                    <b className="num mr-1.5 text-[16px] font-semibold tracking-[-0.01em]">
+                    <b className="nums mr-1.5 text-[16px] font-semibold tracking-[-0.01em]">
                         <Count>{count ?? 0}</Count>
                     </b>
                     {word}

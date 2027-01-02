@@ -650,7 +650,7 @@ export default function DeploymentsShow({
                     </span>
                 }
                 description={
-                    <span className="flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[11.5px]">
+                    <span className="flex flex-wrap items-center gap-x-2 gap-y-1 nums text-[12px]">
                         {track && commit}
                         {meta.map((part, index) => (
                             // The dot rides at the end of its item, so a wrapped line never starts with one.

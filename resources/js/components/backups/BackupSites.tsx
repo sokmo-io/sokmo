@@ -345,7 +345,7 @@ export function SitesView({
                                             <span className="trim-text">
                                                 {value === 'all' ? 'All' : filterLabels[value]}
                                             </span>
-                                            <span className="trim-text num text-[11px] text-fg-subtle">
+                                            <span className="trim-text nums text-[11.5px] text-fg-subtle">
                                                 {formatNumber(value === 'all' ? inPlace.length : counts[value])}
                                             </span>
                                         </button>
@@ -843,5 +843,5 @@ function LastWords({ site }: { site: BackupSite }) {
         return <Time at={site.next_run_at} mode="near" prefix={which} className="text-fg-muted" />;
     }
     if (site.bytes === null) return null;
-    return <span className="num text-fg-muted">{formatBytes(site.bytes)}</span>;
+    return <span className="nums text-fg-muted">{formatBytes(site.bytes)}</span>;
 }

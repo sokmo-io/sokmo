@@ -855,7 +855,7 @@ export default function AuditIndex({ entries: page, next_page, activity: counts 
                                 icon="diary"
                                 description={roomy && `per day, last ${DAYS} days`}
                                 actions={
-                                    <span className="num text-[11.5px] text-fg-muted max-sm:text-[12px]">
+                                    <span className="nums text-[12px] text-fg-muted max-sm:text-[12px]">
                                         <b className="font-medium text-fg">{formatNumber(activity.total)}</b>{' '}
                                         {pluralWord(activity.total, 'entry', 'entries')}
                                         {activity.bad > 0 && (
@@ -998,7 +998,7 @@ export default function AuditIndex({ entries: page, next_page, activity: counts 
                                             <Button variant="default" size="sm" onClick={loadOlder} disabled={loading}>
                                                 Load older
                                             </Button>
-                                            <span className="num text-[11px] text-fg-subtle">
+                                            <span className="nums text-[11.5px] text-fg-subtle">
                                                 {formatNumber(entries.length)} shown
                                             </span>
                                         </div>
@@ -1050,7 +1050,7 @@ function DayHeading({ id, item, label, count }: { id: string; item: string; labe
                 )}
             >
                 <span className="lbl">{label}</span>
-                <span className="lbl num tracking-normal normal-case">{formatNumber(count)}</span>
+                <span className="lbl nums tracking-normal normal-case">{formatNumber(count)}</span>
             </h2>
         </>
     );
@@ -1110,7 +1110,7 @@ function DiaryRow({ entry, href, open, onToggle, onPick, ...keys }: DiaryRowProp
                     line={[entry.actor_name, meta]
                         .filter((part, index, all) => all.indexOf(part) === index)
                         .join(' · ')}
-                    end={<Time at={entry.created_at} mode="short" className="num text-[11px]" />}
+                    end={<Time at={entry.created_at} mode="short" className="nums text-[11.5px]" />}
                     lineEnd={chip}
                     onClick={onPick}
                 />
@@ -1165,7 +1165,7 @@ function DiaryRow({ entry, href, open, onToggle, onPick, ...keys }: DiaryRowProp
                 <Time
                     at={entry.created_at}
                     mode="short"
-                    className="num pt-px text-[11px] whitespace-nowrap text-fg-subtle"
+                    className="nums pt-px text-[11.5px] whitespace-nowrap text-fg-subtle"
                 />
             </div>
             {expandable && open && (

@@ -84,7 +84,7 @@ function Details({ one }: { one: ServerInstall }) {
                         {one.programs.map((program) => (
                             <li key={program.name} className="flex min-w-0 flex-wrap gap-x-3">
                                 <span className="min-w-0 text-fg sm:min-w-[108px]">{program.name}</span>
-                                <span className="num font-mono text-[11.5px] text-fg-muted">
+                                <span className="nums text-[12px] text-fg-muted">
                                     {program.from} → <span className="text-fg-2">{program.to}</span>
                                 </span>
                             </li>

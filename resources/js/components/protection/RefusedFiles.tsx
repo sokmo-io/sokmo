@@ -249,7 +249,7 @@ function Turn({ files, count, at, onTurn }: LookedAt & { onTurn: (at: number) =>
     return (
         <div className="flex items-center gap-2 max-sm:justify-between sm:mr-auto">
             {step(at - 1, 'Newer file', ChevronLeft)}
-            <p aria-live="polite" className="num text-[12px] leading-4 text-fg-muted sm:order-last">
+            <p aria-live="polite" className="nums text-[12px] leading-4 text-fg-muted sm:order-last">
                 {count > files.length
                     ? `${formatNumber(at + 1)} of the newest ${formatNumber(files.length)}`
                     : `${formatNumber(at + 1)} of ${formatNumber(files.length)}, newest first`}

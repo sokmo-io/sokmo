@@ -25,7 +25,7 @@ export function ServerRoom({ server }: { server: ServerOption }) {
                 ] as const
             ).map(([label, space, format]) => (
                 <span key={label} className="grid min-w-0 gap-1">
-                    <span className="num">
+                    <span className="nums">
                         {space ? `${format(space.free_bytes)} ${label.toLowerCase()} free` : `${label} not measured`}
                     </span>
                     <MeterBar label={label} percent={space?.used_percent} />

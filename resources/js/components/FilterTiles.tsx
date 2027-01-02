@@ -62,7 +62,9 @@ export function FilterTiles<T extends string>({
                         {option.mark}
                         <span className="min-w-0 flex-1 truncate">{option.label}</span>
                         {option.count !== undefined && (
-                            <span className="num shrink-0 text-[12px] text-fg-muted">{formatNumber(option.count)}</span>
+                            <span className="nums shrink-0 text-[12px] text-fg-muted">
+                                {formatNumber(option.count)}
+                            </span>
                         )}
                     </button>
                 ))}
