@@ -152,12 +152,14 @@ async fn late_and_repeated_commits_and_sites_that_take_none_are_told_apart(app: 
     let _queue = queue::fake();
     let (user, team) = team().await?;
     let mut site = shop(&team).await?;
+    // A push that is told twice has the same second.
+    let start = at(0);
     for (delivery, sha, seconds, decision) in [
         ("p-1", SECOND, 10, PushDecision::Taken),
         ("p-0", FIRST, 0, PushDecision::Older),
         ("p-2", SECOND, 10, PushDecision::Known),
     ] {
-        deliver(&app, delivery, &push(&site, "main", sha, at(seconds))).await;
+        deliver(&app, delivery, &push(&site, "main", sha, start + seconds)).await;
         assert_eq!(last(&user, &site).await?.decision, decision, "{delivery}");
     }
 
