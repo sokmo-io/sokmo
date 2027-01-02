@@ -726,7 +726,7 @@ pub(crate) fn check_port(port: i32) -> laravel::Result<()> {
     Ok(())
 }
 
-fn first_free_port(existing: &[Site]) -> Option<i32> {
+pub(super) fn first_free_port(existing: &[Site]) -> Option<i32> {
     let used: HashSet<i32> = existing.iter().map(|site| site.port).collect();
     (FIRST_PORT..=i32::from(u16::MAX)).find(|port| !used.contains(port) && check_port(*port).is_ok())
 }

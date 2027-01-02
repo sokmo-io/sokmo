@@ -4,9 +4,9 @@ use laravel::time::{Dates, Timestamp, ToSpan};
 use sokmo_engine::database::DatabaseKind;
 
 use super::fit::{Agent, Host, Needs, Reading, destinations};
-use super::site::{Account, Facts, database_problem, unfinished};
+use super::site::{Account, Facts, app_key_problem, database_problem, unfinished};
 use super::{Answer, Eligibility, disk_needed};
-use crate::actions::{agent_updates, kept_databases, log_sources, php_versions, site_redis};
+use crate::actions::{agent_updates, kept_databases, log_sources, php_versions, site_redis, sites};
 use crate::models::{
     BackupRestore, ProgramState, RestoreStatus, Server, ServerProgram, ServerRole, SetupStatus, Site, SiteDatabase,
     SiteDatabaseLogin, SiteRedis, SiteRedisChange, second,
@@ -121,6 +121,7 @@ async fn facts<'a>(site: &'a Site, source: &'a Server) -> laravel::Result<Facts<
             .await?,
         live: site.current_release_id.is_some(),
         unfinished: unfinished(site, &source.name).await?,
+        app_key_problem: app_key_problem(site, &source.name),
     })
 }
 
@@ -213,8 +214,9 @@ fn conflict(site: &Site, server: &Server, taken: &[String]) -> Option<String> {
         format!("the system user {user}")
     } else if taken.contains(&database) {
         format!("the database name {database}")
-    } else if server.sites.iter().any(|other| other.port == site.port) {
-        format!("port {}", site.port)
+    } else if sites::first_free_port(&server.sites).is_none() {
+        // The number of the old server does not matter. A move takes a free one.
+        return Some(format!("{} has no free port left for another site.", server.name));
     } else {
         return None;
     };

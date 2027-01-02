@@ -2,7 +2,7 @@ use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
 
-use super::loader_tests::{live, measure, server};
+use super::loader_tests::{KEY, live, measure, server};
 use super::{Destination, State, load};
 use crate::models::{KeptDatabase, LoginAccess, Server, ServerMetric, Site, SiteDatabaseLogin, Team, WebServer};
 
@@ -81,7 +81,7 @@ async fn the_least_free_space_counts_on_separate_disks(_app: Application) -> lar
 }
 
 #[laravel::test(app = crate::testing::create)]
-async fn the_slug_accounts_and_port_must_be_free(_app: Application) -> laravel::Result<()> {
+async fn the_folder_and_the_accounts_must_be_free_but_not_the_port(_app: Application) -> laravel::Result<()> {
     let team = Team::factory().create().await?;
     let site = live(&team).await?;
     let target = server(&team, 2).await?;
@@ -115,7 +115,9 @@ async fn the_slug_accounts_and_port_must_be_free(_app: Application) -> laravel::
         port: site.port
     })
     .await?;
-    blocked(&site, "port").await
+    // The first site of every server has the same one.
+    assert_ne!(destination(&site).await?.state, State::DoesNotFit);
+    Ok(())
 }
 
 #[laravel::test(app = crate::testing::create)]
@@ -181,7 +183,7 @@ async fn kept_databases_and_personal_logins_reserve_names_on_their_server(_app: 
     blocked(&site, "database name").await?;
     update!(site {
         database_role: "available",
-        environment: "DB_URL=postgres://127.0.0.1/available\n"
+        environment: format!("{KEY}\nDB_URL=postgres://127.0.0.1/available\n")
     })
     .await?;
     assert!(destination(&site).await?.suggested);
@@ -256,7 +258,7 @@ async fn restored_copies_reserve_both_possible_names_until_the_switch_is_known(
     let kept = "shop_before_20270102_130000";
     update!(site {
         database_role: restored,
-        environment: format!("DB_URL=postgres://127.0.0.1/{restored}\n")
+        environment: format!("{KEY}\nDB_URL=postgres://127.0.0.1/{restored}\n")
     })
     .await?;
     let mut restore = create!(BackupRestore {
@@ -285,7 +287,7 @@ async fn restored_copies_reserve_both_possible_names_until_the_switch_is_known(
     blocked(&site, "database name").await?;
     update!(site {
         database_role: kept,
-        environment: format!("DB_URL=postgres://127.0.0.1/{kept}\n")
+        environment: format!("{KEY}\nDB_URL=postgres://127.0.0.1/{kept}\n")
     })
     .await?;
     blocked(&site, "database name").await?;

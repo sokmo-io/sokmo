@@ -3,6 +3,7 @@ use sokmo_engine::database::DatabaseKind;
 use super::Eligibility;
 use crate::actions::database_logins::OwnDatabase;
 use crate::actions::deployments::SiteBusy;
+use crate::actions::environments::AppKeyPlace;
 use crate::actions::{database_passwords, environments, php_versions, restore_tests, restores, tuning};
 use crate::models::{Backup, PasswordChangeState, Runtime, Server, SetupStatus, Site, SitePasswordChange};
 
@@ -125,6 +126,26 @@ pub(super) async fn unfinished(site: &Site, server: &str) -> laravel::Result<Opt
         .then(|| format!("Wait for {server} to finish work on {name}.")))
 }
 
+/// Without the same key on the new server, the app could not read what it encrypted here.
+///
+/// The panel can be wrong: after its own restore, or after a change by hand on the server. So a move also has to
+/// compare the key with the one on the old server before the switch.
+pub(super) fn app_key_problem(site: &Site, server: &str) -> Option<String> {
+    let name = &site.name;
+    match environments::app_key_place(site)? {
+        AppKeyPlace::Saved | AppKeyPlace::Kept => None,
+        AppKeyPlace::Changing | AppKeyPlace::Waiting => Some(format!(
+            "Wait until {name} uses its new app key, or restart the app on the Environment page."
+        )),
+        AppKeyPlace::Unclear => Some(format!(
+            "Sokmo cannot tell which app key {name} uses. Write the key itself on the Environment page."
+        )),
+        AppKeyPlace::Server => Some(format!(
+            "The app key of {name} is only on {server}. Save it on the Backups page first."
+        )),
+    }
+}
+
 pub(super) struct Facts<'a> {
     pub name: &'a str,
     pub server: &'a str,
@@ -140,6 +161,7 @@ pub(super) struct Facts<'a> {
     pub logins: bool,
     pub live: bool,
     pub unfinished: Option<String>,
+    pub app_key_problem: Option<String>,
 }
 
 impl Facts<'_> {
@@ -171,6 +193,11 @@ impl Facts<'_> {
             }
             _ if self.logins => format!("Remove personal database logins before moving {site} from {server}."),
             _ if let Some(reason) = self.unfinished => reason,
+            _ if self.live
+                && let Some(reason) = self.app_key_problem =>
+            {
+                reason
+            }
             _ if !self.live => format!("Deploy {site} on {server} first so it has a live release."),
             _ => {
                 return Eligibility::AskOwner {
@@ -202,6 +229,7 @@ mod tests {
             logins: false,
             live: true,
             unfinished: None,
+            app_key_problem: None,
         }
     }
 

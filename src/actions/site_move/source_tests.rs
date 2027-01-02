@@ -3,7 +3,7 @@ use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 use sokmo_engine::php::extensions::PhpExtensions;
 
-use super::loader_tests::{live, refused};
+use super::loader_tests::{KEY, live, refused};
 use super::{Eligibility, load};
 use crate::models::{ChosenExtensions, RedisChangeKind, RedisPlaces, RedisStep, SiteRedisChange, Team};
 
@@ -23,7 +23,7 @@ async fn the_local_database_must_be_confirmed(_app: Application) -> laravel::Res
         refused(&site, "check the database settings first").await?;
     }
     update!(site {
-        environment: "DATABASE_URL=postgres://127.0.0.1/shop\nDB_URL=\"${DATABASE_URL}\"\n"
+        environment: format!("{KEY}\nDATABASE_URL=postgres://127.0.0.1/shop\nDB_URL=\"${{DATABASE_URL}}\"\n")
     })
     .await?;
     assert!(matches!(load(&site).await?.site, Eligibility::AskOwner { .. }));
@@ -44,7 +44,7 @@ async fn db_url_cannot_hide_another_or_uncertain_database(_app: Application) -> 
         "DB_HOST=127.0.0.1",
     ] {
         update!(site {
-            environment: format!("{url}{parts}\n")
+            environment: format!("{KEY}\n{url}{parts}\n")
         })
         .await?;
         refused(&site, reason).await?;
@@ -54,7 +54,7 @@ async fn db_url_cannot_hide_another_or_uncertain_database(_app: Application) -> 
         "DATABASE_URL=postgres://127.0.0.1/shop",
     ] {
         update!(site {
-            environment: format!("{url}{settings}\n")
+            environment: format!("{KEY}\n{url}{settings}\n")
         })
         .await?;
         assert!(matches!(load(&site).await?.site, Eligibility::AskOwner { .. }));
