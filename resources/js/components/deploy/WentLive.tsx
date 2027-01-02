@@ -3,6 +3,7 @@ import { tile } from '@/components/Tile';
 import { Link } from '@inertiajs/react';
 import { useState, type ReactNode } from 'react';
 
+import { StepsBar } from './StepsBar';
 import { PackagesUsed } from '@/components/build/PackagesUsed';
 import { Button } from '@/components/Button';
 import { AnswerHead, Card, CardHeader } from '@/components/Card';
@@ -601,7 +602,7 @@ export function StepsCard({
     /** On the whole row the steps stand beside each other. */
     wide: Wide;
 }) {
-    const { ran, long, short, shortMs, usual } = stepLengths(steps);
+    const { long, short, shortMs, usual, skipped } = stepLengths(steps);
     return (
         <Card as="section" aria-labelledby="steps-title" className="flex flex-col">
             <CardHeader
@@ -612,23 +613,7 @@ export function StepsCard({
                 description={usual !== null && `usually ${formatDuration(usual)}`}
             />
             <div className="flex flex-1 flex-col border-t border-line-muted px-4 pt-3 pb-3.5 max-sm:pb-3">
-                <div aria-hidden="true" className="flex h-[26px] gap-[3px]">
-                    {ran.map((step) => (
-                        <i
-                            key={step.position}
-                            title={`${stepName(step)}, ${formatDuration(step.duration_ms)}`}
-                            className={cn(
-                                'min-w-[5px] rounded-sm',
-                                step.status === 'failed'
-                                    ? 'bg-cell-bad'
-                                    : long.includes(step)
-                                      ? 'bg-cell-ok'
-                                      : 'bg-cell-quiet',
-                            )}
-                            style={{ flex: Math.max(step.duration_ms ?? 0, 1) }}
-                        />
-                    ))}
-                </div>
+                <StepsBar steps={steps} />
                 <div
                     className={cn(
                         'flex flex-1 flex-col',
@@ -680,6 +665,24 @@ export function StepsCard({
                                 <span className="nums">{formatDuration(shortMs)}</span>
                             </li>
                         )}
+                        {skipped.map((step) => (
+                            <li
+                                key={step.position}
+                                className="flex max-h-11 min-h-7 flex-1 items-stretch text-fg-muted max-lg:min-h-11 pointer-coarse:min-h-11"
+                            >
+                                <button
+                                    type="button"
+                                    disabled={!hasLog(step.position)}
+                                    onClick={() => onSelect(step.position)}
+                                    className="-mx-2 flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-left enabled:hover:bg-hover enabled:hover:text-fg"
+                                >
+                                    <span className="min-w-0 truncate py-1" title={step.label}>
+                                        {stepName(step)}
+                                    </span>
+                                    <span className="ml-auto shrink-0">skipped</span>
+                                </button>
+                            </li>
+                        ))}
                     </ol>
                     {lines > 0 && (
                         <Button

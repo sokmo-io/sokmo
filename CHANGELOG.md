@@ -7,6 +7,14 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**Each icon means one thing.** A cube stands for deployments and releases, a rocket for the button Deploy, a puzzle piece
+for packages and extensions, and a hammer for the build. Tooltips of the menu show the name only, without the keyboard
+shortcut ([#1412](https://github.com/sokmo-io/sokmo/issues/1412)).
+
+**The steps of a deploy fit on the page.** A site that is built on its own server has 15 steps or more, and they ran out
+of the card. The Overview now shows one bar with the longest steps by name, and a running deploy puts its steps in rows
+([#1411](https://github.com/sokmo-io/sokmo/issues/1411)).
+
 **The page Deploys is now called Deployments,** the name that it already had in the menu of a site. Its address stays the
 same ([#1410](https://github.com/sokmo-io/sokmo/issues/1410)).
 
@@ -15,6 +23,14 @@ normal font, so they are easier to read ([#1409](https://github.com/sokmo-io/sok
 
 **Pages look more alike.** Cards stand the same distance apart on every page, names of rows are in normal letters, and
 the buttons on the Security page stand at the right ([#1407](https://github.com/sokmo-io/sokmo/issues/1407)).
+
+**On a phone, a row answers as soon as you press it.** The whole row of a site, a server or a deploy changes colour, not
+only the name in it. Two quick taps on a button no longer zoom the page; two fingers still do
+([#1405](https://github.com/sokmo-io/sokmo/issues/1405)).
+
+**A deploy says which step it left out.** A server with too little free memory cannot try a new release beside the
+live site, so Sokmo checks it right after the switch. The steps of the deploy now show **skipped** there, and a press
+on it shows the reason ([#1391](https://github.com/sokmo-io/sokmo/issues/1391)).
 
 **Servers, sites and projects open faster from their lists.** The panel fetches a page when the pointer rests on its
 name, so the click only has to show it. When the sidebar folds, its links stay where they are, and search stands below
