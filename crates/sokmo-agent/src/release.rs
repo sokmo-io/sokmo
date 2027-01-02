@@ -49,6 +49,26 @@ pub fn live(host: &impl Host, site: &SiteTarget) -> Result<Option<String>> {
     Ok(Some(folder.into()))
 }
 
+/// For a sleeping site, where nobody would see that one of these had nothing to work with.
+pub fn require_ready(host: &impl Host, site: &SiteTarget, folder: &str, task: &str) -> Result<()> {
+    if !matches!(
+        ReleaseTask::parse(task),
+        Some(ReleaseTask::Optimize | ReleaseTask::Link)
+    ) {
+        return Ok(());
+    }
+    ensure!(
+        folder != CURRENT || live(host, site)?.is_some(),
+        "The site has no release yet."
+    );
+    // Only the site user may resolve paths below its home.
+    let file = format!("{}/shared/.env", site.base_dir);
+    let look = ["-u", &site.user, "--", "/usr/bin/test", "-f", &file];
+    host.exec("/usr/sbin/runuser", &look)
+        .context("The site has no shared/.env file yet.")?;
+    Ok(())
+}
+
 /// How long systemd lets a command run that somebody wrote.
 pub const OWN_LIMIT: Duration = Duration::from_secs(600);
 

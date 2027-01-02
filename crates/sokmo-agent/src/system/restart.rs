@@ -7,7 +7,7 @@ use sokmo_engine::{SiteFiles, SiteTarget};
 use crate::host::{Host, Lock, try_own_lock};
 use crate::registry::{self, Record};
 use crate::site_command::Locks;
-use crate::{SYSTEMCTL, change, excess, protection, removal, systemctl};
+use crate::{SYSTEMCTL, change, excess, protection, release, removal, systemctl};
 
 /// Goes on with a change that was cut off, or whose app did not restart.
 pub(crate) fn finish(host: &impl Host, site: &SiteTarget) -> Result<()> {
@@ -139,6 +139,8 @@ pub(crate) fn set_units(host: &impl Host, record: &Record, site: &SiteTarget, fi
     super::turn_on(host, &site.scheduler_timer())
 }
 
+const NOT_STOPPED: &str = "This site has not stopped completely. Put it to sleep again first.";
+
 /// The app of an interrupted stop still listens on its port, which a setup could give to another site.
 pub(crate) fn require_stopped(host: &impl Host, records: &[Record], id: u64) -> Result<()> {
     let Some(record) = records.iter().find(|r| r.site.id == id && !r.may_run()) else {
@@ -150,34 +152,58 @@ pub(crate) fn require_stopped(host: &impl Host, records: &[Record], id: u64) -> 
     units.push(site.socket_unit().unwrap_or_else(|| site.hold_socket()));
     for name in units {
         let state = host.run(SYSTEMCTL, &["is-active", &name], &[], &[0, 3, 4])?;
-        ensure!(
-            matches!(state.trim(), "inactive" | "failed" | "unknown"),
-            "This site has not stopped completely. Put it to sleep again first."
-        );
+        ensure!(matches!(state.trim(), "inactive" | "failed" | "unknown"), NOT_STOPPED);
     }
+    Ok(())
+}
+
+/// For a removal that has not begun. A wake saves the record last, so after a cut the site can run, or start with
+/// the server, while its record still says asleep.
+pub(crate) fn require_off(host: &impl Host, record: &Record) -> Result<()> {
+    require_stopped(host, std::slice::from_ref(record), record.site.id)?;
+    let site = record.site.target()?;
+    let mut units = removal::all_workers(&site);
+    units.extend([site.web_unit(), site.scheduler_timer()]);
+    units.push(site.socket_unit().unwrap_or_else(|| site.hold_socket()));
+    for name in units {
+        ensure!(!super::enabled(host, &name)?, NOT_STOPPED);
+    }
+    Ok(())
+}
+
+pub(crate) fn require_asleep(record: &Record) -> Result<()> {
+    ensure!(
+        !record.may_run(),
+        "This site is already here and awake, so nothing was changed. Check that this is the right server."
+    );
     Ok(())
 }
 
 /// For `site prepare`, before anything changes. During a move the site has the same number and owner on both servers.
 /// So on the wrong one, only this keeps the command away from the live site.
 pub(crate) fn may_prepare(host: &impl Host, records: &[Record], spec: &SiteSpec) -> Result<()> {
-    let known = records.iter().find(|record| record.site.id == spec.id);
-    ensure!(
-        known.is_none_or(|record| !record.may_run()),
-        "This site is already here and awake, so nothing was changed. Check that this is the right server."
-    );
+    if let Some(record) = records.iter().find(|record| record.site.id == spec.id) {
+        require_asleep(record)?;
+    }
     require_switched(host, spec)
 }
+
+const SWITCHING: &str = "This server is still switching to the agent. Finish that first.";
 
 /// Until then a site can run here without a record, and the panel starts units as root, past the check for a
 /// sleeping site.
 fn require_switched(host: &impl Host, site: &SiteSpec) -> Result<()> {
     let grant = format!("{}:{}", site.id, site.owner);
     let imports = host.config(registry::IMPORTS)?.unwrap_or_default();
-    ensure!(
-        !imports.lines().any(|line| line == grant),
-        "This server is still switching to the agent. Finish that first."
-    );
+    ensure!(!imports.lines().any(|line| line == grant), SWITCHING);
+    Ok(())
+}
+
+/// The same without a record, where nothing says whose site it is.
+pub(crate) fn require_all_switched(host: &impl Host, id: u64) -> Result<()> {
+    let grant = format!("{id}:");
+    let imports = host.config(registry::IMPORTS)?.unwrap_or_default();
+    ensure!(!imports.lines().any(|line| line.starts_with(&grant)), SWITCHING);
     Ok(())
 }
 
@@ -190,9 +216,15 @@ pub(crate) fn sleep(
 ) -> Result<()> {
     let _hold = change::hold(host, record)?;
     require_switched(host, &record.site)?;
-    // A migration that ends in the middle can leave half a table.
+    // A migration that ends in the middle can leave half a table. After one of the tasks for a sleeping site, no
+    // other command of a deploy can follow.
+    let busy = if record.may_run() {
+        change::busy(host, site)?
+    } else {
+        release::runs(host, site)?
+    };
     ensure!(
-        !record.may_run() || !change::busy(host, site)?,
+        !busy,
         "A deploy or command of this site is running or has just ended. Try again in two minutes."
     );
     // A cut during the stop must keep configure and deploys from starting anything again.

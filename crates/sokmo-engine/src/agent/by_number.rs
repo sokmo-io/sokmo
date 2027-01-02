@@ -97,6 +97,27 @@ pub fn site_prepare(
     })
 }
 
+/// The first agent that can remove a site only if it is asleep.
+pub const SITE_REMOVE_ASLEEP_AGENT: (u64, u64, u64) = SITE_SLEEP_AGENT;
+
+/// Removes the sleeping site. With a list, its database and the agreed copies go too.
+/// Needs [`SITE_REMOVE_ASLEEP_AGENT`].
+pub fn site_remove_asleep(
+    id: u64,
+    copies: Option<Vec<crate::copies::AgreedCopy>>,
+) -> Result<RemoteCommand, serde_json::Error> {
+    let flag = if copies.is_some() { " --drop-database" } else { "" };
+    Ok(RemoteCommand {
+        key: "site.remove".into(),
+        script: format!("{HELPER} site remove {id} --asleep{flag}"),
+        display: format!("Remove site {id} only if it is asleep"),
+        stdin: copies
+            .map(|copies| serde_json::to_vec(&crate::copies::DropDatabase { copies }))
+            .transpose()?,
+        timeout: UNIT_RESTART_TIMEOUT * 2,
+    })
+}
+
 #[test]
 fn sleep_and_wake_name_the_owner() {
     for (verb, plain) in [("sleep", site_sleep(7)), ("wake", site_wake(7))] {
@@ -131,4 +152,31 @@ fn prepare_sends_the_settings_of_setup_under_its_own_name() {
         owned(prepare, "owner-7").unwrap().script,
         format!("{HELPER} --owner owner-7 site prepare 7")
     );
+}
+
+#[test]
+fn remove_asleep_names_the_owner_and_sends_only_agreed_copies() {
+    assert_eq!(SITE_REMOVE_ASLEEP_AGENT, (0, 24, 0));
+    let copies = vec![crate::copies::AgreedCopy {
+        name: "shop_before_20261223_040506".into(),
+        job: "019b4d3c-7a00-7c3e-9b1a-0123456789ab".into(),
+    }];
+    for agreed in [None, Some(vec![]), Some(copies)] {
+        let command = site_remove_asleep(7, agreed.clone()).unwrap();
+        let flag = if agreed.is_some() { " --drop-database" } else { "" };
+        assert_eq!(command.timeout, UNIT_RESTART_TIMEOUT * 2);
+        assert_eq!(
+            command
+                .stdin
+                .as_deref()
+                .map(|data| serde_json::from_slice::<crate::copies::DropDatabase>(data)
+                    .unwrap()
+                    .copies),
+            agreed
+        );
+        assert_eq!(
+            owned(command, "owner-7").unwrap().script,
+            format!("{HELPER} --owner owner-7 site remove 7 --asleep{flag}")
+        );
+    }
 }

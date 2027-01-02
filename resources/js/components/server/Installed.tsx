@@ -193,7 +193,7 @@ export function Installed({ server, installs }: { server: ServerDetail; installs
                         'Nothing yet. After the next update or restart of the server, it says here which sites still answer.'
                     ) : (
                         <>
-                            {plural(more, 'older entry', 'older entries')}{' '}
+                            {more > 100 ? 'More than 100 older entries' : plural(more, 'older entry', 'older entries')}{' '}
                             <Link href="/audit" className="tap-compact text-accent-fg hover:underline">
                                 in the diary
                             </Link>

@@ -68,6 +68,11 @@ pub const OTHERS_OF_ROLE: &str = "The database user of the site also owns these 
 /// that nobody learns of the site of another panel.
 pub const NO_SUCH_DATABASE: &str = "This server has no such site database";
 
+/// How the agent refuses to delete a database after the record of its site went. The name went with it, and the
+/// agent must not say that the database is gone.
+pub const RECORD_GONE: &str = "The record of this site is gone, so the agent cannot tell whether its database is \
+                               still here. Repeat without --drop-database, then check the databases.";
+
 /// The database and the login of a restore that is not complete.
 pub fn temporary_name(job: &str) -> String {
     format!("sokmo_restore_{}", job.replace('-', ""))

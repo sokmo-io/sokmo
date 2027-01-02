@@ -127,7 +127,8 @@ takes only the two main locks and releases them before asking for its state.
 | `site prepare <id>` | Nobody yet, from 0.24.0 | Creates the site asleep, with the same request as `site apply`. Makes and reloads the same, but enables and starts nothing of the site | The same as `site apply`, and that the request is for this number and owner. Refuses a site that is awake, and one from before the agent, before it changes anything | Safe. Finishes a run that was cut off, and the site stays asleep |
 | `site sleep <id>` | By hand, from 0.24.0 | Disables this site at boot, then stops it. Keeps its data and Redis | A registered site with a scheduler timer. No PHP change, release task or custom command in progress. The server has finished its switch to the agent. Empty input | Safe. Finishes an interrupted stop |
 | `site wake <id>` | By hand, from 0.24.0 | Enables the units in the latest settings. Starts the timer and any hold socket, and starts the app and workers if a release is live | The same, and setup must be complete | Safe. Does nothing if already awake. After an interrupted wake or sleep it refuses until `site sleep` has finished |
-| `site remove <id> [--drop-database]` | Panel | Units, web server file, keys, protection, Redis and folder of the site, and the account of its last site. Closes a database on this server. `--drop-database` deletes it with its copies. For a database on another server the panel sends `revoke` there | A registered site, but files may be missing. With the option, the list of copies that a person agreed to, before anything stops and again before the delete. Another copy ends it | Safe. It goes on where it was cut off. Without the site it changes nothing and ends well |
+| `site remove <id> [--drop-database]` | Panel | Units, web server file, keys, protection, Redis and folder of the site, and the account of its last site. Closes a database on this server. `--drop-database` deletes it with its copies. For a database on another server the panel sends `revoke` there | A registered site, but files may be missing. With the option, the list of copies that a person agreed to, before anything stops and again before the delete. Another copy ends it | Safe. It goes on where it was cut off. Without the site it changes nothing and ends well. Only when a removal was cut off after the record went, and its marker does not say that the database went too, `--drop-database` is refused |
+| `site remove <id> --asleep [--drop-database]` | Nobody yet, from 0.24.0 | The same as `site remove`, only for a sleeping site | The same checks. Refuses an awake site before anything stops or changes, and one with a unit that still runs or is enabled | Safe. Repeat after a cut. A site already gone is a success, but not with `--drop-database` |
 
 ### Prepare a site on another server
 
@@ -149,6 +150,32 @@ If it was cut off, send the same request again. The web server loads the site's 
 then orders certificates at once, which fails while the names still lead to the old server. The other PHP
 sites of the server share the memory anew, as they do for every new PHP site.
 
+To take away the second installation, use `site remove <id> --asleep`. Add `--drop-database` and send
+the agreed list of copies to delete the database too. An interrupted wake or sleep can leave units
+running or enabled while the record says asleep. Before a removal has begun, the agent refuses then, and
+`site sleep <id>` must finish first. A removal that has begun goes on.
+
+Before the agent takes away the record, it writes `asleep:<owner>` in the removal marker, or
+`asleep-dropped:<owner>` when the database went too. It keeps that until it has refreshed protection for
+the other sites. If the record is gone, only that marker lets `--asleep` finish the work. A setup cut off
+before its first record says nothing about sleep, so the agent refuses. It refuses a marker from an
+ordinary removal too, and says to run `site remove <id>` again. It also refuses while `/var/lib/sokmo/imports` still has a line for the number, because the site
+can then run here without a record. After a cut in `site prepare`, send the same request again and then
+remove the site.
+
+`--drop-database` can come later than the removal. While the record is there, the agent deletes the
+database then, with the copies agreed to. Once the record is gone, nothing knows the name of the database.
+Unless the marker says that it went too, the agent refuses and the database may still be there. Repeat
+without `--drop-database` to finish, then check the databases. An ordinary `site remove` does the same
+when its marker is still there, and writes `dropped:<owner>` after it deleted the database. Without a
+marker and a record it ends well, as before, and says nothing about a database.
+
+Otherwise success with `--drop-database` means that no database of this site is on this server. It says
+nothing about a database on another server. The panel sends `revoke` there.
+
+When a setup was cut off before its first record, an ordinary `site remove` writes its marker before it
+makes that record. So no setup can take the half made site for an awake one.
+
 ### While a site is asleep
 
 Both commands take the site's lock first and check `--owner` when given. Success has no output.
@@ -167,10 +194,18 @@ If sleep was interrupted, run `site sleep <id>` again to finish stopping the sit
 updates keep the units disabled at boot. Setup refuses until the site has stopped completely, because its
 app would still listen on the old port, and so does wake. After that, setup can change settings and PHP
 repair can put files back. Commands to start, restart, reload or refresh units, including the restart
-after an environment change, refuse with "Wake this sleeping site first." So do release tasks, custom
-commands, release trials and requests to change PHP. Status and stop still work.
+after an environment change, refuse with "Wake this sleeping site first." So do release trials and
+requests to change PHP. Status and stop still work.
 
-Sleep refuses while a deploy of a PHP site or a custom command runs, and for up to two minutes after it.
+From 0.24.0 a sleeping PHP site can run three release tasks, `check`, `optimize` and `link`. The database
+comes from a backup, so the agent still refuses `migrate`. For that, `interrupt`, any unknown task and
+every command that somebody wrote, it says "Wake this sleeping site first." It starts no unit of the site.
+While the site sleeps, `optimize` and `link` fail when `current` has no release or when `shared/.env` is
+missing. For an awake site, `current` without a release still ends well with a message.
+
+Sleep refuses while a deploy of an awake PHP site or a custom command runs, and for up to two minutes
+after it. For a site that already sleeps, it refuses only while one of its three release tasks runs, because
+finishing the stop would end that task. `site remove <id> --asleep` ends a running task.
 The migration of a site without PHP runs outside the agent. Sleep does not see or stop it, and a deploy
 of a sleeping site without PHP still migrates before its restart is refused. Do not deploy such a site
 around its sleep.
