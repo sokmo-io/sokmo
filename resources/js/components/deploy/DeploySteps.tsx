@@ -7,6 +7,8 @@ import { ChevronDown } from '@/components/icons';
 import { ReleaseMark, type ReleaseState } from '@/components/Release';
 import { StepIcon, type StepState } from '@/components/Steps';
 import { cn } from '@/lib/cn';
+import { leftOut } from '@/lib/deployChanges';
+import { plural } from '@/lib/format';
 import { stepName } from '@/lib/status';
 import type { DeploymentStep, PackagesOrigin } from '@/types/models';
 
@@ -39,6 +41,8 @@ export function stepsInOneLine(steps: DeploymentStep[]): { state: StepState; tex
     const unknown = steps.find((step) => step.status === 'unknown');
     if (unknown) return { state: 'unknown', text: `${stepName(unknown)}: unknown` };
     if (steps.every((step) => step.status === 'ok' || step.status === 'skipped')) {
+        const skipped = steps.filter(leftOut).length;
+        if (skipped) return { state: 'ok', text: `${plural(skipped, 'step')} skipped` };
         return { state: 'ok', text: 'Every step is done' };
     }
     return { state: 'pending', text: 'Waiting to start' };

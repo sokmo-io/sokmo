@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**A deploy says which step it left out.** A server with too little free memory cannot try a new release beside the
+live site, so Sokmo checks it right after the switch. The steps of the deploy now show **skipped** there, and a press
+on it shows the reason ([#1391](https://github.com/sokmo-io/sokmo/issues/1391)).
+
 **The recovery file says what to save when sites run on the server of the panel.** Those sites stop when you switch that
 server off, so it names their databases, uploaded files and `.env` first. Choose **Download the file** again to get the
 new text ([#1399](https://github.com/sokmo-io/sokmo/issues/1399)).

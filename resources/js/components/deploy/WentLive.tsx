@@ -601,7 +601,7 @@ export function StepsCard({
     /** On the whole row the steps stand beside each other. */
     wide: Wide;
 }) {
-    const { ran, long, short, shortMs, usual } = stepLengths(steps);
+    const { ran, long, short, shortMs, usual, skipped } = stepLengths(steps);
     return (
         <Card as="section" aria-labelledby="steps-title" className="flex flex-col">
             <CardHeader
@@ -680,6 +680,24 @@ export function StepsCard({
                                 <span className="nums">{formatDuration(shortMs)}</span>
                             </li>
                         )}
+                        {skipped.map((step) => (
+                            <li
+                                key={step.position}
+                                className="flex max-h-11 min-h-7 flex-1 items-stretch text-fg-muted max-lg:min-h-11 pointer-coarse:min-h-11"
+                            >
+                                <button
+                                    type="button"
+                                    disabled={!hasLog(step.position)}
+                                    onClick={() => onSelect(step.position)}
+                                    className="-mx-2 flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-left enabled:hover:bg-hover enabled:hover:text-fg"
+                                >
+                                    <span className="min-w-0 truncate py-1" title={step.label}>
+                                        {stepName(step)}
+                                    </span>
+                                    <span className="ml-auto shrink-0">skipped</span>
+                                </button>
+                            </li>
+                        ))}
                     </ol>
                     {lines > 0 && (
                         <Button

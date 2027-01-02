@@ -185,7 +185,12 @@ export interface StepLengths {
     shortMs: number;
     /** What the whole deploy usually takes. `null` when a step has too few runs. */
     usual: number | null;
+    /** Left out of a deploy that went well. The log says why. */
+    skipped: DeploymentStep[];
 }
+
+/** A way back that nobody needed is no step that was left out. */
+export const leftOut = (step: DeploymentStep) => step.status === 'skipped' && step.key !== 'rollback';
 
 export function stepLengths(steps: DeploymentStep[]): StepLengths {
     const ran = steps.filter((step) => step.status !== 'skipped' && step.duration_ms != null);
@@ -199,7 +204,14 @@ export function stepLengths(steps: DeploymentStep[]): StepLengths {
     const usual = ran.every((step) => step.typical_duration_ms != null)
         ? ran.reduce((sum, step) => sum + (step.typical_duration_ms ?? 0), 0)
         : null;
-    return { ran, long, short, shortMs: short.reduce((sum, step) => sum + ms(step), 0), usual: usual || null };
+    return {
+        ran,
+        long,
+        short,
+        shortMs: short.reduce((sum, step) => sum + ms(step), 0),
+        usual: usual || null,
+        skipped: steps.filter(leftOut),
+    };
 }
 
 /** A step that took clearly longer than it usually does. Under 3 seconds more, nobody waits for it. */
