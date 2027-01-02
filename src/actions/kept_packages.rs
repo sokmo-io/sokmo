@@ -82,7 +82,12 @@ pub async fn can_do_without(
         .value(Deployment::id)
         .await?
         .is_some();
-    Ok(!later && [build.server_id, site.server_id] == [server.id; 2] && has_agent(server, PACKAGES_AGENT))
+    Ok(
+        !later
+            && build.server_id == Some(server.id)
+            && site.server_id == server.id
+            && has_agent(server, PACKAGES_AGENT),
+    )
 }
 
 /// Something changed after the page had offered it.

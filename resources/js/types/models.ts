@@ -841,6 +841,8 @@ export interface SitePhp {
             /** `kept`: the removal did not work, and `error` says why. */
             state: 'offered' | 'queued' | 'removing' | 'removed' | 'kept';
             error: string | null;
+            /** Where the version is, when the site is on another server now. */
+            server?: string;
         };
     };
 }

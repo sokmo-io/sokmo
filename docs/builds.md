@@ -57,6 +57,9 @@ PHP gets the new release before your visitors do, so the first ones do not wait 
 goes on as it is. It reloads only when it has to, such as when its memory for code gets full or its settings changed, and
 the log says why. This needs sokmo-agent 0.19.0.
 
+If a site moved, wait for any builds on its old server to finish before removing that server.
+You can still read the results and logs on the site afterwards.
+
 A server builds one site at a time. The next one waits, and its page says for whom. When you push again while a build
 waits, it takes the newest commit. When a build runs already, it goes on, and the newest push comes after it. A build that
 you started yourself keeps its commit, and a push waits behind it. When you choose another branch for the site, a push to

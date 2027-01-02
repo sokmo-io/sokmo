@@ -25,13 +25,27 @@ pub struct Leftover {
     state: PhpLeftover,
     /// Why it stays, or why the panel waits.
     error: Option<String>,
+    /// Where the version is, when the site is on another server now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    server: Option<String>,
 }
 
 /// `None` when nothing was left, and while a site uses it.
-pub async fn shown(server_id: u64, change: &SitePhpChange) -> laravel::Result<Option<Leftover>> {
+pub async fn shown(current: u64, change: &SitePhpChange) -> laravel::Result<Option<Leftover>> {
     let Some(state) = change.leftover.filter(|_| change.readable()) else {
         return Ok(None);
     };
+    let server_id = change.changed_on(current);
+    let mut server = None;
+    if server_id != current {
+        server = Server::query()
+            .filter(Server::id.eq(server_id))
+            .value(Server::name)
+            .await?;
+        if server.is_none() {
+            return Ok(None);
+        }
+    }
     if PhpLeftover::OPEN.contains(&state)
         && (used(server_id, &change.to_version).await? || protected(server_id, &change.to_version).await?)
     {
@@ -40,6 +54,7 @@ pub async fn shown(server_id: u64, change: &SitePhpChange) -> laravel::Result<Op
     Ok(Some(Leftover {
         state,
         error: change.removal_error.clone(),
+        server,
     }))
 }
 
@@ -54,11 +69,11 @@ async fn protected(server_id: u64, version: &str) -> laravel::Result<bool> {
 
 /// Whether a site of the server runs the version or is on its way to it.
 async fn used(server_id: u64, version: &str) -> laravel::Result<bool> {
-    let changes = SitePhpChange::query()
-        .filter(SitePhpChange::site_id.eq(Site::id) & SitePhpChange::to_version.eq(version))
-        .filter(SitePhpChange::busy());
+    // In one question: a change that ends in between is either still under way or the site has the version.
+    let changes =
+        SitePhpChange::on_server(server_id).filter(SitePhpChange::to_version.eq(version) & SitePhpChange::busy());
     Site::query()
-        .filter(Site::server_id.eq(server_id) & (Site::php_version.eq(version) | db::exists(changes)))
+        .filter((Site::server_id.eq(server_id) & Site::php_version.eq(version)) | db::exists(changes))
         .exists()
         .await
 }
@@ -75,11 +90,18 @@ pub(super) async fn left(server_id: u64, version: PhpVersion) -> laravel::Result
 /// Queues the removal. The server looks once more whether something uses the version.
 pub async fn remove(user: &User, site: &Site) -> laravel::Result<()> {
     let queued = boxed_transaction(async || {
-        let server = Server::query()
-            .filter(Server::id.eq(site.server_id))
+        // Lock the server before the site, then check the target again under both locks.
+        let target = SitePhpChange::latest(site.id)
+            .await?
+            .map_or(site.server_id, |change| change.changed_on(site.server_id));
+        let Some(server) = Server::query()
+            .filter(Server::team_id.eq(site.team_id))
             .lock_for_update()
-            .first_or_fail()
-            .await?;
+            .find(target)
+            .await?
+        else {
+            invalid!(leftover => "The server that had this version is gone. Reload the site.");
+        };
         let site = site.lock_for_work(server.team_id).await?;
         let latest = SitePhpChange::query()
             .filter(SitePhpChange::site_id.eq(site.id))
@@ -96,6 +118,9 @@ pub async fn remove(user: &User, site: &Site) -> laravel::Result<()> {
         let Some(mut change) = latest.filter(open) else {
             invalid!(leftover => "There is no PHP version left to remove.");
         };
+        if change.changed_on(site.server_id) != server.id {
+            invalid!(leftover => "The server for this change is different now. Reload the site and try again.");
+        }
         let version = change.to_version.clone();
         if protected(server.id, &version).await? {
             invalid!(leftover => PROTECTED);
@@ -123,6 +148,7 @@ pub async fn remove(user: &User, site: &Site) -> laravel::Result<()> {
             format!("{} asked to remove PHP {version} from {}", user.name, server.name),
         ));
         update!(change {
+            server_id: server.id,
             leftover: Some(PhpLeftover::Queued),
             removal_job_id: None::<Uuid>,
             removal_sent_at: None::<laravel::time::Timestamp>,
@@ -155,7 +181,16 @@ pub(super) async fn advance(remote: &dyn Remote, change: SitePhpChange) -> larav
     let Some(site) = Site::for_job(change.site_id).await? else {
         return Ok(Next::Over);
     };
-    let server = Server::find_or_fail(site.server_id).await?;
+    let Some(server) = Server::query()
+        .filter(Server::team_id.eq(site.team_id))
+        .find(change.changed_on(site.server_id))
+        .await?
+    else {
+        return over(change.id, None).await;
+    };
+    if !server.known() {
+        return Ok(Next::Over);
+    }
     let Some(job) = change.removal_job_id else {
         if protected(server.id, &change.to_version).await? {
             return over(change.id, Some(PROTECTED.into())).await;
@@ -229,7 +264,11 @@ async fn send(remote: &dyn Remote, change: &SitePhpChange, site: &Site, server: 
         tracing::warn!(change_id = id, %error, "could not connect to remove a PHP version");
         format!("Could not connect to {}. Check the server and try again.", server.name)
     })?;
-    Box::pin(restore_tests::make_way_for(remote, site)).await;
+    if server.id == site.server_id {
+        Box::pin(restore_tests::make_way_for(remote, site)).await;
+    } else if let Err(error) = Box::pin(restore_tests::make_way(remote, &[server.id])).await {
+        tracing::warn!(server_id = server.id, %error, "could not stop a restore test for a PHP removal");
+    }
     // Saved before it is sent, as for a change.
     let job: Uuid = laravel::str::uuid7();
     let waiting = SitePhpChange::known().filter(
@@ -238,6 +277,7 @@ async fn send(remote: &dyn Remote, change: &SitePhpChange, site: &Site, server: 
             & SitePhpChange::removal_job_id.is_null(),
     );
     let saved = update!(waiting {
+        server_id: server.id,
         leftover: Some(PhpLeftover::Removing),
         removal_job_id: Some(job),
         removal_sent_at: Some(laravel::now().timestamp()),
@@ -275,7 +315,17 @@ async fn over(id: u64, reason: Option<String>) -> laravel::Result<Next> {
         if !change.readable() || !change.removing() {
             return Ok(());
         }
-        let server = Server::find_or_fail(site.server_id).await?;
+        let Some(server) = Server::query()
+            .filter(Server::team_id.eq(site.team_id))
+            .find(change.changed_on(site.server_id))
+            .await?
+        else {
+            update!(change {
+                leftover: None::<PhpLeftover>
+            })
+            .await?;
+            return Ok(());
+        };
         let version = change.to_version.clone();
         let mut log = change.log.0.clone();
         let mut meta = json!({ "server_id": server.id, "version": version, "site": site.domain });
@@ -286,15 +336,9 @@ async fn over(id: u64, reason: Option<String>) -> laravel::Result<Next> {
                     format!("PHP {version} is removed from {}", server.name),
                 ));
                 // Another site's failed try can offer the same version.
-                let sites = Site::query()
-                    .filter(Site::server_id.eq(server.id))
-                    .pluck(Site::id)
-                    .await?;
-                let others = SitePhpChange::known().filter(
-                    SitePhpChange::site_id.is_in(sites)
-                        & SitePhpChange::to_version.eq(&version)
-                        & SitePhpChange::leftover.is_in(PhpLeftover::OPEN),
-                );
+                let others = SitePhpChange::on_server(server.id)
+                    .filter(SitePhpChange::known_names() & SitePhpChange::to_version.eq(&version))
+                    .filter(SitePhpChange::leftover.is_in(PhpLeftover::OPEN));
                 update!(others {
                     leftover: None::<PhpLeftover>
                 })

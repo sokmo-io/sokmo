@@ -627,6 +627,7 @@ async fn ask_for(user: &User, site: &Site, want: Want<'_>) -> laravel::Result<Si
         };
         let change = create!(SitePhpChange {
             site_id: site.id,
+            server_id: site.server_id,
             actor: &user.name,
             from_version: from.as_str(),
             to_version: to.as_str(),
@@ -734,11 +735,7 @@ pub(super) async fn dispatch(change_id: u64) {
 
 /// Every minute: goes on with the changes that a worker left.
 pub async fn move_along() -> laravel::Result<()> {
-    let open = SitePhpChange::known_open()
-        .filter(SitePhpChange::site_id.is_in(Server::site_ids()))
-        .filter(SitePhpChange::site_id.is_in(Site::work_ids()))
-        .pluck(SitePhpChange::id)
-        .await?;
+    let open = SitePhpChange::for_worker().pluck(SitePhpChange::id).await?;
     for change_id in open {
         (ChangeSitePhp { change_id }).dispatch().await?;
     }
@@ -747,12 +744,7 @@ pub async fn move_along() -> laravel::Result<()> {
 
 /// Sends the change to the server, or asks how it is going.
 pub async fn advance(remote: &dyn Remote, id: u64) -> laravel::Result<Next> {
-    let Some(change) = SitePhpChange::known_open()
-        .filter(SitePhpChange::site_id.is_in(Server::site_ids()))
-        .filter(SitePhpChange::site_id.is_in(Site::work_ids()))
-        .find(id)
-        .await?
-    else {
+    let Some(change) = SitePhpChange::for_worker().find(id).await? else {
         return Ok(Next::Over);
     };
     if change.removing() {
@@ -1610,7 +1602,7 @@ async fn settle(id: u64, end: End) -> laravel::Result<()> {
                     _ if !change.moves_version() => false,
                     Some(leftover) => leftover,
                     None => match change.to_version.parse() {
-                        Ok(version) => php_leftovers::left(site.server_id, version).await?,
+                        Ok(version) => php_leftovers::left(change.changed_on(site.server_id), version).await?,
                         Err(_) => false,
                     },
                 };

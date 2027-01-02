@@ -486,17 +486,15 @@ pub(super) async fn in_the_way(server_id: u64, test: &BackupRestore) -> laravel:
             setup_status NOT IN ('pending', 'ok', 'failed') AND setup_started_at >= {setups_since}
         ))"
     );
+    let here = Site::server_id.eq(server_id) | Site::database_server_id.eq(server_id);
+    let redis = Site::id.is_in(SiteRedisChange::holding_server().select_column(SiteRedisChange::site_id));
+    // A change here also makes room on the site's database server. A removal elsewhere does neither.
+    let current = SitePhpChange::server_id.is_null() | SitePhpChange::server_id.eq(Site::server_id);
+    let php = SitePhpChange::query()
+        .filter(SitePhpChange::site_id.eq(Site::id) & SitePhpChange::holding_server())
+        .filter(SitePhpChange::server_id.eq(server_id) | (current & here.clone()));
     Site::for_work()
-        .filter(Site::server_id.eq(server_id) | Site::database_server_id.eq(server_id))
-        .filter(
-            db::exists(deploy)
-                | other_work
-                | db::exists(
-                    SitePhpChange::query()
-                        .filter(SitePhpChange::site_id.eq(Site::id) & SitePhpChange::holding_server()),
-                )
-                | Site::id.is_in(SiteRedisChange::holding_server().select_column(SiteRedisChange::site_id)),
-        )
+        .filter((here & (db::exists(deploy) | other_work | redis)) | db::exists(php))
         .exists()
         .await
 }

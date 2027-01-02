@@ -130,7 +130,7 @@ pub fn answer(state: &str, step: &str, more: Value) -> FakeResponse {
     FakeResponse::ok().stdout(status.to_string())
 }
 
-fn lines(next: u64, lines: &[(&str, &str)]) -> FakeResponse {
+pub fn lines(next: u64, lines: &[(&str, &str)]) -> FakeResponse {
     let lines: Vec<_> = lines
         .iter()
         .map(|(step, text)| json!({ "step": step, "text": text }))

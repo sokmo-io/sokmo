@@ -141,8 +141,8 @@ export function PhpNews({ php, site, canManage }: { php: SitePhp; site: SiteDeta
 /** The version that a failed change installed. Nothing is wrong with it, so it is said calmly. */
 function Leftover({
     version,
-    leftover: { state, error },
     site,
+    leftover: { state, error, server = site.server_name ?? 'the server' },
     canManage,
 }: {
     version: string;
@@ -152,7 +152,6 @@ function Leftover({
 }) {
     const [sending, setSending] = useState(false);
     const [refused, setRefused] = useState<string>();
-    const server = site.server_name ?? 'the server';
     const removes = state === 'queued' || state === 'removing';
     const why = refused ?? error;
 
