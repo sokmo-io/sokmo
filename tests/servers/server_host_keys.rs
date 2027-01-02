@@ -506,3 +506,40 @@ async fn the_key_of_the_panel_machine_is_not_trusted_for_another_server(app: App
     }
     Ok(())
 }
+
+#[laravel::test]
+async fn a_move_holds_both_servers_host_keys(app: Application) -> laravel::Result<()> {
+    use app::models::{MoveState, Site, SiteMove};
+
+    let (owner, team) = support::owner().await?;
+    let key = host_key();
+    let from = pinned(&team, &key).await?;
+    let to = server_with_key(&team).await?;
+    let site = Site::factory().recycle(&team).recycle(&from).create().await?;
+    laravel::model::create!(SiteMove {
+        team_id: team.id,
+        site_id: site.id,
+        from_server_id: from.id,
+        to_server_id: to.id,
+        user_id: owner.id,
+        state: MoveState::Open,
+        started_at: laravel::now(),
+    })
+    .await?;
+    let other = host_key();
+    let ssh = FakeSsh::new(&other);
+    app.swap_as(Arc::new(ssh.remote()) as Arc<dyn Remote>);
+    app.post(format!("/servers/{}/host-key", to.public_id))
+        .acting_as(&owner)
+        .json(json!({"fingerprint":ssh_keys::fingerprint(&other)}))
+        .await
+        .assert_invalid_messages(&[("fingerprint", "is moving to")]);
+    app.delete(format!("/servers/{}/host-key", from.public_id))
+        .acting_as(&owner)
+        .json(json!({}))
+        .await
+        .assert_invalid_messages(&[("server", "is moving to")]);
+    assert!(Server::find_or_fail(to.id).await?.host_key.is_none());
+    assert_eq!(Server::find_or_fail(from.id).await?.host_key, Some(key));
+    Ok(())
+}

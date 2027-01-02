@@ -227,7 +227,9 @@ impl SiteBuild {
     }
 
     pub(crate) fn waiting_pushes() -> Builder<Site> {
-        Server::work_sites().filter(Site::next_push.is_not_null() & Site::known_build())
+        Server::work_sites()
+            .filter(Site::id.is_not_in(super::SiteMove::sites()))
+            .filter(Site::next_push.is_not_null() & Site::known_build())
     }
 
     /// A sent build has its own job. Only a new one needs a known build place.

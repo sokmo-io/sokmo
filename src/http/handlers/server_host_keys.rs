@@ -4,7 +4,7 @@ use laravel::prelude::*;
 use laravel::validation::invalid;
 use serde_json::json;
 
-use crate::actions::sokmo_before;
+use crate::actions::{site_move, sokmo_before};
 use crate::http::handlers::servers;
 use crate::models::{AuditLog, Server, ServerPolicy, User};
 use crate::services::{
@@ -45,6 +45,7 @@ pub async fn store(
             .lock_for_update()
             .first_or_fail()
             .await?;
+        site_move::check_server(current.id, "fingerprint").await?;
         if !current.known() || current.host_key.is_some() || current.ip_address != server.ip_address || current.ssh_port != server.ssh_port
         {
             invalid!(fingerprint => "The server changed. Reload before verifying its key.");
@@ -83,30 +84,36 @@ pub async fn store(
     Ok(redirect!(servers::show, &server))
 }
 
-pub async fn destroy(Authenticated(user): Authenticated<User>, mut server: Server) -> laravel::Result<Redirect> {
+pub async fn destroy(Authenticated(user): Authenticated<User>, server: Server) -> laravel::Result<Redirect> {
     user.authorize(ServerPolicy::pin_host_key, &server).await?;
 
-    if !server.known() {
-        invalid!(server => Server::UNKNOWN);
-    }
-    let Some(previous) = server.host_key_fingerprint.clone() else {
-        invalid!(server => "Sokmo has not pinned a host key for this server yet.");
-    };
+    laravel::db::transaction(async |_| {
+        let mut server = Server::query().lock_for_update().find_or_fail(server.id).await?;
+        site_move::check_server(server.id, "server").await?;
+        if !server.known() {
+            invalid!(server => Server::UNKNOWN);
+        }
+        let Some(previous) = server.host_key_fingerprint.clone() else {
+            invalid!(server => "Sokmo has not pinned a host key for this server yet.");
+        };
 
-    update!(server {
-        host_key: None::<String>,
-        host_key_fingerprint: None::<String>,
-        host_key_trusted_at: None::<laravel::time::Timestamp>,
+        update!(server {
+            host_key: None::<String>,
+            host_key_fingerprint: None::<String>,
+            host_key_trusted_at: None::<laravel::time::Timestamp>,
+        })
+        .await?;
+
+        AuditLog::on_server(
+            &user,
+            &server,
+            "server.host_key.reset",
+            "succeeded",
+            Some(json!({ "previous_fingerprint": previous })),
+        )
+        .await?;
+        Ok(())
     })
-    .await?;
-
-    AuditLog::on_server(
-        &user,
-        &server,
-        "server.host_key.reset",
-        "succeeded",
-        Some(json!({ "previous_fingerprint": previous })),
-    )
     .await?;
 
     inertia::flash(

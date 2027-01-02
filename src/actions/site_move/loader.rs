@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use laravel::time::{Dates, Timestamp, ToSpan};
-use sokmo_engine::database::DatabaseKind;
+use sokmo_engine::{agent, database::DatabaseKind};
 
 use super::fit::{Agent, Host, Needs, Reading, destinations};
 use super::site::{Account, Facts, app_key_problem, database_problem, unfinished};
@@ -134,7 +134,26 @@ fn postgres(programs: &[ServerProgram]) -> Option<i16> {
 
 type Version = (u64, u64, u64);
 
+/// Access that somebody takes away during a move must still reach every site there. Nothing can be repaired or updated
+/// until the move ends, so this has to be right before.
+fn closed_to_keys(server: &Server) -> Option<String> {
+    let name = &server.name;
+    if server.host_key.is_none() {
+        return Some(format!(
+            "The host key of {name} is not confirmed. Check the connection to it first."
+        ));
+    }
+    let unsettled = server.sites.iter().any(|site| site.setup_status != SetupStatus::Ok);
+    let old = log_sources::agent_version(server).is_some_and(|version| version < agent::OWNER_AGENT);
+    (unsettled && old).then(|| {
+        format!("The setup of a site on {name} did not finish. Finish it or delete that site, then try again.")
+    })
+}
+
 fn away(server: &Server) -> Option<String> {
+    if let Some(reason) = closed_to_keys(server) {
+        return Some(reason);
+    }
     if server.metric_alerts.agent_silent() {
         return Some(format!(
             "The agent on {} is not answering. Check the Access tab.",
@@ -214,7 +233,7 @@ fn conflict(site: &Site, server: &Server, taken: &[String]) -> Option<String> {
         format!("the system user {user}")
     } else if taken.contains(&database) {
         format!("the database name {database}")
-    } else if sites::first_free_port(&server.sites).is_none() {
+    } else if sites::first_free_port(server.id, &server.sites).is_none() {
         // The number of the old server does not matter. A move takes a free one.
         return Some(format!("{} has no free port left for another site.", server.name));
     } else {

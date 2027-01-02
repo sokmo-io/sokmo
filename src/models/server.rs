@@ -347,6 +347,7 @@ impl Server {
 
     pub(crate) fn deploy_site_ids() -> db::Builder {
         Self::setup_sites()
+            .filter(Site::id.is_not_in(super::SiteMove::sites()))
             .filter(Site::known_runtime())
             .select_column(Site::id)
     }

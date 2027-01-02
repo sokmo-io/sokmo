@@ -258,7 +258,7 @@ async fn delete_restore_tests(before: Timestamp) -> laravel::Result<u64> {
 
 async fn delete_github_deliveries(before: Timestamp) -> laravel::Result<u64> {
     delete_in_batches(
-        GitHubDelivery::query().filter(GitHubDelivery::created_at.lt(before)),
+        GitHubDelivery::query().filter(GitHubDelivery::created_at.lt(before) & GitHubDelivery::pending_build.is_null()),
         GitHubDelivery::id,
     )
     .await

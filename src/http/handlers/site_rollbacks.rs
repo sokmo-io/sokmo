@@ -32,6 +32,7 @@ pub async fn store(
     site: Site,
     Valid(input): Valid<RollbackSite>,
 ) -> laravel::Result<Redirect> {
+    crate::actions::site_move::check(&site, "deploy").await?;
     let Some(release) = actions::deployments::rollback_target(&site).await? else {
         invalid!(release_id => "No previous healthy release is available.");
     };

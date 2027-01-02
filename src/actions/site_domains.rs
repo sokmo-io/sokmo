@@ -135,6 +135,7 @@ impl Domains {
 pub(super) async fn lock(site: &Site) -> laravel::Result<(Server, Site)> {
     let server = Server::query().lock_for_update().find_or_fail(site.server_id).await?;
     let site = Site::query().lock_for_update().find_or_fail(site.id).await?;
+    crate::actions::site_move::check(&site, "domain").await?;
     Team::lock(site.team_id).await?;
     Ok((server, site))
 }

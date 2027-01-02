@@ -263,6 +263,7 @@ impl Backup {
         let setups = Site::unfamiliar_setup().select_column(Site::id);
         let waits = Self::site_id.is_in(held)
             | Self::site_id.is_in(setups)
+            | Self::site_id.is_in(super::SiteMove::sites())
             | Self::site_id.is_in(SiteBuild::abandoned_sites())
             | Self::site_id.is_in(SiteRedisChange::deferred_sites())
             | Self::site_id.is_in(SitePhpChange::deferred_sites());

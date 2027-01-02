@@ -102,6 +102,7 @@ pub async fn remove(user: &User, site: &Site) -> laravel::Result<()> {
         else {
             invalid!(leftover => "The server that had this version is gone. Reload the site.");
         };
+        super::site_move::check_server(server.id, "leftover").await?;
         let site = site.lock_for_work(server.team_id).await?;
         let latest = SitePhpChange::query()
             .filter(SitePhpChange::site_id.eq(site.id))
@@ -195,7 +196,7 @@ pub(super) async fn advance(remote: &dyn Remote, change: SitePhpChange) -> larav
         if protected(server.id, &change.to_version).await? {
             return over(change.id, Some(PROTECTED.into())).await;
         }
-        if SitePhpChange::waiting_on(server.id).await? {
+        if SitePhpChange::waiting_on(server.id).await? || super::site_move::server_reason(server.id).await?.is_some() {
             return Ok(Next::Later);
         }
         return match Box::pin(send(remote, &change, &site, &server)).await {
@@ -264,11 +265,6 @@ async fn send(remote: &dyn Remote, change: &SitePhpChange, site: &Site, server: 
         tracing::warn!(change_id = id, %error, "could not connect to remove a PHP version");
         format!("Could not connect to {}. Check the server and try again.", server.name)
     })?;
-    if server.id == site.server_id {
-        Box::pin(restore_tests::make_way_for(remote, site)).await;
-    } else if let Err(error) = Box::pin(restore_tests::make_way(remote, &[server.id])).await {
-        tracing::warn!(server_id = server.id, %error, "could not stop a restore test for a PHP removal");
-    }
     // Saved before it is sent, as for a change.
     let job: Uuid = laravel::str::uuid7();
     let waiting = SitePhpChange::known().filter(
@@ -276,14 +272,25 @@ async fn send(remote: &dyn Remote, change: &SitePhpChange, site: &Site, server: 
             & SitePhpChange::leftover.eq(Some(PhpLeftover::Queued))
             & SitePhpChange::removal_job_id.is_null(),
     );
-    let saved = update!(waiting {
-        server_id: server.id,
-        leftover: Some(PhpLeftover::Removing),
-        removal_job_id: Some(job),
-        removal_sent_at: Some(laravel::now().timestamp()),
+    let saved = db::transaction(async |_| {
+        Server::query().lock_for_update().find_or_fail(server.id).await?;
+        if super::site_move::server_reason(server.id).await?.is_some() {
+            return Ok(0);
+        }
+        update!(waiting {
+            server_id: server.id,
+            leftover: Some(PhpLeftover::Removing),
+            removal_job_id: Some(job),
+            removal_sent_at: Some(laravel::now().timestamp()),
+        })
+        .await
     })
     .await
-    .map_err(unexpected)?;
+    .unwrap_or_else(|error| {
+        // Nothing was sent, so it stays in the queue unless the row says that it was saved.
+        tracing::warn!(change_id = id, %error, "could not save the removal of a PHP version");
+        0
+    });
     if !won(
         saved,
         SitePhpChange::known().filter(SitePhpChange::id.eq(id) & SitePhpChange::removal_job_id.eq(job)),
@@ -291,7 +298,12 @@ async fn send(remote: &dyn Remote, change: &SitePhpChange, site: &Site, server: 
     .await
     .map_err(unexpected)?
     {
-        return Ok(Next::Ask);
+        return Ok(Next::Later);
+    }
+    if server.id == site.server_id {
+        Box::pin(restore_tests::make_way_for(remote, site)).await;
+    } else if let Err(error) = Box::pin(restore_tests::make_way(remote, &[server.id])).await {
+        tracing::warn!(server_id = server.id, %error, "could not stop a restore test for a PHP removal");
     }
     let job = job.to_string();
     match jobs::start_and_check(&connection, &jobs::remove_php(&job, version)).await {

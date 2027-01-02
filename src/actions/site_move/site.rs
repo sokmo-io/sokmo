@@ -55,6 +55,9 @@ impl Account {
 }
 
 pub(super) async fn unfinished(site: &Site, server: &str) -> laravel::Result<Option<String>> {
+    if let Some(reason) = super::reason(site).await? {
+        return Ok(Some(reason));
+    }
     if let Some(reason) = site.finish_removal() {
         return Ok(Some(reason.into()));
     }

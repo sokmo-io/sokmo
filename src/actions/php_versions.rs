@@ -511,6 +511,9 @@ pub(super) fn away(server: &Server) -> Option<String> {
 
 /// What has to end first, on the site or on its server.
 pub(super) async fn at_work(server: &Server, site: &Site) -> laravel::Result<Option<String>> {
+    if let Some(reason) = super::site_move::reason(site).await? {
+        return Ok(Some(reason));
+    }
     if site_at_work(site).await? {
         return Ok(Some(
             "A deploy or another change of this site is running. Try again when it is done.".into(),
@@ -1325,7 +1328,7 @@ pub(super) async fn correct(
     status: &PhpStatus,
     asked_at: Timestamp,
     jobs: &AskedJobs,
-) -> laravel::Result<()> {
+) -> laravel::Result<bool> {
     let differs = |site: &Site| {
         let version = version_of(status, site.id).filter(|has| Some(*has) != site.php());
         let settings = settings_of(status, site.id).filter(|has| *has != site.chosen_php());
@@ -1333,17 +1336,18 @@ pub(super) async fn correct(
     };
     let own = Site::server_id.eq(server_id) & Site::runtime.eq(Runtime::Php);
     let settled = Site::setup_status.eq(SetupStatus::Ok) & Site::removing_at.is_null();
-    let sites = Site::query().filter(own & settled.clone()).get().await?;
+    let sites = Site::query().filter(own & settled).get().await?;
+    let mut all = true;
     for id in sites.iter().filter(|site| differs(site).is_some()).map(|site| site.id) {
-        db::transaction(async |_| {
-            let site = Site::query().filter(settled.clone()).lock_for_update().find(id).await?;
-            // Somebody else can have been here since.
-            let Some((mut site, (version, settings))) = site.and_then(|site| differs(&site).map(|has| (site, has)))
-            else {
-                return Ok(());
+        all &= db::transaction(async |_| {
+            let Some(mut site) = php_extensions::for_correction(server_id, id).await? else {
+                return Ok(false);
             };
-            if known_better(id, asked_at).await? {
-                return Ok(());
+            let Some((version, settings)) = differs(&site) else {
+                return Ok(true);
+            };
+            if site.setup_status != SetupStatus::Ok || site.removing() || known_better(id, asked_at).await? {
+                return Ok(true);
             }
             let note = async |action: &str, meta: serde_json::Value| {
                 create!(AuditLog {
@@ -1372,11 +1376,12 @@ pub(super) async fn correct(
                 php_settings: (!settings.is_default()).then_some(Json(settings)),
             })
             .await?;
-            worked_after_all(&site, status, jobs).await
+            worked_after_all(&site, status, jobs).await?;
+            Ok(true)
         })
         .await?;
     }
-    Ok(())
+    Ok(all)
 }
 
 /// Whether a change of the site runs, or ran since the server was asked. It knows better than that answer.
@@ -1393,6 +1398,7 @@ pub(super) async fn known_better(site_id: u64, asked_at: Timestamp) -> laravel::
 /// server can repair the extension too. A job that worked counts also when a newer change came or the site lost it
 /// again since, but the site then stays as it is. `false` when the server has to be asked again.
 pub(super) async fn settle_ended(
+    server_id: u64,
     changes: &[SitePhpChange],
     status: &PhpStatus,
     jobs: &AskedJobs,
@@ -1400,7 +1406,9 @@ pub(super) async fn settle_ended(
     let mut all = jobs.open.is_empty();
     for change in changes.iter().filter(|change| !jobs.open.contains(&change.id)) {
         all &= db::transaction(async |_| {
-            let mut site = Site::query().lock_for_update().find_or_fail(change.site_id).await?;
+            let Some(mut site) = php_extensions::for_correction(server_id, change.site_id).await? else {
+                return Ok(false);
+            };
             let change = SitePhpChange::query().lock_for_update().find_or_fail(change.id).await?;
             if !change.readable() || change.state != PhpChangeState::Failed {
                 return Ok(true);

@@ -36,7 +36,7 @@
         "src/actions/connect.rs > record": 180,
         "src/actions/databases.rs > create_on": 210,
         "src/actions/deployments.rs > enqueue": 180,
-        "src/actions/environments.rs": 1600,
+        "src/actions/environments.rs": 1500,
         "src/actions/environments.rs > save_checked": 180,
         "src/actions/php_versions.rs": 1700,
         "src/actions/php_versions.rs > settle": 110,

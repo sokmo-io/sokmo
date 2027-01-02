@@ -32,7 +32,7 @@ years as on the first day, so every kind of data has a limit, or a reason not to
 | Incidents on status pages | 90 days after they ended |
 | Icons of sites | The newest one |
 | Sent notifications | The last 100 of each channel, and those that wait for the end of quiet hours |
-| Messages from GitHub | 30 days, only their number and kind. They are kept to ignore the same message twice |
+| Messages from GitHub | 30 days for the number and kind, to ignore repeats. A pending build and its message stay until Sokmo can queue it for all its sites |
 | Background jobs that failed | 30 days |
 | Sign-ins, with IP address and browser | 2 hours after the last use |
 | Remembered browsers, with IP address | 30 days after the sign-in |

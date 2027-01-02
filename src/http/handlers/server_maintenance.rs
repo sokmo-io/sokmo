@@ -54,6 +54,7 @@ async fn prepare(
     server: &Server,
     operation: Operation,
 ) -> laravel::Result<(Option<ServerDatabase>, &'static str, sokmo_engine::RemoteCommand)> {
+    crate::actions::site_move::check_server(server.id, "operation").await?;
     if server.known_status() != ServerStatus::Ready
         || server.ssh_user != agent::USER
         || server.switch_holds_maintenance()
@@ -127,6 +128,9 @@ pub async fn store(
     };
     let result = async {
         let connection = remote.connect(&server).await?;
+        if let Some(reason) = crate::actions::site_move::server_reason(server.id).await? {
+            return Err(laravel::Error::msg(reason));
+        }
         if matches!(input.operation, Operation::RestartServices) {
             return Box::pin(updates::restart_services(&connection, &server)).await;
         }

@@ -36,6 +36,7 @@ pub async fn update(
         invalid!(health_path => problem);
     }
     if site.current_release_id.is_some() && path != site.health_path && !input.anyway {
+        crate::actions::site_move::check(&site, "health_path").await?;
         match remote.health().check(&format!("https://{}{path}", site.domain)).await {
             Ok(answer) if answer.is_up() => {}
             Ok(answer) => invalid!(unanswered => format!("{path} answered HTTP {}, not 200.", answer.status)),
@@ -44,6 +45,7 @@ pub async fn update(
     }
     let site = boxed_transaction(async || {
         let mut site = Site::query().lock_for_update().find_or_fail(site.id).await?;
+        crate::actions::site_move::check(&site, "health_path").await?;
         if site.removing() {
             invalid!(health_path => "This site is being removed.");
         }

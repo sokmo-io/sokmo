@@ -32,7 +32,7 @@ use super::{agent_updates, backups, php_leftovers, restore_tests, restores};
 use crate::jobs::{InstallDatabase, SetUpSite};
 use crate::models::{
     AuditLog, ConnectToken, LineTone, PairState, PhpLine, ProgramState, Server, ServerDatabase, ServerDatabaseReport,
-    ServerMetric, ServerPair, ServerProgram, ServerStatus, SetupStatus, Site, User, second,
+    ServerMetric, ServerPair, ServerProgram, ServerStatus, SetupStatus, Site, SiteMove, User, second,
 };
 use crate::services::commands;
 use crate::services::jobs::{self, Next, Start};
@@ -373,6 +373,7 @@ pub(super) async fn begin(
     version: &str,
     asked: &Asked,
 ) -> laravel::Result<Option<u64>> {
+    super::site_move::check_server(server.id, asked.kind).await?;
     let of_kind = || asked.kind.to_owned();
     let Some(kind) = DatabaseKind::from_key(kind).filter(|kind| OFFERED.contains(kind)) else {
         invalid!(of_kind() => "Sokmo can add MySQL or MariaDB to a server.");
@@ -641,6 +642,13 @@ pub async fn advance(remote: &dyn Remote, id: u64) -> laravel::Result<Next> {
         };
         return save(&added, &server, job.as_ref(), outcome).await;
     }
+    if SiteMove::open()
+        .filter(SiteMove::involving(&[server.id]))
+        .exists()
+        .await?
+    {
+        return Ok(Next::Later);
+    }
     match Box::pin(send(remote, &mut added, server.clone())).await {
         Ok(again) => Ok(again),
         // Nothing was changed there.
@@ -781,7 +789,8 @@ async fn send(remote: &dyn Remote, added: &mut ServerDatabase, mut server: Serve
     // Saved before it is sent: after a lost connection, the ID is how the panel finds the job.
     let job: Uuid = laravel::str::uuid7();
     let sent_at = Some(laravel::now().timestamp());
-    let saved = update!(running(added) {
+    let moving = SiteMove::open().filter(SiteMove::involving(&[server.id]));
+    let saved = update!(running(added).filter(!db::exists(moving)) {
         job_id: Some(job),
         actor: added.retry_actor.as_ref().unwrap_or(&added.actor),
         retry_actor: None::<String>,

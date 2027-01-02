@@ -42,6 +42,7 @@ const TOLD_EVERY_MINUTES: i64 = 60;
 pub async fn start_due() -> laravel::Result<()> {
     let now = laravel::now().timestamp();
     let due = BackupPlan::query()
+        .filter(BackupPlan::site_id.is_not_in(crate::models::SiteMove::sites()))
         .filter(BackupPlan::site_id.is_in(Server::database_site_ids()))
         .filter(BackupPlan::site_id.is_in(Site::work_ids()))
         .filter(BackupPlan::every.ne(BackupEvery::Off))
@@ -61,7 +62,7 @@ pub async fn start_due() -> laravel::Result<()> {
 /// The locks make a second scheduler wait, and then find that the next test is in the future.
 async fn start_one(site_id: u64) -> laravel::Result<()> {
     db::transaction(async |_| {
-        let Some(site) = locked(site_id).await? else {
+        let Some(site) = backups::lock_for_schedule(site_id).await? else {
             return Ok(());
         };
         let Some(mut plan) = plan_of(site.id).await?.filter(|plan| plan.every != BackupEvery::Off) else {
@@ -249,6 +250,7 @@ pub async fn after_job(id: u64) -> laravel::Result<()> {
 pub async fn start_now(user: &User, site: &Site) -> laravel::Result<()> {
     let restore = db::transaction(async |_| {
         let site = locked(site.id).await?.or_abort(404)?;
+        crate::actions::site_move::check(&site, "test").await?;
         let Some(backup) = newest(&site).await? else {
             invalid!(test => "There is no complete backup to test yet.");
         };
@@ -497,21 +499,6 @@ pub(super) async fn in_the_way(server_id: u64, test: &BackupRestore) -> laravel:
         .filter((here & (db::exists(deploy) | other_work | redis)) | db::exists(php))
         .exists()
         .await
-}
-
-pub(super) async fn make_way_for_restore(
-    remote: &dyn Remote,
-    server_id: u64,
-    restore: &BackupRestore,
-) -> laravel::Result<()> {
-    if BackupRestore::query()
-        .filter(BackupRestore::id.eq(restore.id) & not_waiting_for_change())
-        .exists()
-        .await?
-    {
-        make_way(remote, &[server_id]).await?;
-    }
-    Ok(())
 }
 
 /// Stops the tests on these servers for something that goes first. They wait, and run again. One that cannot be

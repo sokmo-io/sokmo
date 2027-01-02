@@ -16,7 +16,7 @@ use sokmo_engine::job::{JobProblem, JobState, JobStatus};
 use super::php_versions::{self, News};
 use super::{agent_updates, server_builds};
 use crate::jobs::ChangeComposer;
-use crate::models::{AuditLog, Server, ServerComposer, SiteBuild, User};
+use crate::models::{AuditLog, Server, ServerComposer, SiteBuild, SiteMove, User};
 use crate::services::jobs::{self, Next, Start};
 use crate::services::remote::Remote;
 use crate::support::writes::won;
@@ -65,6 +65,7 @@ pub async fn newest() -> Option<String> {
 pub async fn change(user: &User, server: &Server, wanted: Wanted<'_>) -> laravel::Result<()> {
     db::transaction(async |_| {
         let server = Server::query().lock_for_update().find_or_fail(server.id).await?;
+        super::site_move::check_server(server.id, "composer").await?;
         if let Some(reason) = php_versions::away(&server).or_else(|| server_builds::cannot_build(&server, false)) {
             invalid!(composer => reason);
         }
@@ -146,7 +147,7 @@ pub async fn advance(remote: &dyn Remote, server_id: u64) -> laravel::Result<Nex
     if row.job_id.is_some() {
         return Box::pin(follow(remote, &row, &server)).await;
     }
-    if building(server_id).await? {
+    if must_wait(server_id).await? {
         return Ok(Next::Later);
     }
     match Box::pin(send(remote, &row, server)).await? {
@@ -158,8 +159,9 @@ pub async fn advance(remote: &dyn Remote, server_id: u64) -> laravel::Result<Nex
     }
 }
 
-async fn building(server_id: u64) -> laravel::Result<bool> {
-    SiteBuild::running_on(server_id).exists().await
+async fn must_wait(server_id: u64) -> laravel::Result<bool> {
+    let moving = SiteMove::open().filter(SiteMove::involving(&[server_id]));
+    Ok(SiteBuild::running_on(server_id).exists().await? || moving.exists().await?)
 }
 
 /// The change that this worker read. After it ended, a person can ask for another one in the same row.
@@ -175,7 +177,7 @@ async fn claim(row: &ServerComposer) -> laravel::Result<Option<Uuid>> {
     let mine = || ServerComposer::query().filter(ServerComposer::id.eq(row.id) & ServerComposer::job_id.eq(job));
     let claimed = db::transaction(async |_| {
         Server::query().lock_for_update().find_or_fail(row.server_id).await?;
-        if building(row.server_id).await? {
+        if must_wait(row.server_id).await? {
             return Ok(false);
         }
         let waiting = this_wish(row).filter(ServerComposer::job_id.is_null());

@@ -134,6 +134,7 @@ pub async fn start(user: &User, site: &Site) -> laravel::Result<SitePasswordChan
             .get()
             .await?;
         let mut site = site.lock_for_work(site.team_id).await?;
+        crate::actions::site_move::check(&site, "password").await?;
         let find = |id: u64| servers.iter().find(|server| server.id == id);
         let server = find(site.server_id).or_abort(409)?;
         let host = match site.database_server_id {
@@ -178,6 +179,7 @@ pub async fn start(user: &User, site: &Site) -> laravel::Result<SitePasswordChan
 
 /// Make just this parked change due. The worker still has to claim it and lock the site.
 pub async fn retry(site: &Site, change_id: u64) -> laravel::Result<()> {
+    super::site_move::check(site, "password").await?;
     let ready = db::transaction(async |_| {
         let mut change = SitePasswordChange::query()
             .filter(SitePasswordChange::site_id.is_in(Site::work_ids()))

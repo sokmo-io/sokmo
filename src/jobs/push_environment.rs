@@ -6,6 +6,7 @@ use laravel::db;
 use laravel::model::{create, update};
 use laravel::queue::{Queueable, job};
 use laravel::str::Uuid;
+use laravel::time::ToSpan;
 use serde_json::json;
 use sokmo_engine::{DeployOptions, SiteTarget, agent};
 
@@ -101,6 +102,16 @@ impl PushEnvironment {
             else {
                 return Ok(None);
             };
+            if crate::actions::site_move::reason(&site).await?.is_some() {
+                Self {
+                    site_id: site.id,
+                    environment_id: self.environment_id,
+                }
+                .dispatch()
+                .delay(1.minutes())
+                .await?;
+                return Ok(None);
+            }
             // Jobs queued before the migration carried only the site's id. A newer save wins.
             if self.environment_id.is_nil() {
                 if site.environment_id.is_some()

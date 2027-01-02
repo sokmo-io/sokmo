@@ -475,7 +475,7 @@ pub async fn take_next_name(
         let Some(mut latest) = lock_for_rename(site).await? else {
             return Ok(None);
         };
-        let here = Site::query().filter(Site::server_id.eq(latest.server_id));
+        let here = sites::reserving_names(latest.server_id);
         let mut taken = reserved_names(latest.server_id, here, true).await?;
         taken.extend(tried.databases.iter().chain(&tried.users).cloned());
         if change_user {

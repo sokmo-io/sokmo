@@ -18,6 +18,7 @@ use crate::support::writes::boxed_transaction;
 /// server is slow, because other upkeep comes after this.
 pub async fn take_app_keys(connection: &Connection, server: &Server) -> laravel::Result<()> {
     let sites = Site::for_work()
+        .filter(Site::id.is_not_in(crate::models::SiteMove::sites()))
         .filter(Site::server_id.eq(server.id) & Site::current_release_id.is_not_null())
         .order_by(Site::id)
         .get()
@@ -156,6 +157,7 @@ async fn keep_app_key(site: &Site, there: &KeyThere) -> laravel::Result<(Site, b
         .lock_for_update()
         .first_or_fail()
         .await?;
+    crate::actions::site_move::check(&latest, "app_key").await?;
     if about_app_key(&latest) != about_app_key(site) {
         return Ok((latest, false));
     }

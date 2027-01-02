@@ -34,6 +34,32 @@ to its key. The panel keeps memory for itself when it works out the limits of th
 
 ## Server access
 
+**While a site moves.** Sokmo refuses new SSH grants. Removing a grant, a key or a team member still raises the site's
+key version and queues an update for the current server. Upkeep retries any pending update during the move.
+A configured agent that can change keys may do so even when other features need a newer version. A reply
+from the previous server cannot mark the new one as up to date. Changing a whole server's project only changes how
+the panel groups it and its sites, so that stays available. A working agent's report clears an earlier error
+even when tuning needs repair. The repair waits for the move to end.
+
+A move takes the release lock, then the restart lock. Queue commands hold the restart lock from their last
+check until the server answers. Each server can take part in one move at a time. Neither server can change its
+pinned host key during the move. Maintenance checks again just before sending a command. New sites, personal
+logins and setup retries leave the incoming site's names free. A queued backup or restore follows the managed
+database. If the app has left that database, the queued work ends before it can interrupt a restore test.
+Recovery of a missing database stays tied to the server where its absence was confirmed.
+
+Upkeep corrects PHP settings, versions and extensions only for sites still on the reporting server, after any
+move ends. Neither server can start removing a PHP version during the move. Removal of a site checks both
+server assignments again under lock. If visitors need a replacement, removal waits for the server to apply it.
+Visitor changes check the hold again after connecting, under the server lock, before saving the choice.
+
+The retry clocks for a waiting setup and an uncertain push start again when the move ends. Restoring a panel
+backup calls off known open moves and leaves unfamiliar states alone. The scan for missed builds skips moving
+sites and checks them again after the move. A new GitHub delivery keeps the moving site on its list of pending
+builds until it can queue the deploy. A job already in the queue can hand the delivery to a fresh delayed job
+before it ends.
+The panel keeps pending deliveries until they have been scheduled.
+
 The server row selects a single SSH identity. Existing rows default to `root`. Provisioning ends with agent enrollment, also available as an audited owner/admin action on ready servers. Both connections use the same pinned host key. The panel stages an encrypted Ed25519 key per server, checks the agent version over the new connection, registers each site, retires its old bootstrap key and saves `ssh_user = sokmo`. A failed switch keeps root selected and reports the error. Enrollment and upgrades enforce key-only SSH, restrict forwarding, set login and keepalive timeouts and limit how many open sign-ins one address can have. The agent checks that root public key authentication remains enabled, sets root login to keys only unless an administrator already set `PermitRootLogin no`, and leaves `MaxAuthTries` to the administrator.
 
 The SSH login runs the health scripts directly. It may run `/usr/bin/dash` as any member of `sokmo-sites`, which deliberately gives the panel control of all managed sites. Each managed account retains a private primary group. The agent can run only `/usr/sbin/sokmo-agent` (the signed `sokmo-agent` package from apt.sokmo.io) as root. Its typed operations validate site settings, derive paths and unit names, and serialize changes under `/run/sokmo-agent.lock`. From 0.16.0 `unit <id> restart`, `start` and `stop` wait for systemd without that lock, because a worker may need 150 seconds. They keep only `/run/sokmo-site-<id>.lock`, which every command that changes the units of the same site takes first. From 0.22.0 `site apply` and `site remove` do the same while the workers stop. An apply has saved everything by then. A removal takes the lock again afterwards and reads everything again; until then its record keeps the port, the user and the folder of the site. Some waits still hold up the other sites: the web unit of a site that gets another port (and its workers too, when that unit does not restart), the workers that stop when Horizon is turned on, and the removal of a site that shares its account, answers strangers, still owes a restart or has an unfinished change. When a busy PHP site needs a new pool after an agent update or a change in its share of memory, [the next count](#php-on-a-server) tries again every five minutes. A root-only registry in `/var/lib/sokmo/sites/<id>.json` binds the UID, public ID, slug, hostnames, port and service settings. PostgreSQL uses the same ownership mark on both paths. Journal queries combine the site UID with trusted unit names or the scheduler tag.
@@ -619,7 +645,7 @@ The rule: **an older panel leaves an unknown name as it is, and does nothing bec
 deletes or ends something for a name that it does not know.
 
 - **A name that is only shown** (a reason, a provider): the page opens and says that this version does not know it.
-- **A status of work:** the work counts as busy, so nothing else starts beside it.
+- **A status of work:** the work counts as busy, so nothing else starts beside it. A site move holds the site and both servers until it finishes or is called off, and waiting work then looks up the site’s server again.
 - **A kind that chooses what to do:** that row is left out, and the other rows go on.
 - **A role or a permission:** it allows nothing.
 

@@ -61,9 +61,9 @@ pub async fn refresh(connection: &Connection, server: &Server) -> laravel::Resul
     let status = php_versions::status(connection).await?;
     let jobs = php_versions::asked(connection, &given_up).await;
     remember(server.id, &status).await?;
-    php_versions::correct(server.id, &status, asked_at, &jobs).await?;
-    follow(server.id, &status, asked_at, &jobs).await?;
-    if !php_versions::settle_ended(&given_up, &status, &jobs).await? {
+    let versions = php_versions::correct(server.id, &status, asked_at, &jobs).await?;
+    let extensions = follow(server.id, &status, asked_at, &jobs).await?;
+    if !php_versions::settle_ended(server.id, &given_up, &status, &jobs).await? || !versions || !extensions {
         return Ok(());
     }
     // Last, so that the next look tries again what failed here.
@@ -113,8 +113,23 @@ pub(super) fn reported(has: &sokmo_engine::php::SiteExtensions) -> ChosenExtensi
     }
 }
 
+/// Recheck placement under the same site lock that starts a move.
+pub(super) async fn for_correction(server_id: u64, id: u64) -> laravel::Result<Option<Site>> {
+    let site = Site::query()
+        .filter(Site::server_id.eq(server_id) & Site::runtime.eq(Runtime::Php))
+        .lock_for_update()
+        .find(id)
+        .await?;
+    if let Some(site) = &site
+        && super::site_move::reason(site).await?.is_some()
+    {
+        return Ok(None);
+    }
+    Ok(site)
+}
+
 /// The server decides when the two differ, such as after a change whose end the panel never heard of.
-async fn follow(server_id: u64, status: &PhpStatus, asked_at: Timestamp, jobs: &AskedJobs) -> laravel::Result<()> {
+async fn follow(server_id: u64, status: &PhpStatus, asked_at: Timestamp, jobs: &AskedJobs) -> laravel::Result<bool> {
     let has = |id: u64| {
         let known = php_versions::extensions_of(status, id).flatten();
         known.map(reported).unwrap_or_default()
@@ -136,15 +151,14 @@ async fn follow(server_id: u64, status: &PhpStatus, asked_at: Timestamp, jobs: &
         .filter(own & (Site::php_extensions.is_not_null() | Site::id.is_in(known.clone())))
         .get()
         .await?;
+    let mut all = true;
     for id in some.iter().filter(|site| differs(site)).map(|site| site.id) {
-        db::transaction(async |_| {
-            let mut site = Site::query().lock_for_update().find_or_fail(id).await?;
-            if php_versions::known_better(id, asked_at).await? {
-                return Ok(());
-            }
-            // Somebody else can have been here since.
-            if !differs(&site) {
-                return Ok(());
+        all &= db::transaction(async |_| {
+            let Some(mut site) = for_correction(server_id, id).await? else {
+                return Ok(false);
+            };
+            if !differs(&site) || php_versions::known_better(id, asked_at).await? {
+                return Ok(true);
             }
             let has = has(id).now();
             let ended = ending(&site, CLOCK_MINUTES).map(|ended| ended.without(has.on));
@@ -156,11 +170,12 @@ async fn follow(server_id: u64, status: &PhpStatus, asked_at: Timestamp, jobs: &
                 php_extensions: Some(has).filter(|has| !has.on.is_empty()).map(Json)
             })
             .await?;
-            php_versions::worked_after_all(&site, status, jobs).await
+            php_versions::worked_after_all(&site, status, jobs).await?;
+            Ok(true)
         })
         .await?;
     }
-    Ok(())
+    Ok(all)
 }
 
 /// Keeps what the server said last. Only [`refresh`] compares all of it with the sites, so only that counts as

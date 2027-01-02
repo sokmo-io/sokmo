@@ -36,7 +36,7 @@ impl Turn {
     const AFTER_LOST_WRITE: i64 = 90;
 
     // Not `Lock::get`: it gives the lock back when the request ends early, and the server is still busy then.
-    pub(super) async fn take(site: &Site) -> laravel::Result<Self> {
+    pub(crate) async fn take(site: &Site) -> laravel::Result<Self> {
         let lock = cache::lock(&format!("site:restart:{}", site.id), Self::MINUTES.minutes())?;
         if !lock.acquire().await? {
             return Err(RestartBusy.into());

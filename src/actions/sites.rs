@@ -33,7 +33,7 @@ use crate::actions::{
 use crate::jobs::{RemoveSite, SetUpSite};
 use crate::models::{
     AuditLog, BuildsOn, DaemonKind, PHP_PROGRAM, ProgramState, Project, Runtime, Server, ServerDatabase, ServerStatus,
-    SetupStatus, Site, SitePolicy, StatusPage, Team, User, VisitorAnswer,
+    SetupStatus, Site, SiteMove, SitePolicy, StatusPage, Team, User, VisitorAnswer,
 };
 use crate::services::dns::Resolver;
 use crate::support::site_name;
@@ -180,6 +180,13 @@ pub(crate) fn can_share(server: &Server, site: &Site) -> bool {
         && site.setup_status == crate::models::SetupStatus::Ok
 }
 
+pub(super) fn reserving_names(server_id: u64) -> db::Builder<Site> {
+    let incoming = SiteMove::open()
+        .filter(SiteMove::to_server_id.eq(server_id))
+        .select_column(SiteMove::site_id);
+    Site::query().filter(Site::server_id.eq(server_id) | Site::id.is_in(incoming))
+}
+
 pub(crate) fn reserved_on_server(sites: &[Site]) -> Vec<String> {
     let mut names: Vec<_> = sites
         .iter()
@@ -210,6 +217,7 @@ pub(crate) async fn changes_wait(site: &mut Site) -> laravel::Result<()> {
 const FIRST_PORT: i32 = 8001;
 
 pub async fn retry_setup(user: &User, site: Site) -> laravel::Result<()> {
+    crate::actions::site_move::check(&site, "setup").await?;
     if let Some(reason) = site.finish_removal() {
         invalid!(setup => reason);
     }
@@ -504,7 +512,7 @@ async fn save(user: &User, team_id: u64, input: NewSite) -> laravel::Result<(Sit
                 None => invalid!(project_id => "Choose one of your projects."),
             },
         };
-        let existing = server.sites().get().await?;
+        let existing = reserving_names(server.id).get().await?;
         check_name(team_id, None, &input.name, &existing).await?;
         check_hostnames(
             None,
@@ -519,7 +527,7 @@ async fn save(user: &User, team_id: u64, input: NewSite) -> laravel::Result<(Sit
 
         let port = match input.port {
             Some(port) => port,
-            None => match first_free_port(&existing) {
+            None => match first_free_port(server.id, &existing) {
                 Some(port) => port,
                 None => invalid!(server_id => "This server has no free port left for another site."),
             },
@@ -541,6 +549,7 @@ async fn save(user: &User, team_id: u64, input: NewSite) -> laravel::Result<(Sit
             let Some(source) = existing.iter().find(|site| site.public_id == id && can_share(&server, site)) else {
                 invalid!(share_with => "Choose a Linux user of this server, or make a new one.");
             };
+            super::site_move::check(source, "share_with").await?;
             if input.user_name.is_some() {
                 invalid!(user_name => "Choose a new user or an existing one, not both.");
             }
@@ -726,8 +735,12 @@ pub(crate) fn check_port(port: i32) -> laravel::Result<()> {
     Ok(())
 }
 
-pub(super) fn first_free_port(existing: &[Site]) -> Option<i32> {
-    let used: HashSet<i32> = existing.iter().map(|site| site.port).collect();
+pub(super) fn first_free_port(server_id: u64, existing: &[Site]) -> Option<i32> {
+    let used: HashSet<i32> = existing
+        .iter()
+        .filter(|site| site.server_id == server_id)
+        .map(|site| site.port)
+        .collect();
     (FIRST_PORT..=i32::from(u16::MAX)).find(|port| !used.contains(port) && check_port(*port).is_ok())
 }
 
@@ -791,6 +804,18 @@ async fn takes_its_place(site: &Site, wish: Wish) -> laravel::Result<Checked> {
     }
 }
 
+async fn lock_for_removal(asked: &Site, servers: &[Server]) -> laravel::Result<Site> {
+    let site = asked.lock_for_work(asked.team_id).await?;
+    let missing = site
+        .database_server_id
+        .is_some_and(|id| !servers.iter().any(|server| server.id == id));
+    if site.server_id != asked.server_id || site.database_server_id != asked.database_server_id || missing {
+        invalid!(confirmation => "The site or its database changed servers. Reload the site and confirm removal again.");
+    }
+    super::site_move::check(&site, "confirmation").await?;
+    Ok(site)
+}
+
 /// `instead` takes the place of a site that visitors without a site get, see [`server_visitors`].
 /// `copy` names the second database that the person saw: a restore keeps one, and it goes with the first.
 pub async fn remove(
@@ -824,7 +849,7 @@ pub async fn remove(
             .iter()
             .find(|server| server.id == site.server_id)
             .or_abort(404)?;
-        let mut site = site.lock_for_work(app.team_id).await?;
+        let mut site = lock_for_removal(site, &servers).await?;
         if confirmation != site.name {
             invalid!(confirmation => "Enter the site name to confirm.");
         }
@@ -890,8 +915,11 @@ pub async fn remove(
             invalid!(confirmation => "Switch the server to the Sokmo agent before removing this site.");
         }
         server_removal::check_logins(&servers, std::slice::from_ref(&site), logins)?;
-        if instead.is_none() && !VisitorAnswer::by_site(site.id).await?.is_empty() {
-            invalid!("instead.answer" => "Visitors without a site see this one. Choose what they see instead.");
+        if !VisitorAnswer::by_site(site.id).await?.is_empty() {
+            super::site_move::check_server(app.id, "confirmation").await?;
+            if instead.is_none() {
+                invalid!("instead.answer" => "Visitors without a site see this one. Choose what they see instead.");
+            }
         }
         update!(site {
             removing_at: laravel::now(),

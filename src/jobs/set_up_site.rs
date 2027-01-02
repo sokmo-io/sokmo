@@ -15,7 +15,7 @@ use crate::actions::sites::Turn;
 use crate::actions::{
     agent_updates, databases, environments, kept_databases, php_versions, restore_tests, site_changes, site_redis,
 };
-use crate::models::{ActorType, AuditLog, Deployment, Server, ServerStatus, SetupStatus, Site, SiteDatabase};
+use crate::models::{ActorType, AuditLog, Deployment, Server, ServerStatus, SetupStatus, Site, SiteDatabase, SiteMove};
 use crate::services::commands;
 use crate::services::remote::{Connection, Remote};
 use crate::support::redact::Redactor;
@@ -44,7 +44,7 @@ impl SetUpSite {
         if !Box::pin(can_start(&site)).await? {
             return Ok(());
         }
-        let site = match Box::pin(claim(site.server_id, site.id)).await? {
+        let site = match Box::pin(claim(site.server_id, site.id, attempt.number())).await? {
             Claim::Taken(site) => site,
             Claim::Busy => {
                 attempt.release(SetUpSite::AGAIN_SECONDS.seconds());
@@ -109,7 +109,7 @@ enum Claim {
 }
 
 /// Marks the setup as running, unless something else works on the site.
-async fn claim(server_id: u64, site_id: u64) -> laravel::Result<Claim> {
+async fn claim(server_id: u64, site_id: u64, attempt: u32) -> laravel::Result<Claim> {
     boxed_transaction(async || {
         let server = Server::query()
             .filter(Server::id.eq(server_id))
@@ -137,6 +137,9 @@ async fn claim(server_id: u64, site_id: u64) -> laravel::Result<Claim> {
             .await?;
             return Ok(Claim::Over);
         }
+        if site.server_id != server.id {
+            return Ok(Claim::Busy);
+        }
         if deploying
             || switching
             || site.environment_pending_at.is_some()
@@ -148,6 +151,10 @@ async fn claim(server_id: u64, site_id: u64) -> laravel::Result<Claim> {
                     setup_waiting_at: laravel::now()
                 })
                 .await?;
+            }
+            // Retry a short move once. After that recovery has the waiting setup.
+            if attempt > 1 && SiteMove::open().filter(SiteMove::site_id.eq(site_id)).exists().await? {
+                return Ok(Claim::Over);
             }
             return Ok(Claim::Busy);
         }

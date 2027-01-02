@@ -2,9 +2,11 @@ use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
 
-use super::loader_tests::{KEY, live, measure, server};
-use super::{Destination, State, load};
-use crate::models::{KeptDatabase, LoginAccess, Server, ServerMetric, Site, SiteDatabaseLogin, Team, WebServer};
+use super::loader_tests::{KEY, live, measure, refused, server};
+use super::{Destination, Eligibility, State, load};
+use crate::models::{
+    KeptDatabase, LoginAccess, Server, ServerMetric, SetupStatus, Site, SiteDatabaseLogin, Team, WebServer,
+};
 
 async fn destination(site: &Site) -> laravel::Result<Destination> {
     let mut answer = load(site).await?;
@@ -297,5 +299,50 @@ async fn restored_copies_reserve_both_possible_names_until_the_switch_is_known(
     })
     .await?;
     assert!(destination(&site).await?.suggested);
+    Ok(())
+}
+
+/// Nobody can confirm a host key or update an agent during a move, and a key that is taken away has to reach the site.
+#[laravel::test(app = crate::testing::create)]
+async fn both_servers_must_be_able_to_take_ssh_access_away(_app: Application) -> laravel::Result<()> {
+    let team = Team::factory().create().await?;
+    let mut site = live(&team).await?;
+    let mut target = server(&team, 2).await?;
+    measure(&target, 20_i64 << 30).await?;
+    let mut source = Server::find_or_fail(site.server_id).await?;
+    let key = source.host_key.clone();
+    assert!(key.is_some());
+
+    update!(source {
+        host_key: None::<String>
+    })
+    .await?;
+    refused(&site, "is not confirmed").await?;
+    update!(source { host_key: key.clone() }).await?;
+    update!(target {
+        host_key: None::<String>
+    })
+    .await?;
+    blocked(&site, "is not confirmed").await?;
+    update!(target { host_key: key }).await?;
+
+    update!(site {
+        setup_status: SetupStatus::Failed
+    })
+    .await?;
+    update!(source {
+        agent_version: "0.14.0"
+    })
+    .await?;
+    refused(&site, "did not finish").await?;
+    update!(source {
+        agent_version: "0.17.0"
+    })
+    .await?;
+    update!(target {
+        agent_version: "0.17.0"
+    })
+    .await?;
+    assert!(matches!(load(&site).await?.site, Eligibility::AskOwner { .. }));
     Ok(())
 }

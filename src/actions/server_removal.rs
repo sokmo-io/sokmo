@@ -62,6 +62,7 @@ pub async fn remove(
             .or_abort(404)?
             .clone();
         server.ensure_removable()?;
+        super::site_move::check_server(server.id, "server").await?;
         if !server.known() { invalid!(server => Server::UNKNOWN); }
         let sites = Site::query()
             .filter(Site::server_id.eq(server.id) | Site::database_server_id.eq(server.id))

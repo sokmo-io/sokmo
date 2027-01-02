@@ -166,6 +166,9 @@ async fn sync_over(connection: &Connection, server: &mut Server, site: &Site, no
     may_take_keys(server)?;
     // The agent first: an update can take minutes, and the list must be read after it.
     let needs = agent_for(site);
+    if let Some(version) = agent_updates::keys_during_move(connection, server, needs).await? {
+        return send_keys(connection, Some(version), site).await;
+    }
     let version = if now {
         agent_updates::keep_current_now(connection, server, needs).await?
     } else {
@@ -211,6 +214,9 @@ async fn send_keys(connection: &Connection, agent: Option<(u64, u64, u64)>, targ
     // applied, so if a later change was applied meanwhile this list is ignored, never applied
     // over it.
     let site = Site::find_or_fail(target.id).await?;
+    if site.server_id != target.server_id {
+        return Ok(0);
+    }
     if agent.is_none_or(|agent| agent < agent_for(&site)) {
         return Err(laravel::Error::msg(
             "The setup of this site did not finish, so no SSH key was changed. Finish the setup first.",
@@ -278,17 +284,7 @@ pub async fn reconcile(
         return Ok(());
     }
 
-    // A grant can come after the look at the agent, and need a newer one.
-    let needs = server.required_agent().await?;
-    let version = match version {
-        Some(found) if found >= needs => Ok(version),
-        _ => agent_updates::keep_current(connection, server).await,
-    };
-    let agent = may_take_keys(server).and_then(|()| {
-        let version = version?;
-        new_enough(server, version)?;
-        Ok(version)
-    });
+    let agent = upkeep_agent(connection, server, version).await;
     let started = std::time::Instant::now();
     for site in behind {
         // Leave two minutes for the last write. Outstanding grants stay pending for the next poll.
@@ -308,4 +304,25 @@ pub async fn reconcile(
         }
     }
     Ok(())
+}
+
+async fn upkeep_agent(
+    connection: &Connection,
+    server: &mut Server,
+    version: Option<(u64, u64, u64)>,
+) -> laravel::Result<Option<(u64, u64, u64)>> {
+    may_take_keys(server)?;
+    // A grant can come after the look at the agent, and need a newer one.
+    let needs = server.required_agent().await?;
+    let version = match version {
+        Some(found) if found >= needs => version,
+        _ => {
+            if let Some(found) = agent_updates::keys_during_move(connection, server, agent::REQUIRED_AGENT).await? {
+                return Ok(Some(found));
+            }
+            agent_updates::keep_current(connection, server).await?
+        }
+    };
+    new_enough(server, version)?;
+    Ok(version)
 }

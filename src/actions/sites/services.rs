@@ -32,6 +32,7 @@ pub async fn restart_for(
     site: &Site,
     kinds: &[DaemonKind],
 ) -> laravel::Result<Vec<Restarted>> {
+    crate::actions::site_move::ensure_idle(site).await?;
     if !may_restart(user).await? {
         return Err(laravel::Error::msg("too many restarts. Try again in a minute."));
     }
@@ -46,10 +47,24 @@ pub(crate) async fn restart_alone(
     go_on: bool,
 ) -> laravel::Result<Vec<Restarted>> {
     let mut turn = Turn::take(site).await?;
+    let result = restart_units(remote, site, kinds, go_on, &mut turn).await;
+    turn.give_back().await;
+    result
+}
+
+async fn restart_units(
+    remote: &dyn Remote,
+    site: &Site,
+    kinds: &[DaemonKind],
+    go_on: bool,
+    turn: &mut Turn,
+) -> laravel::Result<Vec<Restarted>> {
+    let site = &Site::for_job(site.id).await?.ok_or_else(|| laravel::abort(404))?;
+    crate::actions::site_move::ensure_idle(site).await?;
     let mut done = Vec::new();
     for kind in kinds {
         let state = if done.is_empty() || turn.keep().await.unwrap_or(false) {
-            Box::pin(restart(remote, site, *kind, &mut turn)).await
+            Box::pin(restart(remote, site, *kind, turn)).await
         } else {
             Err(RestartBusy.into())
         };
@@ -59,7 +74,6 @@ pub(crate) async fn restart_alone(
             break;
         }
     }
-    turn.give_back().await;
     Ok(done)
 }
 

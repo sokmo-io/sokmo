@@ -130,6 +130,7 @@ fn decide(
 }
 
 pub async fn save(user: &User, site: &Site, changes: Changes) -> laravel::Result<Site> {
+    super::site_move::check(site, "build").await?;
     let (mut read, mut asked) = (None, None);
     if changes.builds_on == Some(BuildsOn::Server) && site.builds_on != BuildsOn::Server && site.runtime == Runtime::Php
     {
@@ -145,6 +146,10 @@ pub async fn save(user: &User, site: &Site, changes: Changes) -> laravel::Result
     let saved = Box::pin(db::transaction(async |_| {
         let server = Server::query().lock_for_update().find_or_fail(site.server_id).await?;
         let mut site = Site::query().lock_for_update().find_or_fail(site.id).await?;
+        crate::actions::site_move::check(&site, "build").await?;
+        if site.server_id != server.id {
+            invalid!(build => "The site moved to another server. Reload the page and save again.");
+        }
         if site.runtime != Runtime::Php {
             invalid!(build => ONLY_PHP);
         }

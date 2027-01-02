@@ -461,6 +461,7 @@ async fn a_setting_that_waits_for_a_restart_is_not_told_as_the_one_in_use(app: A
 
 #[derive(Clone, Copy)]
 enum Change {
+    Move(u64),
     Table,
     Environment,
     Setup,
@@ -471,6 +472,9 @@ impl Change {
     async fn make(self, site: u64) -> laravel::Result<()> {
         let mut site = Site::find_or_fail(site).await?;
         match self {
+            Self::Move(server_id) => {
+                update!(site { server_id }).await?;
+            }
             Self::Table => {
                 let environment = support::own_environment(&site, "DB_QUEUE_FAILED_TABLE=dead_jobs").await?;
                 update!(site {
@@ -598,6 +602,29 @@ async fn without_a_database_program_there_is_nothing_to_look_into(app: Applicati
         .json(json!({"action":"flush"}))
         .await
         .assert_invalid(&["queue"]);
+    assert!(runner.keys().is_empty());
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_queue_command_stops_when_the_site_moved_while_connecting(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let site = queue_site(&team, Runtime::Rust, "QUEUE_CONNECTION=redis").await?;
+    let to = app::models::Server::factory().recycle(&team).create().await?;
+    let remote = support::FakeRemote::new();
+    let runner = remote.runner();
+    let meanwhile = SavesMeanwhile {
+        remote,
+        site: site.id,
+        change: Change::Move(to.id),
+    };
+    app.swap_as(std::sync::Arc::new(meanwhile) as std::sync::Arc<dyn app::services::remote::Remote>);
+    app.post(format!("/sites/{}/queue", site.public_id))
+        .acting_as(&user)
+        .json(json!({"action":"flush"}))
+        .await
+        .assert_invalid(&["queue"]);
+    assert_eq!(Site::find_or_fail(site.id).await?.server_id, to.id);
     assert!(runner.keys().is_empty());
     Ok(())
 }

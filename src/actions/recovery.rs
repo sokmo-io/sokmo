@@ -132,6 +132,7 @@ pub(super) async fn missing_messages(mut missing: HashSet<Message>) -> laravel::
 /// The page calls these failed already, so they may not happen later.
 async fn late_domain_changes() -> laravel::Result<()> {
     let late = SiteDomainChange::query()
+        .filter(SiteDomainChange::site_id.is_not_in(crate::models::SiteMove::sites()))
         .filter(SiteDomainChange::known_names())
         .filter(SiteDomainChange::site_id.is_in(Server::site_ids()))
         .filter(SiteDomainChange::state.eq(DomainChangeState::Queued))
@@ -302,6 +303,7 @@ async fn end_lost(deployment: &Deployment) -> laravel::Result<bool> {
 async fn send_waiting_changes() -> laravel::Result<()> {
     let sites = Server::setup_sites()
         .filter(Site::known_runtime())
+        .filter(Site::id.is_not_in(crate::models::SiteMove::sites()))
         .filter(Site::setup_waiting_at.lt(laravel::now().minus(1.minutes())))
         .filter(Site::setup_status.is_in(SetupStatus::RESTING))
         .get()
@@ -321,6 +323,7 @@ async fn lost_setups() -> laravel::Result<usize> {
     db::transaction(async |_| {
         let gone = Server::setup_sites()
             .filter(Site::known_runtime())
+            .filter(Site::id.is_not_in(crate::models::SiteMove::sites()))
             .filter(Site::setup_waiting_at.lt(waiting_cutoff) & Site::setup_status.is_in(SetupStatus::KNOWN))
             .lock_for_update()
             .skip_locked()
@@ -387,6 +390,7 @@ async fn lost_environments() -> laravel::Result<usize> {
         let redis = SiteRedisChange::open().filter(SiteRedisChange::step.ne(RedisStep::Setup));
         held.extend(redis.pluck(SiteRedisChange::site_id).await?);
         let mut lost = Server::work_sites()
+            .filter(Site::id.is_not_in(crate::models::SiteMove::sites()))
             .filter(Site::known_runtime())
             .filter(Site::environment_pending_at.lt(cutoff) & Site::id.is_not_in(held))
             .lock_for_update()

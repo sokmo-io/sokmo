@@ -24,7 +24,7 @@ use sokmo_mcp::{
 use crate::actions;
 use crate::actions::backup_coverage::{Coverage, Of, SiteCoverage};
 use crate::actions::database_answers::SiteDatabaseStopped;
-use crate::actions::deployments::{Actor, NotSetUp, ReleaseChanged, RollbackRefused, SiteBusy};
+use crate::actions::deployments::{Actor, SiteBusy};
 use crate::actions::server_builds::{self, Help};
 use crate::actions::site_look::WhereItStops;
 use crate::actions::what_changed::WhatChanged;
@@ -40,6 +40,7 @@ use crate::services::site_data::{JobId, QueueAction};
 use crate::services::step_log::plain_output;
 use crate::support::redact::Redactor;
 use crate::support::writes::once;
+use deployments::queue_error;
 
 mod arrival;
 mod builds;
@@ -338,25 +339,6 @@ async fn build_commit(site: &Site, sha: &str, actor: Actor<'_>) -> Result<larave
     Ok(server_builds::deploy(site, head, Trigger::Mcp, actor).await)
 }
 
-/// Maps the errors of queueing a deploy: a busy site is a conflict the agent can wait out.
-fn queue_error(error: laravel::Error) -> PanelError {
-    if error.is::<SiteBusy>() {
-        PanelError::Conflict(
-            "Wait for the active deploy, setup, command or switch of its database to finish. Follow deploys with deploy_log.".to_owned(),
-        )
-    } else if error.is::<NotSetUp>()
-        || error.is::<ReleaseChanged>()
-        || error.is::<server_builds::NewerCommit>()
-        || error.is::<server_builds::SiteChanged>()
-    {
-        PanelError::Conflict(error.to_string())
-    } else if error.is::<RollbackRefused>() {
-        PanelError::InvalidInput(error.to_string())
-    } else {
-        internal(error)
-    }
-}
-
 /// The kept releases of a site, newest first.
 async fn kept_releases(site: &Site) -> Result<Vec<Release>> {
     actions::releases::kept(site).await.map_err(internal)
@@ -514,6 +496,9 @@ async fn authorized_site(call: &Call, caller: &Caller, site_id: i64, deploy: boo
     .map_err(internal)?;
     if !allowed {
         return Err(PanelError::Denied);
+    }
+    if deploy {
+        actions::site_move::ensure_idle(&site).await.map_err(queue_error)?;
     }
     Ok(site)
 }
@@ -771,6 +756,7 @@ impl PanelApi for Panel {
     async fn create_database(&self, caller: &Caller, site_id: i64) -> Result<sokmo_mcp::DatabaseQueued> {
         self.context.clone().scope(async {
             let (user, site) = managed_site(&self.call, caller, site_id).await?;
+            actions::site_move::ensure_idle(&site).await.map_err(queue_error)?;
             if site.server.team_id != site.team_id || site.server.known_status() != ServerStatus::Ready
                 || site.server.switch_holds_work() || site.removing() || site.revoking_database()
                 || actions::php_versions::site_busy(&site).await.map_err(internal)?
@@ -896,6 +882,7 @@ impl PanelApi for Panel {
             .clone()
             .scope(async move {
                 let (user, site) = managed_site(&self.call, caller, input.site_id).await?;
+                actions::site_move::ensure_idle(&site).await.map_err(queue_error)?;
                 let change = UpdateEnvironment {
                     key: input.key,
                     value: input.value,

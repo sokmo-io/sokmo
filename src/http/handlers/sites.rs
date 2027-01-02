@@ -819,6 +819,7 @@ pub async fn update(
     let reconfigure = boxed_transaction(async || {
         let server = Server::query().lock_for_update().find_or_fail(site.server_id).await?;
         site = Site::query().lock_for_update().find_or_fail(site.id).await?;
+        crate::actions::site_move::check(&site, "domain").await?;
         Team::lock(site.team_id).await?;
 
         // A Laravel PHP site listens on a socket.

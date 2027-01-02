@@ -754,7 +754,8 @@ pub(super) async fn only_building(site: &Site) -> laravel::Result<bool> {
 /// Whether something else than a deploy holds the site. Its setup shares the lock: it writes the units and
 /// `.env` a deploy relies on.
 pub(super) async fn site_taken(server: &Server, site: &Site) -> laravel::Result<bool> {
-    Ok(server.known_status() != ServerStatus::Ready
+    Ok(site.server_id != server.id
+        || server.known_status() != ServerStatus::Ready
         || server.switch_holds_work()
         || site.environment_pending_at.is_some()
         || site.removing()
@@ -819,6 +820,7 @@ async fn enqueue(
             .first_or_fail()
             .await?;
 
+        super::site_move::ensure_idle(&locked).await?;
         if matches!(operation, Operation::Deploy(None) | Operation::Suggested) {
             check_build_place(&locked)?;
         }
