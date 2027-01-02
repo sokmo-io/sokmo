@@ -26,6 +26,7 @@ mod missed_builds;
 mod next_build;
 mod push_history;
 mod push_history_limits;
+mod rare_orders;
 mod recovery;
 mod run_deployment_job;
 mod server_build_claims;

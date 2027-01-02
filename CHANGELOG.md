@@ -15,6 +15,12 @@ If the site or its database would go on one of them, Sokmo says which one and ch
 every 15 seconds, goes on when the server answers, and keeps what you typed
 ([#1446](https://github.com/sokmo-io/sokmo/issues/1446)).
 
+**Your choice stays, and no push is lost.** In some rare cases older code could replace a release that you had put live,
+or a push started no build, for example when you pushed in the seconds after a rollback. Now Sokmo also uses GitHub's
+own time to tell which came first. **Deploy now** offers older code only while that is live
+([#808](https://github.com/sokmo-io/sokmo/issues/808), [#809](https://github.com/sokmo-io/sokmo/issues/809),
+[#810](https://github.com/sokmo-io/sokmo/issues/810)).
+
 **Choosing a server for a new site.** When you ask over MCP, Sokmo still lists every choice and says which servers
 do not answer now. You can choose another or try again later. `list_servers` gives such a server the status
 `unreachable`, and `new_site_refusal` says why a server takes no new site ([#1442](https://github.com/sokmo-io/sokmo/issues/1442)).

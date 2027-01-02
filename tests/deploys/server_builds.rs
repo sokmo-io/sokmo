@@ -30,7 +30,7 @@ pub const FIRST: &str = "1111111111111111111111111111111111111111";
 pub const SECOND: &str = "2222222222222222222222222222222222222222";
 const THIRD: &str = "3333333333333333333333333333333333333333";
 const LINK: &str = "https://codeload.example/acme/shop/legacy.tar.gz/x?token=very-secret";
-const TOKEN: &str = r#"{"token":"ghs_test","expires_at":"2026-12-25T12:00:00Z"}"#;
+pub const TOKEN: &str = r#"{"token":"ghs_test","expires_at":"2026-12-25T12:00:00Z"}"#;
 
 /// A PHP site that serves, on a server whose agent can build.
 pub async fn shop(team: &Team) -> laravel::Result<Site> {

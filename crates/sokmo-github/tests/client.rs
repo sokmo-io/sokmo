@@ -345,7 +345,9 @@ async fn the_code_of_a_commit_comes_from_a_signed_address() {
 #[tokio::test]
 async fn a_branch_names_its_newest_commit() {
     let client = client();
-    client.http().respond(
+    let date = "Sun, 03 Jan 2027 10:00:00 GMT";
+    client.http().respond_at(
+        date,
         200,
         r#"{"name":"next/one","commit":{"sha":"a3f9","commit":{"message":"One\n\nTwo"}}}"#,
     );
@@ -356,6 +358,7 @@ async fn a_branch_names_its_newest_commit() {
 
     let head = client.branch_head(&token, &repo, "next/one").await.unwrap().unwrap();
     assert_eq!((head.sha.as_str(), head.message.as_str()), ("a3f9", "One\n\nTwo"));
+    assert_eq!(head.said_at.as_deref(), Some(date));
     assert_eq!(client.branch_head(&token, &repo, "gone").await.unwrap(), None);
     // An answer that says nothing about the branch is not "no such branch".
     assert!(client.branch_head(&token, &repo, "main").await.is_err());
