@@ -1,3 +1,4 @@
+use laravel::db::Json;
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
@@ -5,8 +6,10 @@ use laravel::time::Timestamp;
 use super::loader_tests::{KEY, live, measure, refused, server};
 use super::{Destination, Eligibility, State, load};
 use crate::models::{
-    KeptDatabase, LoginAccess, Server, ServerMetric, SetupStatus, Site, SiteDatabaseLogin, Team, WebServer,
+    BuildsOn, FoundFrontend, KeptDatabase, LoginAccess, Server, ServerMetric, SetupStatus, Site, SiteDatabaseLogin,
+    Team, WebServer,
 };
+use crate::services::recognise::Library;
 
 async fn destination(site: &Site) -> laravel::Result<Destination> {
     let mut answer = load(site).await?;
@@ -371,5 +374,106 @@ async fn turning_off_new_sites_only_rules_out_the_destination(_app: Application)
     })
     .await?;
     assert!(destination(&site).await?.suggested);
+    Ok(())
+}
+
+fn frontend(library: Library) -> Option<Json<FoundFrontend>> {
+    Some(Json(FoundFrontend {
+        builds: true,
+        library: Some(library),
+        ..FoundFrontend::default()
+    }))
+}
+
+#[laravel::test(app = crate::testing::create)]
+async fn the_agent_must_build_a_site_that_its_server_builds(_app: Application) -> laravel::Result<()> {
+    let team = Team::factory().create().await?;
+    let mut site = live(&team).await?;
+    let mut target = server(&team, 2).await?;
+    measure(&target, 4_i64 << 30).await?;
+    update!(site {
+        frontend_found: frontend(Library::React)
+    })
+    .await?;
+    assert!(destination(&site).await?.suggested, "GitHub Actions builds it");
+    update!(site {
+        builds_on: BuildsOn::Server
+    })
+    .await?;
+    blocked(&site, "too old").await?;
+    update!(target {
+        agent_version: "0.17.0"
+    })
+    .await?;
+    blocked(&site, "too old").await?;
+    update!(site {
+        frontend_found: Some(Json(FoundFrontend::default()))
+    })
+    .await?;
+    assert!(destination(&site).await?.suggested, "It needs no Node.js");
+    update!(site {
+        frontend_found: frontend(Library::React)
+    })
+    .await?;
+    update!(target {
+        agent_version: "0.19.0"
+    })
+    .await?;
+    assert!(destination(&site).await?.suggested);
+    Ok(())
+}
+
+#[laravel::test(app = crate::testing::create)]
+async fn the_server_needs_the_memory_to_build_the_site(_app: Application) -> laravel::Result<()> {
+    let team = Team::factory().create().await?;
+    let mut site = live(&team).await?;
+    let mut target = server(&team, 2).await?;
+    measure(&target, 4_i64 << 30).await?;
+    update!(target {
+        agent_version: "0.19.0"
+    })
+    .await?;
+    update!(site {
+        frontend_found: frontend(Library::Vue),
+        build_memory_mib: 1024
+    })
+    .await?;
+    assert!(destination(&site).await?.suggested, "GitHub Actions builds it");
+    update!(site {
+        builds_on: BuildsOn::Server
+    })
+    .await?;
+    blocked(&site, "web-2 can give a build at most 957 MB.").await?;
+    // Somebody chose what the server can give.
+    update!(site { build_memory_mib: 957 }).await?;
+    assert!(destination(&site).await?.suggested);
+    update!(site {
+        build_memory_mib: None::<i32>
+    })
+    .await?;
+    assert!(destination(&site).await?.suggested, "Nobody knows the memory of web-1");
+    for (ago, mib, fits) in [
+        (4, None, true),
+        (3, Some(957_i64), true),
+        (2, Some(990), true),
+        (1, Some(1440), false),
+        (0, Some(1967), false),
+    ] {
+        create!(ServerMetric {
+            server_id: site.server_id,
+            captured_at: laravel::now().minus(ago.minutes()),
+            mem_total_bytes: mib.map(|mib| mib << 20),
+        })
+        .await?;
+        if fits {
+            assert!(destination(&site).await?.suggested, "{mib:?}");
+        } else {
+            blocked(&site, "web-2 needs more memory to build shop.").await?;
+        }
+    }
+    for found in [frontend(Library::React), Some(Json(FoundFrontend::default())), None] {
+        update!(site { frontend_found: found }).await?;
+        assert!(destination(&site).await?.suggested);
+    }
     Ok(())
 }

@@ -11,6 +11,11 @@
 //! site, with an agent at least as new as the current one. Its site folders and accounts
 //! must leave the site's identity free. The port may be taken, because a move chooses a free one.
 //!
+//! When its server builds the site, the next push is built on the destination. So its agent must be able to
+//! build the app, and its memory must be enough by the rules of the build settings. A server that is small for a
+//! frontend is refused only when the current one is known to be large enough. The build itself installs
+//! Composer and Node.js, and looks at the free disk space and memory of that moment.
+//!
 //! Each measured disk needs room for two copies of the database plus 2 GiB. The database size
 //! must be at most two days old. The newest server reading supplies the least free space and
 //! its time, even when too old to promise a fit. Among possible destinations, including those

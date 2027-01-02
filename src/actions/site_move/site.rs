@@ -2,7 +2,7 @@ use sokmo_engine::database::DatabaseKind;
 
 use super::Eligibility;
 use crate::actions::database_logins::OwnDatabase;
-use crate::actions::deployments::SiteBusy;
+use crate::actions::deployments::{SiteBusy, check_build_place};
 use crate::actions::environments::AppKeyPlace;
 use crate::actions::{database_passwords, environments, php_versions, restore_tests, restores, tuning};
 use crate::models::{Backup, PasswordChangeState, Runtime, Server, SetupStatus, Site, SitePasswordChange};
@@ -72,7 +72,7 @@ pub(super) async fn unfinished(site: &Site, server: &str) -> laravel::Result<Opt
             "The last change to the settings for {name} failed. Check the Environment page."
         )));
     }
-    if site.is_unfamiliar() {
+    if site.is_unfamiliar() || check_build_place(site).is_err() {
         return Ok(Some(format!(
             "Update the panel to check the state of {name} on {server}."
         )));
