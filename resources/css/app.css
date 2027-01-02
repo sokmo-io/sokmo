@@ -1024,6 +1024,11 @@
         text-underline-offset: 2px;
     }
 
+    /* Two quick taps are two taps, so the browser does not wait to see whether they mean zoom. Two fingers still do. */
+    :where(a, button, summary, label, [role='button'], [role='option'], [role='tab']) {
+        touch-action: manipulation;
+    }
+
     h1,
     h2,
     h3 {
@@ -2827,6 +2832,13 @@ html:has(.table-head) {
     }
     :is(button, a, summary, label:has(input)):active {
         opacity: 0.72;
+    }
+    /* The finger is on the whole row, so the whole row answers and not only the name in it. */
+    .stretch-link:active {
+        opacity: 1;
+        &::after {
+            background: var(--color-hover);
+        }
     }
     /* A button that belongs to the field beside it is as tall as the field. */
     .ui-press.beside-field {

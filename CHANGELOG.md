@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**On a phone, a row answers as soon as you press it.** The whole row of a site, a server or a deploy changes colour, not
+only the name in it. Two quick taps on a button no longer zoom the page; two fingers still do
+([#1405](https://github.com/sokmo-io/sokmo/issues/1405)).
+
 **Servers, sites and projects open faster from their lists.** The panel fetches a page when the pointer rests on its
 name, so the click only has to show it. When the sidebar folds, its links stay where they are, and search stands below
 them ([#1402](https://github.com/sokmo-io/sokmo/issues/1402)).
