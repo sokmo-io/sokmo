@@ -11,6 +11,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 Sites already there keep running. MCP still lists the server and shows whether it accepts new sites.
 Turn it back on at any time ([#455](https://github.com/sokmo-io/sokmo/issues/455)).
 
+**Restoring MySQL by hand says where to run it.** The steps for a backup of MySQL or MariaDB now say to sign in to the
+database server as `root`, as those for PostgreSQL do. Without that, the commands ended with "Access denied"
+([#1445](https://github.com/sokmo-io/sokmo/issues/1445)).
+
 **Sheets and messages follow your finger at once.** On a phone you can take a sheet while it still opens, or a message
 while it slides back, and it goes on from where it is instead of jumping. The dialogs for the branch, the health path,
 the main domain and PHP now close as smoothly as the others
