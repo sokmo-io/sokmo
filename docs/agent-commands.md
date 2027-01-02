@@ -14,7 +14,7 @@ The agent does not know which of these called. "Called by" says who does it in o
 
 ## Before any command
 
-- **Root.** The commands of the panel and of the units stop when they do not run as root. They drop every environment variable, set a fixed `PATH` and work from `/`. `build fetch` and `build unpack` are the other way round: they run inside a build, and refuse to run as root. So does `redis mend`, which runs before a Redis starts.
+- **Root.** The commands of the panel and of the units stop when they do not run as root. They drop every environment variable, set a fixed `PATH` and work from `/`. `build fetch` and `build unpack` are the other way round: they run inside a build, and refuse to run as root. So do `redis mend`, which runs before a Redis starts, and `job pack`, which runs in a job that sends a release.
 - **Size.** It reads its input up to a limit and refuses more: 64 KiB, but 1 MiB for `job start`, `build start` and `visitors apply`, and 256 KiB for `site remove` and `db remote`. `journal … follow` and `log … follow` read no input: it stays open for as long as somebody watches.
 - **Form.** Requests are JSON on standard input, except for four commands. `site pg-ca` and `site database-ca` read the certificate itself, `site command` reads the text of the command, and both forms of `build fetch` read one line with an address, at most 8 KiB. An unknown field is refused, and so is input for a command that takes none.
 - **Owner.** `--owner <public ID>` can stand before `unit`, `site owner`, `site remove`, `site prepare`, `site sleep`, `site wake`, `site keys`, `site release`, `site try`, `site command`, `site pg-ca`, `site database-ca`, `db create`, `db login`, `db failures`, `protection apply` and `redis status`. When the number belongs to another site, the command changes nothing and says "The server has another site under this number". Before any other command it is refused. The panel sends it to every agent from 0.17.0 on.
@@ -329,7 +329,7 @@ The jobs [`set_redis` and `remove_redis`](#kinds-of-jobs) change it. [Redis of a
 | Command | Called by | Changes | Checks first | Send twice |
 |---|---|---|---|---|
 | `updates status` | Panel | Counts what waits again when packages changed, and saves the number. Reports the planned restart or that none is planned. Installs nothing | No input. Keeps the old number while a look is at work. Leaves out the restart plan if unreadable | Safe |
-| `updates look` | `sokmo-updates.timer`, every 3 hours, and `configure` | Reads every package source, renews keys of sources that Sokmo set up, saves the result, and reloads PHP sites that an earlier refresh left. Once a day it starts `redis raise` where it is due | Waits for apt's daily work. A lock of its own | Safe |
+| `updates look` | `sokmo-updates.timer`, every 3 hours, and `configure` | Reads every package source, renews keys of sources that Sokmo set up, saves the result, and reloads PHP sites that an earlier refresh left. Once a day it starts `redis raise` where it is due. Removes packed releases that no deploy took for 24 hours | Waits for apt's daily work. A lock of its own | Safe |
 | `updates refresh` | The hook of apt, after each run of dpkg | Reloads PHP sites, and restarts PHP workers and the Redis of sites, that use replaced files or started while packages were installed. Counts what waits | Waits until dpkg is done. A lock of its own | Safe. Only what can still use old files moves |
 | `updates check` | `sokmo-changes.timer`, every 15 minutes | Saves what changed on the server since the last calm state | Waits until dpkg is done. A lock of its own | Safe |
 | `updates restart` | Panel | Like `updates refresh`, and also restarts services with replaced files. Never a database program. From 0.22.0 a successful answer includes `php_sites_starting`, the number of PHP sites left for a later reload | Refused while dpkg works, or while a refresh holds the lock for more than 20 seconds | Safe. Only what can still use old files moves |
@@ -357,21 +357,22 @@ A job runs in a systemd unit of its own and goes on without the panel. [Jobs on 
 | `job clear` | Panel | Removes the temporary database and login that a restore left, in PostgreSQL only. Never a finished copy | The mark of the site's database. That the job is over | Safe. Then it answers that nothing is there |
 | `job run <id>` | The unit of the job | Does the work | Runs only inside that unit, while the job has no result | Refused after the end |
 | `job finish <id> <result>` | The unit of the job, after it ended | Writes the result when the job could not, and cleans up | Runs only inside that unit | Safe. Nothing when there is a result |
+| `job pack <folder>` | The job `send_release`, as the user of the site | Nothing, it reads a release and prints it packed. See [A release for another server](#a-release-for-another-server) | That it does not run as root. That the folder has the mark of a whole release with its own name, before and after. At most 4 GiB and 500,000 files | Safe |
 | `build start` | Panel | The same as `job start`, with `sokmo-build-<id>.service` | The same | The same as `job start` |
 | `build status <id>` | Panel | The same as `job status` | The form of the ID | Safe |
 | `build stop <id>` | Panel | The same as `job stop` | The form of the ID | Safe. A build that is over keeps its result |
 | `build run <id>` | The unit of the build | Does the work | The same as `job run` | Refused after the end |
 | `build finish <id> <result>` | The unit of the build, after it ended | The same as `job finish` | The same as `job finish` | Safe. Nothing when there is a result |
 | `build log <id> <from>` | Panel | Nothing, it reads what the build printed | The form of the ID. No lock | Safe |
-| `build take <id>` | Panel, in a deploy | Nothing, it prints the packed release | The form of the ID, and that it is a plain file. No lock | Safe until `build drop`, or until another build starts more than 24 hours later. After that it fails, and the site has to be built again |
-| `build drop <id>` | Panel, in a deploy | Removes the packed release | The form of the ID. No lock | Safe, no change |
+| `build take <id>` | Panel, in a deploy | Nothing, it prints the packed release | The form of the ID, and that it is a plain file. No lock | Safe until `build drop`, or until the release is more than 24 hours old: the next build or `updates look` removes it then. After that it fails, and the site has to be built or its release sent again |
+| `build drop <id>` | Panel, in a deploy | Removes the packed release, built here or taken from another server | The form of the ID. No lock | Safe, no change |
 | `build fetch` | A step of a build, as the user of builds | Unpacks the code of one commit into the folder of the build | That it does not run as root. That its input is one address of code and nothing else. Each path and link in the archive stays inside. At most 1 GiB and 100,000 files | **Not safe in a folder with other files.** A download that breaks off empties the folder before the next try. Each build has a new folder |
 | `build fetch frontend` | The same, when a later step builds the frontend | The same, also for an app whose `package.json` has a build script | The same | The same |
 | `build unpack` | A step of a build, as the user of builds | Unpacks kept packages from standard input into the folder it runs in | That it does not run as root. Each path and link in the archive stays inside. At most 4 GiB and 1,000,000 files | Fails in a folder that has the files already |
 
 ### Kinds of jobs
 
-The kind is in the JSON of `job start` or `build start`. A kind of the other one is refused. The panel sends all of them. The last column is about a **new** ID, because the same ID never runs twice.
+The kind is in the JSON of `job start` or `build start`. A kind of the other one is refused. The panel sends all of them but `send_release` and `take_release`, which it does not use yet. The last column is about a **new** ID, because the same ID never runs twice.
 
 | Kind | Started with | Changes | Checks first | Again with a new ID |
 |---|---|---|---|---|
@@ -386,5 +387,33 @@ The kind is in the JSON of `job start` or `build start`. A kind of the other one
 | `install_database` | `job start` | Installs MySQL or MariaDB | The program and the version of Ubuntu. In the job: the processor, another program or version, data of somebody else, memory and disk. Holds the configure lock while writing and loading the systemd drop-in and releases it before apt runs | Safe. No installation when it is complete |
 | `set_redis` | `job start` | Gives a site a Redis of its own, or another limit. Installs Valkey from Ubuntu when it is missing, with its own service masked before | The site and its owner. That no deploy runs. In the job: a Redis of somebody else, memory and disk, and that apt takes everything from Ubuntu. A smaller limit only when what must stay fits | Safe. Nothing with the same limit |
 | `remove_redis` | `job start` | Stops the Redis of a site and deletes its data and its files. The packages stay | The same. In the job: that it holds no jobs, or it says how many (`redis_in_use`). Redis takes no write between that and the stop. With `only_begun`: that a removal was cut off there, and otherwise it does nothing | Safe. Nothing when it is gone |
+| `send_release` | `job start` | Nothing of the site, it only reads. It sends the release that is live when the job begins, packed and sealed like a backup, to the storage. The answer names the folder, the SHA-256 and the sizes. From agent 0.24.0 on | The site and its owner, the public key, and the form of the address and its signatures. In the job: the links in the release, and that it does not change meanwhile. At most 1 GiB packed | It sends the release that is live then and writes over the parts of the same upload |
+| `take_release` | `job start` | Keeps such a release in `/var/lib/sokmo/builds/ready/<id>` for `build take`. It unpacks, switches and starts nothing. From agent 0.24.0 on | The site and its owner, that the site is asleep, also at the end, and that no release waits under this ID. In the job: free disk and files, the seal, the length, the SHA-256, and each entry of the packed release | A second copy under the new ID |
 | `build` | `build start` | Makes a release of a PHP site in `/var/lib/sokmo/builds` | The site and its owner, and that it is not being removed. In the job: disk, files and memory | It builds a second release. With `fresh` it uses nothing that an earlier build left |
 | `set_composer` | `build start` | The Composer that builds use | The request. In the job: the checksum of the program | Safe with the same version |
+
+### A release for another server
+
+`send_release` packs the live release as the user of the site, and `take_release` on the other server checks all of it
+before it gets the name of a release. Until then its folder is `<id>.part`, and `build take` does not find it.
+
+**What is not sent:**
+
+- `.env` and `storage`, `public/storage` when it is a link, and every link that leads into `shared`. The deploy makes them on the other server. A real folder `public/storage` belongs to the app and is sent.
+- What `artisan optimize` writes into `bootstrap/cache`: settings, events, routes and views. The settings have secrets in them.
+- The marks of the deploys (`.sokmo-…`), except `.sokmo-built-with`.
+- Sockets, pipes and devices.
+
+**What is sent, and how:**
+
+- Links are never followed. One that stays inside the release is sent as a link. When it is written with the whole path, or through `current`, it is sent with the short path. Any other link ends the job, and `in_the_way` names it.
+- Files belong to nobody in the packed release, and to the user of the site after unpacking. Group and others lose the right to write, the owner can always read, and setuid, setgid and sticky bits go.
+- A file with several names (hard links) is sent once for each name. A sparse file is sent with its zeros, which pack to almost nothing.
+- Names can have any bytes. They are never arguments of a program.
+- The site can be awake. After packing, the job looks at every folder, file and link once more. When one was added, removed, replaced or written meanwhile, it ends with `release_changed`.
+
+**What ends `take_release`:** a path that is absolute or has `..`, an entry below a link, the same name twice, a link that leads out, a hard link, a device, a setuid bit, a name from the first list, anything after the end, and any other way to write an entry than the one of `send_release`.
+
+**Who cleans up.** When `take_release` fails, is stopped or reaches its time limit, its unit removes `<id>.part` before the job has a result, and never the release of a build. After a power cut the next `job status` or `job start` does it. When the cut comes between the last check and the result, the release is whole and stays, and the job counts as failed. A release that no deploy took goes after 24 hours, with the next build or the next `updates look`. `send_release` leaves nothing on the server. Parts that reached the storage belong to the panel, as with a backup.
+
+Both are jobs: while one runs, other jobs of the server get `busy`. Neither holds a lock of a site, so deploys and builds go on. They end after an hour at most, and a request for more is refused.

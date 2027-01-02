@@ -16,6 +16,7 @@ use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use download::Object;
 use dump::{Counted, dump, dump_script, pg_dump};
 use finish::Cleanup;
 use mysql::Mysql;
@@ -43,6 +44,7 @@ mod download;
 mod dump;
 mod finish;
 mod mysql;
+pub mod release;
 mod restore;
 mod script;
 mod stream;
@@ -208,6 +210,9 @@ impl<H: Host> Jobs<'_, H> {
             now.abs_diff(made) <= JOB_ID_VALID,
             "The job ID is not from the last 24 hours. Check the clocks of the panel and this server."
         );
+        if let JobWork::TakeRelease { .. } = request.work {
+            self.without_release(&request.id)?;
+        }
         let mut status = JobStatus {
             id: request.id.clone(),
             kind: request.work.kind(),
@@ -237,6 +242,7 @@ impl<H: Host> Jobs<'_, H> {
             composer: None,
             redis: None,
             redis_jobs: None,
+            release_copy: None,
         };
         match self.admit(now, &request.work, cleanup)? {
             sweep::Admission::Busy(running) => return Ok(JobAnswer::Busy { running }),
@@ -357,6 +363,17 @@ impl<H: Host> Jobs<'_, H> {
                 let left = &mut status.redis_jobs;
                 problem(redis::remove(self.host, *site, owner, *only_begun, left))?
             }
+            JobWork::SendRelease { site, owner, upload } => {
+                self.send_release(&mut status, (*site, owner), upload, release::pack::command)?
+            }
+            JobWork::TakeRelease {
+                site,
+                owner,
+                release,
+                download,
+            } => self.take_release(&mut status, (*site, owner), release, download, |download, got| {
+                Object::new(download, got)
+            })?,
         };
         let problem = self.cause(&status, problem)?;
         let state = if problem.is_some() {
@@ -578,6 +595,11 @@ impl<H: Host> Jobs<'_, H> {
             JobWork::SetRedis { site, owner, .. } | JobWork::RemoveRedis { site, owner, .. } => {
                 return redis::check(self.host, *site, owner);
             }
+            JobWork::SendRelease { site, owner, upload } => {
+                recipient(upload)?;
+                return crate::registry::for_job(self.host, *site, owner).map(drop);
+            }
+            JobWork::TakeRelease { site, owner, .. } => return self.admit_release(*site, owner),
         };
         self.known(database)
     }
@@ -688,6 +710,8 @@ fn first_step(work: &JobWork) -> JobStep {
         JobWork::RemoveCopy { .. } => JobStep::RemovingDatabase,
         JobWork::Build(_) => JobStep::GettingCode,
         JobWork::SetComposer { .. } => JobStep::GettingComposer,
+        JobWork::SendRelease { .. } => JobStep::SendingRelease,
+        JobWork::TakeRelease { .. } => JobStep::TakingRelease,
     }
 }
 
@@ -785,8 +809,8 @@ fn unit_args(request: &JobRequest, dir: &Path) -> Vec<String> {
                 format!("TimeoutStopSec={}", if builds { 60 } else { 20 }),
                 "TasksMax=32".into(),
                 "ProtectSystem=strict".into(),
-                format!("ReadWritePaths={}", dir.display()),
-                "ProtectHome=yes".into(),
+                format!("ReadWritePaths={}", release::writes(&request.work, dir)),
+                format!("ProtectHome={}", release::homes(&request.work)),
             ]
         })
         .map(|property: String| format!("--property={property}")),

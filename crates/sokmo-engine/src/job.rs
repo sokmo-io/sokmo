@@ -21,6 +21,7 @@ use crate::php::PhpVersion;
 use crate::php::extensions::ExtensionChoice;
 use crate::php::settings::PhpSettings;
 use crate::redis::RedisReady;
+use crate::release_copy::{MOST_PACKED, ReleaseCopy};
 use crate::restore::{Download, Restored, Space, is_copy_name, plain_url};
 use crate::target::validate_health_path;
 use crate::{RemoteCommand, ValidationError};
@@ -200,6 +201,28 @@ pub enum JobWork {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         only_begun: bool,
     },
+    /// Pack the live release of a site, encrypt it and send it to storage in parts. It only reads, and the panel
+    /// finishes the upload. See [`crate::release_copy`]. Agents before 0.24 refuse it.
+    SendRelease {
+        /// The registered site.
+        site: u64,
+        /// The site's ownership mark.
+        owner: String,
+        /// Where it goes, and who can open it.
+        upload: Upload,
+    },
+    /// Get such a release from storage, and keep it for the deploy when all of it is right. Nothing is unpacked,
+    /// switched or started. Agents before 0.24 refuse it.
+    TakeRelease {
+        /// The registered site, which has to be asleep.
+        site: u64,
+        /// The site's ownership mark.
+        owner: String,
+        /// What the other server said about it.
+        release: ReleaseCopy,
+        /// Where it is, and its key.
+        download: Download,
+    },
 }
 
 /// An upload the panel opened. It lets the server write parts of this one object and nothing else.
@@ -269,6 +292,10 @@ pub enum JobKind {
     SetRedis,
     /// See [`JobWork::RemoveRedis`].
     RemoveRedis,
+    /// See [`JobWork::SendRelease`].
+    SendRelease,
+    /// See [`JobWork::TakeRelease`].
+    TakeRelease,
     /// A word from a newer agent.
     #[serde(other)]
     Unknown,
@@ -311,7 +338,9 @@ impl JobWork {
             | Self::Build(_)
             | Self::SetComposer { .. }
             | Self::SetRedis { .. }
-            | Self::RemoveRedis { .. } => None,
+            | Self::RemoveRedis { .. }
+            | Self::SendRelease { .. }
+            | Self::TakeRelease { .. } => None,
         }
     }
 
@@ -331,6 +360,8 @@ impl JobWork {
             Self::SetComposer { .. } => JobKind::SetComposer,
             Self::SetRedis { .. } => JobKind::SetRedis,
             Self::RemoveRedis { .. } => JobKind::RemoveRedis,
+            Self::SendRelease { .. } => JobKind::SendRelease,
+            Self::TakeRelease { .. } => JobKind::TakeRelease,
         }
     }
 }
@@ -390,6 +421,21 @@ impl JobLimits {
         memory_mib: 1024,
         file_mib: 1024,
     };
+
+    /// For [`JobWork::SendRelease`], which writes only its status. Other jobs of the server wait for it, so it has
+    /// less time than a backup.
+    pub const SEND_RELEASE: Self = Self {
+        seconds: 60 * 60,
+        memory_mib: 512,
+        file_mib: 1,
+    };
+
+    /// For [`JobWork::TakeRelease`].
+    pub const TAKE_RELEASE: Self = Self {
+        seconds: 60 * 60,
+        memory_mib: 512,
+        file_mib: (MOST_PACKED / (1024 * 1024)) as u32,
+    };
 }
 
 impl JobRequest {
@@ -401,6 +447,7 @@ impl JobRequest {
             file_mib,
         } = self.limits;
         let identity = DatabaseIdentity::valid;
+        let of_site = |site: &u64, owner: &str| *site > 0 && crate::database::valid_owner(owner);
         // For MySQL and MariaDB there are backups, tests and restored copies. Nothing switches to one yet.
         let postgresql = |database: &DatabaseIdentity| database.kind == DatabaseKind::Postgresql;
         let work = match &self.work {
@@ -465,6 +512,19 @@ impl JobRequest {
                 *site > 0 && crate::database::valid_owner(owner) && crate::redis::valid_limit(*limit_mb)
             }
             JobWork::RemoveRedis { site, owner, .. } => *site > 0 && crate::database::valid_owner(owner),
+            JobWork::SendRelease { site, owner, upload } => {
+                seconds <= JobLimits::SEND_RELEASE.seconds && of_site(site, owner) && upload.valid()
+            }
+            JobWork::TakeRelease {
+                site,
+                owner,
+                release,
+                download,
+            } => {
+                let fits =
+                    release.bytes <= u64::from(file_mib) * 1024 * 1024 && seconds <= JobLimits::TAKE_RELEASE.seconds;
+                of_site(site, owner) && release.valid() && fits && download.valid()
+            }
         };
         // A limit that is reached while dpkg works leaves apt broken.
         let work = work
@@ -560,6 +620,10 @@ pub enum JobStep {
     PackingRelease,
     /// Getting another Composer.
     GettingComposer,
+    /// Packing the live release of a site and sending it to storage.
+    SendingRelease,
+    /// Reading such a release from storage, and looking at all that is in it.
+    TakingRelease,
     /// A word from a newer agent.
     #[serde(other)]
     Unknown,
@@ -583,7 +647,7 @@ pub struct JobStatus {
     /// Set once the state is final.
     pub finished_at: Option<u64>,
     /// The size of the compressed dump so far. For a backup, what storage has accepted so far. For a
-    /// restore, what was read from storage so far.
+    /// restore, what was read from storage so far. A copy of a release counts in the same way.
     pub bytes: u64,
     /// The major version of the PostgreSQL that made the dump. It restores into this one or newer.
     #[serde(default)]
@@ -619,7 +683,9 @@ pub struct JobStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space: Option<Space>,
     /// With [`JobProblem::ForeignDatabase`], the first file that Sokmo did not make in the folder of an
-    /// installation that was cut off. Anybody can have chosen the name, so it is a [`plain_line`].
+    /// installation that was cut off. With [`JobProblem::ReleaseUnsafe`], [`JobProblem::ReleaseUnreadable`] and
+    /// [`JobProblem::ReleaseChanged`], the link or file of the release. Anybody can have chosen the name, so it is a
+    /// [`plain_line`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub in_the_way: Option<String>,
     /// What apt says, for a person who watches a job with packages. Empty from agents before 0.15.0.
@@ -637,6 +703,9 @@ pub struct JobStatus {
     /// With [`JobProblem::RedisInUse`]: how many jobs wait, are for later or are being worked on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redis_jobs: Option<u64>,
+    /// After [`JobWork::SendRelease`] and [`JobWork::TakeRelease`]: the release that was copied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_copy: Option<ReleaseCopy>,
 }
 
 /// How many processes of a site run on the PHP version it had before. None of them is wrong: they
@@ -1303,6 +1372,13 @@ mod tests {
                 socket: crate::redis::socket("shop"),
             }),
             redis_jobs: Some(3),
+            release_copy: Some(ReleaseCopy {
+                folder: "4f2a9c1-12".into(),
+                sha256: "ab".repeat(32),
+                bytes: 3,
+                files: 2,
+                unpacked: 9,
+            }),
         };
         for answer in [
             JobAnswer::Job(status),

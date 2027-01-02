@@ -259,6 +259,7 @@ impl<H: Host> Jobs<'_, H> {
                 );
             }
         }
+        self.drop_taken(status, state);
         self.record(status, state, problem)
     }
 

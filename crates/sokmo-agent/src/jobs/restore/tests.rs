@@ -142,10 +142,16 @@ pub fn seal(plain: &[u8]) -> (Vec<u8>, String) {
     let mut writer = encryptor.wrap_output(&mut sealed).unwrap();
     writer.write_all(plain).unwrap();
     writer.finish().unwrap();
-    let spy = Spy(&team, RefCell::default());
-    let opened = age::Decryptor::new(&sealed[..]).unwrap();
+    let key = file_key(&team, &sealed);
+    (sealed, key)
+}
+
+/// What the panel gives to the server that reads the object.
+pub fn file_key(team: &age::x25519::Identity, sealed: &[u8]) -> String {
+    let spy = Spy(team, RefCell::default());
+    let opened = age::Decryptor::new(sealed).unwrap();
     opened.decrypt(std::iter::once(&spy as _)).unwrap();
-    (sealed, spy.1.into_inner())
+    spy.1.into_inner()
 }
 
 pub fn download(url: &str, bytes: usize, file_key: &str) -> Download {
@@ -645,6 +651,7 @@ pub fn status(id: &str) -> JobStatus {
         composer: None,
         redis: None,
         redis_jobs: None,
+        release_copy: None,
     }
 }
 

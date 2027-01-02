@@ -192,6 +192,15 @@ pub enum JobProblem {
     RedisInUse,
     /// The Redis of the site holds more than the new limit, and it may not throw that away. The old limit stays.
     RedisTooFull,
+    /// The site has no live release.
+    NoLiveRelease,
+    /// The live release, or a file in it, changed or went away while it was read.
+    ReleaseChanged,
+    /// The user of the site cannot read a part of the release. See [`super::JobStatus::in_the_way`].
+    ReleaseUnreadable,
+    /// The release has a link that leads out of it, or something else that a copy may not have. See
+    /// [`super::JobStatus::in_the_way`].
+    ReleaseUnsafe,
     /// It reached [`super::JobLimits::seconds`].
     TimeLimit,
     /// It reached [`super::JobLimits::memory_mib`].
@@ -332,6 +341,36 @@ impl JobProblem {
             Self::ServerTooSmall => "The server has too little memory for this limit. Nothing was changed.",
             Self::DiskSpace => "The server does not have enough free disk space for this limit.",
             Self::NotStarted => "Redis did not start. Its log on the server says why.",
+            _ => self.message(),
+        }
+    }
+
+    /// What to tell a person about the copy of a release for another server.
+    pub fn message_for_release(self) -> &'static str {
+        match self {
+            Self::NoLiveRelease => "This site has no live release to copy. Deploy it first.",
+            Self::ReleaseChanged => {
+                "The live release changed while it was copied. Try again when no deploy of this site is running."
+            }
+            Self::ReleaseUnreadable => {
+                "The user of this site cannot read a part of the live release. Give that part back to this user, then \
+                 try again."
+            }
+            Self::ReleaseUnsafe => {
+                "The release has a link or a file that can lead out of its folder, so it was not copied. Remove it, \
+                 then deploy again."
+            }
+            Self::UploadFailed => "The server could not send the release to storage, also after several tries.",
+            Self::DownloadRefused => "The storage service did not give the copy of the release. Send it again.",
+            Self::DownloadFailed => "The server could not read the release from storage, also after several tries.",
+            Self::TooLarge => {
+                "The release is too large to copy. The limits are 1 GiB packed, 4 GiB unpacked and 500,000 files."
+            }
+            Self::BackupDamaged => "The copy of the release is damaged or cut off. Send it again.",
+            Self::BackupKey => "The key does not open this copy of the release. Send it again.",
+            Self::DiskSpace => {
+                "The server does not have enough free disk space for the release. Free some, then try again."
+            }
             _ => self.message(),
         }
     }
@@ -608,6 +647,9 @@ impl JobProblem {
             Self::ReleaseIncomplete => "The build ended, but a part of the release is missing. The log says which.",
             Self::ServerMemory => "The server has too little free memory for this build.",
             Self::ForeignRedis | Self::RedisInUse | Self::RedisTooFull => self.message_for_redis(),
+            Self::NoLiveRelease | Self::ReleaseChanged | Self::ReleaseUnreadable | Self::ReleaseUnsafe => {
+                self.message_for_release()
+            }
             Self::TimeLimit => "It took longer than its time limit.",
             Self::MemoryLimit => "It needed more memory than its limit.",
             Self::Interrupted => "It was cut off, for example by a server restart.",

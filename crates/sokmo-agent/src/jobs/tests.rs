@@ -685,6 +685,8 @@ fn check_status_fields(status: JobStatus) {
             | JobKind::SetComposer
             | JobKind::SetRedis
             | JobKind::RemoveRedis
+            | JobKind::SendRelease
+            | JobKind::TakeRelease
             | JobKind::Unknown,
         state: JobState::Running | JobState::Succeeded | JobState::Failed | JobState::Stopped | JobState::Unknown,
         step:
@@ -710,6 +712,8 @@ fn check_status_fields(status: JobStatus) {
             | JobStep::BuildingFrontend
             | JobStep::PackingRelease
             | JobStep::GettingComposer
+            | JobStep::SendingRelease
+            | JobStep::TakingRelease
             | JobStep::Unknown,
         started_at: 0..=u64::MAX,
         updated_at: 0..=u64::MAX,
@@ -729,7 +733,8 @@ fn check_status_fields(status: JobStatus) {
         old_php: _,  // `OldPhp` is `Copy`: four numbers
         restored: _, // `Copy` too
         space: _,
-        // One name in the folder of MySQL, as a plain line. Without it nobody knows what to move away.
+        // One name in the folder of MySQL, or the place of one file or link in a release, as a plain line. Without it
+        // nobody knows what to move away.
         in_the_way: _,
         // Only a PHP job fills it, with lines of apt that `php::said` knows by their shape, at most 100
         // short ones. Without them a person looks at one sentence for a minute.
@@ -740,6 +745,7 @@ fn check_status_fields(status: JobStatus) {
         composer: _, // `is_composer_version` lets only three numbers pass
         redis: _,    // a version of digits and dots, a number, and a path with the name of the site
         redis_jobs: None | Some(0..=u64::MAX),
+        release_copy: _, // the name of a folder, a SHA-256 and three numbers
     } = status;
 }
 
