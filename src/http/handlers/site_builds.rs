@@ -183,11 +183,14 @@ struct LastBuild {
     peak_mib: Option<i32>,
     steps: Map<String, Value>,
     packages: Vec<PackagesUsed>,
+    /// On the server that the site has now.
+    #[serde(skip)]
+    here: bool,
 }
 
 impl LastBuild {
-    fn made_a_frontend(&self) -> bool {
-        self.steps.contains_key(FRONTEND_STEPS[1].0)
+    fn made_a_frontend_here(&self) -> bool {
+        self.here && self.steps.contains_key(FRONTEND_STEPS[1].0)
     }
 }
 
@@ -199,6 +202,7 @@ struct LastRow {
     at: Timestamp,
     total_ms: Option<i64>,
     peak_mib: Option<i32>,
+    here: bool,
     #[db(json)]
     steps: Map<String, Value>,
     #[db(json)]
@@ -231,9 +235,9 @@ impl SiteBuildSettings {
                 server_composers::newest().await.as_deref(),
             )),
         };
-        let last = last_builds(site.id).await?;
-        // A build that went well knows more than a rule.
-        let worked = last.iter().any(LastBuild::made_a_frontend);
+        let last = last_builds(site.id, server.id).await?;
+        // A build that went well knows more than a rule, but only about its own server.
+        let worked = last.iter().any(LastBuild::made_a_frontend_here);
         let too_small = |library| build_memory::too_small(server, memory, library).filter(|_| !worked);
         Ok(Some(Self {
             builds_on: site.builds_on,
@@ -268,12 +272,12 @@ impl SiteBuildSettings {
     }
 }
 
-async fn last_builds(site_id: u64) -> laravel::Result<Vec<LastBuild>> {
-    let site_id = i64::try_from(site_id)?;
+async fn last_builds(site_id: u64, server_id: u64) -> laravel::Result<Vec<LastBuild>> {
+    let (site_id, server_id) = (i64::try_from(site_id)?, i64::try_from(server_id)?);
     let rows: Vec<LastRow> = db::query!(
         "SELECT deployments.public_id AS deployment_id, releases.sha, builds.state, builds.created_at AS at,
             round(extract(epoch FROM builds.finished_at - builds.sent_at) * 1000)::bigint AS total_ms,
-            builds.peak_mib, builds.packages,
+            builds.peak_mib, builds.packages, builds.server_id IS NOT DISTINCT FROM {server_id} AS here,
             COALESCE((
                 SELECT jsonb_object_agg(steps.key, steps.duration_ms) FROM deployment_steps AS steps
                 WHERE steps.deployment_id = builds.deployment_id AND steps.position <= 0 AND steps.status = 'ok'
@@ -302,6 +306,7 @@ async fn last_builds(site_id: u64) -> laravel::Result<Vec<LastBuild>> {
                 at: row.at,
                 total_ms: row.total_ms,
                 peak_mib: row.peak_mib,
+                here: row.here,
                 packages: kept_packages::used(row.state, row.packages.as_ref()),
                 steps,
             }

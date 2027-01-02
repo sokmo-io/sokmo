@@ -15,7 +15,7 @@ use crate::actions::build_memory::too_small;
 use crate::actions::php_versions::cannot_host;
 use crate::actions::server_builds::cannot_build;
 use crate::actions::sites::usual_database;
-use crate::models::{BuildsOn, ProgramState, Runtime, Server, ServerRole, ServerStatus, Site};
+use crate::models::{BuildsOn, ProgramState, Runtime, Server, ServerRole, ServerStatus, Site, SiteMove};
 use crate::services::build_file::{self, program_of};
 use crate::services::github::{Detection, GitHub, ONLY_THE_TOP};
 use crate::services::recognise::{Answer, Apps, Certainty, Database, Feature, Kind, Project, Reason, plain_name};
@@ -929,12 +929,15 @@ async fn free_name(caller: &Caller, server: &Server, path: &str) -> Result<Strin
         .await
         .map_err(internal)?;
     let own = id(caller.team_id);
+    let left = SiteMove::left_on(server.id).await.map_err(internal)?;
     let taken: HashSet<String> = rows
         .into_iter()
         .flat_map(|site| {
             let slug = (site.server_id == server.id).then_some(site.slug);
             slug.into_iter().chain((site.team_id == own).then_some(site.name))
         })
+        // The agent keeps the folders that a move left there.
+        .chain(left.into_iter().map(|copy| copy.slug))
         .collect();
     let last = path.rsplit('/').next().unwrap_or_default();
     Ok(site_name::suggest(last, &taken))

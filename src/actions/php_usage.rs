@@ -32,11 +32,7 @@ pub async fn refresh(connection: &Connection, server: &Server) -> laravel::Resul
     if !supported(server) {
         return Ok(());
     }
-    let sites: Vec<u64> = Site::query()
-        .filter(Site::server_id.eq(server.id) & Site::runtime.eq(Runtime::Php))
-        .pluck(Site::id)
-        .await?;
-    if sites.is_empty() {
+    if php_sites(server.id).await?.is_empty() {
         return Ok(());
     }
     let answer = capture_data(&*connection.runner, &usage::read()).await?;
@@ -51,6 +47,8 @@ pub async fn refresh(connection: &Connection, server: &Server) -> laravel::Resul
         return Err(laravel::Error::msg("The server’s answer about PHP was not readable."));
     };
     let answered_at = laravel::now().timestamp();
+    // A site can have moved away while the server counted.
+    let sites = php_sites(server.id).await?;
     let rows: Vec<_> = reports
         .into_iter()
         // A server speaks only about its own sites.
@@ -72,6 +70,13 @@ pub async fn refresh(connection: &Connection, server: &Server) -> laravel::Resul
         .await?;
     }
     Ok(())
+}
+
+async fn php_sites(server_id: u64) -> laravel::Result<Vec<u64>> {
+    Site::query()
+        .filter(Site::server_id.eq(server_id) & Site::runtime.eq(Runtime::Php))
+        .pluck(Site::id)
+        .await
 }
 
 /// Requests that PHP ended in the last days, for the site's first page. Only the worst limit.

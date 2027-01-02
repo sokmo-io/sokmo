@@ -394,6 +394,38 @@ async fn vue_and_svelte_ask_for_a_server_with_2_gb(app: Application) -> laravel:
     Ok(())
 }
 
+#[laravel::test]
+async fn a_build_on_an_earlier_server_says_nothing_about_a_smaller_one(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, team) = team().await?;
+    let mut site = shop(&team).await?;
+    on_agent(site.server_id, "0.19.0").await?;
+    let small = Server::factory().recycle(&team).create().await?;
+    on_agent(small.id, "0.19.0").await?;
+    for server_id in [site.server_id, small.id] {
+        create!(ServerMetric {
+            server_id,
+            mem_total_bytes: Some(957 * 1024 * 1024),
+            captured_at: laravel::now(),
+        })
+        .await?;
+    }
+    let (hub, http) = github(&app);
+    let steps = json!({ "steps": [{ "step": "building_frontend", "ms": 9000 }] });
+    ended((&hub, &http), &site, FIRST, "succeeded", steps).await?;
+    let url = format!("/sites/{}/build", site.public_id);
+    let page = props(&app, &user, &url).await["build"].clone();
+    assert_eq!(page["last"][0]["steps"]["build_frontend"], 9000, "{page}");
+    assert!(page["too_small_for_heavy"].is_null(), "{page}");
+
+    update!(site { server_id: small.id }).await?;
+    let page = props(&app, &user, &url).await["build"].clone();
+    assert_eq!(page["last"][0]["steps"]["build_frontend"], 9000, "{page}");
+    let said = page["too_small_for_heavy"].as_str().unwrap_or_default();
+    assert!(said.contains(&format!("{} has 1 GB", small.name)), "{page}");
+    Ok(())
+}
+
 /// The page offered it, and then something changed before the site was held.
 #[laravel::test]
 async fn what_changed_since_the_page_counts_for_a_build_without_kept_packages(app: Application) -> laravel::Result<()> {
