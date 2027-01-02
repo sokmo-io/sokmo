@@ -108,22 +108,10 @@ pub fn kept_free(host: &impl Host) -> Result<u64> {
     Ok(limits(host)?.iter().map(|(_, limit)| redis::kept_free(*limit)).sum())
 }
 
-/// The site as it is now. The caller has its locks when it changes something.
-fn find(host: &impl Host, id: u64, owner: &str) -> Result<(Record, SiteTarget)> {
-    ensure!(!host.exists(&registry::removing(id))?, JobProblem::SiteChanged);
-    let record = registry::one(host, id)?
-        .filter(|record| record.site.owner == owner)
-        .context(JobProblem::SiteChanged)?;
-    let site = record.site.target()?;
-    site.validate()?;
-    host::account(host, &site.user, Some(record.uid), None, false)?;
-    Ok((record, site))
-}
-
 /// Before a job begins, so that a request that can never work leaves no job.
 pub fn check(host: &impl Host, id: u64, owner: &str) -> Result<()> {
     php::supported(host)?;
-    let (_, site) = find(host, id, owner)?;
+    let (_, site) = registry::for_job(host, id, owner)?;
     ensure!(!change::busy(host, &site)?, JobProblem::SiteBusy);
     Ok(())
 }
@@ -138,7 +126,7 @@ fn hold<T>(
 ) -> Result<(Lock, Record, SiteTarget, T)> {
     let own = host::own_lock(host, id)?;
     let _all = host::site_locks(host)?;
-    let (record, site) = find(host, id, owner)?;
+    let (record, site) = registry::for_job(host, id, owner)?;
     ensure!(!change::busy(host, &site)?, JobProblem::SiteBusy);
     let done = quick(&record, &site)?;
     Ok((own, record, site, done))

@@ -12,15 +12,14 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use dump::{Counted, dump, dump_script, pg_dump};
 use finish::Cleanup;
-use flate2::{Compression, write::GzEncoder};
 use mysql::Mysql;
 use restore::{Programs, Restore};
-use script::Script;
 use sokmo_engine::agent::DatabaseIdentity;
 use sokmo_engine::copies::{ClearJob, Cleared, JobCleared, NO_SUCH_DATABASE};
 use sokmo_engine::database::DatabaseKind;
@@ -28,7 +27,7 @@ use sokmo_engine::job::{
     JOB_ID_VALID, JobAnswer, JobKind, JobOutput, JobProblem, JobRequest, JobState, JobStatus, JobStep, JobWork, Upload,
     job_id_time,
 };
-use upload::{Parts, Sent};
+use stream::recipient;
 
 use crate::SYSTEMCTL;
 use crate::change::{self, Change, Chosen, Told, Wanted};
@@ -41,10 +40,12 @@ use crate::system::postgres_config::version;
 
 pub mod build;
 mod download;
+mod dump;
 mod finish;
 mod mysql;
 mod restore;
 mod script;
+mod stream;
 mod sweep;
 mod upload;
 
@@ -284,19 +285,7 @@ impl<H: Host> Jobs<'_, H> {
         let request = self.receive(id)?;
         let mut status = self.read(id)?.context("Unknown job")?;
         ensure!(status.state == JobState::Running, "The job has ended");
-        status.step = match request.work {
-            JobWork::MeasureDump { .. } | JobWork::BackUp { .. } => JobStep::Dumping,
-            JobWork::InstallPhp { .. }
-            | JobWork::InstallDatabase { .. }
-            | JobWork::ChangePhp { .. }
-            | JobWork::SetRedis { .. } => JobStep::Installing,
-            JobWork::RemovePhp { .. } | JobWork::RemoveRedis { .. } => JobStep::Removing,
-            JobWork::RestoreDatabase { .. } => JobStep::ReadingBackup,
-            JobWork::SwitchDatabase { .. } => JobStep::SwitchingDatabase,
-            JobWork::RemoveCopy { .. } => JobStep::RemovingDatabase,
-            JobWork::Build(_) => JobStep::GettingCode,
-            JobWork::SetComposer { .. } => JobStep::GettingComposer,
-        };
+        status.step = first_step(&request.work);
         self.write(&mut status)?;
         let _extensions = match status.kind.changes_packages() {
             true => Some(extensions::lock(self.host)?),
@@ -491,31 +480,12 @@ impl<H: Host> Jobs<'_, H> {
         result
     }
 
-    /// Data leaves this process encrypted or not at all.
     fn back_up(&self, status: &mut JobStatus, command: Command, upload: &Upload) -> Result<Option<JobProblem>> {
-        let sent = Sent::default();
-        let recipient = recipient(upload)?;
-        let encryptor = age::Encryptor::with_recipients(std::iter::once(&recipient as _))?;
-        let result = (|| {
-            let mut sealed = encryptor.wrap_output(Parts::new(upload, &sent))?;
-            let postgresql = status.database == DatabaseKind::Postgresql;
-            let tell = |_| {
-                status.bytes = sent.bytes.get();
-                self.write(status)
-            };
-            let problem = if postgresql {
-                dump(command, &mut sealed, tell)?
-            } else {
-                dump_script(command, &mut sealed, tell)?
-            };
-            if problem.is_none() {
-                sealed.finish()?.finish()?;
-            }
-            Ok(problem)
-        })();
-        status.bytes = sent.bytes.get();
-        // When storage fails, the dump fails too. Storage is the reason to report.
-        sent.problem.get().map_or(result, |problem| Ok(Some(problem)))
+        let postgresql = status.database == DatabaseKind::Postgresql;
+        self.seal(status, upload, |sealed, tell| match postgresql {
+            true => dump(command, sealed, |_| tell()),
+            false => dump_script(command, sealed, |_| tell()),
+        })
     }
 
     /// An error means that a switch may have happened. [`Jobs::cut_off`] finds out, as soon as
@@ -710,6 +680,22 @@ impl<H: Host> Jobs<'_, H> {
     }
 }
 
+fn first_step(work: &JobWork) -> JobStep {
+    match work {
+        JobWork::MeasureDump { .. } | JobWork::BackUp { .. } => JobStep::Dumping,
+        JobWork::InstallPhp { .. }
+        | JobWork::InstallDatabase { .. }
+        | JobWork::ChangePhp { .. }
+        | JobWork::SetRedis { .. } => JobStep::Installing,
+        JobWork::RemovePhp { .. } | JobWork::RemoveRedis { .. } => JobStep::Removing,
+        JobWork::RestoreDatabase { .. } => JobStep::ReadingBackup,
+        JobWork::SwitchDatabase { .. } => JobStep::SwitchingDatabase,
+        JobWork::RemoveCopy { .. } => JobStep::RemovingDatabase,
+        JobWork::Build(_) => JobStep::GettingCode,
+        JobWork::SetComposer { .. } => JobStep::GettingComposer,
+    }
+}
+
 fn wanted(work: &JobWork) -> Option<Wanted<'_>> {
     match work {
         JobWork::ChangePhp {
@@ -836,164 +822,6 @@ fn hand_over(pipe: &Path, data: &[u8]) -> Result<()> {
         "Could not prepare the pipe"
     );
     Ok(writer.write_all(data)?)
-}
-
-/// PostgreSQL refuses a `pg_dump` older than itself, so take the one that came with it.
-fn pg_dump(version: &str, database: &str) -> Command {
-    let mut command = Command::new("/usr/sbin/runuser");
-    command.args(["-u", "postgres", "--"]);
-    command.arg(format!("/usr/lib/postgresql/{version}/bin/pg_dump"));
-    command.args(["--format=custom", "--lock-wait-timeout=60s"]);
-    // 15 knows only gzip, which it uses by itself.
-    if version != "15" {
-        command.arg("--compress=zstd");
-    }
-    command.args(["--no-password", "--port=5432", "--dbname", database]);
-    command
-}
-
-// The newer post-quantum keys need age 1.3, and a backup must open with the age that Ubuntu has.
-#[expect(deprecated)]
-fn recipient(upload: &Upload) -> Result<age::x25519::Recipient> {
-    upload
-        .recipient
-        .parse()
-        .map_err(|_| anyhow::anyhow!("Invalid public key"))
-}
-
-/// Passes on and counts what the command prints. An error means that the command was stopped
-/// from outside, or that `out` takes no more.
-fn dump(
-    mut command: Command,
-    out: &mut impl Write,
-    mut progress: impl FnMut(u64) -> Result<()>,
-) -> Result<Option<JobProblem>> {
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let mut stdout = child.stdout.take().context("no output")?;
-    let mut stderr = child.stderr.take().context("no errors")?;
-    let mut fds = [stdout.as_raw_fd(), stderr.as_raw_fd()].map(|fd| libc::pollfd {
-        fd,
-        events: libc::POLLIN,
-        revents: 0,
-    });
-    let (mut bytes, mut errors) = (0, Vec::new());
-    let mut buffer = vec![0; 64 * 1024];
-    let mut reported = Instant::now();
-    while fds.iter().any(|entry| entry.fd >= 0) {
-        // SAFETY: both pipes have a writable pollfd. Watching both keeps a full pipe from blocking the other.
-        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) } < 0 {
-            let error = std::io::Error::last_os_error();
-            ensure!(error.kind() == ErrorKind::Interrupted, error);
-            continue;
-        }
-        if fds[0].revents != 0 {
-            match stdout.read(&mut buffer)? {
-                0 => fds[0].fd = -1,
-                read => {
-                    out.write_all(&buffer[..read])?;
-                    bytes += read as u64;
-                }
-            }
-        }
-        if fds[1].revents != 0 {
-            match stderr.read(&mut buffer)? {
-                0 => fds[1].fd = -1,
-                read if errors.len() < buffer.len() => errors.extend_from_slice(&buffer[..read]),
-                _ => {}
-            }
-        }
-        if reported.elapsed() >= PROGRESS {
-            progress(bytes)?;
-            reported = Instant::now();
-        }
-    }
-    let code = child.wait()?.code();
-    progress(bytes)?;
-    let errors = String::from_utf8_lossy(&errors);
-    // runuser reports a signal as 128 and more; pg_dump ends with 1 and this message.
-    ensure!(
-        code.is_some_and(|code| code < 128) && !errors.contains("terminated by user"),
-        "The dump was stopped"
-    );
-    Ok(match code {
-        Some(0) if bytes > 0 => None,
-        // mysqldump: "Table definition has changed, please retry transaction", or it counts the columns.
-        _ if ["Table definition has changed", "Error in field count"]
-            .iter()
-            .any(|words| errors.contains(words)) =>
-        {
-            Some(JobProblem::TableChanged)
-        }
-        // pg_dump's own words. The server's part of the message depends on its language.
-        _ if errors.contains("Query was: LOCK TABLE") => Some(JobProblem::TableLocked),
-        _ => Some(JobProblem::DumpFailed),
-    })
-}
-
-/// [`dump`] for `mysqldump`, which writes text. Its last line must be there, whatever its exit code is:
-/// without that, a part of the database would look like all of it.
-fn dump_script(
-    command: Command,
-    out: &mut impl Write,
-    progress: impl FnMut(u64) -> Result<()>,
-) -> Result<Option<JobProblem>> {
-    let closed = Cell::new(false);
-    // Low, because the sites need the processor more than storage needs the room.
-    let mut packed = GzEncoder::new(Tap { out, closed: &closed }, Compression::new(3));
-    let mut script = Script::keep(&mut packed);
-    let problem = dump(command, &mut script, progress);
-    let whole = script.whole();
-    match problem {
-        Ok(None) if whole => {
-            script.finish()?;
-            packed.finish()?;
-            Ok(None)
-        }
-        other => {
-            closed.set(true);
-            Ok(other?.or(Some(JobProblem::DumpFailed)))
-        }
-    }
-}
-
-/// gzip writes an end also when it is thrown away. A dump that failed must get none, and what cannot be
-/// sent is not sent again.
-struct Tap<'a, W> {
-    out: W,
-    closed: &'a Cell<bool>,
-}
-
-impl<W: Write> Write for Tap<'_, W> {
-    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        if self.closed.get() {
-            return Err(ErrorKind::BrokenPipe.into());
-        }
-        let result = self.out.write(data);
-        self.closed.set(result.is_err());
-        result
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-/// Counts bytes and drops them.
-struct Counted<'a>(&'a Cell<u64>);
-
-impl Write for Counted<'_> {
-    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        self.0.set(self.0.get() + data.len() as u64);
-        Ok(data.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
 }
 
 #[cfg(test)]

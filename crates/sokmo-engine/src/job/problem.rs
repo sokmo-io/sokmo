@@ -260,6 +260,27 @@ impl JobProblem {
         }
     }
 
+    /// What to tell a person about the packages of a build and the command after them.
+    fn message_for_composer(self) -> &'static str {
+        match self {
+            Self::ComposerSource => {
+                "The server could not get Composer from getcomposer.org. Check its network, then try again."
+            }
+            Self::ComposerNotSaved => "The server could not save Composer. Check its disk, then try again.",
+            Self::LockMismatch => {
+                "composer.lock does not fit composer.json. Run composer update on your computer and push both files."
+            }
+            Self::PackagesNeedOtherPhp => {
+                "The app or one of its packages does not work with the PHP version of this site. The log says which."
+            }
+            Self::PackageSignIn => "A package needs a sign-in that this site does not have.",
+            Self::PackagesUnreachable => "The server could not reach a source of packages. Deploy again.",
+            Self::ComposerFailed => "Composer could not install the packages. The log says why.",
+            Self::BuildCommandFailed => "A command of the build failed. The log says why.",
+            _ => self.message(),
+        }
+    }
+
     /// What to tell a person about the frontend. See also [`crate::build::PackageManager::message`].
     fn message_for_frontend(self) -> &'static str {
         match self {
@@ -529,20 +550,14 @@ impl JobProblem {
             | Self::CodeUsesLfs
             | Self::CodeUsesSubmodules
             | Self::NotLaravel => self.message_for_code(),
-            Self::ComposerSource => {
-                "The server could not get Composer from getcomposer.org. Check its network, then try again."
-            }
-            Self::ComposerNotSaved => "The server could not save Composer. Check its disk, then try again.",
-            Self::LockMismatch => {
-                "composer.lock does not fit composer.json. Run composer update on your computer and push both files."
-            }
-            Self::PackagesNeedOtherPhp => {
-                "The app or one of its packages does not work with the PHP version of this site. The log says which."
-            }
-            Self::PackageSignIn => "A package needs a sign-in that this site does not have.",
-            Self::PackagesUnreachable => "The server could not reach a source of packages. Deploy again.",
-            Self::ComposerFailed => "Composer could not install the packages. The log says why.",
-            Self::BuildCommandFailed => "A command of the build failed. The log says why.",
+            Self::ComposerSource
+            | Self::ComposerNotSaved
+            | Self::LockMismatch
+            | Self::PackagesNeedOtherPhp
+            | Self::PackageSignIn
+            | Self::PackagesUnreachable
+            | Self::ComposerFailed
+            | Self::BuildCommandFailed => self.message_for_composer(),
             Self::NeedsNode
             | Self::NodeVersion
             | Self::NodeSource
