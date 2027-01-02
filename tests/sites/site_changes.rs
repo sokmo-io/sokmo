@@ -562,6 +562,27 @@ async fn https_that_does_not_answer_and_an_app_that_refuses_are_told_apart(app: 
     Ok(())
 }
 
+#[laravel::test]
+async fn changing_the_host_keeps_the_rest_of_app_url(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let mut shop = shop(&app, up()).await?;
+    shop.with_names(&["new.example.com"], &[]).await?;
+    update!(shop.site {
+        domain: "old.example.com",
+        environment: "APP_KEY=kept\nBASE=shop\nAPP_URL=https://old.example.com/$BASE\n",
+    })
+    .await?;
+    shop.make_main(&app, "new.example.com", "serve", true)
+        .await
+        .assert_redirect();
+    assert_eq!(shop.run(&app).await?.state, DomainChangeState::Done);
+    assert_eq!(
+        shop.fresh().await?.environment.as_deref().map(String::as_str),
+        Some("APP_KEY=kept\nBASE=shop\nAPP_URL=https://new.example.com/$BASE\n")
+    );
+    Ok(())
+}
+
 /// The new `APP_URL` restarts the app, and its database may have an address that did not work.
 #[laravel::test]
 async fn app_url_waits_until_the_old_database_address_is_back(app: Application) -> laravel::Result<()> {

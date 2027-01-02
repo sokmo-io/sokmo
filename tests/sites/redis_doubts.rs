@@ -196,6 +196,7 @@ async fn a_removal_leaves_no_address_of_the_redis_behind(app: Application) -> la
 
     // Only the app can say where these lead, or they are not from Sokmo.
     for lines in [
+        format!("REDIS_URL=redis+unix://{socket}\nNAME=redis\nSESSION_DRIVER=${{NAME}}\n"),
         "REDIS_URL=${CACHE_ADDRESS}\n".to_owned(),
         format!("REDIS_URL=redis://localhost?path={socket}\n"),
         format!("REPORTS_CACHE=redis+unix://{socket}\n"),
@@ -566,6 +567,7 @@ async fn a_change_from_before_an_update_keeps_the_rules_of_now(app: Application)
     let queue = RedisPlaces { queue: true, ..NOWHERE };
     for kind in [RedisChangeKind::Add, RedisChangeKind::Move] {
         for (line, reason) in [
+            ("TIME=600\nDB_QUEUE_RETRY_AFTER=${TIME}", "DB_QUEUE_RETRY_AFTER"),
             ("REDIS_QUEUE_CONNECTION=jobs", "REDIS_QUEUE_CONNECTION"),
             ("REDIS_CACHE_CONNECTION=default", "clearing the cache would delete"),
         ] {
@@ -776,5 +778,26 @@ async fn a_removal_stops_when_nobody_knows_the_name_of_the_queue(app: Applicatio
     let text = refused(&remove(&app, &user, &site).await);
     assert!(text.starts_with("REDIS_QUEUE has a $"), "{text}");
     assert_eq!(SiteRedisChange::query().count().await?, 0);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_removal_checks_the_retry_time_again_before_writing(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let runner = support::FakeRemote::new().install(&app);
+    removes(&runner);
+    let (_, site) = live().await?;
+    let mut site = with_redis(site, RedisPlaces { queue: true, ..NOWHERE }).await?;
+    let plain = site.environment.as_deref().unwrap().clone();
+    update!(site {
+        environment: format!("{plain}TIME=600\nREDIS_QUEUE_RETRY_AFTER=${{TIME}}\n")
+    })
+    .await?;
+    left(&site, RedisChangeKind::Remove, RedisStep::Environment).await?;
+    let done = work(&app, &site).await?;
+    assert_eq!(done.state, RedisChangeState::Failed);
+    assert!(done.error.unwrap().contains("REDIS_QUEUE_RETRY_AFTER"));
+    assert_eq!(Site::find_or_fail(site.id).await?.environment, site.environment);
+    assert!(steps(&runner).is_empty());
     Ok(())
 }

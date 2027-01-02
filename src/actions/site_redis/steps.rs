@@ -209,6 +209,11 @@ async fn change_settings(
     let write = Write::New(Box::pin(environment::wanted(site, environments::contents(site), &change)).await?);
     let mut was_up = change.was_up;
     if change.environment_id.is_none() {
+        if change.kind == RedisChangeKind::Remove
+            && let Some(reason) = super::removal_refusal(site)
+        {
+            return fail(&change, reason).await;
+        }
         if let Write::New(lines) = &write
             && lines.is_empty()
         {

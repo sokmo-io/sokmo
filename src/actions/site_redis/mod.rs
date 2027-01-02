@@ -326,15 +326,9 @@ async fn refusal(
         return Ok(Some(reason));
     }
     if matches!(wish, Wish::Remove { .. })
-        && let Some(reason) = still_leads(site)
+        && let Some(reason) = removal_refusal(site)
     {
         return Ok(Some(reason));
-    }
-    if matches!(wish, Wish::Remove { .. })
-        && is_connected(site)
-        && let Some(reason) = App::of(site, AppNeeds::of(site).await?).queue_blocked(false)
-    {
-        return Ok(Some(reason.into()));
     }
     // The agent takes every smaller limit, also when the others have too much by now.
     if let Some(limit) = wish.limit().filter(|limit| *limit > had)
@@ -388,9 +382,12 @@ fn settings_refusal(site: &Site, needs: AppNeeds, wish: &Wish, to: RedisPlaces) 
 }
 
 /// Why Redis cannot go: a setting may lead to it that Sokmo would leave as it is.
-fn still_leads(site: &Site) -> Option<String> {
+fn removal_refusal(site: &Site) -> Option<String> {
     let app = App::of(site, AppNeeds::default());
     let keys = app.still_leads();
+    if keys.is_empty() && app.is_connected() {
+        return app.queue_blocked(false).map(str::to_owned);
+    }
     (!keys.is_empty()).then(|| {
         format!(
             "{} on the page Environment may still lead to this Redis, and Sokmo cannot tell what the app does with it. \

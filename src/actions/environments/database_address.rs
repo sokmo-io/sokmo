@@ -3,10 +3,12 @@
 //! tells the two apart, and only its own makes setup request an additional restart.
 
 use laravel::model::update;
+use laravel::validation::invalid;
 
 use super::{
     MYSQL_AUTHORITY, PHP_DATABASE_URL, contents, raw_value, remember_lines, with_authority_of, with_line, without_key,
 };
+use crate::actions::database_logins::OwnDatabase;
 use crate::models::{Runtime, Site};
 use crate::support::dotenv;
 
@@ -78,6 +80,44 @@ pub(crate) async fn all_in_use(site: &mut Site, checked: bool) -> laravel::Resul
     Ok(())
 }
 
+/// A missing address means removal. One with a reference must stay put, as must text that `with_url` would expand.
+pub(super) fn for_retry(site: &Site) -> Option<String> {
+    if !site.database_login_open || site.pending_database_url.is_some() || site.release_unknown() {
+        return None;
+    }
+    let raw = raw_value(contents(site), "DATABASE_URL", site.runtime);
+    if raw.is_some_and(|raw| super::has_reference(raw, site.runtime == Runtime::Php)) {
+        return None;
+    }
+    super::value_in(contents(site), "DATABASE_URL", site.runtime)
+        .unwrap_or_else(|| Some(String::new()))
+        .filter(|url| !url.contains("${"))
+}
+
+/// A reference in the login alone leaves the destination known.
+fn target_in(raw: &str) -> Option<String> {
+    let value = dotenv::Reading::of(raw, |_| None, dotenv::Names::InBraces).literal;
+    let (scheme, rest) = value.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let place = &rest[authority.rfind('@')? + 1..];
+    let target = format!("{scheme}://{place}");
+    (!super::has_reference(&target, true)).then_some(target)
+}
+
+/// Before closing a login, check whether an indirect address still leads to the site's own database.
+pub(super) fn check_target(own: &OwnDatabase, environment: &str, runtime: Runtime) -> laravel::Result<bool> {
+    if super::value_in(environment, "DATABASE_URL", runtime) != Some(None) {
+        return Ok(false);
+    }
+    let target = raw_value(environment, "DATABASE_URL", runtime).and_then(target_in);
+    match target.and_then(|url| own.is_in(&format!("DATABASE_URL={url}"), "DATABASE_URL", runtime)) {
+        Some(ours) => Ok(ours),
+        None => {
+            invalid!(key => "Sokmo cannot tell which database the app uses. Write the whole address in DATABASE_URL first.")
+        }
+    }
+}
+
 /// The environment with another address and the site's own authority, if any. Doing it twice changes nothing.
 pub(super) fn with_database_url(
     environment: &str,
@@ -120,4 +160,26 @@ pub(super) fn with_url(environment: &str, config: &mut Vec<String>, value: &str,
         config.retain(|key| key != "DB_URL");
     }
     environment
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_indirect_password_leaves_the_database_known() {
+        let own = OwnDatabase {
+            kind: sokmo_engine::database::DatabaseKind::Postgresql,
+            name: "shop".into(),
+            addresses: vec!["192.0.2.5".parse().unwrap()],
+        };
+        let check = |place| {
+            let file = format!(r#"DATABASE_URL="postgres://shop:${{PASS}}@{place}" # primary"#);
+            check_target(&own, &file, Runtime::Rust)
+        };
+        assert!(check("192.0.2.5/shop").unwrap());
+        assert!(!check("db.example.com/shop").unwrap());
+        assert!(check("${HOST}/shop").is_err());
+        assert!(check("192.0.2.5/shop?host=${HOST}@other").is_err());
+    }
 }

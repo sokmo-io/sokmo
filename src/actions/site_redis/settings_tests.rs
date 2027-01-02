@@ -453,3 +453,32 @@ fn a_site_that_goes_back_to_no_queue_needs_no_name() {
     app.usual = vec![(QUEUE, "sync".to_owned())];
     assert_eq!(app.cannot_have(NOTHING), None);
 }
+
+#[test]
+fn only_a_connected_redis_waits_for_an_indirect_driver() {
+    for key in [CACHE, QUEUE, SESSIONS] {
+        let file = format!("{CONNECTED}{key}=${{DRIVER}}\n");
+        assert_eq!(php(&file).still_leads(), [key]);
+    }
+}
+
+#[test]
+fn a_retry_time_from_another_key_cannot_be_left_behind() {
+    for (driver, from, to, places) in [
+        ("database", RETRY_DATABASE, RETRY_REDIS, EVERYTHING),
+        ("redis", RETRY_REDIS, RETRY_DATABASE, NOTHING),
+    ] {
+        let file = format!("QUEUE_CONNECTION={driver}\nTIME=600\n{from}=${{TIME}}\n");
+        let plain = format!("QUEUE_CONNECTION={driver}\n{from}=600 # $TIME\n");
+        let site = php(&plain);
+        assert_eq!(site.cannot_have(places), None);
+        assert_eq!(new(&site.moved(QUEUE, places.queue), to), line("600"));
+        let site = php(&file);
+        assert!(site.cannot_have(places).is_some_and(|why| why.starts_with(from)));
+        assert_eq!(site.cannot_have(site.places()), None);
+        assert_eq!(php(&format!("{file}{to}=300\n")).cannot_have(places), None);
+        for runtime in [Runtime::Rust, Runtime::Go] {
+            assert_eq!(app(runtime, &file).cannot_have(places), None);
+        }
+    }
+}

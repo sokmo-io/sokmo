@@ -351,12 +351,9 @@ async fn save_checked(
                 })
                 .await?;
             }
-            // The app left the site's own database before, and this update closes the login that is still open.
-            if ready && latest.database_login_open && latest.pending_database_url.is_none() && !latest.release_unknown()
-            {
-                let current = value_in(contents(&latest), "DATABASE_URL", latest.runtime).flatten();
+            if ready && let Some(current) = database_address::for_retry(&latest) {
                 update!(latest {
-                    pending_database_url: Some(current.unwrap_or_default())
+                    pending_database_url: Some(current)
                 })
                 .await?;
             }
@@ -764,6 +761,9 @@ async fn uses_own_database(site: &Site, environment: &str) -> laravel::Result<bo
     let used = own.is_used(environment, site.runtime);
     // Laravel before 11 reads `DATABASE_URL` without `DB_URL`.
     if used == Some(true) || own.is_in(environment, "DATABASE_URL", site.runtime) == Some(true) {
+        return Ok(true);
+    }
+    if site.pending_database_url.is_some() && database_address::check_target(&own, environment, site.runtime)? {
         return Ok(true);
     }
     let follows = raw_value(environment, "DB_URL", site.runtime)
@@ -1423,9 +1423,10 @@ impl NotSaved {
 fn split_host(url: &str) -> Option<(&str, &str, &str)> {
     let start = url.find("://")? + 3;
     let end = url[start..]
-        .find(['/', ':', '?', '#'])
+        .find(['/', ':', '?', '#', '\'', '"', ' ', '\t'])
         .map_or(url.len(), |at| start + at);
-    (end > start && !url[start..].contains('@')).then(|| (&url[..start], &url[start..end], &url[end..]))
+    let authority = url[start..].split(['/', '?', '#', ' ', '\t']).next()?;
+    (end > start && !authority.contains('@')).then(|| (&url[..start], &url[start..end], &url[end..]))
 }
 
 fn app_url(site: &Site) -> Option<String> {
@@ -1446,11 +1447,12 @@ pub(crate) fn app_url_host(site: &Site) -> Option<String> {
 
 /// The site's `.env` with `host` in `APP_URL`. Its path stays.
 pub(crate) fn with_app_url_host(site: &Site, host: &str) -> String {
-    let url = app_url(site).as_deref().and_then(split_host).map_or_else(
+    let raw = raw_value(contents(site), "APP_URL", site.runtime);
+    let url = raw.and_then(split_host).map_or_else(
         || format!("https://{host}"),
         |(before, _, after)| format!("{before}{host}{after}"),
     );
-    with_key(contents(site), "APP_URL", &url)
+    with_line(contents(site), "APP_URL", &url)
 }
 
 fn php_has_value(environment: &str, key: &str) -> bool {
@@ -1926,6 +1928,10 @@ mod tests {
         assert_eq!(
             split_host("http://shop.example.com:8080/app?x=1"),
             Some(("http://", "shop.example.com", ":8080/app?x=1"))
+        );
+        assert_eq!(
+            split_host(r#""https://old.example.com" # @team"#),
+            Some((r#""https://"#, "old.example.com", r#"" # @team"#))
         );
         for odd in ["", "shop.example.com", "https://", "https://me:pass@shop.example.com"] {
             assert_eq!(split_host(odd), None, "{odd}");

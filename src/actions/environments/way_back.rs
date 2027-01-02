@@ -46,7 +46,12 @@ pub(super) async fn keep_or_wait(site: &mut Site, before: &Site) -> laravel::Res
 
 /// Opens the login that the app is about to use again. `false`: Sokmo never tried to close it.
 pub(crate) async fn open_own_login(remote: &dyn Remote, site: &Site) -> Result<bool, String> {
-    let unknown = |_| "Sokmo could not tell which database the app uses. Nothing was changed. Retry.";
+    let unknown = |error: laravel::Error| {
+        error
+            .downcast_ref::<laravel::validation::InvalidInput>()
+            .and_then(|refused| refused.errors().get("key")?.first().cloned())
+            .unwrap_or_else(|| "Sokmo could not check DATABASE_URL. Nothing was changed. Retry.".to_owned())
+    };
     if !leads_back(site).await.map_err(unknown)? {
         return Ok(false);
     }
