@@ -13,7 +13,7 @@ export type Plan = 'one' | 'two' | 'part';
 export const planOf = (asked: string | null): Plan => (asked === 'two' || asked === 'part' ? asked : 'one');
 
 /** A choice with a picture on top, or on its left on a phone. */
-export const pictureCard =
+const pictureCard =
     'group/plan ui-lift grid grid-cols-[132px_minmax(0,1fr)] overflow-hidden rounded-xl border border-line bg-subtle hover:border-line-strong has-checked:border-accent-fg has-checked:bg-accent-muted has-checked:shadow-[0_0_0_3px_var(--color-accent-muted)] has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-(--color-ring) max-[359px]:grid-cols-[112px_minmax(0,1fr)] sm:grid-cols-1';
 
 /** What the new server or servers are for. */
@@ -68,24 +68,11 @@ export function ServerPlan({ value, onChange }: { value: Plan; onChange: (plan: 
 
 const dot = 'size-3.5 shrink-0 accent-accent-fg focus-visible:outline-none';
 
-export function Words({
-    before,
-    title,
-    text,
-    after,
-}: {
-    before?: ReactNode;
-    title: string;
-    text: string;
-    after?: ReactNode;
-}) {
+function Words({ before, title, text, after }: { before: ReactNode; title: string; text: string; after?: ReactNode }) {
     return (
         <span
             className={cn(
-                'grid content-center items-center gap-x-2.5 px-3.5 py-2.5 sm:gap-x-3 sm:px-4 sm:py-3',
-                before
-                    ? 'grid-cols-[auto_minmax(0,1fr)] sm:grid-cols-[auto_minmax(0,1fr)_auto]'
-                    : 'grid-cols-[minmax(0,1fr)_auto]',
+                'grid grid-cols-[auto_minmax(0,1fr)] content-center items-center gap-x-2.5 px-3.5 py-2.5 sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:gap-x-3 sm:px-4 sm:py-3',
             )}
         >
             {before}
@@ -101,14 +88,8 @@ export function Words({
 const appBox = <Box icon="site" word="App" className="text-accent-fg" />;
 const databaseBox = <Box icon="database" word="Database" className={databaseInk} />;
 
-/** Two parts in one frame, or in two with a line between them. By default the app and the database. */
-export function Picture({
-    two = false,
-    parts: [first, second] = [appBox, databaseBox],
-}: {
-    two?: boolean;
-    parts?: [ReactNode, ReactNode];
-}) {
+/** The app and the database in one frame, or in two with a line between them. */
+function Picture({ two = false }: { two?: boolean }) {
     return (
         <span
             aria-hidden="true"
@@ -116,15 +97,15 @@ export function Picture({
         >
             {two ? (
                 <>
-                    <Frame>{first}</Frame>
+                    <Frame>{appBox}</Frame>
                     <span className="h-0.5 w-4 shrink-0 bg-accent-fg max-[359px]:w-3 sm:w-18" />
-                    <Frame>{second}</Frame>
+                    <Frame>{databaseBox}</Frame>
                 </>
             ) : (
                 <Frame>
-                    {first}
+                    {appBox}
                     <span className="h-px w-3 shrink-0 bg-fg-subtle max-[359px]:w-2 sm:w-7" />
-                    {second}
+                    {databaseBox}
                 </Frame>
             )}
         </span>

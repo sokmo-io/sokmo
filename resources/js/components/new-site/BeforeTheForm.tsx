@@ -1,4 +1,5 @@
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
+import { Icon } from '@/components/Icon';
 import { RepositoryPicker } from '@/components/SiteSource';
 import { Context, FormLayout } from '@/layouts/FormLayout';
 import type { NewSite } from './useNewSite';
@@ -41,24 +42,25 @@ export function ChooseRepository({ site }: { site: NewSite }) {
     return (
         <FormLayout
             aside={
-                <Context icon="github" title="Three steps">
+                <Context icon="github" title="What comes next">
                     <ol className="grid gap-3">
-                        {[
-                            ['Choose the repository', 'Sokmo reads its branch, build workflow and framework.'],
-                            ['Choose the web address', 'Sokmo checks DNS and shows the record to add.'],
-                            ['Create the site', 'Then add your app’s keys and deploy the latest build.'],
-                        ].map(([title, detail], index) => (
+                        {(
+                            [
+                                [
+                                    'github',
+                                    'Choose the repository',
+                                    'Sokmo reads its branch, build workflow and framework.',
+                                ],
+                                ['domain', 'Choose the web address', 'Sokmo checks DNS and shows the record to add.'],
+                                ['rocket', 'Create the site', 'Then add your app’s keys and deploy the latest build.'],
+                            ] as const
+                        ).map(([icon, title, detail], index) => (
                             <li key={title} className="flex gap-3">
-                                <span
-                                    className={
-                                        'grid size-5 shrink-0 place-items-center rounded-full font-mono text-[10.5px] ring-1 ring-inset ' +
-                                        (index === 0
-                                            ? 'bg-accent-muted text-accent-fg ring-accent/40'
-                                            : 'text-fg-muted ring-line')
-                                    }
-                                >
-                                    {index + 1}
-                                </span>
+                                <Icon
+                                    name={icon}
+                                    size={16}
+                                    className={'mt-0.5 shrink-0 ' + (index === 0 ? 'text-accent-fg' : 'text-fg-muted')}
+                                />
                                 <span>
                                     <span className={index === 0 ? 'text-fg' : 'text-fg-2'}>{title}</span>
                                     <span className="block">{detail}</span>

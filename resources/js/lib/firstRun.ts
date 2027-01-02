@@ -13,14 +13,14 @@ const LOOK = 'See what went wrong';
 function serverCopy({ state, started, name = '', href, runs_panel }: FirstRunStep): StepCopy {
     if (href === '/sites/create') {
         return {
-            label: 'Choose where sites run',
-            detail: 'Use this server or another one.',
-            action: 'Choose where sites run',
+            label: 'Choose where your website runs',
+            detail: 'The same server as Sokmo, or a different one.',
+            action: 'Choose a server',
         };
     }
 
     return {
-        label: runs_panel ? 'On this server' : 'Add a server',
+        label: runs_panel ? 'Choose a server' : 'Add a server',
         ...(state === 'done'
             ? { detail: `${name} is ready.` }
             : state === 'running'

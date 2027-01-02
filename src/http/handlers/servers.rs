@@ -155,6 +155,9 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
         pair_servers => super::server_pairs::own::choices(user.current_team_id).await?,
     };
     super::local_server::add_choice(&mut props, &user).await?;
+    if !Server::in_project(user.current_team_id, None).exists().await? {
+        props.insert("first_server", true);
+    }
     Ok(inertia::render("Servers/Create", props))
 }
 

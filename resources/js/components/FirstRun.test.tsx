@@ -170,7 +170,7 @@ it('offers the choice of where sites run only when the server step leads to the 
     act(() => root.render(<FirstRunChecklist run={runAt('server', { server: { href: '/sites/create' } })} />));
     const link = current()[0].querySelector('a')!;
     expect(link.getAttribute('href')).toBe('/sites/create');
-    expect(link.textContent).toContain('Choose where sites run');
+    expect(link.textContent).toContain('Choose a server');
     expect(text()).not.toContain('Add a server');
     act(() => root.render(<FirstRunChecklist run={runAt('server')} />));
     expect(current()[0].querySelector('a')!.textContent).toContain('Add a server');
