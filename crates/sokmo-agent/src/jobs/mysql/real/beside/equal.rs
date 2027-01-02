@@ -109,10 +109,11 @@ fn the_copy_is_equal_to_the_source() {
     assert_eq!(code(&beside.ask(APP, orphan).unwrap_err()), 1452);
 }
 
-/// The client of MariaDB takes comments out of what it sends, also out of the body of a routine.
+/// The client of MariaDB takes comments out of what it sends, also out of the body of a routine, unless it is
+/// told to leave them.
 #[test]
 #[ignore = "needs a real MySQL or MariaDB"]
-fn a_comment_in_a_routine_needs_an_option_of_the_client() {
+fn a_comment_in_a_routine_stays() {
     let beside = Beside::new("");
     run(
         beside.client("root", SHOP),
@@ -121,13 +122,14 @@ fn a_comment_in_a_routine_needs_an_option_of_the_client() {
     .unwrap();
     let dump = beside.back_up();
     beside.load_and_lock(&dump);
-    let lost = [("SELECT /* why */ 1", "SELECT  1")];
-    let expected = if beside.mariadb() { &lost[..] } else { &[] };
-    assert_eq!(differences(&dump, &beside.back_up_copy()), expected);
-
-    beside.load_with(&dump, false, &["--comments"]).unwrap();
-    beside.lock();
     assert_eq!(differences(&dump, &beside.back_up_copy()), []);
+
+    if beside.mariadb() {
+        beside.load_with(&dump, false, &["--skip-comments"]).unwrap();
+        beside.lock();
+        let lost = [("SELECT /* why */ 1", "SELECT  1")];
+        assert_eq!(differences(&dump, &beside.back_up_copy()), lost);
+    }
 }
 
 /// A backup has every value as text in UTF-8. A FLOAT gets six digits there, and the backslash of Shift JIS

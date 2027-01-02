@@ -207,7 +207,7 @@ impl Fixture {
         let (mut status, mut copy) = (status(ID), None);
         let problem = self
             .mysql()
-            .test(&mut status, &download, &mut |status| {
+            .restore(&mut status, &download, None, &mut |status| {
                 if status.step == JobStep::CountingRows {
                     copy = Some(self.contents(&temporary(ID)));
                 }
@@ -459,7 +459,7 @@ fn mysql_counts_myisam_bytes_with_and_without_innodb() {
          {size}
          INSERT INTO {copy}.searches VALUES (1, REPEAT('a', 60000)), (2, REPEAT('b', 60000));"
     ));
-    let restored = mysql.count(1).unwrap().unwrap();
+    let restored = mysql.count(&temporary(ID), 1).unwrap().unwrap();
     let myisam: u64 = fixture
         .sql(&format!("SET SESSION information_schema_stats_expiry = 0; {size}"))
         .parse()
@@ -481,7 +481,7 @@ fn mysql_counts_myisam_bytes_with_and_without_innodb() {
         .parse()
         .unwrap();
     assert!(innodb > 0);
-    let restored = mysql.count(3).unwrap().unwrap();
+    let restored = mysql.count(&temporary(ID), 3).unwrap().unwrap();
     assert_eq!(
         (restored.tables, restored.rows, restored.bytes),
         (3, 4, myisam + innodb)
@@ -505,7 +505,7 @@ fn the_size_counts_the_tables_of_every_engine() {
             "CREATE OR REPLACE TABLE {copy}.searches (id INT PRIMARY KEY, term TEXT) ENGINE = {engine};
              INSERT INTO {copy}.searches VALUES (1, REPEAT('a', 60000)), (2, REPEAT('b', 60000));"
         ));
-        let restored = mysql.count(1).unwrap().unwrap();
+        let restored = mysql.count(&temporary(ID), 1).unwrap().unwrap();
         assert_eq!((restored.tables, restored.rows), (1, 2));
         assert!(
             (120_000..1_000_000).contains(&restored.bytes),

@@ -3,7 +3,8 @@
 //! Every finished copy in PostgreSQL has a comment with the site and the job that made it, written in the
 //! same transaction as its name. What a restore that is not finished made has another comment
 //! ([`unfinished_mark`]) from its first moment on. A name alone never proves anything: anybody can give it.
-//! MySQL and MariaDB keep no copies and have no such mark.
+//! MySQL and MariaDB have no comment on a database. There the mark is on the account of the copy, and this
+//! does not read it yet.
 
 use std::time::Duration;
 

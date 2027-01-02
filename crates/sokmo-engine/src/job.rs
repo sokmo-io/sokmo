@@ -137,7 +137,7 @@ pub enum JobWork {
         /// The backup.
         download: Download,
         /// The name the new database gets, from [`crate::restore::copy_name`]. `None` removes it after
-        /// the check: a test of the backup.
+        /// the check: a test of the backup. For MySQL and MariaDB, agents before 0.24 refuse a name.
         keep_as: Option<String>,
         /// PostgreSQL may use the backup's encoding and locale if only the marked login remains.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -448,7 +448,7 @@ impl JobRequest {
         } = self.limits;
         let identity = DatabaseIdentity::valid;
         let of_site = |site: &u64, owner: &str| *site > 0 && crate::database::valid_owner(owner);
-        // For MySQL and MariaDB there are backups and tests of them, and no copies that stay.
+        // For MySQL and MariaDB there are backups, tests and restored copies. Nothing switches to one yet.
         let postgresql = |database: &DatabaseIdentity| database.kind == DatabaseKind::Postgresql;
         let work = match &self.work {
             JobWork::MeasureDump { database } => identity(database),
@@ -477,7 +477,7 @@ impl JobRequest {
                 download,
                 keep_as,
             } => {
-                (postgresql(database) || (!allow_missing && keep_as.is_none()))
+                (postgresql(database) || !allow_missing)
                     && identity(database)
                     && download.valid()
                     && keep_as.as_ref().is_none_or(|name| is_copy_name(name, &database.name))
@@ -1280,7 +1280,10 @@ mod tests {
             assert!(String::from_utf8(sent).unwrap().contains(word));
             assert!(start(kind, &upload).is_ok());
             assert!(start(kind, &restore(None)).is_ok());
-            assert!(start(kind, &restore(Some(copy))).is_err());
+            assert!(start(kind, &restore(Some(copy))).is_ok());
+            for other in ["shop", "other_restored_20261223_040506", "shop_restored_1`"] {
+                assert!(start(kind, &restore(Some(other))).is_err(), "{other}");
+            }
             assert!(start(kind, &switch).is_err() && start(kind, &remove).is_err());
         }
         assert!(start(DatabaseKind::Postgresql, &switch).is_ok() && start(DatabaseKind::Postgresql, &remove).is_ok());

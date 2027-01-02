@@ -237,7 +237,7 @@ impl<H: Host> Jobs<'_, H> {
             match (status.kind, status.database) {
                 (JobKind::RestoreDatabase, program) => match program {
                     DatabaseKind::Postgresql => restore::clean(self.host, &status.id, cleanup),
-                    _ => mysql::clean_with(self.host, program, cleanup),
+                    _ => mysql::clean_failed(self.host, program, cleanup, &status.id),
                 }
                 .map_err(|_| anyhow!(Pending::Restore(program)))?,
                 (_, DatabaseKind::Postgresql) => {}
