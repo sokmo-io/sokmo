@@ -21,7 +21,7 @@ use sokmo_engine::updates::{
 use crate::SYSTEMCTL;
 use crate::changes::Changes;
 use crate::host::{self, Host, Lock, System};
-use crate::jobs::is_job_unit;
+use crate::jobs::{build, is_job_unit};
 use crate::php::{self, Php, dpkg_is_busy};
 use crate::registry;
 use crate::system::timer;
@@ -116,7 +116,9 @@ pub fn execute(args: &[&str], data: &[u8]) -> Result<()> {
         ["status"] => crate::say(&answer(updates.report()?)),
         ["look"] => {
             let looked = updates.look().and(updates.reload_left());
-            looked.and(crate::redis::raise_if_due(&System))
+            looked
+                .and(crate::redis::raise_if_due(&System))
+                .and(build::forget_ready(build::DIR.as_ref()))
         }
         ["refresh"] => updates.refresh(&Changes::new(&System)),
         ["check"] => {

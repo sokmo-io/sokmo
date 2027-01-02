@@ -9,6 +9,8 @@
 //! release, and `composer`. For apps with a frontend also `node` with each version of Node.js, and
 //! `frontend/<site>` with what the package manager keeps. And `installed/<site>` with the installed packages of
 //! its last good build, see [`installed`].
+//!
+//! A release that another server sent waits in `ready/<job>` too, see [`super::release`].
 
 use std::cell::{Cell, RefCell};
 use std::fs::{self, File, OpenOptions};
@@ -35,7 +37,7 @@ use node::Node;
 use running::Running;
 pub use sandbox::USER;
 
-mod archive;
+pub(super) mod archive;
 pub mod code;
 mod composer;
 mod frontend;
@@ -63,7 +65,7 @@ const BIN: &str = "/var/build/bin";
 const KEPT: &str = "/var/build/packages";
 const OUT: &str = "/var/build/out";
 const COMPOSER: &str = "/var/build/composer.phar";
-const RELEASE: &str = "release.tar.gz";
+pub(super) const RELEASE: &str = "release.tar.gz";
 
 const MIB: u64 = 1024 * 1024;
 /// What stays free for sites and databases: a tenth of the disk, and within these.
@@ -83,7 +85,7 @@ const FRONTEND_DISK: u64 = 1000 * MIB;
 const FRONTEND_FILES: u64 = 60_000;
 /// The starter kit for React does not build with 400 MiB.
 const FIRST_FRONTEND: u32 = 500;
-/// The deploy takes a release at once. One that nobody took goes with the next build after this.
+/// The deploy takes a release at once. One that nobody took goes after this, see [`forget_ready`].
 const READY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The same command as in `ops/github-actions/deploy-php.yml`. It alone may read a secret, so it runs no code
@@ -163,13 +165,16 @@ pub fn prepare(host: &impl Host, root: &Path, frontend: bool) -> Result<()> {
     forget_ready(root)
 }
 
-/// Removes the releases that nobody took.
-fn forget_ready(root: &Path) -> Result<()> {
-    for entry in fs::read_dir(root.join("ready"))? {
-        let entry = entry?;
-        let old = entry.metadata()?.modified()?.elapsed().unwrap_or_default() > READY;
-        if old {
-            fs::remove_dir_all(entry.path())?;
+/// Removes the releases that nobody took, built here or sent by another server. Each build does it, and the timer of
+/// `updates look`, for a server that builds nothing.
+pub fn forget_ready(root: &Path) -> Result<()> {
+    for release in list(&root.join("ready"))? {
+        // A deploy can have dropped it meanwhile.
+        let Some(about) = there(fs::symlink_metadata(&release))? else {
+            continue;
+        };
+        if about.modified()?.elapsed().unwrap_or_default() > READY {
+            remove_folder(&release)?;
         }
     }
     Ok(())
@@ -200,7 +205,7 @@ pub fn drop_release(root: &Path, id: &str) -> Result<()> {
     remove_folder(&root.join("ready").join(id))
 }
 
-fn remove_folder(path: &Path) -> Result<()> {
+pub(super) fn remove_folder(path: &Path) -> Result<()> {
     there(fs::remove_dir_all(path))?;
     Ok(())
 }
@@ -255,7 +260,7 @@ fn sha256(path: &Path) -> Result<String> {
     Ok(hex(sum.finalize()))
 }
 
-fn hex(sum: impl AsRef<[u8]>) -> String {
+pub(super) fn hex(sum: impl AsRef<[u8]>) -> String {
     sum.as_ref().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
@@ -286,7 +291,7 @@ pub fn composer_changed(host: &impl Host, root: &Path, status: &mut JobStatus) -
 }
 
 /// What stays free on this disk whatever a build does.
-fn reserve(room: &Room) -> u64 {
+pub(super) fn reserve(room: &Room) -> u64 {
     (room.size / 10).clamp(DISK_RESERVE.0, DISK_RESERVE.1)
 }
 
@@ -318,7 +323,7 @@ struct Watch<'a, H> {
 
 /// What the disk has too little of.
 #[derive(Clone, Copy)]
-enum Short {
+pub(super) enum Short {
     Bytes(Space),
     /// How many more files it can take.
     Files {
@@ -327,7 +332,17 @@ enum Short {
     },
 }
 
-fn short(room: &Room, needed: u64, files: u64) -> Option<Short> {
+impl Short {
+    /// `None` when the disk can take no more files.
+    pub fn space(self) -> Option<Space> {
+        match self {
+            Self::Bytes(space) => Some(space),
+            Self::Files { .. } => None,
+        }
+    }
+}
+
+pub(super) fn short(room: &Room, needed: u64, files: u64) -> Option<Short> {
     if room.free < needed {
         return Some(Short::Bytes(Space {
             needed,

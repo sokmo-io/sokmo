@@ -73,6 +73,7 @@ pub mod php;
 pub mod protection;
 pub mod provision;
 pub mod redis;
+pub mod release_copy;
 pub mod restore;
 pub mod runner;
 pub mod security;

@@ -100,6 +100,13 @@ fn as_a_user() -> Result<bool> {
         ensure!(!root, "Only a build runs this");
         std::process::exit(jobs::build::installed::unpack());
     }
+    // In a job that sends a release. The files are of that user, so root must not read them.
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    if let ["job", "pack", release] = args[..] {
+        ensure!(!root, "Only the user of a site runs this");
+        std::process::exit(jobs::release::pack::run(release.as_ref()));
+    }
     Ok(false)
 }
 
