@@ -2919,6 +2919,9 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
   database, with their rights ready as soon as the names change. A copy that cannot open for reading no longer blocks
   a restore, a switch or a new login. Extra write rights keep the old database closed to personal logins and
   remain available when you go back ([#1305](https://github.com/sokmo-io/sokmo/issues/1305)).
+- On a database server of its own with PostgreSQL 16 or later, personal logins read such a copy through the same tunnel
+  as the live database. Update the panel before this agent: an older panel refuses the new rule when it sets such a
+  server up again ([#1305](https://github.com/sokmo-io/sokmo/issues/1305)).
 
 ### 0.23.0 — 2027-01-01
 

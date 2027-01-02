@@ -1,6 +1,132 @@
 use super::listen_addresses::{NEXT_ADDRESSES, listeners};
 use super::*;
+use std::cell::{Cell, RefCell};
 use std::{os::unix::fs::PermissionsExt, process::Command};
+
+struct Rules {
+    version: u16,
+    file: RefCell<String>,
+    loaded: RefCell<String>,
+    reject_copies: bool,
+    busy: Cell<bool>,
+}
+
+impl Rules {
+    fn new(version: u16, file: &str) -> Self {
+        Self {
+            version,
+            file: RefCell::new(file.into()),
+            loaded: RefCell::default(),
+            reject_copies: false,
+            busy: Cell::new(false),
+        }
+    }
+}
+
+impl Host for Rules {
+    fn run(&self, program: &str, args: &[&str], input: &[u8], _: &[i32]) -> Result<String> {
+        match program {
+            "/usr/bin/pg_lsclusters" => Ok(format!("{} main 5432 online postgres", self.version)),
+            "/usr/sbin/runuser" if args.contains(&"read") => Ok(format!("+{}", self.file.borrow())),
+            "/usr/sbin/runuser" if args.contains(&"write") => {
+                self.file.replace(std::str::from_utf8(input)?.into());
+                Ok(String::new())
+            }
+            "/usr/sbin/runuser" if std::str::from_utf8(input)?.contains("pg_hba_file_rules") => {
+                ensure!(!self.busy.take(), "too many clients already");
+                Ok(if self.reject_copies && self.file.borrow().contains("/^") {
+                    "f"
+                } else {
+                    "t"
+                }
+                .into())
+            }
+            "/usr/bin/pg_ctlcluster" => {
+                self.loaded.replace(self.file.borrow().clone());
+                Ok(String::new())
+            }
+            _ => bail!("unexpected command {program}"),
+        }
+    }
+}
+
+fn shop() -> Result<Grant> {
+    Ok(serde_json::from_str(
+        r#"{"site":{"name":"shop","owner":"owner-shop"},"source":"10.8.1.4","address":"10.8.2.8",
+            "public":false,"access":"Active","logins":["shop_report","shop_alex"]}"#,
+    )?)
+}
+
+#[test]
+fn remote_copies_follow_only_their_sites_personal_logins() -> Result<()> {
+    let mut host = Rules::new(15, "local all all peer\n");
+    let mut grants = [shop()?, shop()?];
+    let other = &mut grants[1];
+    other.site.name = "shop_2".into();
+    other.site.owner = "owner-shop-2".into();
+    other.public = true;
+    other.source = "2001:db8::3".parse()?;
+    other.address = "2001:db8::9".parse()?;
+    other.logins = vec!["shop_2_alex".into()];
+    let live = "host \"shop\" \"shop\",\"shop_report\",\"shop_alex\" 10.8.1.4/32 scram-sha-256\n";
+    let second = "hostssl \"shop_2\" \"shop_2\",\"shop_2_alex\" 2001:db8::3/128 scram-sha-256\n";
+    let block = |lines: &str| format!("local all all peer\n{BEGIN}\n{lines}{END}\n");
+    hba(&host, &grants)?;
+    assert_eq!(*host.file.borrow(), block(&format!("{live}{second}")));
+
+    let copies =
+        r#"host /^shop(_before_|_restored_)[0-9]{8}_[0-9]{6}$ "shop_report","shop_alex" 10.8.1.4/32 scram-sha-256"#;
+    let others =
+        r#"hostssl /^shop_2(_before_|_restored_)[0-9]{8}_[0-9]{6}$ "shop_2_alex" 2001:db8::3/128 scram-sha-256"#;
+    for version in 16..=19 {
+        host.version = version;
+        hba(&host, &grants)?;
+        assert_eq!(
+            *host.file.borrow(),
+            block(&format!("{live}{copies}\n{second}{others}\n"))
+        );
+    }
+    grants[0].access = Access::Revoking;
+    hba(&host, &grants)?;
+    assert_eq!(*host.file.borrow(), block(&format!("{second}{others}\n")));
+    grants[1].logins.clear();
+    hba(&host, &grants)?;
+    assert_eq!(
+        *host.file.borrow(),
+        block("hostssl \"shop_2\" \"shop_2\" 2001:db8::3/128 scram-sha-256\n")
+    );
+    Ok(())
+}
+
+#[test]
+fn remote_copies_cannot_prevent_a_live_login_change() -> Result<()> {
+    let mut host = Rules::new(16, "");
+    let mut grants = [shop()?];
+    hba(&host, &grants)?;
+    assert!(host.file.borrow().contains("/^shop"));
+    host.reject_copies = true;
+    grants[0].logins.pop();
+    hba(&host, &grants)?;
+    let rules = host.loaded.borrow();
+    assert!(rules.contains("host \"shop\" \"shop\",\"shop_report\" 10.8.1.4/32 scram-sha-256\n"));
+    assert!(!rules.contains("shop_alex") && !rules.contains("/^shop"));
+    Ok(())
+}
+
+#[test]
+fn a_busy_postgresql_does_not_close_the_copies() -> Result<()> {
+    let host = Rules::new(18, "");
+    let mut grants = [shop()?];
+    hba(&host, &grants)?;
+    let before = host.file.borrow().clone();
+    assert!(before.contains("/^shop"));
+    grants[0].logins.pop();
+    host.busy.set(true);
+    assert!(hba(&host, &grants).is_err());
+    assert_eq!(*host.file.borrow(), before);
+    assert_eq!(*host.loaded.borrow(), before);
+    Ok(())
+}
 
 #[test]
 fn only_a_question_about_one_database_waits_for_nobody() {

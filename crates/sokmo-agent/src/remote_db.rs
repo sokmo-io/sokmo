@@ -108,15 +108,23 @@ impl Grant {
         check_endpoints(self.source, self.address, self.public)
     }
 
-    fn rule(&self) -> String {
+    fn rules(&self, copies: bool) -> String {
+        let name = &self.site.name;
         let kind = if self.public { "hostssl" } else { "host" };
         let bits = if self.source.is_ipv4() { 32 } else { 128 };
+        let auth = format!("{}/{bits} scram-sha-256", self.source);
         let logins: String = self.logins.iter().map(|login| format!(",\"{login}\"")).collect();
-        format!(
-            "{kind} \"{0}\" \"{0}\"{logins} {1}/{bits} scram-sha-256\n",
-            self.site.name, self.source
-        )
+        let mut rules = format!("{kind} \"{name}\" \"{name}\"{logins} {auth}\n");
+        // Only preview grants CONNECT. The app owns the copies, so never include it here.
+        if copies && let Some(people) = logins.strip_prefix(',') {
+            rules.push_str(&format!("{kind} /{} {people} {auth}\n", copy_pattern(name)));
+        }
+        rules
     }
+}
+
+fn copy_pattern(name: &str) -> String {
+    format!("^{name}(_before_|_restored_)[0-9]{{8}}_[0-9]{{6}}$")
 }
 
 pub fn execute(host: &impl Host, data: &[u8]) -> Result<()> {
@@ -386,10 +394,11 @@ fn name_status(host: &impl Host, site: &DatabaseIdentity) -> Result<String> {
     let DatabaseIdentity { name, owner, kind } = site;
     if *kind == DatabaseKind::Postgresql {
         let unfinished = sokmo_engine::copies::unfinished_mark(owner, "");
+        let copies = copy_pattern(name);
         let sql = format!(
             "SELECT CASE
     WHEN EXISTS (SELECT FROM pg_database WHERE datname = '{name}'
-        OR datname ~ '^{name}(_before_|_restored_)[0-9]{{8}}_[0-9]{{6}}$'
+        OR datname ~ '{copies}'
         OR starts_with(shobj_description(oid, 'pg_database'), 'sokmo:{owner}:')
         OR starts_with(shobj_description(oid, 'pg_database'), '{unfinished}')) THEN 'database'
     WHEN EXISTS (SELECT FROM pg_roles WHERE rolname = '{name}'
@@ -848,7 +857,18 @@ pub(crate) fn allow(host: &impl Host, port: u16, name: &str, source: IpAddr, all
 
 fn hba(host: &impl Host, grants: &[Grant]) -> Result<()> {
     let v = version(host)?;
-    let old = file(host, &v, "pg_hba.conf", "read", "")?;
+    // PostgreSQL 16 added database patterns. If it refuses them, still apply the live changes.
+    let copies = v.parse::<u16>()? >= 16 && active(grants, DatabaseKind::Postgresql).any(|g| !g.logins.is_empty());
+    if copies && write_rules(host, &v, grants, true)? {
+        return Ok(());
+    }
+    ensure!(write_rules(host, &v, grants, false)?, "Invalid pg_hba rules");
+    Ok(())
+}
+
+/// False when PostgreSQL refuses the rules. The file is then as it was, as after an error.
+fn write_rules(host: &impl Host, v: &str, grants: &[Grant], copies: bool) -> Result<bool> {
+    let old = file(host, v, "pg_hba.conf", "read", "")?;
     let old = old.strip_prefix('+').context("Missing pg_hba.conf")?;
     let mut next = String::new();
     let mut inside = false;
@@ -869,29 +889,23 @@ fn hba(host: &impl Host, grants: &[Grant]) -> Result<()> {
         }
         next.push_str(&format!("{BEGIN}\n"));
         for grant in grants.iter().filter(of_postgres) {
-            next.push_str(&grant.rule());
+            next.push_str(&grant.rules(copies));
         }
         next.push_str(&format!("{END}\n"));
     }
     if next != old {
-        file(host, &v, "pg_hba.conf", "write", &next)?;
+        file(host, v, "pg_hba.conf", "write", &next)?;
     }
     let result = (|| {
-        ensure!(
-            query(
-                host,
-                "postgres",
-                "SELECT NOT EXISTS (SELECT FROM pg_hba_file_rules WHERE error IS NOT NULL);"
-            )?
-            .trim()
-                == "t",
-            "Invalid pg_hba rules"
-        );
-        host.exec("/usr/bin/pg_ctlcluster", &[&v, "main", "reload"])?;
-        Ok(())
+        let sql = "SELECT NOT EXISTS (SELECT FROM pg_hba_file_rules WHERE error IS NOT NULL);";
+        if query(host, "postgres", sql)?.trim() != "t" {
+            return Ok(false);
+        }
+        host.exec("/usr/bin/pg_ctlcluster", &[v, "main", "reload"])?;
+        Ok(true)
     })();
-    if result.is_err() && next != old {
-        file(host, &v, "pg_hba.conf", "write", old)?;
+    if !matches!(result, Ok(true)) && next != old {
+        file(host, v, "pg_hba.conf", "write", old)?;
     }
     result
 }

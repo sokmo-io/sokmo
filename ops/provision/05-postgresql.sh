@@ -346,6 +346,8 @@ for grant in json.load(open(sys.argv[1])):
     site = grant["site"]
     if grant["access"] == "Active" and site.get("kind", "postgresql") == "postgresql":
         print(site["name"], grant["source"])
+        # People read a restored copy through one pattern (remote_db.rs).
+        print("/^" + site["name"] + "(_before_|_restored_)[0-9]{8}_[0-9]{6}$", grant["source"])
 ' "$state/databases.json") || fail 3 "Cannot read $state/databases.json, which says who may reach the databases of this server."
 fi
 loose=

@@ -103,7 +103,6 @@ put_aside() {
         { echo "This server has databases. Use one you can throw away." >&2; exit 1; }
     [[ -z $(cluster "$version" main) || $version == "$old" ]] ||
         { echo "PostgreSQL $version is here too, and this test would drop it." >&2; exit 1; }
-    sql 'show listen_addresses' >"$store/listen"
     packages >"$store/packages"
     cp -a "/etc/postgresql/$old/main" "$store/config"
     for name in role.json web_server.json; do
@@ -124,6 +123,7 @@ put_back() {
     set +e
     local old made extra
     stop_storage
+    if [[ -e $store/app-network ]]; then ip netns delete sokmo-pgrow; fi
     if [[ -e $state/sites/1.json && $(<"$state/sites/1.json") == *"$owner"* ]]; then remove_site >/dev/null 2>&1; fi
     old=$(cat "$store/old" 2>/dev/null)
     made=$(cat "$store/made" 2>/dev/null)
@@ -467,19 +467,31 @@ app_server() {
     check "with its database, its copy and its login" remove_site
     same "nothing of it is left" \
         "$(sql "select count(*) from (select datname from pg_database union all select rolname from pg_roles) x(name) where name like 'pgrow%'")" 0
-    stop_storage
+}
+from_app() { # <login> <database> <sql>
+    local secret=$person_password
+    [[ $1 != "$db" ]] || secret=$password
+    PGPASSWORD=$secret PGCONNECT_TIMEOUT=5 ip netns exec sokmo-pgrow psql -XAtqw -h "$address" -U "$1" -d "$2" -v ON_ERROR_STOP=1 -c "$3"
+}
+check_copy() { # <database> <orders>
+    check "the app cannot open $1" fails from_app "$db" "$1" 'select 1'
+    if ((version < 16)); then
+        check "on PostgreSQL 15 the copy stays out of reach" fails from_app "$person" "$1" 'select 1'
+    else
+        same "a person reads $1" "$(from_app "$person" "$1" 'select count(*) from orders')" "$2"
+        check "even a writer cannot change it" fails from_app "$person" "$1" 'delete from orders where false'
+    fi
 }
 database_server() {
-    local address source said
-    address=$(tr -s ', ' '\n' <"$store/listen" | grep -E '^(10|192\.168|172)\.' | head -1 || true)
-    if [[ -z $address ]]; then
-        address=$(ip -o -4 address show scope global | awk '{ split($4, a, "/"); print a[1] }' | grep -E '^(10|192\.168|172)\.' | tail -1 || true)
-    fi
-    if [[ -z $address ]]; then
-        echo "[skip] This server has no private address, so it cannot be a database server."
-        return
-    fi
-    source=${address%.*}.$((${address##*.} % 250 + 1))
+    local address=10.199.9.1 source=10.199.9.2 said copied old
+    # The app needs a different source address to exercise the managed rules.
+    ip netns add sokmo-pgrow
+    touch "$store/app-network"
+    ip link add pgrow-db type veth peer name pgrow-app netns sokmo-pgrow
+    ip address add "$address/30" dev pgrow-db
+    ip link set pgrow-db up
+    ip -n sokmo-pgrow address add "$source/30" dev pgrow-app
+    ip -n sokmo-pgrow link set pgrow-app up
     echo "== Setup of PostgreSQL $version, for databases only"
     check "the setup script" setup database "$address"
     same "it listens to the private network too" "$(sql 'show listen_addresses')" "localhost,$address"
@@ -497,8 +509,29 @@ database_server() {
     said=$(remote status ",\"site\":$site,\"queue\":true" || true)
     same "the Queue page of an app without queues" "$(value 'd["state"]' <<<"$said" || true)" missing
     check "the Storage page" has "$(remote sizes || true)" "$db|"
-    check "a login for a person" remote add_login ",\"site\":$site,\"login\":{\"name\":\"$person\",\"access\":\"read\",\"password\":\"$person_password\"}"
+    check "a login for a person" remote add_login ",\"site\":$site,\"login\":{\"name\":\"$person\",\"access\":\"write\",\"password\":\"$person_password\"}"
+    same "the writer reads live orders" "$(from_app "$person" "$db" 'select count(*) from orders')" 1000
+    check "the setup script once more accepts the site's rules" setup database "$address"
+    copied=$(copy restored)
+    restore "$copied"
+    check "the backup opens on the database server" succeeded
+    stop_storage
+    check_copy "$copied" 50000
+    old=$(copy before)
+    switch "$copied" "$old"
+    check "the switch on the database server" succeeded
+    same "the app reads the restored orders" "$(from_app "$db" "$db" 'select count(*) from orders')" 50000
+    check_copy "$old" 1000
+    copied=$(copy restored)
+    switch "$old" "$copied"
+    check "the way back on the database server" succeeded
+    check_copy "$copied" 50000
+    job "\"kind\":\"remove_copy\",\"copy\":\"$copied\",\"job\":\"$id\"" '"memory_mib":256,"file_mib":1'
+    check "the copy goes away" succeeded
+    check "the person can no longer open it" fails from_app "$person" "$copied" 'select 1'
+    same "live access still works" "$(from_app "$person" "$db" 'select count(*) from orders')" 1000
     check "it goes away" remote revoke ",\"site\":$site,\"drop_database\":true,\"copies\":[]"
+    same "the site's rules are gone" "$(sql "select count(*) from pg_hba_file_rules where '$person' = any(user_name)")" 0
     same "nothing of it is left" \
         "$(sql "select count(*) from (select datname from pg_database union all select rolname from pg_roles) x(name) where name like 'pgrow%'")" 0
 
