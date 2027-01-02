@@ -4,11 +4,12 @@ use super::*;
 
 /// The commands that change a site and know it only by its number, which comes next, and those that only ask:
 /// [`owner`], `site removal` and [`super::site_database_failures`].
-pub const BY_NUMBER: [&str; 17] = [
+pub const BY_NUMBER: [&str; 18] = [
     "unit",
     "site owner",
     "site removal",
     "site remove",
+    "site prepare",
     "site sleep",
     "site wake",
     "site keys",
@@ -76,6 +77,26 @@ pub fn site_wake(id: u64) -> RemoteCommand {
     }
 }
 
+/// The first agent that can create a site asleep.
+pub const SITE_PREPARE_AGENT: (u64, u64, u64) = SITE_SLEEP_AGENT;
+
+/// Creates the site asleep on another server, with the settings of [`super::apply`]. The agent refuses a server where
+/// the site is awake. Needs [`SITE_PREPARE_AGENT`].
+pub fn site_prepare(
+    share_with: Option<String>,
+    owner: String,
+    site: &SiteTarget,
+    web_server: WebServer,
+) -> Result<RemoteCommand, ValidationError> {
+    let id = site.id;
+    Ok(RemoteCommand {
+        key: "site.prepare".into(),
+        script: format!("{HELPER} site prepare {id}"),
+        display: format!("Prepare site {id} asleep"),
+        ..super::apply(share_with, owner, site, web_server, Some(SITE_PREPARE_AGENT))?
+    })
+}
+
 #[test]
 fn sleep_and_wake_name_the_owner() {
     for (verb, plain) in [("sleep", site_sleep(7)), ("wake", site_wake(7))] {
@@ -86,4 +107,28 @@ fn sleep_and_wake_name_the_owner() {
             format!("{HELPER} --owner owner-7 site {verb} 7")
         );
     }
+}
+
+#[test]
+fn prepare_sends_the_settings_of_setup_under_its_own_name() {
+    let site = SiteSpec {
+        id: 7,
+        user: Some("shop".into()),
+        ..serde_json::from_str(
+            r#"{"id":7,"owner":"owner-7","slug":"shop","domain":"shop.example.com","port":8001,"binary_name":"shop","workers":1,"queues":[],"aliases":[],"www_redirect":false}"#,
+        )
+        .unwrap()
+    }
+    .target()
+    .unwrap();
+    let agent = Some(SITE_PREPARE_AGENT);
+    let setup = super::apply(None, "owner-7".into(), &site, WebServer::Nginx, agent).unwrap();
+    let prepare = site_prepare(None, "owner-7".into(), &site, WebServer::Nginx).unwrap();
+    assert_eq!(prepare.key, "site.prepare");
+    assert_eq!(prepare.stdin, setup.stdin);
+    assert_eq!(prepare.timeout, setup.timeout);
+    assert_eq!(
+        owned(prepare, "owner-7").unwrap().script,
+        format!("{HELPER} --owner owner-7 site prepare 7")
+    );
 }

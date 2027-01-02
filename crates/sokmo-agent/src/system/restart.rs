@@ -1,6 +1,7 @@
 //! The end of a change: the units of a site run what its files say. A note stands beside the record until then.
 
 use anyhow::{Context, Result, ensure};
+use sokmo_engine::agent::SiteSpec;
 use sokmo_engine::{SiteFiles, SiteTarget};
 
 use crate::host::{Host, Lock, try_own_lock};
@@ -157,6 +158,29 @@ pub(crate) fn require_stopped(host: &impl Host, records: &[Record], id: u64) -> 
     Ok(())
 }
 
+/// For `site prepare`, before anything changes. During a move the site has the same number and owner on both servers.
+/// So on the wrong one, only this keeps the command away from the live site.
+pub(crate) fn may_prepare(host: &impl Host, records: &[Record], spec: &SiteSpec) -> Result<()> {
+    let known = records.iter().find(|record| record.site.id == spec.id);
+    ensure!(
+        known.is_none_or(|record| !record.may_run()),
+        "This site is already here and awake, so nothing was changed. Check that this is the right server."
+    );
+    require_switched(host, spec)
+}
+
+/// Until then a site can run here without a record, and the panel starts units as root, past the check for a
+/// sleeping site.
+fn require_switched(host: &impl Host, site: &SiteSpec) -> Result<()> {
+    let grant = format!("{}:{}", site.id, site.owner);
+    let imports = host.config(registry::IMPORTS)?.unwrap_or_default();
+    ensure!(
+        !imports.lines().any(|line| line == grant),
+        "This server is still switching to the agent. Finish that first."
+    );
+    Ok(())
+}
+
 pub(crate) fn sleep(
     host: &impl Host,
     record: &Record,
@@ -165,13 +189,7 @@ pub(crate) fn sleep(
     locks: (Lock, Lock),
 ) -> Result<()> {
     let _hold = change::hold(host, record)?;
-    // Until then the panel starts units as root, past the check for a sleeping site.
-    let grant = format!("{}:{}", site.id, record.site.owner);
-    let imports = host.config(registry::IMPORTS)?.unwrap_or_default();
-    ensure!(
-        !imports.lines().any(|line| line == grant),
-        "This server is still switching to the agent. Finish that first."
-    );
+    require_switched(host, &record.site)?;
     // A migration that ends in the middle can leave half a table.
     ensure!(
         !record.may_run() || !change::busy(host, site)?,

@@ -32,7 +32,7 @@ fn two(first: SiteSpec) -> Result<Machine> {
 fn apply(host: &Machine, spec: SiteSpec) -> Result<()> {
     let locks = crate::command_locks(host, &["site", "apply"], &serde_json::to_vec(&spec)?)?;
     let records = registry::for_apply(host, &spec)?;
-    crate::apply_site(host, spec, &records, locks)
+    crate::apply_site(host, spec, &records, false, locks)
 }
 
 /// As `site remove 1` does it.

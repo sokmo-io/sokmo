@@ -941,7 +941,9 @@ pub const OWNER_AGENT: (u64, u64, u64) = (0, 17, 0);
 pub const NUMBER_TAKEN: &str = "The server has another site under this number";
 
 mod by_number;
-pub use by_number::{BY_NUMBER, SITE_SLEEP_AGENT, owned, owner, site_sleep, site_wake};
+pub use by_number::{
+    BY_NUMBER, SITE_PREPARE_AGENT, SITE_SLEEP_AGENT, owned, owner, site_prepare, site_sleep, site_wake,
+};
 
 /// Give a site that has no database yet another name for it. Older agents hold a site to its first one.
 pub const DATABASE_NAME_AGENT: (u64, u64, u64) = (0, 15, 0);
