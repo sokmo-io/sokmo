@@ -1,6 +1,5 @@
 //! Settings → Security and the authenticator app lifecycle.
 
-use laravel::auth::Auth;
 use laravel::config::Section;
 use laravel::db;
 use laravel::hash::Password;
@@ -62,7 +61,7 @@ pub struct Confirm {
 #[laravel::input]
 #[validate(authenticated)]
 pub struct Disable {
-    #[validate(required)]
+    #[validate(required, current_password)]
     pub password: Password,
 }
 
@@ -302,16 +301,11 @@ pub mod recovery_codes {
 
 /// Remove the authenticator app and revoke its old recovery codes.
 pub async fn destroy(
-    auth: Auth<User>,
     Authenticated(user): Authenticated<User>,
     session: Session,
     config: Section<Sokmo>,
-    Valid(input): Valid<Disable>,
+    Valid(_): Valid<Disable>,
 ) -> laravel::Result<Response> {
-    if auth.validate(&user.email, &input.password).await?.is_none() {
-        invalid!(password => "That password is not right.");
-    }
-
     let user = db::transaction(async |_| {
         let mut user = user.lock_for_security().await?;
         if !user.has_totp() {
