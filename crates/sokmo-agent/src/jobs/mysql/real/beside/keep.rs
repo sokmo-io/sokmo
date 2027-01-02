@@ -212,13 +212,6 @@ fn a_restore_names_what_did_not_load_and_leaves_nothing() {
         JobProblem::UsesOtherDatabase,
     );
     refused(
-        &format!(
-            "CREATE FUNCTION {OTHER}.one() RETURNS INT DETERMINISTIC RETURN 1;
-             CREATE VIEW outside AS SELECT {OTHER}.one() AS one;"
-        ),
-        JobProblem::UsesOtherDatabase,
-    );
-    refused(
         "CREATE TABLE files (id INT PRIMARY KEY, body LONGBLOB);
          SET @size = @@GLOBAL.max_allowed_packet / 4 * 3;
          INSERT INTO files VALUES (1, REPEAT('\\0', @size));",
@@ -228,6 +221,15 @@ fn a_restore_names_what_did_not_load_and_leaves_nothing() {
         refused(
             "CREATE TABLE tickets (id INT PRIMARY KEY DEFAULT NEXTVAL(numbers), note TEXT);",
             JobProblem::UsesSequence,
+        );
+    } else {
+        // MariaDB makes no backup of such a view: the account of the job may not run that function.
+        refused(
+            &format!(
+                "CREATE FUNCTION {OTHER}.one() RETURNS INT DETERMINISTIC RETURN 1;
+                 CREATE VIEW outside AS SELECT {OTHER}.one() AS one;"
+            ),
+            JobProblem::UsesOtherDatabase,
         );
     }
 }
