@@ -25,7 +25,12 @@ const sources = [
 /** The two ways to add a server, or an app server and a database server. What was chosen goes along. */
 export function ServerSource({ current, plan }: { current: (typeof sources)[number]['key']; plan: Plan }) {
     const project = useQueryParam('project');
-    const query = new URLSearchParams({ ...(plan !== 'one' && { servers: plan }), ...(project && { project }) });
+    const different = useQueryParam('different') !== null;
+    const query = new URLSearchParams({
+        ...(plan !== 'one' && { servers: plan }),
+        ...(project && { project }),
+        ...(different && { different: '1' }),
+    });
     const chosen = query.size > 0 ? `?${query}` : '';
     return (
         <nav aria-label="Ways to add a server" className="@container">

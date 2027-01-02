@@ -10,12 +10,13 @@ import Create from '@/pages/Sites/Create';
 import type { ServerDetail } from '@/types/models';
 import { ServerCard, ServerNote } from './ServerRack';
 
+const at = vi.hoisted(() => ({ url: '/sites/create' }));
 const poll = vi.hoisted(() => ({ start: vi.fn(), stop: vi.fn() }));
 vi.mock('@inertiajs/react', async (original) => ({
     ...(await original<typeof import('@inertiajs/react')>()),
     Link: ({ href, children }: { href: string; children: ReactNode }) => <a href={href}>{children}</a>,
     usePage: () => ({
-        url: '/sites/create',
+        url: at.url,
         props: { errors: {}, team: { id: 'a' }, teams: [{ id: 'a', role: 'owner' }] },
     }),
     usePoll: (interval: number, options: () => { only: string[] }) =>
@@ -63,6 +64,7 @@ const failed = [steps[0], { ...steps[1], status: 'failed' as const }, steps[2]];
 const post = vi.fn();
 let root: Root;
 beforeEach(() => {
+    at.url = '/sites/create';
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.spyOn(router, 'post').mockImplementation(post);
     root = createRoot(document.body.appendChild(document.createElement('div')));
@@ -79,54 +81,100 @@ const button = (name: string) => [...document.querySelectorAll('button')].find((
 
 it('offers the panel first on a phone and the same choices side by side on a larger screen', () => {
     act(() => root.render(<Create {...page} local_server={choice} />));
-    expect(words()).toContain('Where do your sites run?');
-    const here = button('On this server')!;
-    const other = document.querySelector('a[href="/servers/create"]')!;
+    expect(words()).toContain('Where should your website run?');
+    const here = button('Same server as Sokmo')!;
+    const other = document.querySelector('a[href="/servers/create?different=1"]')!;
     expect(here.textContent).toContain('Suggested');
-    expect(here.textContent).toContain('2 GB of memory. Nothing else to buy.');
-    expect(other.textContent).toContain('On other servers');
-    expect(other.textContent).toContain('Connect one you own, or create a new one.');
+    expect(here.textContent).toContain('Nothing to buy. Ready in about a minute.');
+    expect(other.textContent).toContain('A different server');
+    expect(other.textContent).toContain('Use one you have, or create one.');
     expect(here.nextElementSibling).toBe(other);
     expect(here.parentElement!.className).toMatch(/grid-cols-1.*sm:grid-cols-2/);
     act(() => here.click());
-    expect(post).toHaveBeenCalledWith('/servers/local', { back: true }, expect.anything());
+    expect(post).toHaveBeenCalledWith('/servers/local', { next: 'here' }, expect.anything());
 });
 
 it('offers a server with 1 GB too, without suggesting it', () => {
     act(() => root.render(<Create {...page} local_server={{ ...choice, memory_mib: 961 }} />));
-    const here = button('On this server')!;
+    const here = button('Same server as Sokmo')!;
     expect(here.disabled).toBe(false);
-    expect(here.textContent).toContain('1 GB of memory, enough for a small app. We suggest 2 GB.');
+    expect(here.textContent).toContain('1 GB of memory, enough for a small website. We suggest 2 GB.');
     expect(words()).not.toContain('Suggested');
 });
 
 it('shows a refusal in place of the offer and leaves the other way open', () => {
     act(() => root.render(<Create {...page} local_server={{ ...choice, refusal: reason }} />));
     expect(words()).toContain(reason);
-    expect(button('On this server')!.disabled).toBe(true);
-    expect(words()).not.toMatch(/Suggested|Nothing else to buy/);
-    expect(document.querySelector('a[href="/servers/create"]')).toBeTruthy();
+    expect(button('Same server as Sokmo')!.disabled).toBe(true);
+    expect(words()).not.toMatch(/Suggested|Nothing to buy/);
+    expect(document.querySelector('a[href="/servers/create?different=1"]')).toBeTruthy();
     act(() => root.render(<Create {...page} />));
     expect(words()).toContain('Add a server first');
 });
 
-it('offers the same machine before the existing ways to add a server', () => {
-    act(() =>
-        root.render(
-            <AddServer
-                local_server={choice}
-                attempt="one"
-                pair_databases={[]}
-                pair_servers={[]}
-                postgres_default={18}
-                postgres_versions={[{ version: 18, until: '2030-11-14' }]}
-                missing_address={null}
-            />,
-        ),
+const adding = {
+    local_server: choice,
+    attempt: 'one',
+    pair_databases: [],
+    pair_servers: [],
+    postgres_default: 18,
+    postgres_versions: [{ version: 18, until: '2030-11-14' }],
+    missing_address: null,
+};
+
+it('asks one thing when the first server is added, and goes on to the code of the site', () => {
+    at.url = '/servers/create?project=shop';
+    act(() => root.render(<AddServer {...adding} first_server />));
+    expect(words()).toContain('Where should your website run?');
+    expect(words()).not.toMatch(/Connect a machine|Create a droplet|Server details/);
+    expect(document.querySelector('a[href="/servers/create?different=1&project=shop"]')).toBeTruthy();
+    act(() => button('Same server as Sokmo')!.click());
+    expect(post).toHaveBeenCalledWith(
+        '/servers/local',
+        { next: 'site', project: 'shop' },
+        expect.objectContaining({ replace: true }),
     );
-    expect(words()).toMatch(/On this server.*Connect a machine.*Create a droplet/);
-    act(() => button('On this server')!.click());
-    expect(post).toHaveBeenCalledWith('/servers/local', { back: false }, expect.anything());
+});
+
+it('opens the form for a different server, and keeps that answer on the way to a droplet', () => {
+    at.url = '/servers/create?different=1';
+    act(() => root.render(<AddServer {...adding} first_server />));
+    expect(words()).toMatch(/Connect a machine.*Create a droplet/);
+    expect(words()).not.toMatch(/Same server as Sokmo|Where should your website run/);
+    expect(document.querySelector('a[href="/servers/create/digitalocean?different=1"]')).toBeTruthy();
+});
+
+it('does not ask when the plan is known or the panel cannot use its server', () => {
+    at.url = '/servers/create?servers=part';
+    act(() => root.render(<AddServer {...adding} first_server />));
+    expect(words()).not.toContain('Where should your website run?');
+    at.url = '/servers/create';
+    act(() => root.render(<AddServer {...adding} first_server local_server={{ ...choice, refusal: reason }} />));
+    expect(words()).toMatch(/The setup service did not answer.*Connect a machine/);
+});
+
+it('shows where a person is only on the way to the first site', () => {
+    const now = () => document.querySelector('[aria-current="step"]')?.textContent;
+    act(() => root.render(<Create {...page} local_server={choice} />));
+    expect(now()).toBe('1Server');
+    act(() =>
+        root.render(<Create {...page} servers={[{ ...siteHost, status: 'provisioning', local_setup: { steps } }]} />),
+    );
+    expect(now()).toBe('1Server');
+    act(() => root.render(<Create {...page} servers={[{ ...siteHost, status: 'failed' }]} />));
+    expect(now()).toBe('1Server');
+    act(() => root.render(<Create {...page} servers={[{ ...siteHost, status: 'ready' }]} />));
+    expect(now()).toBe('2Code');
+    expect(words()).toMatch(/Done: ?Server/);
+    act(() => root.render(<Create {...page} site_names={['shop']} servers={[{ ...siteHost, status: 'ready' }]} />));
+    expect(now()).toBeUndefined();
+});
+
+it('offers the same machine before the existing ways to add a server', () => {
+    act(() => root.render(<AddServer {...adding} />));
+    expect(words()).toMatch(/Same server as Sokmo.*Connect a machine.*Create a droplet/);
+    act(() => button('Same server as Sokmo')!.click());
+    expect(post).toHaveBeenCalledWith('/servers/local', { next: undefined }, expect.anything());
 });
 
 it('polls the three steps without times and continues with the newly ready server', () => {

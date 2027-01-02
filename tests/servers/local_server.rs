@@ -242,7 +242,7 @@ async fn refused_before_saving_anything(app: Application) -> laravel::Result<()>
 
 #[laravel::test]
 async fn the_first_site_offers_the_same_machine_as_add_server(app: Application) -> laravel::Result<()> {
-    let (owner, _) = support::owner().await?;
+    let (owner, team) = support::owner().await?;
     let machine = Machine::new()?;
     app.swap(machine.local());
     for path in ["/sites/create", "/servers/create"] {
@@ -254,6 +254,8 @@ async fn the_first_site_offers_the_same_machine_as_add_server(app: Application) 
             .equals("local_server.memory_mib", 1900)
             .equals("local_server.web_server", "nginx");
     }
+    let adding = || async { app.get("/servers/create").acting_as(&owner).await };
+    adding().await.assert_inertia().equals("first_server", true);
     app.get("/")
         .acting_as(&owner)
         .await
@@ -277,6 +279,42 @@ async fn the_first_site_offers_the_same_machine_as_add_server(app: Application) 
         .assert_inertia()
         .has("local_server.refusal")
         .equals("first_run.steps.1.href", "/servers/create");
+
+    // Somebody with a server answered the question already, and finds this one above the form.
+    Server::factory().recycle(&team).create().await?;
+    adding()
+        .await
+        .assert_inertia()
+        .has("local_server")
+        .missing("first_server");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_start_goes_on_where_the_person_came_from(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, _) = support::owner().await?;
+    let machine = Machine::new()?;
+    app.swap(machine.local());
+    for (from, next, to) in [
+        (
+            "/sites/create?project=shop",
+            json!({"next":"here"}),
+            Some("/sites/create?project=shop"),
+        ),
+        ("/servers/create", json!({"next":"site"}), Some("/sites/create")),
+        (
+            "/servers/create?project=8b1f0c52-6a3e-4d43-9a55-0c6b2f7d1e90",
+            json!({"next":"site", "project":"8b1f0c52-6a3e-4d43-9a55-0c6b2f7d1e90"}),
+            Some("/sites/create?project=8b1f0c52-6a3e-4d43-9a55-0c6b2f7d1e90"),
+        ),
+        ("/servers/create", json!({}), None),
+    ] {
+        let reply = app.post("/servers/local").acting_as(&owner).from(from).json(next).await;
+        let server = Server::first_where(Server::runs_panel.eq(true)).await?.unwrap();
+        reply.assert_redirect_to(to.map_or_else(|| format!("/servers/{}", server.public_id), str::to_owned));
+        laravel::db::query!("delete from servers").update().await?;
+    }
     Ok(())
 }
 
@@ -309,7 +347,7 @@ async fn the_page_of_a_new_site_keeps_its_address_and_shows_the_setup(app: Appli
     app.post("/servers/local")
         .acting_as(&owner)
         .from(page)
-        .form([("back", "1")])
+        .form([("next", "here")])
         .await
         .assert_redirect_to(page);
 

@@ -667,7 +667,8 @@ async fn nobody_starts_the_setup_while_another_admin_gives_the_server_up(app: Ap
     let (gone, answer) = tokio::join!(give_up, connect);
     answer.assert_not_found();
     queue.assert_nothing_pushed();
-    assert!(gone.header("location").unwrap().contains("/servers/create?project="));
+    let next = gone.header("location").unwrap();
+    assert!(next.contains("/servers/create?project=") && next.ends_with("&different=1"));
     app.assert_model_missing(&server).await;
     Ok(())
 }

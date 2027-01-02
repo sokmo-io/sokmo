@@ -1,11 +1,12 @@
 # Connect servers that you have
 
-Your sites can run on the same server as the panel or on other servers.
+Your sites can run on the same server as the panel or on other servers. The first time, Sokmo asks for one of the two.
+You can add more servers later.
 
-## On this server
+## The same server as Sokmo
 
-An owner of the first team can choose **On this server** under **Sites → Create a site** or **Servers → Add a server**.
-If the panel cannot use this server, the choice says why. Choose **On other servers** to connect a machine you own or
+An owner of the first team can choose **Same server as Sokmo** under **Sites → Create a site** or **Servers → Add a server**.
+If the panel cannot use this server, the choice says why. Choose **A different server** to connect a machine you own or
 create a new one.
 
 A server with 1 GB of memory is enough for a small app. We suggest 2 GB. On a 1 GB server, we built the React starter kit
@@ -18,7 +19,7 @@ With one server for sites, the form uses it as soon as it is ready. You cannot r
 If your app names no database, Sokmo suggests PostgreSQL because it already runs here, and you can choose another.
 With only this server and at least one site, Sokmo opens **Sites** after you sign in. Press the server above the list to open its page.
 
-## On other servers
+## On a different server
 
 Sokmo can use a server from any provider. You run one command on it, and Sokmo does the rest.
 

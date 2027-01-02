@@ -110,7 +110,8 @@ pub async fn destroy(
     if paired {
         return Ok(Redirect::to(format!("/projects/{project}")));
     }
-    Ok(Redirect::to(format!("/servers/create?project={project}")))
+    // "A different server" was answered before this one was connected.
+    Ok(Redirect::to(format!("/servers/create?project={project}&different=1")))
 }
 
 /// Locks it. Somebody has to say what happens to what is there before the setup goes on.

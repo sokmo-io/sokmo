@@ -24,19 +24,21 @@ import { FormAlert } from '@/components/FormAlert';
 import { useRoomy } from '@/hooks/useWide';
 import { MissingAddress } from '@/components/MissingAddress';
 import { PostgresVersion, type PostgresChoice } from '@/components/PostgresVersion';
-import { OnThisServer } from '@/components/LocalServer';
+import { FirstSiteWay, OnThisServer, WhereSitesRun } from '@/components/LocalServer';
 import type { LocalServerChoice, PanelAddress } from '@/types/pages';
 import { handoff, type InstallCommand } from '@/lib/installCommand';
 import { named, Picker } from '@/components/Picker';
 
 interface ServersCreateProps extends Pick<OwnPairProps, 'attempt' | 'pair_databases' | 'pair_servers'> {
     local_server?: LocalServerChoice;
+    /** Nothing was added yet. */
+    first_server?: boolean;
     missing_address: PanelAddress | null;
     postgres_versions: PostgresChoice[];
     postgres_default: number;
 }
 
-export default function ServersCreate({
+function AddServer({
     postgres_versions,
     postgres_default,
     missing_address,
@@ -285,6 +287,26 @@ export default function ServersCreate({
                     </Card>
                 </FormLayout>
             )}
+        </>
+    );
+}
+
+/** The first time it asks one thing only. A link that knows the answer already goes on to the form. */
+export default function ServersCreate({ first_server, ...page }: ServersCreateProps) {
+    const different = useQueryParam('different') !== null;
+    const planned = useQueryParam('servers') !== null;
+    if (!first_server || !page.local_server || page.local_server.refusal || different || planned) {
+        return <AddServer {...page} local_server={different ? undefined : page.local_server} />;
+    }
+    return (
+        <>
+            <PageHeader
+                icon="server"
+                crumbs={[{ label: 'Servers', href: '/servers' }, { label: 'New' }]}
+                title="Add a server"
+            />
+            <FirstSiteWay at={0} />
+            <WhereSitesRun server={page.local_server} next="site" />
         </>
     );
 }

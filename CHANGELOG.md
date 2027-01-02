@@ -7,7 +7,7 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
-**On this server** now works with 1 GB of memory, which is enough for a small app. 2 GB stays our suggestion
+**Same server as Sokmo** now works with 1 GB of memory, which is enough for a small app. 2 GB stays our suggestion
 ([#493](https://github.com/sokmo-io/sokmo/issues/493)).
 
 **Sokmo now runs on Laravel for Rust 0.7.** Sign-in, its limits and your sessions stay as they were
@@ -25,8 +25,9 @@ as they are until you update Sokmo ([#1280](https://github.com/sokmo-io/sokmo/is
 already, so nothing is installed and memory stays free. You can still choose another one
 ([#493](https://github.com/sokmo-io/sokmo/issues/493)).
 
-**Sites can run on the server of the panel.** The first question is where your sites run. Choose **On this server** and
-Sokmo prepares it in about a minute, without a second server and without a command. Later you can add other servers too.
+**Sites can run on the server of the panel.** The first question is where your website runs. Choose **Same server
+as Sokmo** and Sokmo prepares it in about a minute, without a second server and without a command. **Add a server** asks
+the same question the first time, and then goes on to the code of your site. You can add more servers later.
 The panel's own server cannot be removed
 ([#493](https://github.com/sokmo-io/sokmo/issues/493)).
 
