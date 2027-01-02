@@ -148,6 +148,9 @@ impl RemoveSite {
         } else {
             None
         };
+        Box::pin(server_builds::clear_for_removal(remote, connection, site))
+            .await
+            .map_err(|_| "Could not stop the build of this site. Check the server and retry.")?;
         Box::pin(remove(
             app,
             connection,
@@ -465,9 +468,6 @@ async fn remove(
     copies: Option<Vec<AgreedCopy>>,
     instead: Option<&Checked>,
 ) -> Result<Removed, Stopped> {
-    Box::pin(server_builds::clear_for_removal(connection, site))
-        .await
-        .map_err(|_| "Could not stop the build of this site. Check the server and retry.")?;
     // What took its place has to be there before it goes.
     Box::pin(server_visitors::replace(connection, app, site, instead))
         .await

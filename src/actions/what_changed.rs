@@ -11,8 +11,8 @@ use serde_json::Value;
 
 use crate::actions::server_changes;
 use crate::models::{
-    ActorType, AuditLog, Deployment, DeploymentStatus, DomainChangeState, HealthCheck, Server, ServerChange, ServerKey,
-    ServerMetric, Site, SiteDomainChange, SiteStatus, short_sha,
+    ActorType, AuditLog, Deployment, DeploymentStatus, DomainChangeState, HealthCheck, MoveState, Server, ServerChange,
+    ServerKey, ServerMetric, Site, SiteDomainChange, SiteMove, SiteStatus, short_sha,
 };
 use crate::notifications::SiteMonitor;
 
@@ -138,10 +138,26 @@ impl WhatChanged {
     }
 
     pub async fn before(site: &Site, since: Timestamp) -> laravel::Result<Self> {
-        let servers = servers(site).await?;
+        let moves = SiteMove::query()
+            .filter(SiteMove::site_id.eq(site.id) & SiteMove::state.eq(MoveState::Done))
+            .filter(SiteMove::finished_at.gt(since.minus(HOURS.hours())))
+            .order_by(SiteMove::id)
+            .get()
+            .await?;
+        let servers = servers(site, &moves).await?;
         let mut changes = diary(site, &servers, since).await?;
         changes.extend(starts(&servers, since).await?);
         changes.extend(packages(&servers, since).await?);
+        changes.retain(|change| {
+            let Some(id) = change.server else { return true };
+            let next = moves
+                .iter()
+                .find(|row| row.finished_at.is_some_and(|at| at > change.at));
+            let host = next.map_or(Some(site.server_id), |row| row.from_server_id);
+            servers.iter().any(|server| {
+                server.public_id == id && (Some(server.id) == host || Some(server.id) == site.database_server_id)
+            })
+        });
         changes.sort_by_key(|change| std::cmp::Reverse(change.at));
         good_times(site, since, &mut changes).await?;
         let more = changes.len().saturating_sub(LISTED);
@@ -255,11 +271,11 @@ async fn diary(site: &Site, servers: &[Server], since: Timestamp) -> laravel::Re
     Ok(changes)
 }
 
-/// The site's server, and the one with its database when that is another.
-async fn servers(site: &Site) -> laravel::Result<Vec<Server>> {
+async fn servers(site: &Site, moves: &[SiteMove]) -> laravel::Result<Vec<Server>> {
     let ids: Vec<u64> = [Some(site.server_id), site.database_server_id]
         .into_iter()
         .flatten()
+        .chain(moves.iter().filter_map(|row| row.from_server_id))
         .collect();
     Server::query()
         .filter(Server::team_id.eq(site.team_id) & Server::id.is_in(ids))

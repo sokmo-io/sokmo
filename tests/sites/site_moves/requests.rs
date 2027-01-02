@@ -258,7 +258,7 @@ async fn both_servers_are_held_until_the_end(app: Application) -> laravel::Resul
                 .assert_invalid_messages(&[(field, MESSAGE)]);
         }
     }
-    site_move::finish(&row).await?;
+    site_move::call_off(&row, "Stay here.").await?;
     app.delete(format!("/servers/{}", to.public_id))
         .signed_in_as(&user)
         .json(json!({"confirmation":to.name}))
@@ -374,11 +374,11 @@ async fn only_a_manager_of_this_team_can_hold_its_site(app: Application) -> lara
         .await
         .assert_redirect();
     assert_eq!(Site::find_or_fail(neighbour.id).await?.branch, "next");
-    site_move::finish(&row).await?;
+    site_move::call_off(&row, "Stay here.").await?;
     let next = site_move::begin(&site, &to, &user).await?;
     site_move::call_off(&row, "An old request arrived.").await?;
     assert_eq!(site_move::reason(&site).await?.as_deref(), Some(MESSAGE));
-    site_move::finish(&next).await
+    site_move::call_off(&next, "Stay here.").await
 }
 
 #[laravel::test]
@@ -689,8 +689,8 @@ async fn build_settings_from_the_previous_server_are_refused(_app: Application) 
     let (user, mut site, to) = shop().await?;
     let before = site.clone();
     let row = site_move::begin(&site, &to, &user).await?;
-    update!(site { server_id: to.id }).await?;
     site_move::finish(&row).await?;
+    site.refresh().await?;
     let changes = Changes {
         memory_mib: Sometimes::Present(Some(4096)),
         ..Default::default()

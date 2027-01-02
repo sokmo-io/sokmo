@@ -101,3 +101,93 @@ async fn check_history(app: &Application, owner: &User, site: &Site, build_id: u
     assert_eq!(history["build"]["last"][0]["peak_mib"], 512);
     Ok(())
 }
+
+#[laravel::test]
+async fn deleting_a_moved_site_cannot_stop_or_discard_an_old_build_on_the_new_server(
+    app: Application,
+) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = team().await?;
+    let mut site = shop(&team).await?;
+    let old = site.server_id;
+    let build = queued(&site, FIRST).await?;
+    let (hub, http) = github(&app);
+    let mut remote = server_that_builds();
+    code(&http);
+    assert_eq!(server_builds::advance(&remote, &hub, build.id).await?, Next::Ask);
+    let next = shop(&team).await?;
+    update!(site {
+        server_id: next.server_id
+    })
+    .await?;
+    remote.away = Some(old);
+    let runner = remote.install(&app);
+    app.delete(format!("/sites/{}", site.public_id))
+        .signed_in_as(&owner)
+        .form([("confirmation", site.name.as_str()), ("forget", "false")])
+        .await
+        .assert_redirect();
+    let removal_id = Site::find_or_fail(site.id).await?.removal_id.unwrap();
+    let job = app::jobs::RemoveSite {
+        site_id: site.id,
+        removal_id,
+        instead: None,
+    };
+    let _ = Box::pin(app.job(job).into_future()).await;
+    let saved = Site::find_or_fail(site.id).await?;
+    assert!(
+        saved
+            .removal_error
+            .as_deref()
+            .unwrap()
+            .contains("Could not stop the build")
+    );
+    assert_eq!(SiteBuild::find_or_fail(build.id).await?.state, BuildState::Running);
+    assert!(
+        !runner
+            .keys()
+            .iter()
+            .any(|key| matches!(key.as_str(), "build.stop" | "build.drop" | "site.remove"))
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_old_failure_cannot_change_the_new_servers_build_settings(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = team().await?;
+    let mut site = shop(&team).await?;
+    let mut build = queued(&site, FIRST).await?;
+    let (hub, http) = github(&app);
+    let remote = server_that_builds();
+    code(&http);
+    server_builds::advance(&remote, &hub, build.id).await?;
+    let failed = json!({"problem":"memory_limit"});
+    now(
+        &remote.runner,
+        [("build.status", answer("failed", "installing_packages", failed))],
+    );
+    assert_eq!(server_builds::advance(&remote, &hub, build.id).await?, Next::Over);
+    build = SiteBuild::find_or_fail(build.id).await?;
+    update!(build { without_kept: true }).await?;
+    let next = shop(&team).await?;
+    update!(site {
+        server_id: next.server_id
+    })
+    .await?;
+    let deployment = deploy_of(&build).await?;
+    let path = format!("/deployments/{}", deployment.public_id);
+    let page = props(&app, &owner, &path).await;
+    assert_eq!(page["build"]["another_server"], true);
+    assert!(page["build"]["offer"].is_null());
+    let again = || app.post(format!("{path}/build")).acting_as(&owner);
+    again()
+        .json(json!({"memory_mib": 900}))
+        .await
+        .assert_invalid(&["build"]);
+    again().json(json!({})).await.assert_redirect();
+    let retry = crate::server_builds::build_of(&site).await?;
+    assert_eq!(retry.server_id, Some(next.server_id));
+    assert!(!retry.without_kept);
+    Ok(())
+}

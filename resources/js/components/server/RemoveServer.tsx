@@ -67,6 +67,30 @@ export function RemoveServer({
     );
 }
 
+/** The folders of sites that moved away. Half a row shows that the list goes on. */
+function LeftBehind({ folders }: { folders: string[] }) {
+    return (
+        <Note icon="disk">
+            Sites that moved may have left files, services and databases on this server. They stay there, and Sokmo no
+            longer shows them.
+            <span className="mt-2 block font-medium">{plural(folders.length, 'folder')}</span>
+            <ul
+                tabIndex={0}
+                aria-label="Folders that stay"
+                className="mt-1 grid max-h-[6.875rem] gap-1 overflow-y-auto overscroll-contain font-mono text-meta [overflow-wrap:anywhere]"
+            >
+                {folders.map((folder) => (
+                    <li key={folder}>{folder}</li>
+                ))}
+            </ul>
+        </Note>
+    );
+}
+
+function emptyDraft(server: ServerDetail) {
+    return server.status === 'waiting' && !server.droplet?.may_still_run && !server.installations?.length;
+}
+
 /**
  * Takes the server off the panel in two steps: a picture of what goes and what stays, then its name typed.
  * A draft that nothing is connected to has nothing to lose, and needs only the first.
@@ -88,10 +112,10 @@ export function RemoveServerButton({
     const [open, setOpen] = useState(false);
     const [typing, setTyping] = useState(false);
     /** Those that the picture named. */
-    const [seen, setSeen] = useState<LoginElsewhere[]>([]);
+    const [seen, setSeen] = useState<{ logins: LoginElsewhere[]; installations?: string[] }>({ logins: [] });
     const form = useForm({ confirmation: '' });
     const errors = form.errors as Record<string, string | undefined>;
-    const draft = server.status === 'waiting' && !server.droplet?.may_still_run;
+    const draft = emptyDraft(server);
     const last = draft || typing;
     const ready = draft || form.data.confirmation === server.name;
 
@@ -105,16 +129,16 @@ export function RemoveServerButton({
         event.preventDefault();
         if (form.processing) return;
         if (!last) {
-            setSeen(logins);
+            setSeen({ logins, installations: server.installations });
             form.clearErrors();
             setTyping(true);
             return;
         }
         if (!ready) return;
-        form.transform((data) => ({ ...data, logins: seen }));
+        form.transform((data) => ({ ...data, ...seen }));
         form.delete(`/servers/${server.id}`, {
             onError: (errors) => {
-                if (!('logins' in errors)) return;
+                if (!('logins' in errors || 'installations' in errors)) return;
                 form.reset();
                 setTyping(false);
             },
@@ -164,7 +188,7 @@ export function RemoveServerButton({
                     ) : (
                         <WhatGoes key="picture" server={server} sites={sites} logins={logins} draft={draft} />
                     )}
-                    <FormAlert messages={[errors.confirmation, errors.server, errors.logins]} />
+                    <FormAlert messages={[errors.confirmation, errors.server, errors.logins, errors.installations]} />
                     <ActionBar>
                         <Button
                             variant="default"
@@ -259,6 +283,7 @@ function WhatGoes({
                     </Side>
                 )}
             </div>
+            {Boolean(server.installations?.length) && <LeftBehind folders={server.installations ?? []} />}
             {!draft && !nowhere && (
                 <Note icon="price">
                     {droplet?.may_still_run ? (

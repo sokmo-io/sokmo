@@ -60,6 +60,20 @@ builds until it can queue the deploy. A job already in the queue can hand the de
 before it ends.
 The panel keeps pending deliveries until they have been scheduled.
 
+**What a move leaves behind.** There is no way to start a move from the panel yet. Before anything is put on
+the destination, `site_move::prepared` reserves the place there and answers with its port. Calling off the move,
+also during a panel restore, keeps that record. `finish` switches the site to the destination in one transaction
+with the record of what stays on the old server, so a panel backup holds either the one or the other. The site
+keeps its live release and deploy history. Its rollback places were folders of the old server and are cleared.
+
+The record keeps the site number and the public ID that identifies the owner on the server, and outlives the site.
+Until `removed_at` is set, the Linux user, folder name, database name, port, domains and PHP version stay taken on
+that server, because its agent would refuse them to another site. The folder name also identifies the services.
+What was only prepared reserves its PHP version and does not say that the server has it. A move state that only a
+newer panel knows protects both servers. A site that returns gets its own place back, and nothing counts as left
+there from then on. Removing a server requires confirmation of the folders shown in the dialog, also when the list
+became empty since. It clears the link to the server and does not say that the files were removed.
+
 The server row selects a single SSH identity. Existing rows default to `root`. Provisioning ends with agent enrollment, also available as an audited owner/admin action on ready servers. Both connections use the same pinned host key. The panel stages an encrypted Ed25519 key per server, checks the agent version over the new connection, registers each site, retires its old bootstrap key and saves `ssh_user = sokmo`. A failed switch keeps root selected and reports the error. Enrollment and upgrades enforce key-only SSH, restrict forwarding, set login and keepalive timeouts and limit how many open sign-ins one address can have. The agent checks that root public key authentication remains enabled, sets root login to keys only unless an administrator already set `PermitRootLogin no`, and leaves `MaxAuthTries` to the administrator.
 
 The SSH login runs the health scripts directly. It may run `/usr/bin/dash` as any member of `sokmo-sites`, which deliberately gives the panel control of all managed sites. Each managed account retains a private primary group. The agent can run only `/usr/sbin/sokmo-agent` (the signed `sokmo-agent` package from apt.sokmo.io) as root. Its typed operations validate site settings, derive paths and unit names, and serialize changes under `/run/sokmo-agent.lock`. From 0.16.0 `unit <id> restart`, `start` and `stop` wait for systemd without that lock, because a worker may need 150 seconds. They keep only `/run/sokmo-site-<id>.lock`, which every command that changes the units of the same site takes first. From 0.22.0 `site apply` and `site remove` do the same while the workers stop. An apply has saved everything by then. A removal takes the lock again afterwards and reads everything again; until then its record keeps the port, the user and the folder of the site. Some waits still hold up the other sites: the web unit of a site that gets another port (and its workers too, when that unit does not restart), the workers that stop when Horizon is turned on, and the removal of a site that shares its account, answers strangers, still owes a restart or has an unfinished change. When a busy PHP site needs a new pool after an agent update or a change in its share of memory, [the next count](#php-on-a-server) tries again every five minutes. A root-only registry in `/var/lib/sokmo/sites/<id>.json` binds the UID, public ID, slug, hostnames, port and service settings. PostgreSQL uses the same ownership mark on both paths. Journal queries combine the site UID with trusted unit names or the scheduler tag.

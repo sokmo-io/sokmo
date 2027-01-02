@@ -50,7 +50,7 @@ pub async fn load(site: &Site) -> laravel::Result<Answer> {
     Server::load_latest_metric(&mut servers).await?;
     let programs = Server::programs_of(&servers).await?;
     let redis = site_redis::Offer::of_all(&servers).await?;
-    let taken = reserved_names(&servers).await?;
+    let taken = reserved_names(&servers, site.public_id).await?;
     let now = laravel::now().timestamp();
     let size = site
         .databases()
@@ -68,6 +68,7 @@ pub async fn load(site: &Site) -> laravel::Result<Answer> {
     let others = servers.iter().filter(|server| server.id != site.server_id);
     let hosts = others.map(|server| {
         let programs = &programs[&server.id];
+        let reserved = &taken[&server.id];
         Host {
             id: server.public_id,
             name: &server.name,
@@ -78,13 +79,15 @@ pub async fn load(site: &Site) -> laravel::Result<Answer> {
                 ServerRole::Unknown
             },
             agent: agent(server, &site, version, programs),
-            conflict: conflict(&site, server, &taken[&server.id]),
+            conflict: conflict(&site, server, reserved),
             away: away(server),
             postgres: postgres(programs),
-            has_php: server
-                .sites
-                .iter()
-                .any(|other| other.setup_status == SetupStatus::Ok && other.php_version == site.php_version),
+            has_installation: reserved.has_installation,
+            has_php: reserved.php.iter().any(|php| Some(php) == site.php_version.as_ref())
+                || server
+                    .sites
+                    .iter()
+                    .any(|other| other.setup_status == SetupStatus::Ok && other.php_version == site.php_version),
             reading: reading(server, programs, redis[&server.id].kept_free),
         }
     });
@@ -206,8 +209,15 @@ fn agent(server: &Server, site: &Site, source: Version, programs: &[ServerProgra
     }
 }
 
-async fn reserved_names(servers: &[Server]) -> laravel::Result<HashMap<u64, Vec<String>>> {
-    let mut names = kept_databases::taken_on_all(servers.iter().map(|server| (server.id, &server.sites[..]))).await?;
+async fn reserved_names(
+    servers: &[Server],
+    returning: laravel::str::Uuid,
+) -> laravel::Result<HashMap<u64, kept_databases::Reservations>> {
+    let mut names = kept_databases::taken_on_all(
+        servers.iter().map(|server| (server.id, &server.sites[..])),
+        Some(returning),
+    )
+    .await?;
     // A switch can end without telling us which name the copy has.
     let copies: Vec<(i64, String, Option<String>)> = BackupRestore::query()
         .filter(BackupRestore::server_id.is_in(names.keys().copied()))
@@ -218,22 +228,22 @@ async fn reserved_names(servers: &[Server]) -> laravel::Result<HashMap<u64, Vec<
         .await?;
     for (server, restored, kept) in copies {
         let taken = names.entry(server.cast_unsigned()).or_default();
-        taken.push(restored);
-        taken.extend(kept);
+        taken.names.push(restored);
+        taken.names.extend(kept);
     }
     Ok(names)
 }
 
-fn conflict(site: &Site, server: &Server, taken: &[String]) -> Option<String> {
+fn conflict(site: &Site, server: &Server, taken: &kept_databases::Reservations) -> Option<String> {
     let user = site.unix_user();
     let database = site.database_name();
-    let what = if server.sites.iter().any(|other| other.slug == site.slug) {
+    let what = if taken.folders.contains(&site.slug) {
         format!("the folder name {}", site.slug)
-    } else if taken.contains(&user) {
+    } else if taken.names.contains(&user) {
         format!("the system user {user}")
-    } else if taken.contains(&database) {
+    } else if taken.names.contains(&database) {
         format!("the database name {database}")
-    } else if sites::first_free_port(server.id, &server.sites).is_none() {
+    } else if sites::first_free_port(server.id, &server.sites, &taken.ports).is_none() {
         // The number of the old server does not matter. A move takes a free one.
         return Some(format!("{} has no free port left for another site.", server.name));
     } else {

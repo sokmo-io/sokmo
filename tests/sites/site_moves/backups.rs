@@ -50,8 +50,8 @@ async fn a_due_backup_keeps_its_turn_and_uses_the_current_server(app: Applicatio
     backup_plans::start_due().await?;
     assert_eq!(BackupPlan::find_or_fail(plan.id).await?.next_run_at, plan.next_run_at);
     assert!(!Backup::query().exists().await?);
-    update!(site { server_id: to.id }).await?;
     site_move::finish(&row).await?;
+    site.refresh().await?;
     backup_plans::start_due().await?;
     backup_plans::start_due().await?;
     assert_eq!(Backup::query().count().await?, 1);
@@ -93,8 +93,8 @@ async fn a_backup_in_the_queue_waits_and_then_starts_on_the_new_server(app: Appl
     .await?;
     assert!(!world.start(&backup).await?.1);
     assert_eq!(world.latest().await?.status, BackupStatus::Queued);
-    update!(site { server_id: to.id }).await?;
     site_move::finish(&row).await?;
+    site.refresh().await?;
     assert!(world.start(&backup).await?.1);
     let started = world.latest().await?;
     assert_eq!(started.server_id, Some(to.id));

@@ -41,7 +41,7 @@ use crate::actions::site_data::Seen;
 use crate::actions::site_domains::other_work;
 use crate::actions::site_look::WhereItStops;
 pub use crate::actions::sites::NewSite;
-use crate::actions::sites::{check_hostnames, check_name, check_port};
+use crate::actions::sites::{check_hostnames, check_name, check_port, port_taken};
 use crate::actions::what_changed::WhatChanged;
 use crate::actions::{
     app_readings, deploy_changes, php_versions, projects, restores, site_changes, site_data, sites, status_pages,
@@ -796,11 +796,7 @@ pub async fn update(
             if let Some(reason) = other_work(&server, &site).await? {
                 invalid!(domain => reason);
             }
-            if Site::query()
-                .filter(Site::server_id.eq(server.id) & Site::id.ne(site.id) & Site::port.eq(port))
-                .exists()
-                .await?
-            {
+            if port_taken(server.id, Some(site.id), port).await? {
                 invalid!(port => "Another site on this server uses this port. Pick another.");
             }
         }

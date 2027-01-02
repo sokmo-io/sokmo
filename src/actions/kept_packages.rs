@@ -105,7 +105,9 @@ pub(super) async fn leaves_out(asked: bool, release: &Release, site: &Site, serv
         .await?;
     if !asked {
         // Somebody asked before, and only a good build proves that the server removed them.
-        return Ok(build.is_some_and(|build| build.without_kept && build.state != BuildState::Built));
+        return Ok(build.is_some_and(|build| {
+            build.server_id == Some(server.id) && build.without_kept && build.state != BuildState::Built
+        }));
     }
     if let Some(build) = build {
         let deployment = Deployment::find_or_fail(build.deployment_id).await?;

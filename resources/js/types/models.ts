@@ -326,6 +326,7 @@ export interface FoundProgram {
 export type ConnectionProblem = 'host_key' | 'key_refused' | 'refused' | 'silent' | 'unknown';
 
 export interface ServerDetail extends Omit<ServerSummary, 'sites'> {
+    installations?: string[];
     /** Only while it does not answer. Null when its host key was verified and nobody tried since. */
     connection_problem?: ConnectionProblem | null;
     /** Only while it does not answer. `late`: a check is due for minutes. It may still run, or the schedule starts the next one. */
@@ -630,6 +631,7 @@ export type BuildOffer =
 
 /** The build of one deploy on its own server. */
 export interface DeploymentBuild {
+    another_server?: boolean;
     state: BuildState;
     /** The site that builds there now. Without an ID when the reader may not see it. */
     waits_for: { site_id: PublicId | null; name: string } | null;

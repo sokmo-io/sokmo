@@ -12,6 +12,9 @@
 
 pub mod newer_deploys;
 mod pushes;
+mod removal;
+
+pub(crate) use removal::clear_for_removal;
 
 pub use pushes::{Decided, Push, drop_waiting, take_push, taken, turn_away};
 use pushes::{ask_branch, waiting_push};
@@ -1557,35 +1560,6 @@ pub async fn packed(deployment_id: u64) -> laravel::Result<Option<String>> {
     let build = SiteBuild::of(deployment_id).await?;
     let build = build.filter(|build| build.state == BuildState::Built);
     Ok(build.and_then(|build| Some(build.job_id?.to_string())))
-}
-
-/// Before the removal of a site: ends its build, and removes a packed release that no deploy took.
-pub(crate) async fn clear_for_removal(connection: &Connection, site: &Site) -> laravel::Result<()> {
-    if !Site::for_work().filter(Site::id.eq(site.id)).exists().await? {
-        return Err(laravel::Error::msg(
-            "Sokmo cannot read this site's language. Update Sokmo before removing it.",
-        ));
-    }
-    for look in 0.. {
-        let open = SiteBuild::open().filter(SiteBuild::site_id.eq(site.id));
-        let Some(build) = open.first().await? else {
-            break;
-        };
-        if look == LOOKS || build.state == BuildState::Unknown {
-            return Err(laravel::Error::msg("The build of this site did not end."));
-        }
-        stop_there(connection, &build, "Sokmo").await?;
-        let of = build.job_id.map_or(Of::Waiting, Of::Job);
-        Box::pin(settle(build.id, of, End::Stopped("Sokmo".to_owned()))).await?;
-    }
-    let last = newest_of(SiteBuild::query(), SiteBuild::site_id, site.id)
-        .filter(SiteBuild::job_id.is_not_null())
-        .first()
-        .await?;
-    match last.and_then(|build| build.job_id) {
-        Some(job) => jobs::discard_build(connection, &job.to_string()).await,
-        None => Ok(()),
-    }
 }
 
 /// The first extension that a build asked for and that Sokmo can add.

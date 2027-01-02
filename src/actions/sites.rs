@@ -513,7 +513,8 @@ async fn save(user: &User, team_id: u64, input: NewSite) -> laravel::Result<(Sit
             },
         };
         let existing = reserving_names(server.id).get().await?;
-        check_name(team_id, None, &input.name, &existing).await?;
+        let reserved = kept_databases::for_site(server.id, &existing).await?;
+        check_name(team_id, None, &input.name, &reserved.folders).await?;
         check_hostnames(
             None,
             server.id,
@@ -527,24 +528,19 @@ async fn save(user: &User, team_id: u64, input: NewSite) -> laravel::Result<(Sit
 
         let port = match input.port {
             Some(port) => port,
-            None => match first_free_port(server.id, &existing) {
+            None => match first_free_port(server.id, &existing, &reserved.ports) {
                 Some(port) => port,
                 None => invalid!(server_id => "This server has no free port left for another site."),
             },
         };
 
         check_port(port)?;
-        if input.port.is_some()
-            && Site::query()
-                .filter(Site::server_id.eq(server.id) & Site::port.eq(port))
-                .exists()
-                .await?
-        {
+        if input.port.is_some() && port_taken(server.id, None, port).await? {
             invalid!(port => "Another site on this server uses this port. Pick another.");
         }
 
         // Keep the two namespaces disjoint across sites because PostgreSQL supports peer login.
-        let mut taken = kept_databases::taken_on(server.id, &existing).await?;
+        let mut taken = reserved.names;
         let user_name = if let Some(id) = input.share_with {
             let Some(source) = existing.iter().find(|site| site.public_id == id && can_share(&server, site)) else {
                 invalid!(share_with => "Choose a Linux user of this server, or make a new one.");
@@ -623,7 +619,7 @@ pub(crate) async fn check_name(
     team_id: u64,
     site_id: Option<u64>,
     name: &str,
-    server_sites: &[Site],
+    folders: &[String],
 ) -> laravel::Result<()> {
     if !site_name::valid_format(name) {
         invalid!(name => "Use 2–40 lowercase letters, digits or single hyphens. Start with a letter and end with a letter or digit.");
@@ -638,13 +634,13 @@ pub(crate) async fn check_name(
         "This site name is reserved."
     } else if names.iter().any(|other| other == name) {
         "This name is already taken in this workspace."
-    } else if server_sites.iter().any(|site| site.slug == name) {
+    } else if folders.iter().any(|slug| slug == name) {
         "Another site on this server still uses this folder and unit name."
     } else {
         return Ok(());
     };
     let mut taken: HashSet<_> = names.into_iter().collect();
-    taken.extend(server_sites.iter().map(|site| site.slug.clone()));
+    taken.extend(folders.iter().cloned());
     let suggestion = site_name::suggest(name, &taken);
     invalid!(name => format!("{reason} Try {suggestion}."));
 }
@@ -714,6 +710,8 @@ pub(super) async fn taken_names(
         others = others.filter(Site::id.ne(id));
     }
     let mut used: Vec<String> = others.get().await?.iter().flat_map(Site::hostnames).collect();
+    let left = SiteMove::left_by_others(server_id, site_id).await?;
+    used.extend(left.into_iter().flat_map(|copy| copy.hostnames));
     // A status page's own domain leads to the panel, so no site can answer there.
     let pages = StatusPage::query()
         .filter(StatusPage::domain.is_in(names.to_vec()))
@@ -735,13 +733,24 @@ pub(crate) fn check_port(port: i32) -> laravel::Result<()> {
     Ok(())
 }
 
-pub(super) fn first_free_port(server_id: u64, existing: &[Site]) -> Option<i32> {
+/// Whether another site on the server uses the port, or left something there that does.
+pub(crate) async fn port_taken(server_id: u64, site_id: Option<u64>, port: i32) -> laravel::Result<bool> {
+    let mut others = Site::query().filter(Site::server_id.eq(server_id) & Site::port.eq(port));
+    if let Some(id) = site_id {
+        others = others.filter(Site::id.ne(id));
+    }
+    let left = SiteMove::left_by_others(server_id, site_id).await?;
+    Ok(left.iter().any(|copy| copy.port == port) || others.exists().await?)
+}
+
+pub(super) fn first_free_port(server_id: u64, existing: &[Site], reserved: &[i32]) -> Option<i32> {
     let used: HashSet<i32> = existing
         .iter()
         .filter(|site| site.server_id == server_id)
         .map(|site| site.port)
         .collect();
-    (FIRST_PORT..=i32::from(u16::MAX)).find(|port| !used.contains(port) && check_port(*port).is_ok())
+    (FIRST_PORT..=i32::from(u16::MAX))
+        .find(|port| !used.contains(port) && !reserved.contains(port) && check_port(*port).is_ok())
 }
 
 /// Whether a job is working on any of these sites.

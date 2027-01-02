@@ -40,7 +40,7 @@ use serde::Serialize;
 
 use crate::models::Provider;
 
-pub use hold::{begin, call_off, finish, reason};
+pub use hold::{begin, call_off, finish, prepared, reason};
 pub(crate) use hold::{check, check_server, check_sites, ensure_idle, server_reason};
 pub use loader::load;
 
@@ -69,6 +69,7 @@ pub struct Destination {
     pub installs: Vec<String>,
     pub reason: Option<String>,
     pub suggested: bool,
+    pub has_installation: bool,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]

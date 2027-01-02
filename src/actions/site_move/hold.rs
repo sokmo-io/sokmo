@@ -1,11 +1,12 @@
+use laravel::db::Builder;
 use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::validation::invalid;
 
 use super::{Eligibility, State, load};
 use crate::actions::deployments::{self, SiteBusy};
-use crate::actions::sites::Turn;
-use crate::models::{MoveState, Server, Site, SiteMove, SitePolicy, User};
+use crate::actions::sites::{self, Turn};
+use crate::models::{Installation, MoveState, Release, Server, Site, SiteMove, SitePhpChange, SitePolicy, User};
 use crate::support::writes::boxed_transaction;
 
 pub async fn reason(site: &Site) -> laravel::Result<Option<String>> {
@@ -126,6 +127,51 @@ async fn fits(site: &Site, destination: &Server) -> laravel::Result<()> {
     }
 }
 
+/// Reserves the place on the destination, before anything is put there. Asked again, it answers the same.
+pub async fn prepared(row: &SiteMove) -> laravel::Result<Installation> {
+    boxed_transaction(async || {
+        let site = Site::query().lock_for_update().find_or_fail(row.site_id).await?;
+        let Some(mut open) = still_open(row).first().await? else {
+            return Err(laravel::Error::msg(
+                "This move ended. Nothing may be put on the other server.",
+            ));
+        };
+        if let Some(there) = open.installation {
+            return Ok(there);
+        }
+        let there = place(&site, open.to_server_id.or_abort(409)?).await?;
+        update!(open {
+            installation: Some(there.clone())
+        })
+        .await?;
+        Ok(there)
+    })
+    .await
+}
+
+fn still_open(row: &SiteMove) -> Builder<SiteMove> {
+    SiteMove::query().filter(SiteMove::id.eq(row.id) & SiteMove::state.eq(MoveState::Open))
+}
+
+/// Its own earlier place there, or a new one with a free port.
+async fn place(site: &Site, server_id: u64) -> laravel::Result<Installation> {
+    let left = SiteMove::left_on(server_id).await?;
+    let port = match left.iter().find(|copy| copy.owner == site.public_id) {
+        Some(own) => Some(own.port),
+        None => {
+            let sites = Site::query().filter(Site::server_id.eq(server_id)).get().await?;
+            let reserved: Vec<i32> = left.iter().map(|copy| copy.port).collect();
+            sites::first_free_port(server_id, &sites, &reserved)
+        }
+    };
+    Ok(Installation {
+        port: port.or_abort(409)?,
+        complete: false,
+        ..Installation::of(site)
+    })
+}
+
+/// The site belongs to the destination from here on, together with the record of what stays on the old server.
 pub async fn finish(row: &SiteMove) -> laravel::Result<()> {
     end(row, MoveState::Done, None).await
 }
@@ -135,7 +181,7 @@ pub async fn call_off(row: &SiteMove, reason: &str) -> laravel::Result<()> {
 }
 
 async fn end(row: &SiteMove, state: MoveState, reason: Option<String>) -> laravel::Result<()> {
-    let open = SiteMove::query().filter(SiteMove::id.eq(row.id) & SiteMove::state.eq(MoveState::Open));
+    let open = still_open(row);
     boxed_transaction(async || {
         // Pushes can arrive during the move. Reset only deadlines that were already running.
         let Some(mut site) = Site::query()
@@ -146,6 +192,9 @@ async fn end(row: &SiteMove, state: MoveState, reason: Option<String>) -> larave
         else {
             return Ok(());
         };
+        if state == MoveState::Done {
+            switch(&mut site, still_open(row).first_or_fail().await?).await?;
+        }
         let now = laravel::now().timestamp();
         if site.setup_waiting_at.is_some() {
             update!(site { setup_waiting_at: now }).await?;
@@ -163,4 +212,47 @@ async fn end(row: &SiteMove, state: MoveState, reason: Option<String>) -> larave
         Ok(())
     })
     .await
+}
+
+async fn switch(site: &mut Site, mut row: SiteMove) -> laravel::Result<()> {
+    let to = row.to_server_id.or_abort(409)?;
+    if row.from_server_id != Some(site.server_id) {
+        return Err(laravel::Error::msg(
+            "The site is not on the server that this move began from.",
+        ));
+    }
+    let there = match row.installation.take() {
+        Some(there) => there,
+        None => place(site, to).await?,
+    };
+    // The site runs from it now, so an earlier move left nothing there.
+    let back = SiteMove::query()
+        .filter(SiteMove::site_id.eq(site.id) & SiteMove::id.ne(row.id) & SiteMove::removed_at.is_null())
+        .filter(SiteMove::left_behind_on(to));
+    update!(back {
+        removed_at: laravel::now().timestamp()
+    })
+    .await?;
+    let kept = site.releases().filter(Release::kept_position.is_not_null());
+    update!(kept {
+        kept_position: None::<i32>
+    })
+    .await?;
+    // Changes written by an older panel still follow the site.
+    let legacy = SitePhpChange::query().filter(SitePhpChange::site_id.eq(site.id) & SitePhpChange::server_id.is_null());
+    update!(legacy {
+        server_id: row.from_server_id
+    })
+    .await?;
+    update!(row {
+        installation: Some(Installation::of(site))
+    })
+    .await?;
+    update!(site {
+        server_id: to,
+        port: there.port,
+        running_release: None::<String>,
+    })
+    .await?;
+    Ok(())
 }

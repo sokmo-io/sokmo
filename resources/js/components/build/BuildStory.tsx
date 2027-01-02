@@ -142,6 +142,10 @@ export function BuildStory({
                 <p className="border-t border-line-muted px-4 py-3 text-[12.5px] leading-[18px] text-fg-muted">
                     A newer deploy came after this one.
                 </p>
+            ) : ended && build.another_server ? (
+                <p className="border-t border-line-muted px-4 py-3 text-meta text-fg-muted">
+                    This build ran on a previous server. Check the log for details.
+                </p>
             ) : ended ? (
                 <BuildRepair
                     build={build}

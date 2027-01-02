@@ -48,6 +48,7 @@ fn host() -> Host<'static> {
         away: None,
         postgres: Some(18),
         has_php: true,
+        has_installation: false,
         reading: Some(reading()),
     }
 }
@@ -213,7 +214,7 @@ fn same_or_newer_postgres_fits_and_only_missing_php_is_installed() {
         json!({
             "id": Uuid::nil(), "name": "web-2", "provider": "hetzner", "free_memory_bytes": 45 << 20,
             "free_disk_bytes": 2_147_483_848_i64, "measured_at": boundary, "state": "fits_after_install",
-            "installs": ["PHP 8.4"], "reason": null, "suggested": false
+            "installs": ["PHP 8.4"], "reason": null, "suggested": false, "has_installation": false
         })
     );
 }
@@ -246,4 +247,13 @@ fn suggest_one_with_the_most_free_memory_including_after_install() {
     assert!(tied[0].suggested && !tied[1].suggested);
     assert!(destinations(&needs(), [host()], now())[0].suggested);
     assert!(destinations(&needs(), [], now()).is_empty());
+}
+
+#[test]
+fn a_destination_says_whether_it_has_an_old_installation() {
+    let mut former = host();
+    former.has_installation = true;
+    let rows = destinations(&needs(), [host(), former], now());
+    assert_eq!(json!(rows[0])["has_installation"], false);
+    assert_eq!(json!(rows[1])["has_installation"], true);
 }
