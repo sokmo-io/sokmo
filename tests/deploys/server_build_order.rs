@@ -710,7 +710,7 @@ async fn two_pushes_that_come_at_the_same_time_do_not_hide_the_newer_one(app: Ap
             commit: commit(sha),
             pushed_at: 100,
         };
-        assert_eq!(server_builds::take_push(&push).await?, [site.id]);
+        assert_eq!(server_builds::taken(&server_builds::take_push(&push).await?), [site.id]);
     }
     head(&http, SECOND);
     server_builds::begin(site.id).await?;
@@ -743,7 +743,11 @@ async fn the_later_release_is_the_last_commit_whatever_the_clock_said(app: Appli
             // From before the server built the site, so Sokmo compares the commits.
             pushed_at: -3600,
         };
-        assert_eq!(server_builds::take_push(&push).await?, taken, "{sha}");
+        assert_eq!(
+            server_builds::taken(&server_builds::take_push(&push).await?),
+            taken,
+            "{sha}"
+        );
     }
     Ok(())
 }

@@ -8,8 +8,9 @@ use sokmo_github::{InstallationAction, WebhookEvent, parse_event, verify_signatu
 
 use crate::actions::builds;
 use crate::actions::failed_builds::{self, FailedRun};
+use crate::actions::push_history::{self, Arrived};
 use crate::actions::server_builds::{self, Push};
-use crate::models::{BuildFailure, GitHubApp, GitHubDelivery, NextPush, PendingBuild};
+use crate::models::{BuildFailure, GitHubApp, GitHubDelivery, NextPush, PendingBuild, PushDecision};
 
 type Answer = laravel::Result<(StatusCode, Json<Value>)>;
 
@@ -127,48 +128,76 @@ pub async fn store(request: Request) -> Answer {
                 }
             }
         }
-        WebhookEvent::Push(event) => {
-            let Some(push) = pushed(app.team_id, &event) else {
-                return answer(StatusCode::OK, json!({ "status": "ignored" }));
-            };
-            let taken = db::transaction(async |_| {
-                let sites = server_builds::take_push(&push).await?;
-                if !sites.is_empty() {
-                    record(delivery, "push", None).await?;
-                }
-                Ok(sites)
-            })
-            .await;
-            let sites = match taken {
-                Err(error) if db::is_unique_violation(&error) => {
-                    return answer(StatusCode::OK, json!({ "status": "duplicate" }));
-                }
-                taken => taken?,
-            };
-            if sites.is_empty() {
-                return answer(StatusCode::OK, json!({ "status": "ignored" }));
-            }
-            // What cannot begin now begins in a later minute.
-            for site_id in &sites {
-                server_builds::go_on(*site_id).await;
-            }
-            answer(
-                StatusCode::ACCEPTED,
-                json!({ "status": "queued", "sites": sites.len() }),
-            )
-        }
+        WebhookEvent::Push(event) => push(app.team_id, delivery, &event).await,
         WebhookEvent::Ping(_) | WebhookEvent::Other(_) => answer(StatusCode::OK, json!({ "status": "ignored" })),
     }
 }
 
-/// The push, if it left a commit on a branch.
-fn pushed(team_id: u64, event: &PushEvent) -> Option<Push> {
-    let head = event.head_commit.as_ref().filter(|_| !event.deleted)?;
-    Some(Push {
+/// The sites that their own server builds take the push. What was decided for each site of the repository is kept for
+/// the person who waits for a deploy.
+async fn push(team_id: u64, delivery: &str, event: &PushEvent) -> Answer {
+    let arrived = Arrived {
+        delivery_id: delivery_key(delivery),
+        ref_name: ref_name(event).to_owned(),
+        sha: event.head_commit.as_ref().map(|head| head.id.to_lowercase()),
+        at: laravel::now().timestamp(),
+    };
+    let decided = match pushed(team_id, event) {
+        Ok(push) => {
+            let decided = db::transaction(async |_| {
+                let decided = server_builds::take_push(&push).await?;
+                if !server_builds::taken(&decided).is_empty() {
+                    record(delivery, "push", None).await?;
+                }
+                Ok(decided)
+            })
+            .await;
+            match decided {
+                Err(error) if db::is_unique_violation(&error) => {
+                    return answer(StatusCode::OK, json!({ "status": "duplicate" }));
+                }
+                decided => decided?,
+            }
+        }
+        Err(decision) => {
+            let repository = event.repository.full_name.to_lowercase();
+            server_builds::turn_away(team_id, event.repository.id, &repository, decision).await?
+        }
+    };
+    let sites = server_builds::taken(&decided);
+    // What cannot begin now begins in a later minute.
+    for site_id in &sites {
+        server_builds::go_on(*site_id).await;
+    }
+    push_history::keep(&arrived, &decided).await;
+    if sites.is_empty() {
+        return answer(StatusCode::OK, json!({ "status": "ignored" }));
+    }
+    answer(
+        StatusCode::ACCEPTED,
+        json!({ "status": "queued", "sites": sites.len() }),
+    )
+}
+
+/// The branch or the tag, without what Git writes before it.
+fn ref_name(event: &PushEvent) -> &str {
+    let name = &event.git_ref;
+    event
+        .branch()
+        .or_else(|| name.strip_prefix("refs/tags/"))
+        .unwrap_or(name)
+}
+
+/// The push, or why it left no commit on a branch.
+fn pushed(team_id: u64, event: &PushEvent) -> Result<Push, PushDecision> {
+    let branch = event.branch().ok_or(PushDecision::Tag)?;
+    let head = event.head_commit.as_ref().filter(|_| !event.deleted);
+    let head = head.ok_or(PushDecision::BranchDeleted)?;
+    Ok(Push {
         team_id,
         repository_id: event.repository.id,
         repository: event.repository.full_name.to_lowercase(),
-        branch: event.branch()?.to_owned(),
+        branch: branch.to_owned(),
         commit: NextPush {
             sha: event.after.to_lowercase(),
             message: head.message.clone(),

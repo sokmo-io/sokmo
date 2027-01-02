@@ -487,6 +487,14 @@ When the GitHub App may not read that number any more, `sites.repository_lost_at
 - It moved to another account: install the GitHub App there, or move the repository back.
 - It was deleted and made again under the same name: that is another repository for GitHub. Restore the old one on GitHub, or add a new site for the new one. A site cannot change its repository yet.
 
+## What a push did
+
+GitHub sends one message for each push, and two sites can use one repository with different branches. `take_push` in `src/actions/server_builds/pushes.rs` reads the whole site only under lock and only when it may take the push. If a site cannot be read, the others go on.
+
+Sokmo tries to start the builds first. Then `src/actions/push_history.rs` keeps the branch or tag, the commit, the time and the decision for each site in `site_pushes`. The same delivery keeps its time unless the decision changes. A decision to take the push and a decision only a newer panel knows both stand.
+
+`push_history::recent` looks for a release of the commit since the push, built on the server or from a GitHub Actions artifact as the decision requires. How that went is in Deployments and is not repeated here. For a push still in `sites.next_push`, the same check as the worker's decides whether Sokmo can go on by itself.
+
 ## Deploy steps
 
 **Waiting for a deploy.** An idle worker checks the queue every second. After a minute in the queue the deploy page
@@ -669,6 +677,7 @@ made safe, so a new name there needs step 2 first.
 |---|---|---|
 | Reason of a failed build (`site_builds.problem`) | Shows the saved sentence and offers **Build again**. The next push is built | Done |
 | Event of a message, and the events of a channel | Keeps it. The message is not held back | Done |
+| Decision about a push (`site_pushes.decision`) | Says that a newer version saved what happened to the push. A second delivery leaves the decision alone | Done |
 | Reason why a build never began (`failed_builds`) | Shows the build as failed | Done |
 | Reason of a leftover database, state of a sent message | Shows **Unknown**. Leaves it for the newer panel | Done |
 | Status of a deploy | Busy until `finished_at` is set. No other deploy starts beside it, and a person can stop its open build. A build that was sent ends when the server says so, and the deploy stays as it is | Done |

@@ -7,8 +7,8 @@ use app::actions::deployments::{deploy_target, rollback_target};
 use app::actions::retention::delete_old_history;
 use app::http::resources::AuditTarget;
 use app::models::{
-    ActorType, AuditLog, Backup, BackupStatus, Deployment, DeploymentStatus, DeploymentStep, GitHubDelivery, Release,
-    Site, SiteIncident, StepStatus, Team,
+    ActorType, AuditLog, Backup, BackupStatus, Deployment, DeploymentStatus, DeploymentStep, GitHubDelivery,
+    PushDecision, Release, Site, SiteIncident, SitePush, StepStatus, Team,
 };
 use app::seeders;
 use laravel::db;
@@ -107,6 +107,31 @@ async fn github_deliveries_are_kept_for_thirty_days(app: Application) -> laravel
     for _ in 0..2 {
         delete_old_history().await?;
         let kept: Vec<String> = GitHubDelivery::query().pluck(GitHubDelivery::delivery_id).await?;
+        assert_eq!(kept, ["inside"]);
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn pushes_are_kept_for_thirty_days(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
+    let (_, team) = support::owner().await?;
+    let (site, _) = support::site_with_releases(&team, 1).await?;
+    let cutoff = laravel::now().minus(30.days()).timestamp();
+    for (delivery_id, at) in [("outside", cutoff.minus(1.second())), ("inside", cutoff)] {
+        create!(SitePush {
+            site_id: site.id,
+            delivery_id,
+            ref_name: "main",
+            decision: PushDecision::OtherBranch,
+            received_at: at,
+        })
+        .await?;
+    }
+
+    for _ in 0..2 {
+        delete_old_history().await?;
+        let kept: Vec<String> = SitePush::query().pluck(SitePush::delivery_id).await?;
         assert_eq!(kept, ["inside"]);
     }
     Ok(())

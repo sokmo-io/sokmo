@@ -6,10 +6,11 @@ use laravel::time::{Dates, Timestamp, ToSpan};
 
 use crate::actions::incidents::INCIDENT_DAYS;
 use crate::actions::protection_sums;
+use crate::actions::push_history::KEPT_DAYS as PUSHES_KEPT_DAYS;
 use crate::actions::server_changes::KEPT_YEARS as SERVER_CHANGES_KEPT_YEARS;
 use crate::models::{
     AccountRescue, Backup, BackupStatus, GitHubDelivery, PanelCopy, RememberedDevice, ServerChange, SiteIncident,
-    SiteProtectionDay,
+    SiteProtectionDay, SitePush,
 };
 
 /// A year of the Diary answers who changed what, and when.
@@ -57,6 +58,8 @@ pub async fn delete_old_history() -> laravel::Result<()> {
     let old_tests = now.minus(RESTORE_TESTS_KEPT_DAYS.days()).timestamp();
     log("backup_restores", delete_restore_tests(old_tests).await);
     log("github_deliveries", delete_github_deliveries(old_deliveries).await);
+    let old_pushes = now.minus(PUSHES_KEPT_DAYS.days()).timestamp();
+    log("site_pushes", delete_site_pushes(old_pushes).await);
     let old_changes = now.minus(SERVER_CHANGES_KEPT_YEARS.years()).timestamp();
     log("server_changes", delete_server_changes(old_changes).await);
     log("remembered_devices", delete_expired_devices(now.timestamp()).await);
@@ -262,6 +265,10 @@ async fn delete_github_deliveries(before: Timestamp) -> laravel::Result<u64> {
         GitHubDelivery::id,
     )
     .await
+}
+
+async fn delete_site_pushes(before: Timestamp) -> laravel::Result<u64> {
+    delete_in_batches(SitePush::query().filter(SitePush::received_at.lt(before)), SitePush::id).await
 }
 
 async fn delete_server_changes(before: Timestamp) -> laravel::Result<u64> {
