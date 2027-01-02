@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**Choosing a server for a new site.** When you ask over MCP, Sokmo still lists every choice and says which servers
+do not answer now. You can choose another or try again later. `list_servers` gives such a server the status
+`unreachable`, and `new_site_refusal` says why a server takes no new site ([#1442](https://github.com/sokmo-io/sokmo/issues/1442)).
+
 **Keep a server for Sokmo.** On the server that runs Sokmo, an owner or admin can turn off **New sites** in Settings.
 Sites already there keep running. MCP still lists the server and shows whether it accepts new sites.
 Turn it back on at any time ([#455](https://github.com/sokmo-io/sokmo/issues/455)).

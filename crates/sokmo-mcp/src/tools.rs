@@ -293,9 +293,9 @@ impl ToolName {
                 "Create a new server using its hostname and PostgreSQL 18. It gets Nginx unless you pass web_server=caddy; that cannot be changed after the setup. Return curl and wget commands sharing one secret token and a one-hour expiry. Admin only. Run either command. Never log or share either one."
             }
             Self::ListServers => {
-                "List the team's servers with their id, role, IP address, size and provisioning \
-                 status (waiting, provisioning, ready or failed), and what visitors without a site \
-                 get there. accepts_new_sites says whether New sites is on. Use a server id with list_sites. \
+                "List the team's servers with their id, role, IP address, size, status and what visitors \
+                 without a site get there. When New sites is off or the server is unreachable, \
+                 accepts_new_sites is false and new_site_refusal says why. Use a server id with list_sites. \
                  Read-only."
             }
             Self::ListSites => {

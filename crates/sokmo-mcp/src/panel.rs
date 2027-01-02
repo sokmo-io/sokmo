@@ -731,7 +731,7 @@ impl FailureKind {
     }
 }
 
-/// A server's provisioning state. Unknown means the panel cannot use this server.
+/// A server's state. Unknown means the panel cannot use this server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ServerStatus {
@@ -740,6 +740,8 @@ pub enum ServerStatus {
     /// Sokmo is still setting the server up.
     Provisioning,
     Ready,
+    /// Setup finished, but the server does not answer now.
+    Unreachable,
     Failed,
     Unknown,
 }
@@ -867,15 +869,17 @@ pub struct Server {
     pub second_ip_address: Option<String>,
     /// app_database, app or database.
     pub role: String,
-    /// Whether New sites is on. Creation also requires a ready app or app_database server.
+    /// Whether New sites is on and the server is not known to be unreachable. Check status and role too.
     pub accepts_new_sites: bool,
+    /// Why accepts_new_sites is false.
+    pub new_site_refusal: Option<String>,
     /// The database programs it has or is getting. Empty on an `app` server without one.
     pub databases: Vec<ServerDatabase>,
     /// Where it runs.
     pub provider: Provider,
     /// The size, such as `2 vCPU / 4 GB`, when known.
     pub size_label: Option<String>,
-    /// The provisioning state.
+    /// The provisioning state, or unreachable while the server does not answer.
     pub status: ServerStatus,
     /// The provisioning step reached, 0 to 8.
     pub provision_step: u8,

@@ -497,8 +497,7 @@ pub(super) fn away(server: &Server) -> Option<String> {
     if server.known_status() != ServerStatus::Ready || server.switch_holds_work() {
         return Some(format!("Wait until {} is ready.", server.name));
     }
-    let silent = server.unreachable_since().is_some();
-    silent.then(|| format!("{} does not answer now. Try again when it does.", server.name))
+    server.unreachable_refusal()
 }
 
 /// What has to end first, on the site or on its server.
