@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**Look at a restored database before you switch to it.** While the copy waits, **Backups** shows its name and how to open
+it with a personal login. This needs PostgreSQL and agent 0.24.0, and PostgreSQL 16 or later on a database server of its
+own ([#1305](https://github.com/sokmo-io/sokmo/issues/1305)).
+
 **Sokmo now runs on Laravel for Rust 0.7.** Sign-in, its limits and your sessions stay as they were
 ([#1380](https://github.com/sokmo-io/sokmo/issues/1380)).
 
@@ -2920,8 +2924,8 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
   a restore, a switch or a new login. Extra write rights keep the old database closed to personal logins and
   remain available when you go back ([#1305](https://github.com/sokmo-io/sokmo/issues/1305)).
 - On a database server of its own with PostgreSQL 16 or later, personal logins read such a copy through the same tunnel
-  as the live database. Update the panel before this agent: an older panel refuses the new rule when it sets such a
-  server up again ([#1305](https://github.com/sokmo-io/sokmo/issues/1305)).
+  as the live database, also for sites that were connected before. Update the panel before this agent: an older panel
+  refuses the new rule when it sets such a server up again ([#1305](https://github.com/sokmo-io/sokmo/issues/1305)).
 
 ### 0.23.0 — 2027-01-01
 

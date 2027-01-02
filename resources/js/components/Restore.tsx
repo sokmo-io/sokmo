@@ -1,8 +1,9 @@
-import { router } from '@inertiajs/react';
+import { Link, router } from '@inertiajs/react';
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 
 import { ActionBar } from '@/components/ActionBar';
+import { CopyButton } from '@/components/Actions';
 import { DatabasePicture, type DatabaseBox } from '@/components/backups/DatabasePicture';
 import { MissingTime } from '@/components/backups/MissingTime';
 import { RestoreHelpLink } from '@/components/backups/RestoreHelpLink';
@@ -258,12 +259,14 @@ function SilentServer({ onAnyway }: { onAnyway: () => void }) {
 
 export function RestoreCard({
     restore,
+    siteId,
     siteName,
     disk,
     canManage,
     retryBlocked,
 }: {
     restore: Restore;
+    siteId: string;
     siteName: string;
     disk: BackupDisk | null;
     canManage: boolean;
@@ -296,7 +299,7 @@ export function RestoreCard({
                     {sentence(restore)}
                 </p>
                 {!over.includes(status) && !restore.without_previous && (
-                    <Databases restore={restore} siteName={siteName} />
+                    <Databases restore={restore} siteId={siteId} siteName={siteName} />
                 )}
                 {status === 'ready' && restore.deploy_again && (
                     <p
@@ -569,6 +572,14 @@ function boxesOf(restore: Restore): [DatabaseBox, DatabaseBox] {
                 </>
             ),
             name: live ? restore.database : restore.restored_name,
+            tag: restore.can_preview && (
+                <CopyButton
+                    size="sm"
+                    label="Copy name"
+                    aria-label="Copy restored database name"
+                    value={restore.restored_name}
+                />
+            ),
             look: made ? undefined : 'new',
             facts: made && sizeOf(restore.restored_bytes),
         },
@@ -576,7 +587,7 @@ function boxesOf(restore: Restore): [DatabaseBox, DatabaseBox] {
 }
 
 /** Which database the site uses now. The mark moves when a switch has happened. */
-function Databases({ restore, siteName }: { restore: Restore; siteName: string }) {
+function Databases({ restore, siteId, siteName }: { restore: Restore; siteId: string; siteName: string }) {
     const live = isLive(restore);
     if (isLost(restore)) {
         return (
@@ -588,13 +599,27 @@ function Databases({ restore, siteName }: { restore: Restore; siteName: string }
         );
     }
     return (
-        <DatabasePicture
-            label={live ? `${siteName} uses the restored database.` : `${siteName} uses its own database.`}
-            site={siteName}
-            boxes={boxesOf(restore)}
-            used={live ? 1 : 0}
-            broken={restore.status === 'switching' || restore.status === 'returning'}
-        />
+        <>
+            <DatabasePicture
+                label={live ? `${siteName} uses the restored database.` : `${siteName} uses its own database.`}
+                site={siteName}
+                boxes={boxesOf(restore)}
+                used={live ? 1 : 0}
+                broken={restore.status === 'switching' || restore.status === 'returning'}
+            />
+            {restore.can_preview && (
+                <p className="text-[12.5px] leading-relaxed text-fg-2">
+                    To look before you switch, take a personal login from{' '}
+                    <Link
+                        className="tap-compact text-fg underline underline-offset-3"
+                        href={`/sites/${siteId}/database`}
+                    >
+                        Database
+                    </Link>{' '}
+                    and open the restored database in your database app with the copied name.
+                </p>
+            )}
+        </>
     );
 }
 

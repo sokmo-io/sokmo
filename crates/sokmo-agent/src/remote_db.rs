@@ -855,10 +855,27 @@ pub(crate) fn allow(host: &impl Host, port: u16, name: &str, source: IpAddr, all
     Ok(())
 }
 
+/// PostgreSQL 16 added database patterns. Only the logins of people read copies.
+fn reads_copies(v: &str, grants: &[Grant]) -> Result<bool> {
+    Ok(v.parse::<u16>()? >= 16 && active(grants, DatabaseKind::Postgresql).any(|g| !g.logins.is_empty()))
+}
+
+/// For the sites that an agent before 0.24.0 connected: their rules admit people to the live database only.
+pub fn open_copies(host: &impl Host) -> Result<()> {
+    let grants = registry(host)?;
+    if active(&grants, DatabaseKind::Postgresql).all(|grant| grant.logins.is_empty()) {
+        return Ok(());
+    }
+    if reads_copies(&version(host)?, &grants)? {
+        hba(host, &grants)?;
+    }
+    Ok(())
+}
+
 fn hba(host: &impl Host, grants: &[Grant]) -> Result<()> {
     let v = version(host)?;
-    // PostgreSQL 16 added database patterns. If it refuses them, still apply the live changes.
-    let copies = v.parse::<u16>()? >= 16 && active(grants, DatabaseKind::Postgresql).any(|g| !g.logins.is_empty());
+    // If it refuses the patterns, still apply the live changes.
+    let copies = reads_copies(&v, grants)?;
     if copies && write_rules(host, &v, grants, true)? {
         return Ok(());
     }
@@ -872,9 +889,11 @@ fn write_rules(host: &impl Host, v: &str, grants: &[Grant], copies: bool) -> Res
     let old = old.strip_prefix('+').context("Missing pg_hba.conf")?;
     let mut next = String::new();
     let mut inside = false;
+    // The first rule that fits decides, so the block stays where it is among the rules of other people.
+    let mut place = None;
     for line in old.split_inclusive('\n') {
         match line.trim_end() {
-            BEGIN if !inside => inside = true,
+            BEGIN if !inside && place.is_none() => (inside, place) = (true, Some(next.len())),
             END if inside => inside = false,
             BEGIN | END => bail!("Invalid managed pg_hba block"),
             _ if !inside => next.push_str(line),
@@ -884,21 +903,23 @@ fn write_rules(host: &impl Host, v: &str, grants: &[Grant], copies: bool) -> Res
     ensure!(!inside, "Unclosed managed pg_hba block");
     let of_postgres = |g: &&Grant| g.access == Access::Active && g.site.kind == DatabaseKind::Postgresql;
     if grants.iter().any(|g| of_postgres(&g)) {
-        if !next.ends_with('\n') {
+        let rules: String = grants
+            .iter()
+            .filter(of_postgres)
+            .map(|grant| grant.rules(copies))
+            .collect();
+        let after = next.split_off(place.unwrap_or(next.len()));
+        if !next.is_empty() && !next.ends_with('\n') {
             next.push('\n');
         }
-        next.push_str(&format!("{BEGIN}\n"));
-        for grant in grants.iter().filter(of_postgres) {
-            next.push_str(&grant.rules(copies));
-        }
-        next.push_str(&format!("{END}\n"));
+        next.push_str(&format!("{BEGIN}\n{rules}{END}\n{after}"));
     }
     if next != old {
         file(host, v, "pg_hba.conf", "write", &next)?;
     }
     let result = (|| {
         let sql = "SELECT NOT EXISTS (SELECT FROM pg_hba_file_rules WHERE error IS NOT NULL);";
-        if query(host, "postgres", sql)?.trim() != "t" {
+        if query_for(host, "15", "postgres", sql)?.trim() != "t" {
             return Ok(false);
         }
         host.exec("/usr/bin/pg_ctlcluster", &[v, "main", "reload"])?;

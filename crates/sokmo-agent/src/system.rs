@@ -699,6 +699,7 @@ fn configure_server(host: &impl Host, role: ProvisionRole, sites: Result<(Vec<re
         report.step("PostgreSQL network", postgres_network(host));
         report.step("PostgreSQL addresses", crate::remote_db::keep_listening(host));
         report.step("PostgreSQL TLS", crate::remote_db::renew_certificate(host));
+        report.step("PostgreSQL logins", crate::remote_db::open_copies(host));
         report.step("test ports", crate::openings::configure(host));
     }
     match crate::database::there(host) {

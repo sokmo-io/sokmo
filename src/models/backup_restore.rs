@@ -46,6 +46,9 @@ pub struct BackupRestore {
     /// Its removal waits until the server has an agent that compares that job. Nothing else waits for this.
     #[default]
     pub waits_for_agent: bool,
+    /// The agent that made the copy lets personal logins read it.
+    #[default]
+    pub opens_to_people: bool,
     /// The job that gave [`Self::copy`] its name, which the server says too. Empty: from before Sokmo kept it.
     pub copy_job: Option<Uuid>,
     /// What happened, for the page. Only our own words.

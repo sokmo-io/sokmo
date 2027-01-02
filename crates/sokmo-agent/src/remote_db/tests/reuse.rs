@@ -138,7 +138,7 @@ impl Host for Server<'_> {
             "/usr/bin/timeout" if sql.contains("'free'") => return self.check(args, sql),
             "/usr/bin/pg_lsclusters" => "18 main 5432 online postgres",
             "/usr/sbin/runuser" if args.contains(&"read") => "+local all all peer\n",
-            "/usr/sbin/runuser" if sql.contains("pg_hba_file_rules") => "t",
+            "/usr/bin/timeout" if sql.contains("pg_hba_file_rules") => "t",
             "/usr/sbin/runuser" if sql.starts_with("DO ") => "",
             "/usr/sbin/ip" => r#"[{"addr_info":[{"local":"10.8.2.8"}]}]"#,
             "/usr/bin/cat" => "MemTotal: 4194304 kB",

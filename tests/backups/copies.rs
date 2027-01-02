@@ -30,6 +30,62 @@ async fn on_new_agent(it: &Restores) -> laravel::Result<Server> {
     Ok(server)
 }
 
+#[laravel::test(app = local_storage)]
+async fn only_a_copy_of_a_recent_agent_opens_to_people(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Restores::new(app)).await?;
+    let mut old = Box::pin(it.ready_on("0.23.0")).await?;
+    assert!(!old.opens_to_people);
+    update!(old {
+        status: RestoreStatus::Removed,
+        finished_at: Some(laravel::now().timestamp())
+    })
+    .await?;
+    let new = Box::pin(it.ready_on("0.24.0")).await?;
+    assert!(new.opens_to_people);
+    // A later job does not change what the copy is.
+    Box::pin(it.switch(&new)).await.assert_redirect();
+    Box::pin(it.sent()).await?;
+    assert!(it.latest().await?.opens_to_people);
+    Ok(())
+}
+
+/// Another job updates the agent for longer than a restore waits, so the version in the panel is the one from before.
+#[laravel::test(app = local_storage)]
+async fn a_copy_opens_to_people_by_the_agent_that_made_it(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Restores::new(app)).await?;
+    Box::pin(it.requested()).await?;
+    let mut server = on_new_agent(&it).await?;
+    update!(server {
+        agent_version: "0.23.0"
+    })
+    .await?;
+    let lock = laravel::cache::lock(&format!("server:{}:agent-update", server.id), 15.minutes())?;
+    assert!(lock.acquire().await?);
+    let runner = FakeRunner::new();
+    let slow = "tuning_errors=1\nsokmo-agent 0.24.0 protocol 1 configured";
+    runner.on_key("agent.version", FakeResponse::ok().stdout(slow));
+    runner.on_key("db.copies", copies(json!({ "live": true, "copies": [] })));
+    runner.on_key("job.start", answer("running", "preparing", r#","problem":null"#));
+    let later = async {
+        while !runner.keys().iter().any(|key| key == "agent.version") {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        tokio::time::pause();
+        tokio::time::advance(std::time::Duration::from_mins(5)).await;
+        tokio::time::resume();
+    };
+    let (sent, ()) = tokio::join!(Box::pin(it.advance(&runner)), later);
+    let (restore, _) = sent?;
+    assert!(restore.job_id.is_some(), "{:?}", restore.error);
+    assert!(restore.opens_to_people);
+    assert_eq!(
+        Server::find_or_fail(server.id).await?.agent_version.as_deref(),
+        Some("0.23.0")
+    );
+    Ok(())
+}
+
 fn copies(list: serde_json::Value) -> FakeResponse {
     FakeResponse::ok().stdout(list.to_string())
 }

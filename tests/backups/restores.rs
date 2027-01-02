@@ -111,8 +111,12 @@ impl Restores {
     }
 
     pub async fn ready(&self) -> laravel::Result<BackupRestore> {
+        Box::pin(self.ready_on(AGENT)).await
+    }
+
+    pub async fn ready_on(&self, agent: &str) -> laravel::Result<BackupRestore> {
         Box::pin(self.requested()).await?;
-        Box::pin(self.sent()).await?;
+        Box::pin(self.sent_to(agent)).await?;
         let (restore, _) = self.told(answer("succeeded", "counting_rows", RESTORED)).await?;
         assert_eq!(restore.status, RestoreStatus::Ready);
         Ok(restore)
