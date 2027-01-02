@@ -178,8 +178,14 @@ async fn sizes(server: &Server) -> laravel::Result<(Option<MemoryParts>, TunedVa
     // The rule counts for a site without a number of its own.
     let ruled = php_sites.iter().any(|site| site.chosen_php().processes.is_none());
     let (_, sites) = sites_memory_beside(total, other, server.runs_panel);
-    let system = SYSTEM.min(total.saturating_sub(sites));
-    let panel = panel_memory(server.runs_panel).min(total.saturating_sub(sites + system));
+    let panel = panel_memory(server.runs_panel).min(total.saturating_sub(sites));
+    // With 1 GB the parts do not all fit. The cache of the database is fixed, so the system gets what is left.
+    let cache = if postgres {
+        database_cache(total, other.is_some())
+    } else {
+        0
+    };
+    let system = SYSTEM.min(total.saturating_sub(sites + panel + cache));
     let memory = postgres.then(|| MemoryParts {
         total,
         system,

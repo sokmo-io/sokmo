@@ -13,8 +13,15 @@ import { cn } from '@/lib/cn';
 import type { ProvisionStep } from '@/types/models';
 import type { LocalServerChoice } from '@/types/pages';
 
-/** The size that it was bought as: a 2 GB server reads 1.9. */
-const sizeOf = (mib: number | null) => (mib ? `${Math.round(mib / 1024)} GB of memory. ` : '');
+/** A server that is sold with 2 GB says a little less. */
+const isSmall = (mib: number | null) => mib !== null && mib < 1900;
+
+/** The size that it was bought as, and what to expect of it. */
+function about(mib: number | null, otherwise: string) {
+    if (mib === null) return otherwise;
+    const size = `${Math.round(mib / 1024)} GB of memory`;
+    return isSmall(mib) ? `${size}, enough for a small app. We suggest 2 GB.` : `${size}. ${otherwise}`;
+}
 
 /** `back`: to the page that asked, where the new site goes on. Otherwise to the page of the server. */
 function useStart(back: boolean) {
@@ -40,7 +47,7 @@ export function OnThisServer({ server: { refusal, memory_mib } }: { server: Loca
                 <IconTile icon="sokmo" />
                 <span className="grid min-w-0 flex-1 text-xs leading-5 text-fg-muted">
                     <span className="text-ui font-medium text-fg">On this server</span>
-                    {refusal ?? `${sizeOf(memory_mib)}Your sites run beside the panel.`}
+                    {refusal ?? about(memory_mib, 'Your sites run beside the panel.')}
                 </span>
                 {!refusal && <ChevronRight size={16} aria-hidden="true" className="shrink-0 text-fg-muted" />}
             </button>
@@ -69,8 +76,8 @@ export function WhereSitesRun({ server: { refusal, memory_mib } }: { server: Loc
                     <Picture parts={[panel, sites]} />
                     <Words
                         title="On this server"
-                        text={refusal ?? `${sizeOf(memory_mib)}Nothing else to buy.`}
-                        after={!refusal && <ChoiceBadge mark="suggested" />}
+                        text={refusal ?? about(memory_mib, 'Nothing else to buy.')}
+                        after={!refusal && !isSmall(memory_mib) && <ChoiceBadge mark="suggested" />}
                     />
                 </button>
                 <Link href="/servers/create" className={pictureCard}>
