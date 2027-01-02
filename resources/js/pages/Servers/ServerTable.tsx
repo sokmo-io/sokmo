@@ -361,7 +361,7 @@ function ServerLine({ server, sites, picked, onPick, ...keys }: ServerLineProps)
                 )}
                 <span className="flex min-w-0 flex-col gap-0.5">
                     {picked === undefined ? (
-                        <Link href={`/servers/${server.id}`} title={server.name} className={nameLine}>
+                        <Link href={`/servers/${server.id}`} prefetch title={server.name} className={nameLine}>
                             {server.name}
                         </Link>
                     ) : (

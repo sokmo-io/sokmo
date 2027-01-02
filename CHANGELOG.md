@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**Servers, sites and projects open faster from their lists.** The panel fetches a page when the pointer rests on its
+name, so the click only has to show it. When the sidebar folds, its links stay where they are, and search stands below
+them ([#1402](https://github.com/sokmo-io/sokmo/issues/1402)).
+
 **The recovery file says what to save when sites run on the server of the panel.** Those sites stop when you switch that
 server off, so it names their databases, uploaded files and `.env` first. Choose **Download the file** again to get the
 new text ([#1399](https://github.com/sokmo-io/sokmo/issues/1399)).

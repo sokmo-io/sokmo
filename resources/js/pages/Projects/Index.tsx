@@ -43,6 +43,7 @@ function PhoneProjects({ rows, about }: { rows: Row[]; about: string }) {
                                 <h2 className="flex min-w-0 flex-1 text-[13px] leading-5 font-medium">
                                     <Link
                                         href={`/projects/${project.id}`}
+                                        prefetch
                                         title={project.name}
                                         className="stretch-link min-w-0 truncate"
                                     >

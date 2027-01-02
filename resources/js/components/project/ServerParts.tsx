@@ -144,7 +144,7 @@ export function ServerHead({
             </span>
             <div className="grid min-w-0 flex-1 gap-0.5">
                 <h2 className="min-w-0 font-mono text-answer text-fg">
-                    <Link href={`/servers/${server.id}`} title={server.name} className="stretch-link block">
+                    <Link href={`/servers/${server.id}`} prefetch title={server.name} className="stretch-link block">
                         <CutName name={server.name} />
                     </Link>
                 </h2>

@@ -206,21 +206,6 @@ export function AppSidebar({
                 </div>
             )}
 
-            {rail && (
-                <div className="mt-2 flex shrink-0 justify-center px-2" {...loadsSearchIndex}>
-                    <button
-                        type="button"
-                        onClick={() => openPalette()}
-                        aria-keyshortcuts="Meta+K Control+K"
-                        aria-label="Search"
-                        className={iconButton}
-                        {...bind(shortcut ? `Search  ${shortcut}` : 'Search')}
-                    >
-                        <Search size={16} aria-hidden="true" />
-                    </button>
-                </div>
-            )}
-
             {/* Links */}
             <nav
                 aria-label="Main"
@@ -315,6 +300,22 @@ export function AppSidebar({
                     </div>
                 ))}
             </nav>
+
+            {/* Below the links, so a link stays where it was when the sidebar folds. */}
+            {rail && (
+                <div className="flex shrink-0 justify-center px-2 pb-2" {...loadsSearchIndex}>
+                    <button
+                        type="button"
+                        onClick={() => openPalette()}
+                        aria-keyshortcuts="Meta+K Control+K"
+                        aria-label="Search"
+                        className={iconButton}
+                        {...bind(shortcut ? `Search  ${shortcut}` : 'Search')}
+                    >
+                        <Search size={16} aria-hidden="true" />
+                    </button>
+                </div>
+            )}
 
             {user && <AccountMenu user={user} rail={rail} tip={bind('Account · ' + user.name)} />}
             {tipNode}

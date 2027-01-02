@@ -46,6 +46,7 @@ export function SitesCard({
                             <div className="min-w-0 flex-1">
                                 <Link
                                     href={`/sites/${site.id}`}
+                                    prefetch
                                     title={site.name}
                                     className="stretch-link block truncate text-[13px] font-medium text-fg"
                                 >
