@@ -94,6 +94,22 @@ async fn lost_answer(app: &Application, runner: &FakeRunner, owner: &User, site:
 }
 
 #[laravel::test]
+async fn an_earlier_attempt_does_not_speak_for_one_without_an_answer(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    let runner = FakeRemote::new().install(&app);
+    let (owner, _, site) = Box::pin(store(&app, true, "postgresql")).await?;
+    Box::pin(lost_answer(&app, &runner, &owner, &site)).await?;
+    runner.on_key("agent.version", version("0.21.0"));
+    runner.on_key("database.revoke", FakeResponse::exit(255));
+    runner.on_key("site.removal", FakeResponse::exit(255));
+    Box::pin(ask_and_remove(&app, &owner, &site, false)).await?;
+    let failed = Site::find_or_fail(site.id).await?;
+    assert!(failed.removal_error.is_some());
+    assert_eq!(failed.removal_begun, None);
+    Ok(())
+}
+
+#[laravel::test]
 async fn retrying_without_delete_does_not_offer_a_deleted_database(app: Application) -> laravel::Result<()> {
     let _queue = laravel::queue::fake();
     for kind in ["postgresql", "mysql", "mariadb"] {

@@ -186,7 +186,7 @@ impl App<'_> {
 
     /// Whether a person named a Redis elsewhere. Laravel's example file names one on the same machine, and that is
     /// nobody's choice.
-    pub(super) fn has_own_redis(&self) -> bool {
+    pub(crate) fn has_own_redis(&self) -> bool {
         let own_url = self.is_set(URL)
             && !self
                 .value(URL)

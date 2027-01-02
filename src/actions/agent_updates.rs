@@ -197,12 +197,19 @@ pub async fn ready_to_deploy(connection: &Connection, server: &mut Server, site:
 
 /// Which sites need a certain agent, and which one.
 fn needs(connection: &Connection, site: &Site) -> Option<(String, (u64, u64, u64))> {
+    site_requirement(connection.target.web_server, connection.agent(), site)
+}
+
+pub(super) fn site_requirement(
+    web_server: sokmo_engine::WebServer,
+    on_agent: bool,
+    site: &Site,
+) -> Option<(String, (u64, u64, u64))> {
     // A server still on root renders the files with the panel's own templates.
-    let web_server = connection.target.web_server;
     // The newest of them stands first: a site gets only one.
     Some(if site.horizon {
         ("Sites with Laravel Horizon".into(), REDIS_AGENT)
-    } else if let Some(version) = agent::agent_for_queues(&site.queues).filter(|_| connection.agent()) {
+    } else if let Some(version) = agent::agent_for_queues(&site.queues).filter(|_| on_agent) {
         (
             format!("Queue names over {} characters", agent::SHORT_QUEUE_NAME),
             version,
@@ -215,7 +222,7 @@ fn needs(connection: &Connection, site: &Site) -> Option<(String, (u64, u64, u64
         ("Protected sites".into(), PROTECTION_AGENT)
     } else if !web_server.is_default() {
         (format!("Servers with {}", web_server.name()), agent::WEB_SERVER_AGENT)
-    } else if !site.redirects.is_empty() && connection.agent() {
+    } else if !site.redirects.is_empty() && on_agent {
         ("Domains that redirect".into(), agent::REDIRECTS_AGENT)
     } else if site.runtime == Runtime::Php {
         ("Laravel PHP sites".into(), agent::PHP_AGENT)
