@@ -141,7 +141,7 @@ function wordsFor(copy: PanelCopyState, storage: StorageOption[], now: number): 
     if (!copy.storage) {
         return {
             title: 'Sokmo has no copy of itself',
-            text: 'If its server is lost, your sites go on, but nobody can manage them from here.',
+            text: 'If its server is lost, nobody can manage your sites from here.',
             halves: [
                 {
                     icon: 'storage',

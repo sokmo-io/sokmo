@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**The recovery file says what to save when sites run on the server of the panel.** Those sites stop when you switch that
+server off, so it names their databases, uploaded files and `.env` first. Choose **Download the file** again to get the
+new text ([#1399](https://github.com/sokmo-io/sokmo/issues/1399)).
+
 **Look at a restored database before you switch to it.** While the copy waits, **Backups** shows its name and how to open
 it with a personal login. This needs PostgreSQL and agent 0.24.0, and PostgreSQL 16 or later on a database server of its
 own ([#1305](https://github.com/sokmo-io/sokmo/issues/1305)).

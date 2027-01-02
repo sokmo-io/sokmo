@@ -184,7 +184,7 @@ is never repeated. A channel that should only step in can have every event untic
 
 ## When Sokmo is down
 
-Sokmo watches your sites. When its own server is down, your sites go on, but nobody watches them and you get no alerts.
+Sokmo watches your sites. When its own server is down, nobody watches your sites and you get no alerts. Sites on other servers go on. Sites on the same server are down too.
 So Sokmo can ping another service every minute. When the pings stop, that service warns you. It must run somewhere else
 than the panel.
 
