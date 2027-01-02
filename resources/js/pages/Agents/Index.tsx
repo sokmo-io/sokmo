@@ -1,3 +1,4 @@
+import { PlainSummary } from '@/components/PlainSummary';
 import { tile } from '@/components/Tile';
 import { Tip } from '@/components/Tip';
 import { ActionBar } from '@/components/ActionBar';
@@ -758,7 +759,7 @@ function TokenRow({ token, revoke }: { token: AccessToken; revoke: ReactNode }) 
     );
 }
 
-/** A quiet "Revoke" that only turns red on hover, and asks first. */
+/** It asks first. */
 function RevokeButton({
     token,
     busy,
@@ -783,15 +784,16 @@ function RevokeButton({
 
     return (
         <>
-            <button
-                type="button"
+            <Button
+                size="sm"
+                variant="default"
                 aria-haspopup="dialog"
                 disabled={disabled}
                 onClick={() => setOpen(true)}
-                className="relative z-[1] h-[26px] shrink-0 rounded-md border border-transparent px-2 text-[12px] font-medium text-fg-muted transition-colors duration-[120ms] hover:border-danger-line hover:bg-danger-muted hover:text-danger-fg disabled:cursor-not-allowed disabled:opacity-45 pointer-coarse:h-9"
+                className="relative z-[1]"
             >
                 Revoke<span className="sr-only"> “{token.name}”</span>
-            </button>
+            </Button>
             <Dialog
                 open={open}
                 onClose={() => setOpen(false)}
@@ -959,10 +961,8 @@ function ConnectClient({ url }: { url: string }) {
                             </code>
                         </pre>
                     </div>
-                    <details key={client.key} className="text-[12px] text-fg-muted">
-                        <summary className="cursor-pointer py-1 font-medium text-fg-2">
-                            Use an access token instead
-                        </summary>
+                    <details key={client.key} className="group/plain text-[12px] text-fg-muted">
+                        <PlainSummary className="font-medium text-fg-2">Use an access token instead</PlainSummary>
                         <div className="flex items-center justify-between gap-2 py-2">
                             <p>
                                 For CI and scripts, replace YOUR_TOKEN with an access token.

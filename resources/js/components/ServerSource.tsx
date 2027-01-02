@@ -43,10 +43,10 @@ export function ServerSource({ current, plan }: { current: (typeof sources)[numb
                                 href={source.href + chosen}
                                 aria-current={source.key === current ? 'page' : undefined}
                                 className={cn(
-                                    'ui-lift flex min-h-14 items-center gap-3 rounded-lg border px-3.5 py-2.5',
+                                    'ui-lift card-face flex min-h-14 items-center gap-3 rounded-lg border px-3.5 py-2.5',
                                     source.key === current
-                                        ? 'border-accent-line bg-accent-muted'
-                                        : 'border-line bg-subtle hover:border-line-strong',
+                                        ? 'border-accent-line tint-chosen'
+                                        : 'border-line hover:border-line-strong',
                                 )}
                             >
                                 <span className="grid size-5 shrink-0 place-items-center text-fg-2">

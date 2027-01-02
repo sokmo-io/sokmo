@@ -24,7 +24,8 @@ export function SshKeyFields({ form }: { form: KeyForm }) {
                 hint={
                     <>
                         Run <code className="font-mono text-fg-2">cat ~/.ssh/id_ed25519.pub</code> and paste the line.
-                        No key yet? <code className="font-mono text-fg-2">ssh-keygen -t ed25519</code> makes one.
+                        No key yet? <code className="font-mono whitespace-nowrap text-fg-2">ssh-keygen -t ed25519</code>{' '}
+                        makes one.
                     </>
                 }
                 error={form.errors.public_key}

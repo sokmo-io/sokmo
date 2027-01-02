@@ -760,6 +760,8 @@ export interface ProjectShowPageProps {
         message: string;
         status: DeploymentStatus;
         build_stopped?: boolean;
+        /** The release that its site serves now. */
+        serving?: boolean;
         created_at: Timestamp;
     }>;
     status_page: { id: PublicId; name: string; published: boolean; address: string } | null;

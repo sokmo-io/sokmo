@@ -1109,6 +1109,7 @@
         [aria-current='page'],
         [aria-label='Main'] .hover\:bg-hover:hover,
         .has-checked\:bg-accent-muted:has(:checked),
+        .tint-chosen,
         .has-checked\:tint-chosen:has(:checked)
     ) {
         --color-fg-subtle: var(--s-fg-muted);

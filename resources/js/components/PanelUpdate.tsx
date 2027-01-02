@@ -1,6 +1,7 @@
 import { router, useForm, usePage } from '@inertiajs/react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
+import { PlainSummary } from '@/components/PlainSummary';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { cn } from '@/lib/cn';
 import { plural } from '@/lib/format';
@@ -182,14 +183,12 @@ function UpdateLog({ text, open }: { text: string; open: boolean }) {
     return (
         <details
             open={open}
-            className="border-t border-line px-4 py-2.5"
+            className="group/plain border-t border-line px-4 py-2.5"
             onToggle={() => {
                 if (box.current) box.current.scrollTop = box.current.scrollHeight;
             }}
         >
-            <summary className="min-h-7 cursor-pointer text-[12.5px] font-medium text-fg-2 hover:text-fg pointer-coarse:min-h-10 pointer-coarse:content-center">
-                Log
-            </summary>
+            <PlainSummary className="text-[12.5px] font-medium text-fg-2">Log</PlainSummary>
             <pre
                 ref={box}
                 tabIndex={0}

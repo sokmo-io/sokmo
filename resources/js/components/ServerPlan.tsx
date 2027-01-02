@@ -14,7 +14,7 @@ export const planOf = (asked: string | null): Plan => (asked === 'two' || asked 
 
 /** A choice with a picture on top, or on its left on a phone. */
 const pictureCard =
-    'group/plan ui-lift grid grid-cols-[132px_minmax(0,1fr)] overflow-hidden rounded-xl border border-line bg-subtle hover:border-line-strong has-checked:border-accent-fg has-checked:bg-accent-muted has-checked:shadow-[0_0_0_3px_var(--color-accent-muted)] has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-(--color-ring) max-[359px]:grid-cols-[112px_minmax(0,1fr)] sm:grid-cols-1';
+    'group/plan ui-lift grid grid-cols-[132px_minmax(0,1fr)] overflow-hidden card-face rounded-xl border border-line hover:border-line-strong has-checked:border-accent-fg has-checked:tint-chosen has-checked:shadow-[0_0_0_3px_var(--color-accent-muted)] has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-(--color-ring) max-[359px]:grid-cols-[112px_minmax(0,1fr)] sm:grid-cols-1';
 
 /** What the new server or servers are for. */
 export function ServerPlan({ value, onChange }: { value: Plan; onChange: (plan: Plan) => void }) {
@@ -52,7 +52,7 @@ export function ServerPlan({ value, onChange }: { value: Plan; onChange: (plan: 
                     />
                 </label>
             </div>
-            <label className="group/part ui-lift mt-2 flex min-h-12 cursor-pointer items-center gap-2.5 rounded-xl border border-line px-3.5 py-2 text-[13px] leading-[17px] text-fg-2 hover:border-line-strong has-checked:border-accent-fg has-checked:bg-accent-muted has-checked:text-fg has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-(--color-ring) sm:mt-3.5 sm:min-h-[42px] sm:px-4">
+            <label className="group/part ui-lift mt-2 flex min-h-12 cursor-pointer items-center gap-2.5 card-face rounded-xl border border-line px-3.5 py-2 text-[13px] leading-[17px] text-fg-2 hover:border-line-strong has-checked:border-accent-fg has-checked:tint-chosen has-checked:text-fg has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-(--color-ring) sm:mt-3.5 sm:min-h-[42px] sm:px-4">
                 <input {...radio('part')} className="sr-only" />
                 <Icon name="server" size={16} className="shrink-0 text-fg-muted" />
                 <span className="flex-1">Only an app server, or only a database server</span>

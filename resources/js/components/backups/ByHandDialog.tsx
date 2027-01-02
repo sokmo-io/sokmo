@@ -1,6 +1,7 @@
 import { Link } from '@inertiajs/react';
 import { useState, type ReactNode } from 'react';
 
+import { PlainSummary } from '@/components/PlainSummary';
 import { CommandBox } from '@/components/CommandBox';
 import { Dialog } from '@/components/Dialog';
 import { Field, TextInput } from '@/components/Field';
@@ -157,10 +158,10 @@ function PostgresSteps({ backup }: { backup: Backup }) {
                                     If there is a database with this name already, the command stops and changes
                                     nothing. Do not delete it.
                                 </p>
-                                <details key={name} className="space-y-2">
-                                    <summary className="cursor-pointer text-fg">
+                                <details key={name} className="group/plain space-y-2">
+                                    <PlainSummary className="text-fg">
                                         If pg_restore failed, delete the unfinished copy and start again
-                                    </summary>
+                                    </PlainSummary>
                                     <p>
                                         Delete only the copy this attempt made. Never delete it after a switch. Run{' '}
                                         <Code>{steps.owners}</Code> and check that the owner of{' '}

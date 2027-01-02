@@ -310,6 +310,24 @@ const project: ProjectShowPageProps = {
     site_problems_total: 0,
 };
 
+it('tells the deployment that serves from the one it replaced', () => {
+    const deployment = (id: string, serving: boolean) => ({
+        id,
+        site: 'shop',
+        sha: 'abcdef1',
+        message: id,
+        status: 'succeeded' as const,
+        serving,
+        created_at: '2027-01-02T10:00:00Z',
+    });
+    act(() =>
+        root.render(<ProjectShow {...project} deployments={[deployment('new', true), deployment('old', false)]} />),
+    );
+    const rows = [...document.querySelectorAll('[aria-labelledby="deploys-title"] li')].map((row) => row.textContent);
+    expect(rows[0]).toContain('Serving');
+    expect(rows[1]).toContain('Shipped');
+});
+
 it('starts a project’s page with what is wrong, servers before sites', () => {
     act(() => root.render(<ProjectShow {...project} />));
     expect(text()).toContain('1 of 1 up');

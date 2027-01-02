@@ -31,7 +31,7 @@ export function FormAlert({ messages, title, className }: FormAlertProps) {
         <div
             role="alert"
             className={cn(
-                'flex items-start gap-3 rounded-lg border border-danger-line bg-danger-muted px-4 py-[11px] text-[13px] text-fg sm:items-center outline-offset-2',
+                'flex items-start gap-3 rounded-lg border border-danger-line bg-danger-muted px-4 py-[11px] text-[13px] text-fg outline-offset-2',
                 className,
             )}
         >
@@ -115,7 +115,7 @@ export function Banner({
         <div
             role={role}
             className={cn(
-                'flex flex-wrap items-start gap-x-3 gap-y-2.5 rounded-lg border px-4 py-[11px] text-[13px] text-fg sm:items-center',
+                'flex flex-wrap items-start gap-x-3 gap-y-2.5 rounded-lg border px-4 py-[11px] text-[13px] text-fg',
                 look.box,
                 className,
             )}
@@ -129,7 +129,7 @@ export function Banner({
                 {guide && <GuideLink to={guide} className="mt-0.5" />}
             </div>
             {actions && (
-                <div className="ml-auto flex flex-wrap items-center justify-end gap-2 max-sm:basis-full max-sm:pl-9">
+                <div className="ml-auto flex flex-wrap self-center items-center justify-end gap-2 max-sm:basis-full max-sm:pl-9">
                     {actions}
                 </div>
             )}

@@ -70,6 +70,17 @@ async fn nothing_can_be_changed_in_a_demo(app: Application) -> laravel::Result<(
 }
 
 #[laravel::test(app = demo)]
+async fn a_demo_still_draws_the_preview_of_a_status_page(app: Application) {
+    app.seed(seeders::demo).await;
+    let opened = app.get("/").await;
+    app.post("/status-pages/preview")
+        .with_cookies_from(&opened)
+        .json(serde_json::json!({ "name": "My shop", "sites": [], "look": { "layout": "classic", "theme": "system", "show_bars": true, "show_uptime": true, "show_past_incidents": true } }))
+        .await
+        .assert_ok();
+}
+
+#[laravel::test(app = demo)]
 async fn a_demo_reaches_no_server(app: Application) -> laravel::Result<()> {
     app.seed(seeders::demo).await;
     let server = Server::first_where(Server::name.eq("sg-prod-1")).await?.or_abort(404)?;

@@ -34,7 +34,7 @@ export default function StatusPagesIndex({ pages, can_manage, has_sites }: Statu
                     action={
                         can_manage &&
                         (has_sites ? (
-                            <EmptyStateAction href="/status-pages/create">Add a status page</EmptyStateAction>
+                            <EmptyStateAction href="/status-pages/create">Create a status page</EmptyStateAction>
                         ) : (
                             <EmptyStateAction href="/sites/create">Create a site first</EmptyStateAction>
                         ))
@@ -55,7 +55,7 @@ export default function StatusPagesIndex({ pages, can_manage, has_sites }: Statu
                         actions={
                             can_manage && (
                                 <Button size="sm" icon={Plus} href="/status-pages/create">
-                                    Add a status page
+                                    Create a status page
                                 </Button>
                             )
                         }

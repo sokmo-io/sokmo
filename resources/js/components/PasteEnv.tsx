@@ -1,6 +1,7 @@
 import { router } from '@inertiajs/react';
 import { useId, useMemo, useRef, useState, type FormEvent } from 'react';
 
+import { PlainSummary } from '@/components/PlainSummary';
 import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
 import { Checkbox, CheckboxCard } from '@/components/Checkbox';
@@ -220,8 +221,8 @@ function Body({
             : []),
     ];
     const leftOut = notes.length > 0 && (
-        <details className="rounded-md border border-line-muted bg-sunken px-3 py-2 text-xs text-fg-muted">
-            <summary className="cursor-pointer text-fg-2">{plural(notes.length, 'note')} about the text</summary>
+        <details className="group/plain rounded-md border border-line-muted bg-sunken px-3 py-2 text-xs text-fg-muted">
+            <PlainSummary className="text-fg-2">{plural(notes.length, 'note')} about the text</PlainSummary>
             <ul className="mt-2 grid max-h-32 gap-1 overflow-y-auto [overflow-wrap:anywhere]">
                 {notes.map(({ id, text }) => (
                     <li key={id}>{text}</li>

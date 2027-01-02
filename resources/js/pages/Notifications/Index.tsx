@@ -586,7 +586,7 @@ function ChannelCard({
             ) : last ? (
                 <DeliveryLine delivery={last} label={label} prefix="Last" />
             ) : (
-                <p className="nums text-[11.5px] text-fg-subtle">nothing sent here yet</p>
+                <p className="nums text-[11.5px] text-fg-subtle">Nothing sent here yet</p>
             )}
         </div>
     );

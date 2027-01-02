@@ -20,6 +20,8 @@ use crate::models::{
 };
 use crate::support::status::FleetCounts;
 
+use super::deployments::serving_deployments;
+
 #[derive(db::FromRow, Serialize)]
 struct ProjectRow {
     id: Uuid,
@@ -78,6 +80,9 @@ struct ProjectDeploy {
     status: DeploymentStatus,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     build_stopped: bool,
+    /// The release that its site serves now.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    serving: bool,
     created_at: Timestamp,
 }
 
@@ -144,6 +149,7 @@ async fn project_deploys(project: &Project) -> laravel::Result<Vec<ProjectDeploy
         .with((Deployment::site, Deployment::release))
         .get()
         .await?;
+    let serving = serving_deployments(&deployments).await?;
     Ok(deployments
         .into_iter()
         .map(|deployment| ProjectDeploy {
@@ -154,6 +160,7 @@ async fn project_deploys(project: &Project) -> laravel::Result<Vec<ProjectDeploy
             message: deployment.release.message.lines().next().unwrap_or_default().to_owned(),
             status: deployment.status,
             build_stopped: deployment.build_stopped,
+            serving: serving.contains(&deployment.id),
             created_at: deployment.created_at,
         })
         .collect())
