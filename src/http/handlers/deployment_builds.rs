@@ -187,10 +187,11 @@ enum Offer {
 
 impl DeploymentBuild {
     /// `None` when GitHub Actions built it, or when it only takes a release that is there.
-    pub async fn load(user: &User, deployment: &Deployment, site: &Site) -> laravel::Result<Option<Self>> {
-        let Some(build) = SiteBuild::of(deployment.id).await? else {
+    pub async fn load(user: &User, deployment: &Deployment, build: Option<SiteBuild>) -> laravel::Result<Option<Self>> {
+        let Some(build) = build else {
             return Ok(None);
         };
+        let site = &*deployment.site;
         let waits_for = match server_builds::waits_for(&build).await? {
             Some(other) => {
                 let other = Site::find_or_fail(other.site_id).await?;

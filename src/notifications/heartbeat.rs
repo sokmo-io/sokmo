@@ -15,9 +15,11 @@ use crate::notifications::channel::{UrlProblem, public_url};
 use crate::notifications::{NotificationSettings, truncate};
 use crate::services::public_http::{ResolveError, Resolver};
 
+const DEPLOY_WORKER: &str = "sokmo-worker";
+
 /// The panel's workers, each with a queue that only it takes. `ops/install.sh` starts them.
 const WORKERS: [(&str, &str); 3] = [
-    ("sokmo-worker", "high"),
+    (DEPLOY_WORKER, "high"),
     ("sokmo-background", "background"),
     ("sokmo-maintenance", "maintenance"),
 ];
@@ -28,6 +30,10 @@ fn takes(host: &Host, queue: &str) -> bool {
 
 fn sign(service: &str) -> String {
     format!("panel:alive:{service}")
+}
+
+pub(crate) async fn deploy_worker_sign() -> laravel::Result<Option<bool>> {
+    cache::get(&sign(DEPLOY_WORKER)).await
 }
 
 /// A timer in the worker keeps running even when every slot has a long job.

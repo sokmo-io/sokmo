@@ -330,6 +330,69 @@ async fn a_very_long_list_keeps_the_newest_250(app: Application) -> laravel::Res
 }
 
 #[laravel::test]
+async fn deploy_wait_only_counts_work_on_its_server_while_queued(app: Application) -> laravel::Result<()> {
+    app.freeze_time();
+    let (user, team) = support::owner().await?;
+    let (mut other, releases) = support::site_with_releases(&team, 1).await?;
+    support::deployed(&other, &releases[0], DeploymentStatus::Running).await?;
+    let (site, releases) = support::site_with_releases(&team, 1).await?;
+    let mut deploy = support::deployed(&site, &releases[0], DeploymentStatus::Queued).await?;
+    let url = format!("/deployments/{}", deploy.public_id);
+    let page = || crate::server_builds::props(&app, &user, &url);
+    assert!(page().await["deployment"]["wait"].is_null());
+    app.travel(61.seconds());
+    assert_eq!(page().await["deployment"]["wait"], "no_sign");
+    app.tick("sokmo-worker").await?;
+    assert_eq!(page().await["deployment"]["wait"], "queue");
+    update!(other {
+        server_id: site.server_id
+    })
+    .await?;
+    assert_eq!(page().await["deployment"]["wait"], "server");
+    // The worker leaves it for the panel that knows the setup, so it does not wait for its turn.
+    let setup = async |state: &str| {
+        let id = site.id.cast_signed();
+        laravel::db::query!("UPDATE sites SET setup_status = {state} WHERE id = {id}")
+            .update()
+            .await
+    };
+    setup("dreaming").await?;
+    assert_eq!(page().await["deployment"]["wait"], "unknown");
+    setup("ok").await?;
+    update!(deploy {
+        status: DeploymentStatus::Running
+    })
+    .await?;
+    assert!(page().await["deployment"]["wait"].is_null());
+    Ok(())
+}
+
+#[laravel::test]
+async fn deploy_wait_starts_after_the_server_build(app: Application) -> laravel::Result<()> {
+    use crate::server_builds::{FIRST, queued, shop, team};
+    use app::models::BuildState;
+
+    app.freeze_time();
+    let _queue = queue::fake();
+    let (user, team) = team().await?;
+    let mut build = queued(&shop(&team).await?, FIRST).await?;
+    let deploy = Deployment::find_or_fail(build.deployment_id).await?;
+    let url = format!("/deployments/{}", deploy.public_id);
+    let page = || crate::server_builds::props(&app, &user, &url);
+    app.travel(10.minutes());
+    assert!(page().await["deployment"]["wait"].is_null());
+    update!(build {
+        state: BuildState::Built,
+        finished_at: Some(laravel::now().timestamp()),
+    })
+    .await?;
+    assert!(page().await["deployment"]["wait"].is_null());
+    app.travel(61.seconds());
+    assert_eq!(page().await["deployment"]["wait"], "no_sign");
+    Ok(())
+}
+
+#[laravel::test]
 async fn only_a_deploy_that_went_live_has_changes(app: Application) -> laravel::Result<()> {
     let shop = Shop::new(&app).await?;
     let mut deploy = shop.deployed(Some(0), 2, 5, "download", "").await?;

@@ -12,7 +12,7 @@ mod sites;
 
 pub use backups::*;
 pub use deployments::release_sha;
-pub(crate) use deployments::{DeploymentRow, failed_after_live_steps};
+pub(crate) use deployments::{DeploymentRow, DeploymentWait, failed_after_live_steps};
 pub(crate) use diary::is_about_a_site;
 pub use diary::{AuditDetail, AuditTarget, DiaryEntry};
 pub use frontend::SiteFrontend;
