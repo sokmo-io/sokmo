@@ -118,6 +118,31 @@ function statusCounts(sites: SiteRow[], wanted: (site: SiteRow) => boolean) {
     return result;
 }
 
+/**
+ * A link can open a short list with a filter: it says so, and how to get out of it. A short list also has the bar when
+ * an app needs an update, because no row says that.
+ */
+function hasBar(sites: SiteRow[], filter: string | null) {
+    return sites.length >= SEARCH_FROM || filter !== null || sites.some((site) => site.laravel_ended);
+}
+
+/** The states that some site has. `linked` has the count of a filter that only a link gives. */
+function statusChoices(chosen: StatusFilter, counts: Record<StateFilter, number>, linked: number | null) {
+    const isLaravel = (value: StateFilter) => value === 'laravel-ended';
+    const choices = stateFilters
+        .filter(({ value }) => value === 'all' || counts[value] > 0 || (isLaravel(value) && value === chosen))
+        .map(({ value, label }) => ({
+            value: value as StatusFilter,
+            label,
+            count: counts[value],
+            full: isLaravel(value),
+            dot: value === 'all' ? undefined : statusDot[value],
+        }));
+    const label = linkedFilter(chosen)?.label;
+    if (linked === null || !label) return choices;
+    return [...choices, { value: chosen, label, count: linked, full: false, dot: 'bg-danger-fg' }];
+}
+
 /** Past this many sites, the search box, filters and server select appear. */
 const SEARCH_FROM = 6;
 
@@ -359,11 +384,7 @@ export function SitesList(props: SitesListProps) {
                 : 'name',
     } as const;
 
-    /**
-     * A link can open a short list with a filter: it says so, and how to get out of it. A short list also has the bar
-     * when an app needs an update, because no row says that.
-     */
-    const bar = sites.length >= SEARCH_FROM || filter !== null || sites.some((site) => site.laravel_ended);
+    const bar = hasBar(sites, filter);
     const headless = bar && !roomy;
     const state = linked ?? stateFilters.find(({ value }) => value === statusFilter);
     const active: ActiveFilter[] = [
@@ -410,32 +431,11 @@ export function SitesList(props: SitesListProps) {
                     query={query}
                     onQuery={setQuery}
                     status={statusFilter}
-                    statuses={[
-                        ...stateFilters
-                            .filter(
-                                ({ value }) =>
-                                    value === 'all' ||
-                                    counts[value] > 0 ||
-                                    (value === 'laravel-ended' && value === statusFilter),
-                            )
-                            .map(({ value, label }) => ({
-                                value: value as StatusFilter,
-                                label,
-                                count: counts[value],
-                                full: value === 'laravel-ended',
-                                dot: value === 'all' ? undefined : statusDot[value],
-                            })),
-                        ...(linked
-                            ? [
-                                  {
-                                      value: statusFilter,
-                                      label: linked.label,
-                                      count: sites.filter((site) => linked.matches(site) && wanted(site)).length,
-                                      dot: 'bg-danger-fg',
-                                  },
-                              ]
-                            : []),
-                    ]}
+                    statuses={statusChoices(
+                        statusFilter,
+                        counts,
+                        linked && sites.filter(wanted).filter(linked.matches).length,
+                    )}
                     onStatus={setStatusRaw}
                     active={active}
                     left={plural(shown.length, 'site')}

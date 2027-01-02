@@ -588,12 +588,12 @@ describe.each(['light', 'dark'])('Laravel support in %s mode', (theme) => {
                 act(() => root.render(<Show {...props} tab="overview" site={live} />));
             };
             show(12, { state: 'ended', until: '2027-02-24', newer: 13 });
-            expect(facts().textContent).toContain('Laravel 12 gets no security fixes any more.');
+            expect(facts().textContent).toContain('Laravel 12 got its last security fixes on 24 February 2027.');
             expect(facts().querySelector('[data-mark="look"]')?.classList.contains('text-attention-fg')).toBe(true);
             show(13, { state: 'supported', until: '2028-03-17', newer: null });
             expect(facts().textContent).toContain('Laravel 13 gets security fixes until 17 March 2028.');
             expect(facts().querySelector('[data-mark="up"]')?.classList.contains('text-success-fg')).toBe(true);
-            expect(document.body.textContent).not.toContain('gets no security fixes');
+            expect(document.body.textContent).not.toContain('last security fixes');
             show(14, undefined);
             expect(document.body.textContent).not.toContain('security fixes');
         },
