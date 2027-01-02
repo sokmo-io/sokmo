@@ -409,7 +409,7 @@ async fn listed_deployments(finished: &[Deployment]) -> laravel::Result<Vec<List
 
 /// Which of these deploys put their site's current release in place. A failed deploy counts: its
 /// release can still be the one `current` points to.
-async fn serving_deployments(deployments: &[Deployment]) -> laravel::Result<HashSet<u64>> {
+pub(super) async fn serving_deployments(deployments: &[Deployment]) -> laravel::Result<HashSet<u64>> {
     let sites: HashSet<i64> = deployments
         .iter()
         .map(|deployment| deployment.site_id.cast_signed())

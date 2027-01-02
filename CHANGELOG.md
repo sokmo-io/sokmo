@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**More pages with one look.** A project shows which deployment serves your site now and which ones it replaced. The
+choices on "Add a server" are white like other cards, and "Revoke" for an access token looks like a button. The demo
+shows the preview of a status page ([#1416](https://github.com/sokmo-io/sokmo/issues/1416)).
+
 **Changing the PHP version says what happens.** The button is now "Change to PHP 8.6" and no longer "Try PHP 8.6". The
 dialog shows what Sokmo does: it starts the new version beside the old one, opens the health page, and moves the site
 only when that works ([#1414](https://github.com/sokmo-io/sokmo/issues/1414)).

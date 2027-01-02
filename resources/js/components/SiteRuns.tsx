@@ -410,7 +410,7 @@ function ChangeHealthPath({ site, close }: { site: SiteDetail; close: () => void
             title="Change the health path"
             description={
                 live
-                    ? 'Sokmo tries it on the live release before it saves it. Nothing restarts.'
+                    ? 'Sokmo checks it on the live release before it saves it. Nothing restarts.'
                     : 'Sokmo uses it from the first deploy.'
             }
             locked={form.processing}

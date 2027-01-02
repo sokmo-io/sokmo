@@ -1,6 +1,7 @@
 import { Link, router } from '@inertiajs/react';
 import { useEffect, useState, type ReactNode } from 'react';
 
+import { PlainSummary } from '@/components/PlainSummary';
 import { ConfirmButton } from '@/components/Actions';
 import { StatusBadge } from '@/components/Badge';
 import { Button } from '@/components/Button';
@@ -440,10 +441,10 @@ export function QueuePanel(props: QueueProps) {
                                                 {jobActions(job)}
                                             </Cell>
                                             <Cell className="col-span-full @max-[44rem]:w-full">
-                                                <details className="text-xs [overflow-wrap:anywhere]">
-                                                    <summary className="cursor-pointer text-danger-fg">
+                                                <details className="group/plain text-xs [overflow-wrap:anywhere]">
+                                                    <PlainSummary className="text-danger-fg hover:text-danger-fg">
                                                         {job.error.split(/\r?\n/, 1)[0] || 'Show error'}
-                                                    </summary>
+                                                    </PlainSummary>
                                                     <pre className="mt-2 max-h-72 overflow-y-auto rounded-md bg-subtle p-3 whitespace-pre-wrap">
                                                         {job.error}
                                                     </pre>

@@ -27,6 +27,9 @@ async fn enter(auth: &Auth<User>, request: &Request) -> laravel::Result<()> {
     Ok(())
 }
 
+/// The preview of a status page is sent as a form, but only draws what the form says.
+const DRAWS_ONLY: &str = "/status-pages/preview";
+
 /// Nothing that a browser sends to a demo changes anything. After Inertia, which carries the note.
 #[middleware]
 pub async fn only_look(request: Request, next: Next) -> laravel::Result<Response> {
@@ -37,7 +40,7 @@ pub async fn only_look(request: Request, next: Next) -> laravel::Result<Response
 }
 
 async fn refuse(request: &Request) -> laravel::Result<Option<Response>> {
-    if request.method().is_safe() || owner().await?.is_none() {
+    if request.method().is_safe() || request.uri().path() == DRAWS_ONLY || owner().await?.is_none() {
         return Ok(None);
     }
     if request.expects_json() {

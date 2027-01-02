@@ -317,7 +317,7 @@ function DeployGroups({
                 <Card as="section" aria-labelledby="active-title">
                     <CardHeader
                         id="active-title"
-                        icon="rocket"
+                        icon="release"
                         title={
                             <>
                                 In progress <span className="nums text-fg-muted">{formatNumber(active.length)}</span>

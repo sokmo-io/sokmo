@@ -689,7 +689,20 @@ async fn the_address_filters_pages_by_the_sites_own_project(app: Application) ->
     get(format!("/projects/{shop_id}"))
         .await
         .assert_inertia()
-        .equals("deployments.0.repository", site.repository.as_str());
+        .equals("deployments.0.repository", site.repository.as_str())
+        .missing("deployments.0.serving");
+    let deploy = Deployment::first_where(Deployment::site_id.eq(site.id))
+        .await?
+        .or_abort(404)?;
+    let mut served = site.clone();
+    update!(served {
+        current_release_id: deploy.release_id
+    })
+    .await?;
+    get(format!("/projects/{shop_id}"))
+        .await
+        .assert_inertia()
+        .equals("deployments.0.serving", true);
     get(format!("/deployments?project={shop_id}"))
         .await
         .assert_inertia()

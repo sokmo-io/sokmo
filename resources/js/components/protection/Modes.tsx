@@ -61,11 +61,11 @@ export function Modes({
                             if (!barred && saving === undefined && one !== mode) onChoose(one);
                         }}
                         className={cn(
-                            'focus-inset flex min-w-0 items-center gap-3 rounded-lg border text-left transition-[border-color,background-color] duration-[120ms]',
+                            'focus-inset card-face flex min-w-0 items-center gap-3 rounded-lg border text-left transition-[border-color,background-color] duration-[120ms]',
                             suggest
                                 ? 'min-h-16 px-3.5 py-2.5'
                                 : 'min-h-16 px-3.5 py-2.5 max-sm:min-h-12 max-sm:justify-center max-sm:gap-[7px] max-sm:px-1.5 max-sm:py-0',
-                            on ? 'border-accent-fg bg-accent-muted' : 'border-line bg-panel',
+                            on ? 'border-accent-fg tint-chosen' : 'border-line',
                             barred ? 'cursor-default' : !on && 'hover:border-line-strong',
                             barred && !on && 'opacity-60',
                         )}

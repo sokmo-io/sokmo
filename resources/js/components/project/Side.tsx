@@ -5,11 +5,11 @@ import { useEffect, useRef } from 'react';
 import { backedUpWords } from '@/components/Backups';
 import { StatusPill } from '@/components/Badge';
 import { Card, CardHeader, CardBody } from '@/components/Card';
+import { releaseLook } from '@/components/Release';
 import { Time } from '@/components/Time';
 import { cn } from '@/lib/cn';
 import { firstLine } from '@/lib/commit';
 import { plural } from '@/lib/format';
-import { deploymentLook } from '@/lib/status';
 import type { Project } from '@/types/shared';
 import type { ProjectShowPageProps } from '@/types/pages';
 
@@ -65,13 +65,13 @@ export function LatestDeploys({
             >
                 <CardHeader
                     id="deploys-title"
-                    title="Latest deploys"
-                    icon="rocket"
+                    title="Deployments"
+                    icon="release"
                     className="mb-0! shrink-0"
                     actions={
                         <Link href={`/deployments?project=${project.id}`} className={more}>
                             See all
-                            <span className="sr-only"> deploys of {project.name}</span>
+                            <span className="sr-only"> deployments of {project.name}</span>
                         </Link>
                     }
                 />
@@ -80,7 +80,7 @@ export function LatestDeploys({
                     className="flex min-h-0 flex-1 flex-col overflow-hidden @min-[980px]/page:flex-wrap @max-[980px]/page:[&>li:nth-child(n+6)]:hidden"
                 >
                     {deployments.map((deployment) => {
-                        const look = deploymentLook(deployment);
+                        const { word, tone } = releaseLook(deployment, deployment.serving ?? false);
                         return (
                             <li
                                 key={deployment.id}
@@ -109,7 +109,7 @@ export function LatestDeploys({
                                         </span>
                                     </p>
                                 </div>
-                                <StatusPill tone={look.tone}>{look.label}</StatusPill>
+                                <StatusPill tone={tone}>{word}</StatusPill>
                             </li>
                         );
                     })}

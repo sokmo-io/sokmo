@@ -2,6 +2,7 @@ import { HttpCancelledError } from '@inertiajs/core';
 import { router, useForm, usePage } from '@inertiajs/react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 
+import { PlainSummary } from '@/components/PlainSummary';
 import { CopyButton } from '@/components/Actions';
 import { AuthFrame } from '@/components/AuthFrame';
 import { Button } from '@/components/Button';
@@ -252,10 +253,8 @@ function Authenticator({ state, onBack }: { state: TwoFactorState; onBack: () =>
                     </a>
                 )}
                 {state.secret && (
-                    <details className="w-full text-center text-[12.5px] text-fg-muted" open={!qr}>
-                        <summary className="min-h-6 cursor-pointer content-center hover:text-fg pointer-coarse:min-h-11">
-                            Can’t scan it? Type the key
-                        </summary>
+                    <details className="group/plain w-full text-center text-[12.5px] text-fg-muted" open={!qr}>
+                        <PlainSummary className="justify-center">Can’t scan it? Type the key</PlainSummary>
                         <div className="mt-2 flex flex-col items-center gap-2">
                             <code className="w-full rounded-md border border-line bg-sunken px-3 py-[7px] font-mono text-[12.5px] leading-[18px] tracking-wider break-all text-fg">
                                 {groupSecret(state.secret)}
