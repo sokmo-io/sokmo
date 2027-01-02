@@ -121,6 +121,12 @@ describe('the steps by length', () => {
         expect([lengths.short.length, lengths.usual]).toEqual([0, 1950]);
     });
 
+    it('keeps what was left out, but not a way back that nobody needed', () => {
+        const tried = { ...step(2, 0), key: 'try_release', status: 'skipped' as const };
+        const back = { ...step(3, 0), key: 'rollback', status: 'skipped' as const };
+        expect(stepLengths([step(1, 2000), tried, back]).skipped).toEqual([tried]);
+    });
+
     it('names a step that failed, however short it was', () => {
         const failed = { ...step(4, 10), status: 'failed' as const };
         const lengths = stepLengths([step(1, 2100), step(2, 60), step(3, 40), failed]);

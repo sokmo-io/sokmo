@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**A deploy says which step it left out.** A server with too little free memory cannot try a new release beside the
+live site, so Sokmo checks it right after the switch. The steps of the deploy now show **skipped** there, and a press
+on it shows the reason ([#1391](https://github.com/sokmo-io/sokmo/issues/1391)).
+
 **Servers, sites and projects open faster from their lists.** The panel fetches a page when the pointer rests on its
 name, so the click only has to show it. When the sidebar folds, its links stay where they are, and search stands below
 them ([#1402](https://github.com/sokmo-io/sokmo/issues/1402)).

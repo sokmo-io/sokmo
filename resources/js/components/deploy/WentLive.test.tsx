@@ -123,6 +123,22 @@ it('opens the log on request', () => {
     expect(scrolled).toHaveBeenCalled();
 });
 
+it('names a step that was left out, and leads to the reason in the log', () => {
+    const skipped = { label: 'Left out', status: 'skipped' as const, duration_ms: 0 };
+    show({
+        steps: [
+            ...steps,
+            { ...skipped, position: 3, key: 'try_release' },
+            { ...skipped, position: 4, key: 'rollback' },
+        ],
+        log: [{ t: 1766311200, msg: 'The server has too little free memory.', kind: 'warn', step_key: 'try_release' }],
+    } as unknown as Partial<DeploymentShowPageProps>);
+    expect(text().match(/skipped/g)).toHaveLength(1);
+    act(() => button('Trialskipped')!.click());
+    expect(document.querySelector('#log-title')).not.toBeNull();
+    expect(text()).toContain('too little free memory');
+});
+
 it('offers the way back only for the release that is live', () => {
     show();
     expect(button('Roll back')?.getAttribute('href')).toBe('/sites/shop?confirm=rollback');
