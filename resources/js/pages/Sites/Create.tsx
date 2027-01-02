@@ -3,6 +3,7 @@ import type { ComponentProps } from 'react';
 import { ActionBar } from '@/components/ActionBar';
 import { NewSiteBuild } from '@/components/build/NewSiteBuild';
 import { Button } from '@/components/Button';
+import { Banner } from '@/components/FormAlert';
 import { ChooseRepository, NoGitHub, NoServer } from '@/components/new-site/BeforeTheForm';
 import { DatabaseFields } from '@/components/new-site/DatabaseFields';
 import { DetailsCard } from '@/components/new-site/DetailsCard';
@@ -84,13 +85,24 @@ function NewSiteForm({ site, page }: { site: NewSite; page: SiteCreatePageProps 
 
 function SiteDetails(page: SiteCreatePageProps) {
     const site = useNewSite(page);
-    if (!page.github_connected) return <NoGitHub site={site} />;
-    if (!site.form.data.repository) return <ChooseRepository site={site} />;
-    return <NewSiteForm site={site} page={page} />;
+    return (
+        <>
+            {site.start.closed && !site.server && (
+                <Banner>New sites are turned off on the server you chose, so pick another server.</Banner>
+            )}
+            {!page.github_connected ? (
+                <NoGitHub site={site} />
+            ) : !site.form.data.repository ? (
+                <ChooseRepository site={site} />
+            ) : (
+                <NewSiteForm site={site} page={page} />
+            )}
+        </>
+    );
 }
 
 function PreparingSiteServer(props: ComponentProps<typeof PreparingServer>) {
-    const parts = ['servers', 'github_connected', 'fleet', 'first_run'];
+    const parts = ['servers', 'closed_panel_server', 'github_connected', 'fleet', 'first_run'];
     useLivePoll(!props.failed, 2000, parts);
     // Somebody else can try again.
     useLivePoll(props.failed, 10_000, parts, 'pause');
@@ -103,7 +115,7 @@ function StartSite(page: SiteCreatePageProps) {
         return page.local_server ? (
             <WhereSitesRun server={page.local_server} next="here" />
         ) : (
-            <NoServer onlyDatabases={Boolean(page.has_database_servers)} />
+            <NoServer onlyDatabases={Boolean(page.has_database_servers)} closedPanel={page.closed_panel_server} />
         );
     }
     if (only?.local_setup) {

@@ -865,8 +865,10 @@ pub struct Server {
     pub ip_address: String,
     /// The public address of the other kind, IPv6 beside IPv4 or IPv4 beside IPv6, when it has one.
     pub second_ip_address: Option<String>,
-    /// app_database, app or database. Both app roles accept sites.
+    /// app_database, app or database.
     pub role: String,
+    /// Whether New sites is on. Creation also requires a ready app or app_database server.
+    pub accepts_new_sites: bool,
     /// The database programs it has or is getting. Empty on an `app` server without one.
     pub databases: Vec<ServerDatabase>,
     /// Where it runs.
@@ -1709,7 +1711,7 @@ pub struct NewSite {
     pub database_version: Option<String>,
     /// Ready database host in the app server’s project from list_servers, required with server.
     pub database_server_id: Option<i64>,
-    /// Ready app or app_database server from list_servers. Needed when there are several.
+    /// Ready app or app_database server with accepts_new_sites from list_servers. Needed when there are several.
     pub server_id: Option<i64>,
     /// Unique workspace name and permanent folder and unit stem on this server.
     /// Use 2–40 lowercase ASCII letters, digits or single hyphens. Start with a letter

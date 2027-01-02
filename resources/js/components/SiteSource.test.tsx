@@ -553,6 +553,16 @@ it('only offers database hosts in the selected app server’s project', () => {
     }
 });
 
+it('leaves the server unselected when a link names the closed panel and one other server is ready', () => {
+    state.url += '?server=one';
+    const page = { ...naming, servers: [second], closed_panel_server: 'one' };
+    expect(render(<Create {...page} github_connected={false} />)).toContain('/github?new_site=true"');
+    state.selected = true;
+    const html = render(<Create {...page} github_connected />);
+    expect(html).toContain('New sites are turned off on the server you chose');
+    expect(html).toContain('Pick a ready server');
+});
+
 it('asks again when the chosen server is gone and one other is left', () => {
     state.selected = true;
     state.server = 'gone';

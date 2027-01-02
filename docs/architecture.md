@@ -29,6 +29,11 @@ by `sokmo-web.service`. There it waits with a restart of PostgreSQL until a pers
 to its key. The panel keeps memory for itself when it works out the limits of the sites, and it refuses to remove this server:
 [decision 0043](decisions/README.md), [how the setup starts](../ops/README.md#on-this-server).
 
+Only the server marked `runs_panel` can have `servers.allow_new_sites` turned off. It starts on. The new site form
+and its suggestion, the server list and site creation over MCP, and the destinations for a move use
+`Server::new_site_refusal`. Site creation checks again after locking the server. Turning it off leaves existing sites
+alone and they can still move away. If a panel restore clears `runs_panel`, it resets this choice in the same write.
+
 **In Docker.** One image holds the panel and its PostgreSQL. Sites never run in it, and it cannot set up its own machine:
 [decision 0044](decisions/README.md), [the guide](docker.md).
 

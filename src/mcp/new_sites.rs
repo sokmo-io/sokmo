@@ -9,7 +9,7 @@ use sokmo_mcp::{
     RepositoryApp,
 };
 
-use super::{Result, id, internal, lookup_error, signed, team, team_server};
+use super::{Result, allowed_sites, id, internal, lookup_error, signed, team, team_server};
 use crate::actions::build_memory::Memory;
 use crate::actions::build_memory::too_small;
 use crate::actions::php_versions::cannot_host;
@@ -654,7 +654,7 @@ pub(super) async fn fill_in(caller: &Caller, site: &sokmo_mcp::NewSite) -> Resul
     }
     let runtime = asked.or(found);
     let server = match site.server_id {
-        Some(id) => Some(team_server(caller, id).await?),
+        Some(id) => Some(chosen_server(caller, id).await?),
         None => pick_server(caller, runtime, &mut questions).await?,
     };
     let database_server_id = match &server {
@@ -767,6 +767,36 @@ pub(super) async fn fill_in(caller: &Caller, site: &sokmo_mcp::NewSite) -> Resul
     })
 }
 
+pub(super) async fn listed_servers(caller: &Caller) -> Result<Vec<Server>> {
+    let team = team(caller);
+    let mut query = Server::query().filter(Server::team_id.eq(team));
+    if let Some(sites) = allowed_sites(caller) {
+        let hosts = Site::query()
+            .filter(Site::team_id.eq(team) & Site::id.is_in(sites))
+            .get()
+            .await
+            .map_err(internal)?;
+        query = query.filter(Server::id.is_in(hosts.iter().map(|site| site.server_id).collect::<Vec<_>>()));
+    }
+    query
+        .with(Server::project)
+        .order_by(Server::name)
+        .get()
+        .await
+        .map_err(internal)
+}
+
+const CLOSED: &str =
+    "New sites are turned off on this server. Turn them on in this server’s settings or add another server.";
+
+async fn chosen_server(caller: &Caller, id: i64) -> Result<Server> {
+    let server = team_server(caller, id).await?;
+    if server.new_site_refusal().is_some() {
+        return Err(PanelError::Conflict(CLOSED.into()));
+    }
+    Ok(server)
+}
+
 /// The only server that can take the site. With several, a person has to say which.
 async fn pick_server(caller: &Caller, runtime: Option<Runtime>, questions: &mut Vec<String>) -> Result<Option<Server>> {
     let servers = Server::query()
@@ -783,6 +813,10 @@ async fn pick_server(caller: &Caller, runtime: Option<Runtime>, questions: &mut 
         return Err(PanelError::Conflict(
             "No server is ready for a site. Add one with create_connect_command, or wait for its setup.".into(),
         ));
+    }
+    fit.retain(|server| server.new_site_refusal().is_none());
+    if fit.is_empty() {
+        return Err(PanelError::Conflict(CLOSED.into()));
     }
     if runtime == Some(Runtime::Php) {
         let refusal = fit.iter().find_map(cannot_host);

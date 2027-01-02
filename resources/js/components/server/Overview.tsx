@@ -127,6 +127,23 @@ export function NoSites({
     /** Off while the page has the guide for a problem. */
     guide?: boolean;
 }) {
+    if (server.new_sites === false) {
+        return (
+            <EmptyState
+                art="servers"
+                title="This server only runs Sokmo"
+                action={
+                    manage && (
+                        <EmptyStateAction href={`/servers/${server.id}/settings`}>
+                            Open server settings
+                        </EmptyStateAction>
+                    )
+                }
+            >
+                New sites are turned off. {!manage && 'Ask an owner or admin to turn them on.'}
+            </EmptyState>
+        );
+    }
     return (
         <EmptyState
             art="sites"

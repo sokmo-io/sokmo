@@ -54,6 +54,7 @@ pub mod server_log_streams;
 pub mod server_logs;
 pub mod server_maintenance;
 pub mod server_metric_limits;
+pub mod server_new_sites;
 pub mod server_pairs;
 pub mod server_projects;
 pub mod server_provisions;

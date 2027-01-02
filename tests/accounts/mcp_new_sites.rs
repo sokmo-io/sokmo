@@ -784,3 +784,56 @@ async fn mariadb_for_a_php_app_is_checked_in_its_files(app: Application) -> lara
     assert_eq!(Site::query().count().await?, 2);
     Ok(())
 }
+
+#[laravel::test]
+async fn new_sites_skip_the_panel_even_when_the_agent_names_it(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (user, team) = support::owner().await?;
+    let mut panel = server(&team, "panel").await?;
+    update!(panel {
+        runs_panel: true,
+        allow_new_sites: false,
+        agent_version: "0.23.0"
+    })
+    .await?;
+    let agent = Agent::new(app, &user, &team, TokenScope::Admin).await?;
+    let list = agent.answer("list_servers", json!({})).await;
+    let listed = &list["servers"][0];
+    assert_eq!(listed["id"], panel.id);
+    assert_eq!(listed["status"], "ready");
+    assert!(listed["visitors"].is_object());
+    assert_eq!(listed["accepts_new_sites"], false);
+    let site = json!({
+        "repository":"acme/shop","domain":"shop.example.com","branch":"main",
+        "runtime":"rust","binary_name":"shop","name":"shop","database":"none"
+    });
+    let mut explicit = site.clone();
+    explicit["server_id"] = json!(panel.id);
+    for input in [site.clone(), explicit.clone()] {
+        let refused = agent.refusal("create_site", input).await;
+        assert!(
+            refused.contains("New sites are turned off on this server."),
+            "{refused}"
+        );
+        assert!(
+            refused.contains("settings") && refused.contains("add another server"),
+            "{refused}"
+        );
+    }
+    let other = server(&team, "web").await?;
+    let list = agent.answer("list_servers", json!({})).await;
+    assert_eq!(list["servers"].as_array().unwrap().len(), 2);
+    assert_eq!(list["servers"][0]["accepts_new_sites"], false);
+    assert_eq!(list["servers"][1]["id"], other.id);
+    assert_eq!(list["servers"][1]["accepts_new_sites"], true);
+    let refused = agent.refusal("create_site", explicit).await;
+    assert!(refused.contains("New sites are turned off"), "{refused}");
+    queue.assert_nothing_pushed();
+    let made = agent.answer("create_site", site).await;
+    assert_eq!(made["server_id"], other.id, "{made}");
+    update!(panel { allow_new_sites: true }).await?;
+    let list = agent.answer("list_servers", json!({})).await;
+    assert_eq!(list["servers"].as_array().unwrap().len(), 2);
+    assert_eq!(list["servers"][0]["accepts_new_sites"], true);
+    Ok(())
+}

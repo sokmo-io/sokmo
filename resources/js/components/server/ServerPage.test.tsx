@@ -206,6 +206,9 @@ it('lists the databases with their sites, and adds one where it belongs', () => 
     expect([...add].map((link) => link.textContent)).toContain('Add a database');
     // Only a server that keeps them for others can say how large they are.
     expect(own.textContent).not.toMatch(/Loading sizes|Unavailable/);
+    const closed = page('databases', 1, { databases: [database], server: { ...server, new_sites: false } });
+    expect(closed.querySelector('a[href="/sites/create?server=one"]')).toBeNull();
+    expect(closed.textContent).not.toContain('Add a database');
     const keeps = page('databases', 0, { databases: [database], server: { ...server, role: 'database' } });
     expect(keeps.querySelector('header a[href="/sites/create?database_server=one"]')).not.toBeNull();
     expect(keeps.textContent).toContain('Loading sizes');

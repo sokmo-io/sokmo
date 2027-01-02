@@ -346,3 +346,30 @@ async fn both_servers_must_be_able_to_take_ssh_access_away(_app: Application) ->
     assert!(matches!(load(&site).await?.site, Eligibility::AskOwner { .. }));
     Ok(())
 }
+
+#[laravel::test(app = crate::testing::create)]
+async fn turning_off_new_sites_only_rules_out_the_destination(_app: Application) -> laravel::Result<()> {
+    let team = Team::factory().create().await?;
+    let site = live(&team).await?;
+    let mut target = server(&team, 2).await?;
+    measure(&target, 4_i64 << 30).await?;
+    update!(target {
+        runs_panel: true,
+        agent_version: "0.23.0",
+        allow_new_sites: false
+    })
+    .await?;
+    assert!(load(&site).await?.servers.is_empty());
+    update!(target { allow_new_sites: true }).await?;
+    assert!(destination(&site).await?.suggested);
+    update!(target { runs_panel: false }).await?;
+    let mut source = Server::find_or_fail(site.server_id).await?;
+    update!(source {
+        runs_panel: true,
+        agent_version: "0.23.0",
+        allow_new_sites: false
+    })
+    .await?;
+    assert!(destination(&site).await?.suggested);
+    Ok(())
+}

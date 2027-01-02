@@ -154,6 +154,7 @@ fn fixture() -> Fixture {
         ip_address: "203.0.113.10".to_owned(),
         second_ip_address: None,
         role: "app_database".to_owned(),
+        accepts_new_sites: true,
         databases: vec![ServerDatabase {
             kind: "postgresql".to_owned(),
             version: "18".to_owned(),
@@ -656,6 +657,7 @@ async fn a_2026_client_calls_tools_without_initialize() {
     let servers = &body["result"]["structuredContent"]["servers"];
     assert_eq!(servers[0]["name"], "sg-prod-1");
     assert_eq!(servers[0]["role"], "app_database");
+    assert_eq!(servers[0]["accepts_new_sites"], true);
     assert_eq!(fixture.audit.entries()[0].actor_name, "claude-read");
 }
 

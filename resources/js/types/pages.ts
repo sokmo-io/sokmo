@@ -679,6 +679,7 @@ export type Use = [used: number, total: number];
 /** A server of a project's page: it runs sites, keeps their data, or belongs to the project. */
 export interface ProjectServer {
     id: PublicId;
+    new_sites?: boolean;
     name: string;
     role: ServerRole;
     status: ServerStatus;
@@ -849,6 +850,7 @@ export interface LocalServerChoice {
 }
 
 export interface SiteCreatePageProps {
+    closed_panel_server?: PublicId | null;
     local_server?: LocalServerChoice;
     has_database_servers?: boolean;
     database_servers?: {

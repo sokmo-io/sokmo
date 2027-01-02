@@ -603,3 +603,23 @@ async fn it_costs_one_query_and_none_once_a_site_is_up(app: Application) -> lara
     assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 1);
     Ok(())
 }
+
+#[laravel::test]
+async fn a_closed_server_only_counts_for_a_site_already_on_it(app: Application) -> laravel::Result<()> {
+    let (owner, team) = support::owner().await?;
+    let panel = Server::factory()
+        .recycle(&team)
+        .create()
+        .runs_panel(true)
+        .allow_new_sites(false)
+        .await?;
+    let run = first_run(&app, &owner, "/").await;
+    assert_eq!(step(&run, "server")["state"], "todo");
+    assert_eq!(step(&run, "server")["href"], "/servers/create");
+
+    new_site(&team, &panel, SetupStatus::Pending).await?;
+    let run = first_run(&app, &owner, "/").await;
+    assert_eq!(step(&run, "server")["state"], "done");
+    assert_eq!(step(&run, "server")["id"], json!(panel.public_id));
+    Ok(())
+}

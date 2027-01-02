@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**Keep a server for Sokmo.** On the server that runs Sokmo, an owner or admin can turn off **New sites** in Settings.
+Sites already there keep running. MCP still lists the server and shows whether it accepts new sites.
+Turn it back on at any time ([#455](https://github.com/sokmo-io/sokmo/issues/455)).
+
 **See what happened to a push.** Did you push, and no deploy came? The Deployments page of a site now lists the last
 pushes from GitHub, and one sentence says why a push started nothing. For example: "This push went to next. The site
 deploys main." ([#1392](https://github.com/sokmo-io/sokmo/issues/1392)).

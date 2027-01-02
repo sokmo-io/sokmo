@@ -46,7 +46,7 @@
         "src/actions/server_builds.rs": 1600,
         "src/actions/server_builds.rs > explain": 120,
         "src/actions/sites.rs > remove": 150,
-        "src/actions/sites.rs > save": 210,
+        "src/actions/sites.rs > save": 200,
         "src/actions/what_changed.rs > other": 110,
         "src/console/mod.rs > schedule": 210,
         "src/http/handlers/backups.rs > index": 110,
