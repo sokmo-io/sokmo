@@ -386,7 +386,7 @@ async fn servers(closed: &mut Closed) -> laravel::Result<()> {
     if let [(saved,)] = own.as_slice() {
         let local = laravel::resolve::<crate::services::local_server::LocalServer>().await?;
         if saved.is_none() || local.host_key().await != *saved {
-            db::query!("UPDATE servers SET runs_panel = false WHERE runs_panel")
+            db::query!("UPDATE servers SET runs_panel = false, allow_new_sites = true WHERE runs_panel")
                 .update()
                 .await?;
         }

@@ -326,6 +326,7 @@ export interface FoundProgram {
 export type ConnectionProblem = 'host_key' | 'key_refused' | 'refused' | 'silent' | 'unknown';
 
 export interface ServerDetail extends Omit<ServerSummary, 'sites'> {
+    new_sites?: boolean;
     installations?: string[];
     /** Only while it does not answer. Null when its host key was verified and nobody tried since. */
     connection_problem?: ConnectionProblem | null;

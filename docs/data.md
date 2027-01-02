@@ -52,6 +52,12 @@ Sokmo does not back up databases in SQLite yet. Make your own copies of them.
 Log lines of your apps are not in the panel. It reads them from the server when you look. A server keeps at most 500 MB
 of them and deletes the oldest first.
 
+## New sites on the server that runs Sokmo
+
+Sokmo keeps one choice with this server. It accepts new sites by default. An owner or admin can turn **New sites**
+off or back on in the server's settings. The Diary records who changed it and which way. Sites already there keep
+running with the same settings, deploys and backups.
+
 ## How the Diary identifies a server
 
 The Diary keeps the server's ID with its name. The link follows that ID even if the server is renamed. If the

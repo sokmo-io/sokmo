@@ -94,6 +94,9 @@ pub struct Server {
     #[default]
     #[serde(skip)]
     pub runs_panel: bool,
+    #[default]
+    #[serde(skip)]
+    pub allow_new_sites: bool,
     /// The server's address on the network, also when SSH stays on this machine.
     pub ip_address: IpAddr,
     /// The public address of the other family: IPv6 beside IPv4, or IPv4 beside IPv6.
@@ -245,6 +248,10 @@ impl laravel::model::Hooks for Server {
 
 impl Server {
     pub const UNKNOWN: &str = "This panel does not recognise the server settings. Update the panel first.";
+
+    pub(crate) fn new_site_refusal(&self) -> Option<&'static str> {
+        (!self.allow_new_sites).then_some("New sites are turned off on this server. Choose another server.")
+    }
 
     pub(crate) fn ensure_removable(&self) -> laravel::Result<()> {
         if self.runs_panel {

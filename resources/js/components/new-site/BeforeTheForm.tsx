@@ -1,10 +1,28 @@
+import { Link } from '@inertiajs/react';
+
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { Icon } from '@/components/Icon';
 import { RepositoryPicker } from '@/components/SiteSource';
+import { plural } from '@/lib/format';
 import { Context, FormLayout } from '@/layouts/FormLayout';
 import type { NewSite } from './useNewSite';
 
-export function NoServer({ onlyDatabases }: { onlyDatabases: boolean }) {
+export function NoServer({ onlyDatabases, closedPanel }: { onlyDatabases: boolean; closedPanel?: string | null }) {
+    if (closedPanel) {
+        return (
+            <EmptyState
+                art="servers"
+                title="New sites are turned off on the server that runs Sokmo"
+                action={<EmptyStateAction href="/servers/create">Add a server</EmptyStateAction>}
+            >
+                Add another server or turn on “New sites” in{' '}
+                <Link href={`/servers/${closedPanel}/settings`} className="tap-compact text-fg underline">
+                    server settings
+                </Link>
+                .
+            </EmptyState>
+        );
+    }
     return (
         <EmptyState
             art="servers"
@@ -72,7 +90,7 @@ export function ChooseRepository({ site }: { site: NewSite }) {
                         {server
                             ? 'Server · ' + server.name
                             : start.ready.length
-                              ? start.ready.length + ' servers ready'
+                              ? plural(start.ready.length, 'server') + ' ready'
                               : 'Finish setting up a server before creating the site.'}
                     </p>
                 </Context>

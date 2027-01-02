@@ -28,6 +28,8 @@ pub(super) fn words(told: &Told) -> Option<String> {
         ("digitalocean.connect", _) => "connected a DigitalOcean account.".to_owned(),
         ("digitalocean.replace", _) => "replaced the DigitalOcean token.".to_owned(),
         ("digitalocean.remove", _) => "removed the DigitalOcean account.".to_owned(),
+        ("server.update", "succeeded") if told.is("new_sites", false) => format!("turned off new sites on {target}."),
+        ("server.update", "succeeded") if told.is("new_sites", true) => format!("allowed new sites on {target} again."),
         ("server.create", _) => format!("added the server {target}."),
         ("server.packages" | "server.restarted", _) => {
             let said = |key: &str| told.text(key).map(|text| format!(" {text}.")).unwrap_or_default();
@@ -70,4 +72,33 @@ pub(super) fn words(told: &Told) -> Option<String> {
         },
         _ => return None,
     })
+}
+
+#[test]
+fn the_diary_says_whether_new_sites_are_allowed() {
+    use crate::models::{ActorType, AuditLog};
+    use laravel::time::Timestamp;
+
+    for (allowed, expected) in [
+        (false, "turned off new sites on web."),
+        (true, "allowed new sites on web again."),
+    ] {
+        let entry = AuditLog {
+            id: 1,
+            team_id: 1,
+            actor_type: ActorType::User,
+            actor_name: "Ada".into(),
+            action: "server.update".into(),
+            target: "web".into(),
+            result: "succeeded".into(),
+            meta: Some(serde_json::json!({"new_sites": allowed})),
+            created_at: Timestamp::UNIX_EPOCH,
+            updated_at: Timestamp::UNIX_EPOCH,
+            team: Default::default(),
+            __connection: Default::default(),
+        };
+        assert_eq!(super::describe(&entry, true), expected);
+        let detail = crate::http::resources::AuditDetail::of(&entry, true).unwrap();
+        assert_eq!(detail.words.as_deref(), Some(expected));
+    }
 }

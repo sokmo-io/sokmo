@@ -410,6 +410,25 @@ async fn give_program(
     Ok((there.state == ProgramState::Installing, None))
 }
 
+fn check_site_server(server: &Server) -> laravel::Result<()> {
+    if !server.known() {
+        invalid!(server_id => Server::UNKNOWN);
+    }
+    if !server.role.can_create_site() {
+        invalid!(server_id => "Choose an App or App + database server.");
+    }
+    if let Some(reason) = server.new_site_refusal() {
+        invalid!(server_id => reason);
+    }
+    if server.known_status() == ServerStatus::Waiting {
+        invalid!(server_id => "Connect this server first.");
+    }
+    if server.switch_holds_work() {
+        invalid!(server_id => "Wait for the server to finish switching to the agent.");
+    }
+    Ok(())
+}
+
 async fn save(user: &User, team_id: u64, input: NewSite) -> laravel::Result<(Site, Server, Option<u64>)> {
     boxed_transaction(async || {
         // Even reversed or invalid pairs must take the same locks in the same order.
@@ -423,16 +442,7 @@ async fn save(user: &User, team_id: u64, input: NewSite) -> laravel::Result<(Sit
         let index = servers.iter().position(|s| s.public_id == input.server_id).or_abort(404)?;
         let server = servers.swap_remove(index);
 
-        if !server.known() { invalid!(server_id => Server::UNKNOWN); }
-        if !server.role.can_create_site() {
-            invalid!(server_id => "Choose an App or App + database server.");
-        }
-        if server.known_status() == ServerStatus::Waiting {
-            invalid!(server_id => "Connect this server first.");
-        }
-        if server.switch_holds_work() {
-            invalid!(server_id => "Wait for the server to finish switching to the agent.");
-        }
+        check_site_server(&server)?;
         let php = match (input.runtime, input.php_version.as_deref()) {
             (Runtime::Php, Some(version)) => {
                 if let Some(reason) = php_versions::cannot_host(&server) {

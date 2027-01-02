@@ -4,7 +4,7 @@ import type { PublicId } from '@/types/models';
 import type { SiteCreatePageProps } from '@/types/pages';
 
 /** What the page before this one said already: a server, a database server, an address or a project. */
-export function useStart({ servers, database_servers: hosts = [] }: SiteCreatePageProps) {
+export function useStart({ servers, closed_panel_server, database_servers: hosts = [] }: SiteCreatePageProps) {
     const project = useQueryParam('project');
     const wanted = useQueryParam('server') ?? '';
     // ⌘K's "Create a site for '…'" passes what was typed.
@@ -17,7 +17,8 @@ export function useStart({ servers, database_servers: hosts = [] }: SiteCreatePa
     const fromHost = hosts.find((host) => host.id === wantedHost);
     // Only a server of the same project can use it.
     const near = fromHost ? ready.filter((server) => server.project_id === fromHost.project_id) : ready;
-    const server_id: PublicId = fromServer?.id ?? (near.length === 1 ? near[0].id : '');
+    const closed = wanted === closed_panel_server;
+    const server_id: PublicId = fromServer?.id ?? (!closed && near.length === 1 ? near[0].id : '');
 
     function hostsFor(id: string) {
         const app = ready.find((s) => s.id === id);
@@ -42,6 +43,7 @@ export function useStart({ servers, database_servers: hosts = [] }: SiteCreatePa
         project,
         domain,
         ready,
+        closed,
         fromServer,
         fromHost,
         server_id,

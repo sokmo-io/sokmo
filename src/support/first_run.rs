@@ -183,6 +183,7 @@ impl Progress {
                 LEFT JOIN droplets ON droplets.server_id = servers.id
                 LEFT JOIN connect_tokens ON connect_tokens.server_id = servers.id
                 WHERE servers.team_id = {team_id} AND servers.role IN ('app', 'app_database') AND servers.web_server IN ('nginx', 'caddy')
+                    AND (servers.allow_new_sites OR servers.id = site.server_id)
                 ORDER BY COALESCE(servers.id = site.server_id, false) DESC, servers.status = 'ready' DESC,
                     servers.status = 'provisioning' DESC, servers.id DESC
                 LIMIT 1

@@ -354,6 +354,14 @@ it('starts a project’s page with what is wrong, servers before sites', () => {
     expect(text()).toContain('4 problems');
 });
 
+it('only offers a site on an empty project server that accepts it', () => {
+    for (const new_sites of [true, false]) {
+        const server = { ...project.servers[0], sites: 0, new_sites };
+        act(() => root.render(<ProjectShow {...project} servers={[server]} sites={[]} />));
+        expect(Boolean(document.querySelector('a[href="/sites/create?project=1&server=w1"]'))).toBe(new_sites);
+    }
+});
+
 it('hides what a viewer may not do on a project’s page', () => {
     props.teams[0].role = 'viewer';
     act(() => root.render(<ProjectShow {...project} />));

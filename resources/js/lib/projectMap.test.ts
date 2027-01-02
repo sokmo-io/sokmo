@@ -107,3 +107,9 @@ it('counts only the sites whose database program does not answer', () => {
         'PostgreSQL and MySQL on db-1 do not answer. 4 sites use them.',
     );
 });
+
+it('does not suggest creating a site on a closed server to connect a pair', () => {
+    const servers = [server('panel', 'app', { new_sites: false }), server('db', 'database')];
+    const links = [link('panel', 'db', 0, { state: 'waiting' })];
+    expect(saysOf({ counts, servers, links }, pictureOf(servers, links), fine).more).toBeUndefined();
+});

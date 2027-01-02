@@ -65,7 +65,9 @@ pub async fn load(site: &Site) -> laravel::Result<Answer> {
         postgres: postgres(&programs[&site.server_id]),
         disk: disk_needed(size),
     };
-    let others = servers.iter().filter(|server| server.id != site.server_id);
+    let others = servers
+        .iter()
+        .filter(|server| server.id != site.server_id && server.new_site_refusal().is_none());
     let hosts = others.map(|server| {
         let programs = &programs[&server.id];
         let reserved = &taken[&server.id];

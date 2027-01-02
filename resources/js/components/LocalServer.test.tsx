@@ -277,3 +277,66 @@ it('does not point to a missing command when the panel server refuses a sign-in'
     expect(words()).toContain('refuses');
     expect(words()).not.toMatch(/command|Access tab/);
 });
+
+it('lets a manager turn new sites off and back on only on the panel server', () => {
+    const put = vi.spyOn(router, 'put').mockImplementation(() => {});
+    const draw = (new_sites: boolean, can_manage = true, runs_panel = true) => {
+        const ready = { ...server, status: 'ready' as const, runs_panel, new_sites };
+        act(() => root.render(<Show server={ready} sites={[]} tab="settings" can_manage={can_manage} />));
+        return document.querySelector<HTMLInputElement>('[role="switch"][aria-label="New sites on this server"]');
+    };
+    for (const allowed of [true, false]) {
+        const toggle = draw(allowed);
+        expect(toggle?.checked).toBe(allowed);
+        expect(words()).toContain('Sites already here keep running.');
+        act(() => toggle!.click());
+        expect(put).toHaveBeenLastCalledWith('/servers/one/new-sites', { allowed: !allowed }, expect.anything());
+    }
+    expect(draw(true, false)).toBeNull();
+    expect(draw(true, true, false)).toBeNull();
+});
+
+it('explains how to allow sites again when there is no other server', () => {
+    act(() => root.render(<Create {...page} closed_panel_server="one" />));
+    expect(words()).toContain('New sites are turned off');
+    expect(document.querySelector('a[href="/servers/one/settings"]')?.textContent).toContain('settings');
+    expect(document.querySelector('a[href="/servers/create"]')).toBeTruthy();
+    expect(words()).not.toContain('Add a server first');
+});
+
+it('shows what the empty server runs and offers the first site again when allowed', () => {
+    for (const new_sites of [false, true]) {
+        const ready = { ...server, status: 'ready' as const, new_sites };
+        act(() => root.render(<Show server={ready} sites={[]} tab="overview" can_manage />));
+        expect(words().includes('This server only runs Sokmo')).toBe(!new_sites);
+        expect(words().includes('Ready for your first site')).toBe(new_sites);
+        expect(Boolean(document.querySelector('a[href="/servers/one/settings"]'))).toBe(!new_sites);
+        expect(Boolean(document.querySelector('a[href="/sites/create?server=one"]'))).toBe(new_sites);
+    }
+});
+
+it.each([1, 10, 400])('keeps %i existing sites without inviting another', (count) => {
+    const ready = { ...server, status: 'ready' as const, new_sites: false };
+    const sites = Array.from({ length: count }, (_, i) => ({
+        id: String(i),
+        name: 'shop-' + i,
+        domain: 'shop-' + i + '.example.com',
+        runtime: 'rust' as const,
+        status: 'up' as const,
+    }));
+    act(() => root.render(<Show server={ready} sites={sites} tab="overview" can_manage />));
+    expect(words()).toContain(count === 1 ? 'shop-0' : 'See all ' + count + ' sites');
+    expect(words()).not.toContain('This server only runs Sokmo');
+    expect(document.querySelector('a[href="/sites/create?server=one"]')).toBeNull();
+    act(() => root.render(<Show server={ready} sites={sites} tab="settings" can_manage />));
+    expect(document.querySelector<HTMLInputElement>('[role="switch"]')?.checked).toBe(false);
+    act(() => root.render(<Create {...page} site_names={sites.map((site) => site.name)} closed_panel_server="one" />));
+    expect(words()).toContain('New sites are turned off');
+});
+
+it('tells a member who can turn new sites on', () => {
+    const ready = { ...server, status: 'ready' as const, new_sites: false };
+    act(() => root.render(<Show server={ready} sites={[]} tab="overview" can_manage={false} />));
+    expect(words()).toContain('Ask an owner or admin to turn them on.');
+    expect(document.querySelector('a[href="/servers/one/settings"]')).toBeNull();
+});

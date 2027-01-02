@@ -93,6 +93,8 @@ pub(super) struct ServerDetail {
     droplet: Option<DropletDetail>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     runs_panel: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    new_sites: Option<bool>,
     project_id: Uuid,
     #[serde(skip_serializing_if = "Option::is_none")]
     root_key_choices: Option<Vec<RootKeyRow>>,
@@ -239,6 +241,7 @@ impl ServerDetail {
             },
             droplet,
             runs_panel: server.runs_panel,
+            new_sites: server.runs_panel.then_some(server.new_site_refusal().is_none()),
             project_id: server.project.public_id,
             open_alerts: server.metric_alerts.open(),
             unreachable_since: away,

@@ -1220,25 +1220,10 @@ impl PanelApi for Panel {
     }
 
     async fn list_servers(&self, caller: &Caller) -> Result<Vec<sokmo_mcp::Server>> {
-        let team = team(caller);
         self.context
             .clone()
             .scope(async move {
-                let mut query = Server::query().filter(Server::team_id.eq(team));
-                if let Some(sites) = allowed_sites(caller) {
-                    let hosts = Site::query()
-                        .filter(Site::team_id.eq(team) & Site::id.is_in(sites))
-                        .get()
-                        .await
-                        .map_err(internal)?;
-                    query = query.filter(Server::id.is_in(hosts.iter().map(|site| site.server_id).collect::<Vec<_>>()));
-                }
-                let servers = query
-                    .with(Server::project)
-                    .order_by(Server::name)
-                    .get()
-                    .await
-                    .map_err(internal)?;
+                let servers = new_sites::listed_servers(caller).await?;
                 let mut programs = Server::programs_of(&servers).await.map_err(internal)?;
                 let mut answers = visitors::of(caller, &servers).await?;
                 let ids: Vec<u64> = servers.iter().map(|server| server.id).collect();
@@ -1247,6 +1232,7 @@ impl PanelApi for Panel {
                 Ok(servers
                     .into_iter()
                     .map(|server| sokmo_mcp::Server {
+                        accepts_new_sites: server.new_site_refusal().is_none(),
                         status: match server.known_status() {
                             ServerStatus::Waiting => sokmo_mcp::ServerStatus::Waiting,
                             ServerStatus::Provisioning => sokmo_mcp::ServerStatus::Provisioning,

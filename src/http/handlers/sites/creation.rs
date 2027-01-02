@@ -148,12 +148,16 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
         .get()
         .await?;
     let empty = team_servers.is_empty();
+    let mut choices = Choices::load(user.current_team_id, &mut team_servers, now).await?;
+    let closed_panel_server = team_servers
+        .iter()
+        .position(|server| server.new_site_refusal().is_some())
+        .map(|index| team_servers.remove(index).public_id);
     let only_server = team_servers
         .iter()
         .filter(|server| server.role.can_create_site())
         .count()
         == 1;
-    let mut choices = Choices::load(user.current_team_id, &mut team_servers, now).await?;
     for server in team_servers {
         let databases = choices.databases.remove(&server.id).unwrap_or_default();
         let taken_names = choices.taken.remove(&server.id).unwrap_or_default();
@@ -180,7 +184,7 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
 
     let github_connected = GitHubApp::connected(user.current_team_id).await?;
     let mut props = props! {
-        servers, has_database_servers, database_servers, github_connected, site_names,
+        servers, closed_panel_server, has_database_servers, database_servers, github_connected, site_names,
         php => php_versions::choices(),
         new_programs => NewProgram::all(),
         reserved_slugs => crate::support::site_name::RESERVED,

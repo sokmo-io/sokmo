@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**Keep a server for Sokmo.** On the server that runs Sokmo, an owner or admin can turn off **New sites** in Settings.
+Sites already there keep running. MCP still lists the server and shows whether it accepts new sites.
+Turn it back on at any time ([#455](https://github.com/sokmo-io/sokmo/issues/455)).
+
 **Sheets and messages follow your finger at once.** On a phone you can take a sheet while it still opens, or a message
 while it slides back, and it goes on from where it is instead of jumping. The dialogs for the branch, the health path,
 the main domain and PHP now close as smoothly as the others

@@ -151,6 +151,14 @@ export interface Says {
     more?: string;
 }
 
+function noDatabase(app: ProjectServer | undefined, keeper?: string): Says {
+    return {
+        tone: 'neutral',
+        text: `${app?.name} has no database yet.`,
+        more: app?.new_sites === false ? undefined : `Create a site there and choose ${keeper}: Sokmo connects them.`,
+    };
+}
+
 /** The first line of the page. "Everything works" needs every site up, every line working and no problem. */
 export function saysOf(
     props: Pick<ProjectShowPageProps, 'counts' | 'servers' | 'links'>,
@@ -192,13 +200,11 @@ export function saysOf(
             text: `${sites}${name(apart.server_id)} and ${name(apart.database_server_id)} are not connected yet.`,
         };
     }
-    if (apart) {
-        return {
-            tone: 'neutral',
-            text: `${name(apart.server_id)} has no database yet.`,
-            more: `Create a site there and choose ${name(apart.database_server_id)}: Sokmo connects them.`,
-        };
-    }
+    if (apart)
+        return noDatabase(
+            servers.find((server) => server.id === apart.server_id),
+            name(apart.database_server_id),
+        );
     const ready = links.find(({ state }) => state === 'ready');
     if (total === 0) {
         return {

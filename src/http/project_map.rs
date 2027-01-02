@@ -44,6 +44,8 @@ pub struct MapServer {
     name: String,
     role: ServerRole,
     status: ServerStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    new_sites: Option<bool>,
     provider: Provider,
     region: Option<String>,
     unreachable_since: Option<Timestamp>,
@@ -531,6 +533,7 @@ fn cards(
                 id: server.public_id,
                 role: server.role,
                 status: server.known_status(),
+                new_sites: server.runs_panel.then_some(server.new_site_refusal().is_none()),
                 provider: server.provider.clone(),
                 unreachable_since,
                 reached_at: server.reached_at,

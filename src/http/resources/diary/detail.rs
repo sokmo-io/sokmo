@@ -153,7 +153,9 @@ impl AuditDetail {
             .meta
             .as_ref()
             .is_some_and(|meta| super::found_database(&entry.action, meta));
-        let words = (found || TOLD_IN_FULL.contains(&entry.action.as_str())).then(|| describe(entry, may_manage));
+        let new_sites = entry.action == "server.update" && meta.flag("new_sites").is_some();
+        let words =
+            (found || new_sites || TOLD_IN_FULL.contains(&entry.action.as_str())).then(|| describe(entry, may_manage));
 
         let mut detail = Self {
             panel_only: meta.flag("panel_only"),

@@ -4,6 +4,7 @@ use laravel::prelude::*;
 use laravel::rate_limit::Limit;
 use laravel::time::ToSpan;
 
+use crate::http::handlers::server_new_sites;
 use crate::http::handlers::{
     access_tokens, account_rescues, agents, audit_logs, backup_downloads, backup_keys, backup_plans, backup_runs,
     backups, confirmations, connected_services, connections, deployment_builds, deployments, digitalocean_accounts,
@@ -298,6 +299,7 @@ pub fn routes(route: &mut Router) {
             .middleware(Throttle::per_minute(60).bucket("server-log-streams"));
         route.put("/servers/{server}", servers::update);
         route.put("/servers/{server}/metric-limits", server_metric_limits::update);
+        route.put("/servers/{server}/new-sites", server_new_sites::update);
         route
             .put("/servers/{server}/visitors", server_visitors::update)
             .middleware(Throttle::per_minute(20).bucket("server-visitors"));

@@ -1,8 +1,10 @@
-import { Link } from '@inertiajs/react';
+import { Link, router } from '@inertiajs/react';
 
 import { Card, CardHeader } from '@/components/Card';
 import { ProviderChip } from '@/components/icons/Chips';
 import { StepChecklist, type ChecklistItem } from '@/components/Steps';
+import { Switch } from '@/components/Switch';
+import { visitToast } from '@/components/Toast';
 import { Time } from '@/components/Time';
 import { Unknown } from '@/components/Unknown';
 import { VisitorsCard } from '@/components/visitors/VisitorsCard';
@@ -24,6 +26,16 @@ export function Settings({ page, setup }: { page: ServerShowPageProps; setup: Ch
         can_manage: manage,
     } = page;
     const project = useServerProject(server);
+    function changeNewSites(allowed: boolean) {
+        router.put(
+            `/servers/${server.id}/new-sites`,
+            { allowed },
+            {
+                preserveScroll: true,
+                ...visitToast({ loading: 'Saving…', failed: 'Couldn’t save the setting. Try again.' }),
+            },
+        );
+    }
     return (
         <>
             <Card as="section" aria-labelledby="about-title">
@@ -54,6 +66,25 @@ export function Settings({ page, setup }: { page: ServerShowPageProps; setup: Ch
                             >
                                 {project.name}
                             </Link>
+                        </InfoRow>
+                    )}
+                    {server.runs_panel && manage && (
+                        <InfoRow
+                            label="New sites"
+                            action={
+                                <Switch
+                                    aria-label="New sites on this server"
+                                    aria-describedby="new-sites-help"
+                                    checked={server.new_sites !== false}
+                                    onCheckedChange={changeNewSites}
+                                />
+                            }
+                        >
+                            <span id="new-sites-help">
+                                {server.new_sites === false
+                                    ? 'Off. This server is kept for Sokmo. Sites already here keep running.'
+                                    : 'On. Turn this off to keep the server for Sokmo. Sites already here keep running.'}
+                            </span>
                         </InfoRow>
                     )}
                 </dl>

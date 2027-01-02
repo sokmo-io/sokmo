@@ -26,7 +26,7 @@ export function serverActions(page: ServerShowPageProps, hasOthers: boolean) {
         !hasSecondProgram(server.programs) &&
         (offers.length === 0 || offers.some(({ refusal }) => !refusal));
     const add =
-        !available || !canManage
+        !available || !canManage || server.new_sites === false
             ? null
             : tab === 'databases'
               ? { label: 'Add a database', icon: 'database' as const, href: newDatabaseHref(server) }

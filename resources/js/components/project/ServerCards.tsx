@@ -37,7 +37,7 @@ function NoSites({ server, project }: { server: ProjectServer; project: string }
     return (
         <LastRow>
             <span className="flex-1">No sites yet</span>
-            {manage && server.status === 'ready' && (
+            {manage && server.status === 'ready' && server.new_sites !== false && (
                 <Link
                     href={`/sites/create?project=${project}&server=${server.id}`}
                     className="tap-compact text-accent-fg hover:underline"

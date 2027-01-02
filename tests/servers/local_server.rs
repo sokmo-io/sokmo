@@ -569,6 +569,7 @@ async fn only_a_matching_host_key_keeps_loopback_after_restore(app: Application)
     let server = Server::factory()
         .create()
         .runs_panel(true)
+        .allow_new_sites(false)
         .host_key(Some(machine.host.clone()))
         .await?;
     // A damaged key of this one server does not stop the restore.
@@ -591,6 +592,7 @@ async fn only_a_matching_host_key_keeps_loopback_after_restore(app: Application)
     after_restore::close_unfinished().await?;
     let restored = Server::find_or_fail(server.id).await?;
     assert!(!restored.runs_panel);
+    assert!(restored.allow_new_sites);
     assert_eq!(restored.ssh_address(), server.ip_address);
     Ok(())
 }
