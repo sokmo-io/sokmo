@@ -1,12 +1,13 @@
 use crate::support;
 use app::actions::{
     deployments::{self, Actor, SiteBusy},
+    push_history::{self, PushState},
     server_builds, site_changes, site_move,
 };
 use app::jobs::{RunDeployment, SetUpSite};
 use app::models::{
-    BuildsOn, Deployment, MoveState, NextPush, Release, Runtime, Server, ServerMetric, Site, SiteBuild, SiteDatabase,
-    SiteMove, Team, Trigger, User,
+    BuildsOn, Deployment, MoveState, NextPush, PushDecision, Release, Runtime, Server, ServerMetric, Site, SiteBuild,
+    SiteDatabase, SiteMove, SitePush, Team, Trigger, User,
 };
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
@@ -210,7 +211,19 @@ async fn a_push_waits_then_builds_once_on_the_new_server(_app: Application) -> l
         },
         pushed_at: site.builds_since.as_second() + 600,
     };
-    assert_eq!(server_builds::take_push(&push).await?, [site.id]);
+    assert_eq!(server_builds::taken(&server_builds::take_push(&push).await?), [site.id]);
+    create!(SitePush {
+        site_id: site.id,
+        delivery_id: "p-1",
+        ref_name: &site.branch,
+        sha: "a".repeat(40),
+        decision: PushDecision::Taken,
+        received_at: laravel::now(),
+    })
+    .await?;
+    let seen = push_history::recent(&user, &site).await?.remove(0);
+    assert_eq!(seen.state, PushState::Waiting);
+    assert!(seen.text.contains("moving to another server"), "{}", seen.text);
     Box::pin(server_builds::begin(site.id)).await?;
     assert!(Site::find_or_fail(site.id).await?.next_push.is_some());
     assert!(!Deployment::query().exists().await?);
@@ -500,7 +513,7 @@ async fn an_uncertain_push_gets_its_full_retry_time_after_a_move(app: Applicatio
             },
             pushed_at: site.builds_since.as_second() + 600,
         };
-        assert_eq!(server_builds::take_push(&push).await?, [site.id]);
+        assert_eq!(server_builds::taken(&server_builds::take_push(&push).await?), [site.id]);
     }
     app.travel(3.hours());
     site_move::call_off(&row, "Stay here.").await?;

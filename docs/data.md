@@ -33,6 +33,7 @@ years as on the first day, so every kind of data has a limit, or a reason not to
 | Icons of sites | The newest one |
 | Sent notifications | The last 100 of each channel, and those that wait for the end of quiet hours |
 | Messages from GitHub | 30 days for the number and kind, to ignore repeats. A pending build and its message stay until Sokmo can queue it for all its sites |
+| Pushes to the repository of a site: branch or tag, commit, time, and why one started nothing | 30 days, and at most the last 50 of each site. No commit message and no name or email address of a person. They go with the site |
 | Background jobs that failed | 30 days |
 | Sign-ins, with IP address and browser | 2 hours after the last use |
 | Remembered browsers, with IP address | 30 days after the sign-in |

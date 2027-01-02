@@ -50,7 +50,7 @@
         "src/actions/what_changed.rs > other": 110,
         "src/console/mod.rs > schedule": 210,
         "src/http/handlers/backups.rs > index": 110,
-        "src/http/handlers/github_webhooks.rs > store": 140,
+        "src/http/handlers/github_webhooks.rs > store": 110,
         "src/http/handlers/notification_channels.rs > update": 120,
         "src/http/handlers/site_backups.rs > SiteBackups::load": 110,
         "src/http/handlers/site_deployments.rs > store": 120,

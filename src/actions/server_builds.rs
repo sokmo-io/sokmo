@@ -13,7 +13,7 @@
 pub mod newer_deploys;
 mod pushes;
 
-pub use pushes::{Push, drop_waiting, take_push};
+pub use pushes::{Decided, Push, drop_waiting, take_push, taken, turn_away};
 use pushes::{ask_branch, waiting_push};
 
 use laravel::db::{self, Json};

@@ -71,6 +71,7 @@ pub mod php_versions;
 pub mod projects;
 pub mod protection_seen;
 pub mod protection_sums;
+pub mod push_history;
 pub mod recovery;
 pub mod recovery_file;
 pub mod releases;

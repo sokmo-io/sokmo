@@ -80,7 +80,10 @@ async fn waiting_build(app: Application) -> laravel::Result<()> {
         commit,
         pushed_at: laravel::now().timestamp().as_second(),
     };
-    assert_eq!(server_builds::take_push(&push).await?, [known.id]);
+    assert_eq!(
+        server_builds::taken(&server_builds::take_push(&push).await?),
+        [known.id]
+    );
     Ok(())
 }
 
