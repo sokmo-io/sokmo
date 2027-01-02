@@ -15,6 +15,7 @@ beforeEach(() => {
 afterEach(() => {
     act(() => root.unmount());
     document.body.replaceChildren();
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
     back.mockReset();
 });
@@ -60,4 +61,52 @@ it('is an ordinary dialog again when the first one goes away', () => {
     expect(second.open).toBe(true);
     expect(second.hasAttribute('data-next-step')).toBe(false);
     expect(second.querySelector('[aria-label=Close]')).not.toBeNull();
+});
+
+/** A finger on the sheet of a phone. */
+function finger(sheet: HTMLElement) {
+    const at = (type: string, y: number) => {
+        const touch = new Touch({ target: sheet, identifier: 1, clientX: 100, clientY: y });
+        const on = type === 'touchend' ? { changedTouches: [touch] } : { touches: [touch] };
+        act(() => void sheet.dispatchEvent(new TouchEvent(type, { bubbles: true, ...on })));
+    };
+    return at;
+}
+const phone = () =>
+    vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+
+it('takes a sheet that still opens from where it is', () => {
+    phone();
+    show(true, false);
+    const sheet = titled('First');
+    // Halfway up: what the browser reports during the transition.
+    const style = window.getComputedStyle.bind(window);
+    vi.spyOn(window, 'getComputedStyle').mockImplementation((element) =>
+        element === sheet ? ({ transform: 'matrix(1, 0, 0, 1, 0, 200)' } as CSSStyleDeclaration) : style(element),
+    );
+    const at = finger(sheet);
+    at('touchstart', 40);
+    at('touchmove', 60);
+    expect(sheet.style.transform).toBe('translateY(220px)');
+    at('touchmove', 30);
+    expect(sheet.style.transform).toBe('translateY(190px)');
+    at('touchend', 30);
+    expect(sheet.style.transform).toBe('');
+    expect(sheet.open).toBe(true);
+});
+
+it('opens in its place again after it closed under the finger', () => {
+    phone();
+    show(true, false);
+    const sheet = titled('First');
+    const at = finger(sheet);
+    at('touchstart', 40);
+    at('touchmove', 100);
+    expect(sheet.classList.contains('is-dragging')).toBe(true);
+    // Something else closes it, and the touchend never comes.
+    show(false, false);
+    show(true, false);
+    expect(sheet.open).toBe(true);
+    expect(sheet.style.transform).toBe('');
+    expect(sheet.classList.contains('is-dragging')).toBe(false);
 });

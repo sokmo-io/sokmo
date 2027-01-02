@@ -268,3 +268,64 @@ it('links to the other sites of the server that have it, only when there are som
     ]);
     expect(links[0]!.getAttribute('href')).toBe('/sites?extension=imagick&server=web-1');
 });
+
+/** Exits that go on until the test is over. */
+function slowExits() {
+    HTMLElement.prototype.getAnimations = () => [{ finished: new Promise<void>(() => {}) } as unknown as Animation];
+    return () => Reflect.deleteProperty(HTMLElement.prototype, 'getAnimations');
+}
+const leaving = () => document.querySelector('dialog[data-closing]');
+const question = () => document.querySelector('dialog[open] h2')?.textContent;
+
+it('keeps the question while it leaves, and starts without the old error for the next one', () => {
+    const stop = slowExits();
+    show({ app: needs });
+    press('Add imagick');
+    act(() => primary().click());
+    const first = put.mock.calls[0]![2];
+    act(() => void first.onError({ extensions: 'web-1 is busy with a backup.' }));
+    press('Cancel');
+    expect(leaving()?.querySelector('h2')?.textContent).toBe('Add imagick to shop?');
+    expect(leaving()?.textContent).toContain('web-1 is busy with a backup.');
+
+    press('Remove soap');
+    expect(question()).toBe('Remove soap from shop?');
+    expect(text()).not.toContain('web-1 is busy with a backup.');
+    // The first request answers late.
+    act(() => void first.onSuccess());
+    expect(question()).toBe('Remove soap from shop?');
+    stop();
+});
+
+it('does not turn its words into those of the new page before it closes', () => {
+    const stop = slowExits();
+    show({ app: needs });
+    press('Add imagick');
+    act(() => primary().click());
+    const visit = put.mock.calls[0]![2];
+    act(() => void visit.onStart());
+    const words = document.querySelector('dialog[open]')!.textContent;
+    show({ list: list.map((row) => (row.id === 'imagick' ? { ...row, on: true } : row)) });
+    act(() => {
+        visit.onSuccess();
+        visit.onFinish();
+    });
+    expect(document.querySelector('dialog[open]')).toBeNull();
+    expect(leaving()?.textContent).toBe(words);
+    stop();
+});
+
+it('gives focus back to the button of the list after a question from it', () => {
+    show();
+    const find = button('Find an extension')!;
+    act(() => {
+        find.focus();
+        find.click();
+    });
+    press('Add imagick');
+    press('Cancel');
+    act(() => document.querySelector<HTMLInputElement>('input[type=search]')!.focus());
+    press('Close');
+    expect(document.querySelector('dialog[open]')).toBeNull();
+    expect(document.activeElement).toBe(find);
+});

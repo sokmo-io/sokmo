@@ -16,6 +16,7 @@ import { useLookup } from '@/components/SiteSource';
 import { StateLine } from '@/components/StateLine';
 import { VersionList } from '@/components/VersionList';
 import { useNow } from '@/hooks/useNow';
+import { useOpening, type Opened } from '@/hooks/useOpening';
 import { cn } from '@/lib/cn';
 import { formatChoice, formatList } from '@/lib/format';
 import type { SiteDetail, SitePhp } from '@/types/models';
@@ -277,18 +278,30 @@ interface Refused {
     refused: Array<{ version: string; /** Null: `composer.json` itself. */ blocked_by: string | null }>;
 }
 
-export function ChangePhp({
-    site,
-    php,
-    extensions = [],
-    close,
-}: {
+interface PhpChange {
     site: SiteDetail;
     php: SitePhp;
     /** The names of those that somebody added to the site. */
     extensions?: string[];
-    close: () => void;
-}) {
+}
+
+export function ChangePhp({ open, close, ...about }: PhpChange & { open: boolean; close: () => void }) {
+    const dialog = useOpening(open && about, close);
+    return (
+        <Dialog
+            open={dialog.open}
+            onClose={dialog.opened.close}
+            locked={dialog.opened.busy}
+            size="lg"
+            title="Change the PHP version"
+            description={`The site stays on PHP ${dialog.shown?.php.version} until the new version works.`}
+        >
+            {dialog.shown && <PhpForm key={dialog.round} {...dialog.shown} {...dialog.opened} />}
+        </Dialog>
+    );
+}
+
+function PhpForm({ site, php, extensions = [], busy, setBusy, close }: PhpChange & Opened) {
     const others = php.choices.filter((choice) => choice.version !== php.version && choice.state !== 'ended');
     const form = useForm({ version: others.find((choice) => choice.state === 'suggested')?.version ?? '' });
     const [errors, setErrors] = useState<Record<string, string | undefined>>({});
@@ -306,72 +319,69 @@ export function ChangePhp({
     function submit(event: FormEvent) {
         event.preventDefault();
         setErrors({});
-        form.put(`/sites/${site.id}/php-version`, { preserveScroll: true, onSuccess: close, onError: setErrors });
+        form.put(`/sites/${site.id}/php-version`, {
+            preserveScroll: true,
+            onStart: () => setBusy(true),
+            onSuccess: close,
+            onError: setErrors,
+            onFinish: () => setBusy(false),
+        });
     }
 
     return (
-        <Dialog
-            open
-            onClose={close}
-            locked={form.processing}
-            size="lg"
-            title="Change the PHP version"
-            description={`The site stays on PHP ${php.version} until the new version works.`}
-        >
-            <form noValidate onSubmit={submit} className="flex flex-col gap-4 text-[12.5px]">
-                <VersionList
-                    legend="New version"
-                    autoFocus
-                    name="version"
-                    value={chosen?.version ?? null}
-                    onChange={(version) => {
-                        setErrors({});
-                        form.setData('version', version);
-                    }}
-                    options={others.map((choice) => ({
-                        value: choice.version,
-                        label: `PHP ${choice.version}`,
-                        until: choice.until,
-                        allUntil: choice.all_until,
-                        badge: choice.state === 'suggested' || choice.state === 'new' ? choice.state : undefined,
-                        refused: why(choice),
-                    }))}
-                />
-                <p role="status" className="-mt-2 min-h-4 text-[11.5px] leading-4 text-fg-muted">
-                    {accepted.loading
-                        ? 'Reading which versions your app accepts…'
-                        : accepted.error
-                          ? 'Sokmo could not read which versions your app accepts. The check will show it.'
-                          : none
-                            ? 'Your app accepts no other version yet. Change composer.json or update the package, then deploy.'
-                            : 'Read from composer.json and composer.lock of the live release.'}
-                </p>
-                <PhpSteps
-                    from={php.version}
-                    to={chosen?.version}
-                    installed={chosen?.installed}
-                    server={site.server_name ?? 'the server'}
-                    path={site.health_path}
-                />
-                <ul className="flex list-disc flex-col gap-1 pl-4 leading-relaxed text-fg-2 marker:text-fg-subtle">
-                    {extensions.length > 0 && (
-                        <li>
-                            {extensions.length > 1 ? 'Its extensions come' : 'Its extension comes'} along:{' '}
-                            {formatList(extensions)}.
-                        </li>
-                    )}
-                    {chosen?.state === 'new' && (
-                        <li>Some extensions and packages may not support PHP {chosen.version} yet.</li>
-                    )}
-                    <li>Workers finish their job on the old version. Deploys wait until the change is done.</li>
-                </ul>
-                <FormAlert messages={[errors.version]} />
-                <ActionBar cancel={close} busy={form.processing}>
-                    <Button type="submit" disabled={!chosen} loading={form.processing} loadingText="Starting">
-                        {chosen ? `Change to PHP ${chosen.version}` : 'Choose a version'}
-                    </Button>
-                </ActionBar>
-            </form>
-        </Dialog>
+        <form noValidate onSubmit={submit} className="flex flex-col gap-4 text-[12.5px]">
+            <VersionList
+                legend="New version"
+                autoFocus
+                name="version"
+                value={chosen?.version ?? null}
+                onChange={(version) => {
+                    setErrors({});
+                    form.setData('version', version);
+                }}
+                options={others.map((choice) => ({
+                    value: choice.version,
+                    label: `PHP ${choice.version}`,
+                    until: choice.until,
+                    allUntil: choice.all_until,
+                    badge: choice.state === 'suggested' || choice.state === 'new' ? choice.state : undefined,
+                    refused: why(choice),
+                }))}
+            />
+            <p role="status" className="-mt-2 min-h-4 text-[11.5px] leading-4 text-fg-muted">
+                {accepted.loading
+                    ? 'Reading which versions your app accepts…'
+                    : accepted.error
+                      ? 'Sokmo could not read which versions your app accepts. The check will show it.'
+                      : none
+                        ? 'Your app accepts no other version yet. Change composer.json or update the package, then deploy.'
+                        : 'Read from composer.json and composer.lock of the live release.'}
+            </p>
+            <PhpSteps
+                from={php.version}
+                to={chosen?.version}
+                installed={chosen?.installed}
+                server={site.server_name ?? 'the server'}
+                path={site.health_path}
+            />
+            <ul className="flex list-disc flex-col gap-1 pl-4 leading-relaxed text-fg-2 marker:text-fg-subtle">
+                {extensions.length > 0 && (
+                    <li>
+                        {extensions.length > 1 ? 'Its extensions come' : 'Its extension comes'} along:{' '}
+                        {formatList(extensions)}.
+                    </li>
+                )}
+                {chosen?.state === 'new' && (
+                    <li>Some extensions and packages may not support PHP {chosen.version} yet.</li>
+                )}
+                <li>Workers finish their job on the old version. Deploys wait until the change is done.</li>
+            </ul>
+            <FormAlert messages={[errors.version]} />
+            <ActionBar cancel={close} busy={busy}>
+                <Button type="submit" disabled={!chosen} loading={busy} loadingText="Starting">
+                    {chosen ? `Change to PHP ${chosen.version}` : 'Choose a version'}
+                </Button>
+            </ActionBar>
+        </form>
     );
 }

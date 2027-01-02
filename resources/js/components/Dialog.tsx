@@ -1,10 +1,21 @@
-import { createContext, use, useCallback, useEffect, useId, useRef, useSyncExternalStore, type ReactNode } from 'react';
+import {
+    createContext,
+    use,
+    useCallback,
+    useEffect,
+    useId,
+    useLayoutEffect,
+    useRef,
+    useSyncExternalStore,
+    type ReactNode,
+} from 'react';
 
 import { useSurface } from '@/hooks/useSurface';
 import { cn } from '@/lib/cn';
 import { enterDialog, isNextStep, leaveDialog, subscribeDialogs } from '@/lib/dialogStack';
 import type { GuideName } from '@/lib/guides';
 import { returnFocus, trapTab } from '@/lib/focus';
+import { shownDown } from '@/lib/motion';
 import { GuideLink } from './GuideLink';
 import type { IconSource } from './Icon';
 import { ArrowLeft, X } from './icons';
@@ -49,6 +60,12 @@ function scrolled(from: Element, sheet: Element): boolean {
     return sheet.scrollTop > 0;
 }
 
+/** The sheet moves by itself again, from where the finger left it. */
+function letGo(sheet: HTMLElement): void {
+    sheet.classList.remove('is-dragging');
+    sheet.style.transform = '';
+}
+
 /**
  * A modal on the native <dialog> element. showModal() makes the rest of the
  * page inert, so focus stays inside; Escape closes it; focus goes back to
@@ -70,7 +87,15 @@ export function Dialog({
 }: DialogProps) {
     const ref = useRef<HTMLDialogElement>(null);
     const returnTo = useRef<HTMLElement | null>(null);
-    const swipe = useRef<{ x: number; y: number; at: number; dy: number; dragging: boolean } | null>(null);
+    /** `from` is where the sheet was when the finger took it, which can be halfway through opening. */
+    const swipe = useRef<{
+        x: number;
+        y: number;
+        at: number;
+        from: number;
+        dy: number;
+        dragging: boolean;
+    } | null>(null);
     const heading = useRef<HTMLHeadingElement>(null);
     const titleId = useId();
     const descriptionId = useId();
@@ -79,6 +104,18 @@ export function Dialog({
         useCallback(() => isNextStep(ref.current), []),
         () => false,
     );
+
+    // Before any other dialog opens in the same step, which then remembers the place that got focus back.
+    useLayoutEffect(() => {
+        const dialog = ref.current;
+        if (open || !dialog?.open) return;
+        leaveDialog(dialog);
+        // It can close under the finger, whose touchend is lost when what it touched is gone.
+        swipe.current = null;
+        letGo(dialog);
+        dialog.close();
+        returnFocus(returnTo.current);
+    }, [open]);
 
     useEffect(() => {
         const dialog = ref.current;
@@ -94,10 +131,6 @@ export function Dialog({
             const first =
                 dialog.querySelector<HTMLElement>('[data-autofocus]') ?? (closeButton ? heading.current : null);
             first?.focus({ preventScroll: true });
-        } else if (!open && dialog.open) {
-            leaveDialog(dialog);
-            dialog.close();
-            returnFocus(returnTo.current);
         }
     }, [open, closeButton]);
 
@@ -112,7 +145,7 @@ export function Dialog({
         };
     }, []);
 
-    // After the effect above: the native dialog closes and gives focus back first, then this lets it leave.
+    // After the effects above: the native dialog closes and gives focus back first, then this lets it leave.
     const content = useSurface(
         ref,
         open && (
@@ -189,7 +222,7 @@ export function Dialog({
                     !(event.target instanceof Element && scrolled(event.target, event.currentTarget)) &&
                     !locked &&
                     window.matchMedia('(width < 1024px)').matches
-                        ? { x: touch.clientX, y: touch.clientY, at: event.timeStamp, dy: 0, dragging: false }
+                        ? { x: touch.clientX, y: touch.clientY, at: event.timeStamp, from: 0, dy: 0, dragging: false }
                         : null;
             }}
             onTouchMove={(event) => {
@@ -206,11 +239,13 @@ export function Dialog({
                         return;
                     }
                     start.dragging = true;
+                    start.from = shownDown(event.currentTarget);
                     event.currentTarget.classList.add('is-dragging');
                 }
                 start.dy = dy;
                 // Past the top it moves less the further it goes (friction, not a wall).
-                const offset = dy >= 0 ? dy : -Math.sqrt(-dy) * 2;
+                const pulled = start.from + dy;
+                const offset = pulled >= 0 ? pulled : -Math.sqrt(-pulled) * 2;
                 event.currentTarget.style.transform = `translateY(${offset}px)`;
             }}
             onTouchEnd={(event) => {
@@ -218,16 +253,14 @@ export function Dialog({
                 swipe.current = null;
                 if (!start?.dragging) return;
                 const sheet = event.currentTarget;
-                sheet.classList.remove('is-dragging');
-                sheet.style.transform = '';
+                letGo(sheet);
                 // A quick flick is enough; a slow pull must pass a quarter of the sheet.
                 const velocity = start.dy / Math.max(1, event.timeStamp - start.at);
                 if (!locked && (start.dy > sheet.offsetHeight * 0.25 || (start.dy > 12 && velocity > 0.11))) onClose();
             }}
             onTouchCancel={(event) => {
                 swipe.current = null;
-                event.currentTarget.classList.remove('is-dragging');
-                event.currentTarget.style.transform = '';
+                letGo(event.currentTarget);
             }}
             onClick={(event) => {
                 if (event.target === event.currentTarget && !locked) {

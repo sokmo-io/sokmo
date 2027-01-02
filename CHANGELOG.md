@@ -7,6 +7,11 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**Sheets and messages follow your finger at once.** On a phone you can take a sheet while it still opens, or a message
+while it slides back, and it goes on from where it is instead of jumping. The dialogs for the branch, the health path,
+the main domain and PHP now close as smoothly as the others
+([#1435](https://github.com/sokmo-io/sokmo/issues/1435)).
+
 **See what happened to a push.** Did you push, and no deploy came? The Deployments page of a site now lists the last
 pushes from GitHub, and one sentence says why a push started nothing. For example: "This push went to next. The site
 deploys main." ([#1392](https://github.com/sokmo-io/sokmo/issues/1392)).

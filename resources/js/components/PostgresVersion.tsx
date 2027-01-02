@@ -48,7 +48,7 @@ export function PostgresVersion({
                     <ChevronDown
                         size={16}
                         aria-hidden="true"
-                        className="shrink-0 text-fg-muted transition-transform duration-[160ms] group-open:rotate-180"
+                        className="ui-chevron shrink-0 text-fg-muted group-open:rotate-180"
                     />
                 </summary>
                 <div className="grid gap-2 border-t border-line-muted p-1 pt-2">
