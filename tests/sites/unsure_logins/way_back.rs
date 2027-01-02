@@ -486,6 +486,69 @@ async fn a_database_server_that_is_not_ready_is_not_asked(app: Application) -> l
     Ok(())
 }
 
+#[laravel::test(app = support::single_health_attempt)]
+async fn an_indirect_address_cannot_close_the_login_it_may_still_use(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    let login = database_server(&FakeRemote::new().install(&app));
+    let shop = Box::pin(at_home(&app, false)).await?;
+    let mut site = Site::find_or_fail(shop.site.id).await?;
+    let file = format!("OTHER={}\n{}", address(&site), site.environment.as_deref().unwrap());
+    update!(site { environment: file }).await?;
+    refused(&app, &shop, "${OTHER}", "Write the whole address in DATABASE_URL").await;
+    assert!(can_sign_in(&login));
+    Ok(())
+}
+
+#[laravel::test(app = support::single_health_attempt)]
+async fn an_unrelated_edit_leaves_an_unknown_or_literal_address_alone(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    for url in [
+        "${OTHER}",
+        "postgres://shop:$PASS@db.example.com/shop",
+        "'postgres://shop:${PASS}@db.example.com/shop'",
+    ] {
+        let runner = FakeRemote::new().install(&app);
+        database_server(&runner);
+        let shop = Box::pin(at_home(&app, false)).await?;
+        let mut site = Site::find_or_fail(shop.site.id).await?;
+        let file = format!("OTHER={ELSEWHERE}\nDATABASE_URL={url}\n");
+        update!(site {
+            environment: file.clone(),
+            database_login_open: true
+        })
+        .await?;
+        let saved = Box::pin(save(&app, &shop, "COLOR", "green")).await?;
+        assert_eq!(saved.environment.as_deref(), Some(&format!("{file}COLOR=green\n")));
+        assert!(saved.database_login_open && saved.pending_database_url.is_none());
+        assert!(saved.environment_error.is_none());
+        assert!(!runner.keys().iter().any(|key| key == "database.revoke"));
+    }
+    Ok(())
+}
+
+#[laravel::test(app = support::single_health_attempt)]
+async fn retry_of_an_indirect_address_names_the_key_to_fix(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    let login = database_server(&FakeRemote::new().install(&app));
+    let shop = Box::pin(at_home(&app, false)).await?;
+    Box::pin(leave(&app, &shop, &login)).await?;
+    let mut site = Site::find_or_fail(shop.site.id).await?;
+    update!(site {
+        environment: format!("OTHER={ELSEWHERE}\nDATABASE_URL=${{OTHER}}\n"),
+        pending_database_url: Some("${OTHER}".to_owned()),
+    })
+    .await?;
+    let failed = Box::pin(retry(&app, &shop)).await?;
+    assert!(
+        failed
+            .environment_error
+            .unwrap()
+            .contains("Write the whole address in DATABASE_URL")
+    );
+    assert!(failed.database_login_open);
+    Ok(())
+}
+
 /// Nothing tells Sokmo which login to open, so the app does not get the address at all.
 #[laravel::test(app = support::single_health_attempt)]
 async fn an_address_without_the_login_of_sokmo_is_refused(app: Application) -> laravel::Result<()> {

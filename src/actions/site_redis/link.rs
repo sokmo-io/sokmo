@@ -3,7 +3,7 @@
 
 use sokmo_engine::redis;
 
-use super::settings::{App, CLIENT, HOST, PASSWORD, PORT, URL, USERNAME};
+use super::settings::{App, CACHE, CLIENT, HOST, PASSWORD, PORT, QUEUE, SESSIONS, URL, USERNAME};
 use crate::models::{Runtime, environment_key};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,8 +66,10 @@ impl App<'_> {
     pub fn still_leads(&self) -> Vec<&str> {
         let goes: Vec<&str> = self.address_lines().collect();
         let mut keys = Vec::new();
-        if self.link() == Link::Unsure {
-            keys.push(if self.is_set(URL) { URL } else { HOST });
+        match self.link() {
+            Link::Unsure => keys.push(if self.is_set(URL) { URL } else { HOST }),
+            Link::Ours => keys.extend([CACHE, QUEUE, SESSIONS].into_iter().filter(|key| self.unresolved(key))),
+            Link::Elsewhere => {}
         }
         for line in self.environment.lines() {
             let Some(key) = environment_key(line).filter(|key| !goes.contains(key)) else {

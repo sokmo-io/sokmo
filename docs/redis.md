@@ -45,6 +45,8 @@ starts the app again. If the site does not answer afterwards, the old settings g
   where no worker looks for them. When Sokmo cannot tell for sure where your jobs are, the queue stays and the page says why.
   The name of your queue goes along, such as `emails`. If no worker looks at it, the page says so before the move. If your
   settings have a `REDIS_QUEUE_CONNECTION` with a name of your own, take that line out first: only your code knows where it leads.
+  If a PHP queue gets its retry time from another setting, enter the seconds in `DB_QUEUE_RETRY_AFTER` before moving to Redis or
+  `REDIS_QUEUE_RETRY_AFTER` before moving back. A value already set at the destination wins.
 - **Sign-ins** stay in the database. In Redis they are faster, but when Redis is full it can sign people out.
 
 Counters of the cache begin again at the moment it moves, such as how often somebody tried a password. A lock that a job holds
@@ -95,7 +97,8 @@ What you cannot lose belongs in the database.
 ## Take it away
 
 **Remove Redis** asks once more, because everything in it is deleted, also what your code keeps there itself. It is refused while
-jobs wait. Sokmo first writes the settings back, so the app does not look for a Redis that is gone, and then deletes it.
+jobs wait. If the site connects to this Redis and `QUEUE_CONNECTION`, `CACHE_STORE` or `SESSION_DRIVER` refers to another
+key, enter the driver itself on **Environment** first. Sokmo writes the settings back before deleting Redis.
 
 If you wrote its address into another setting of your own, such as `REPORTS_CACHE`, the page names that setting. Take it out first.
 

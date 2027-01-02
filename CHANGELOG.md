@@ -19,6 +19,10 @@ every 15 seconds, goes on when the server answers, and keeps what you typed
 do not answer now. You can choose another or try again later. `list_servers` gives such a server the status
 `unreachable`, and `new_site_refusal` says why a server takes no new site ([#1442](https://github.com/sokmo-io/sokmo/issues/1442)).
 
+**Keep references in site settings.** Changing the main domain preserves the path in `APP_URL`. Editing another
+setting leaves an unreadable `DATABASE_URL` and the old login alone. Before moving a PHP queue, Sokmo asks for
+the retry time if it cannot carry it over ([#1282](https://github.com/sokmo-io/sokmo/issues/1282)).
+
 **The same thing looks the same everywhere.** "Change" is a button with a border on every card, ages are written one
 way, and the names of servers stand in the font for code. "Add a server" and "Add sites" on a project are buttons too
 ([#1443](https://github.com/sokmo-io/sokmo/issues/1443)).

@@ -122,6 +122,10 @@ impl App<'_> {
         value_in(self.environment, key, self.runtime).is_some()
     }
 
+    pub(super) fn unresolved(&self, key: &str) -> bool {
+        value_in(self.environment, key, self.runtime) == Some(None)
+    }
+
     /// Laravel reads some words as nothing, such as `null`.
     pub(super) fn is_set(&self, key: &str) -> bool {
         value_in(self.environment, key, self.runtime).is_some_and(|value| !is_blank(value.as_deref()))
@@ -275,7 +279,7 @@ impl App<'_> {
             .or_else(|| self.queue_blocked(places.queue))
     }
 
-    /// Why the name of the queue cannot go along to the other place. A name that is there already wins.
+    /// The queue name and PHP retry time go along unless the destination has its own.
     pub fn queue_blocked(&self, to_redis: bool) -> Option<&'static str> {
         let (from, to, words) = if to_redis {
             (
@@ -296,7 +300,25 @@ impl App<'_> {
         let goes = self.places().queue != to_redis && (to_redis || self.usual_value(QUEUE) == Some("database"));
         // What a $ means depends on the loader, the quotes and the lines around it. No usual name has one.
         let unsure = || raw_value(self.environment, from, self.runtime).is_some_and(|raw| raw.contains('$'));
-        (goes && !self.is_set(to) && unsure()).then_some(words)
+        if !goes {
+            return None;
+        }
+        if !self.is_set(to) && unsure() {
+            return Some(words);
+        }
+        if self.runtime != Runtime::Php {
+            return None;
+        }
+        if to_redis && !self.is_set(RETRY_REDIS) && self.unresolved(RETRY_DATABASE) {
+            return Some(
+                "DB_QUEUE_RETRY_AFTER has a $ in its line, so Sokmo cannot tell when to retry a job. Enter the number \
+                 of seconds on the Environment page first.",
+            );
+        }
+        (!to_redis && !self.is_set(RETRY_DATABASE) && self.unresolved(RETRY_REDIS)).then_some(
+            "REDIS_QUEUE_RETRY_AFTER has a $ in its line, so Sokmo cannot tell when to retry a job. Enter the number \
+             of seconds on the Environment page first.",
+        )
     }
 
     fn change(&self, key: &'static str, new: Option<String>, why: Option<Why>) -> Setting {
