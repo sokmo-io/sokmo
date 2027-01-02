@@ -641,20 +641,26 @@ const PSQL: [&str; 11] = [
     "-d",
 ];
 
-/// Where a session looks for names, and no limit for a statement. A site chooses both for its own database. It could put
-/// something of its own in the place of what PostgreSQL has, and a short limit ends even the `SET` that would lift it.
-const OWN_SETTINGS: &str = "options='-c search_path=pg_catalog,pg_temp -c statement_timeout=0'";
+/// Where a session looks for names. A site chooses that for its own database, and could put something of its own in the
+/// place of what PostgreSQL has.
+const OWN_NAMES: &str = "-c search_path=pg_catalog,pg_temp";
+/// A site chooses this for its own database too, and a short limit ends even the `SET` that would lift it.
+const OWN_TIME: &str = "-c statement_timeout=0";
 
 /// The database for a `psql` of the superuser. What the connection asks for wins over the settings of a database.
 pub(crate) fn safely(db: &str) -> String {
-    format!("dbname={db} {OWN_SETTINGS}")
+    // No site can change `postgres`. A limit there is the choice of whoever runs the server.
+    if db == "postgres" {
+        return format!("dbname={db} options='{OWN_NAMES}'");
+    }
+    format!("dbname={db} options='{OWN_NAMES} {OWN_TIME}'")
 }
 
 /// Goes on in the same `psql` as this login. A superuser that only takes another role can take its own back, and so
 /// could a function of the site: what a site made is read only after this.
 pub(crate) fn signed_in(port: u16, db: &str, login: &str, password: &str) -> String {
     format!(
-        "\\connect \"host=127.0.0.1 port={port} dbname={db} user={login} password={password} connect_timeout=5 {OWN_SETTINGS}\"\n"
+        "\\connect \"host=127.0.0.1 port={port} dbname={db} user={login} password={password} connect_timeout=5 options='{OWN_NAMES} {OWN_TIME}'\"\n"
     )
 }
 
