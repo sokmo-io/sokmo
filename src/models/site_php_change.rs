@@ -7,13 +7,15 @@ use serde::{Deserialize, Serialize};
 use sokmo_engine::php::extensions::{ExtensionChoice, PhpExtensions};
 use sokmo_engine::php::settings::PhpSettings;
 
-use crate::models::{ChosenExtensions, LineTone, Site};
+use crate::models::{ChosenExtensions, LineTone, Server, Site};
 
 /// One change of a site's PHP version, of its PHP settings, or of its PHP extensions. The server does it as a job of its own.
 #[model]
 pub struct SitePhpChange {
     pub id: u64,
     pub site_id: u64,
+    /// Where this version was installed. Only an older panel leaves it empty.
+    pub server_id: Option<u64>,
     /// Who asked for it.
     pub actor: String,
     pub from_version: String,
@@ -142,8 +144,13 @@ impl SitePhpChange {
         Self::known_names() & moving
     }
 
-    pub(crate) fn known_open() -> Builder<Self> {
-        Self::query().filter(Self::work())
+    pub(crate) fn for_worker() -> Builder<Self> {
+        // A removal follows its own server. One whose server is gone only has to end.
+        let gone = Self::server_id.is_not_in(Server::query().select_column(Server::id));
+        let removal = Self::leftover.is_in(PhpLeftover::MOVING) & (Self::server_id.is_in(Server::known_ids()) | gone);
+        Self::query()
+            .filter(Self::work() & Self::site_id.is_in(Site::work_ids()))
+            .filter(removal | Self::site_id.is_in(Server::site_ids()))
     }
 
     fn unfamiliar() -> Condition {
@@ -154,11 +161,15 @@ impl SitePhpChange {
         (Self::known_names() & Self::state.is_in(PhpChangeState::MOVING)) | Self::unfamiliar()
     }
 
+    pub(crate) fn changed_on(&self, current: u64) -> u64 {
+        self.server_id.unwrap_or(current)
+    }
+
     pub(crate) fn on_server(server_id: u64) -> Builder<Self> {
         let sites = Site::query()
             .filter(Site::server_id.eq(server_id))
             .select_column(Site::id);
-        Self::query().filter(Self::site_id.is_in(sites))
+        Self::query().filter(Self::server_id.eq(server_id) | (Self::server_id.is_null() & Self::site_id.is_in(sites)))
     }
 
     /// The site may need this version long after the server is free.

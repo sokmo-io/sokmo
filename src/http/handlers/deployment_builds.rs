@@ -203,9 +203,9 @@ impl DeploymentBuild {
             None => None,
         };
         let problem = build.problem.as_ref().map(|problem| problem.0.clone());
-        let offer = match &problem {
-            Some(trouble) => offer(trouble, &build, site, Memory::of(build.server_id).await?),
-            None => None,
+        let offer = match (&problem, build.server_id) {
+            (Some(trouble), Some(id)) => offer(trouble, &build, site, Memory::of(id).await?),
+            _ => None,
         };
         let server = Server::find_or_fail(site.server_id).await?;
         let no_such_node = problem.as_ref().and_then(|trouble| trouble.said) == Some(JobProblem::NodeVersion);

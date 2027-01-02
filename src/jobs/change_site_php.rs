@@ -35,7 +35,7 @@ impl ChangeSitePhp {
         if let Some(change) = SitePhpChange::known().find(self.change_id).await?
             && let Some(site) = Site::for_job(change.site_id).await?
         {
-            server_builds::next_on(site.server_id).await;
+            server_builds::next_on(change.changed_on(site.server_id)).await;
         }
         Ok(())
     }

@@ -143,7 +143,8 @@ pub struct SiteBuild {
     pub id: u64,
     pub deployment_id: u64,
     pub site_id: u64,
-    pub server_id: u64,
+    /// Removing the server leaves finished builds with their site.
+    pub server_id: Option<u64>,
     #[default]
     pub state: BuildState,
     pub memory_mib: i32,
@@ -177,6 +178,10 @@ pub struct SiteBuild {
 }
 
 impl SiteBuild {
+    pub(crate) fn open_server_id(&self) -> laravel::Result<u64> {
+        self.server_id.or_abort(500)
+    }
+
     /// An unfamiliar build holds its deploy until the newer panel says it ended.
     pub(crate) fn active() -> Condition {
         Self::state.is_not_in(BuildState::ENDED) & (Self::finished_at.is_null() | Self::state.is_in(BuildState::OPEN))

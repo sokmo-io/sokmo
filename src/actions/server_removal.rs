@@ -12,7 +12,9 @@ use serde_json::json;
 use sokmo_engine::database::DatabaseKind;
 
 use super::{database_programs, kept_databases, open_logins, restores, server_pairs};
-use crate::models::{AuditLog, Droplet, ProvisionStep, Server, ServerRole, ServerStatus, Site, StepStatus, User};
+use crate::models::{
+    AuditLog, Droplet, ProvisionStep, Server, ServerRole, ServerStatus, Site, SiteBuild, StepStatus, User,
+};
 use crate::services::remote::Remote;
 
 const NAMED: usize = 3;
@@ -102,6 +104,7 @@ pub async fn remove(
             check_name(&server, confirmation)?;
         }
 
+        check_builds(&server).await?;
         let count = sites.len();
         let open = Box::pin(forget_except(user, &servers, sites, logins, &missing)).await?;
         let mut meta = (count > 0).then(|| json!({"panel_only": true, "sites": count}));
@@ -188,6 +191,18 @@ async fn check_unreachable(server: &Server, sites: &[Site], confirmation: Option
     check_name(server, confirmation)?;
     if server.switch_holds_work() || super::sites::busy(sites).await? {
         invalid!(server => "Sokmo is still working on this server or its sites. Wait for that to finish, then remove it.");
+    }
+    Ok(())
+}
+
+async fn check_builds(server: &Server) -> laravel::Result<()> {
+    // Also one that only a newer panel knows: without its server nobody could say that it ended.
+    let builds = SiteBuild::open().filter(SiteBuild::server_id.eq(server.id));
+    let moved = Site::query()
+        .filter(Site::server_id.ne(server.id))
+        .filter(Site::id.is_in(builds.select_column(SiteBuild::site_id)));
+    if let Some(domain) = moved.value(Site::domain).await? {
+        invalid!(server => format!("{} still builds {domain}. Wait for it to end, then remove the server.", server.name));
     }
     Ok(())
 }

@@ -372,7 +372,7 @@ async fn place(server: &Server, mut site: Site, want: Want<'_>) -> laravel::Resu
     let build = create!(SiteBuild {
         deployment_id: deployment.id,
         site_id: site.id,
-        server_id: server.id,
+        server_id: Some(server.id),
         memory_mib: memory_limit(&site, frontend).await?,
         without_kept: want.without_kept,
     })
@@ -498,7 +498,7 @@ pub async fn advance(remote: &dyn Remote, github: &GitHub, id: u64) -> laravel::
     let Some(build) = SiteBuild::for_worker().find(id).await? else {
         return Ok(Next::Over);
     };
-    let server = Server::find_or_fail(build.server_id).await?;
+    let server = Server::find_or_fail(build.open_server_id()?).await?;
     let Some(site) = Site::for_job(build.site_id).await? else {
         return newer_deploys::look(remote, &build, &server).await;
     };
@@ -558,25 +558,24 @@ pub async fn waits_for(build: &SiteBuild) -> laravel::Result<Option<SiteBuild>> 
     if build.state != BuildState::Waiting {
         return Ok(None);
     }
-    let runs = SiteBuild::running_on(build.server_id).filter(SiteBuild::id.ne(build.id));
+    let server_id = build.open_server_id()?;
+    let runs = SiteBuild::running_on(server_id).filter(SiteBuild::id.ne(build.id));
     if let Some(runs) = runs.first().await? {
         return Ok(Some(runs));
     }
-    in_line(build.server_id)
-        .filter(SiteBuild::id.lt(build.id))
-        .first()
-        .await
+    in_line(server_id).filter(SiteBuild::id.lt(build.id)).first().await
 }
 
 async fn its_turn(build: &SiteBuild) -> laravel::Result<bool> {
     if waits_for(build).await?.is_some() || site_changes::running(build.site_id).await? {
         return Ok(false);
     }
+    let server_id = build.open_server_id()?;
     let composer = ServerComposer::query()
-        .filter(ServerComposer::server_id.eq(build.server_id) & ServerComposer::changing.is_not_null())
+        .filter(ServerComposer::server_id.eq(server_id) & ServerComposer::changing.is_not_null())
         .exists()
         .await?;
-    Ok(!composer && !SitePhpChange::waiting_on(build.server_id).await?)
+    Ok(!composer && !SitePhpChange::waiting_on(server_id).await?)
 }
 
 /// For a server that takes the connection and then fails at the first question.
@@ -728,7 +727,10 @@ async fn claim(
     let job: Uuid = laravel::str::uuid7();
     let mine = || SiteBuild::query().filter(SiteBuild::id.eq(build.id) & SiteBuild::job_id.eq(job));
     let claimed = db::transaction(async |_| {
-        Server::query().lock_for_update().find_or_fail(build.server_id).await?;
+        Server::query()
+            .lock_for_update()
+            .find_or_fail(build.open_server_id()?)
+            .await?;
         let mut site = Site::for_build().lock_for_update().find_or_fail(build.site_id).await?;
         let mut deployment = Deployment::find_or_fail(build.deployment_id).await?;
         let overtaken = site.next_push.is_some() && of_a_push(&deployment);
@@ -1041,7 +1043,7 @@ async fn note_progress(build: &SiteBuild, job: Uuid, status: &JobStatus) -> lara
         }
         kept_packages::note(&mut build, &report).await?;
         if let Some(composer) = &status.composer {
-            super::server_composers::remember(build.server_id, composer).await?;
+            super::server_composers::remember(build.open_server_id()?, composer).await?;
         }
         let now = laravel::now().timestamp();
         for mut step in build_steps(build.deployment_id).await? {
@@ -1349,7 +1351,7 @@ async fn close(id: u64, of: Of, end: End) -> laravel::Result<Option<Ended>> {
         .await?;
         Ok(Some(Ended {
             site_id: site.id,
-            server_id: build.server_id,
+            server_id: build.open_server_id()?,
             deployment_id: deployment.id,
             reason,
         }))
@@ -1463,7 +1465,7 @@ pub async fn stop(remote: &dyn Remote, user: &User, deployment: &Deployment) -> 
         };
         let mut packed = None;
         if let Some(job) = build.job_id {
-            let server = Server::find_or_fail(build.server_id).await?;
+            let server = Server::find_or_fail(build.open_server_id()?).await?;
             let stopped = match remote.connect(&server).await {
                 Ok(connection) => stop_there(&connection, &build, &user.name)
                     .await

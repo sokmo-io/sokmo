@@ -109,6 +109,8 @@ it('offers to remove what a failed change left, and starts it with one press', (
     const { php, text } = news({ state: 'offered', error: null });
     expect(text).toContain('PHP 8.5 is still on web-1, and nothing uses it.');
     expect(phpWorks(php)).toBe(false);
+    // The site can be on another server by now.
+    expect(news({ state: 'offered', error: null, server: 'web-0' }).text).toContain('PHP 8.5 is still on web-0');
     act(() => button()!.click());
     expect(remove).toHaveBeenCalledTimes(1);
     expect(remove.mock.calls[0]![0]).toBe('/sites/shop/php-leftover');

@@ -4,6 +4,7 @@
 mod support;
 
 mod build_files;
+mod build_history;
 mod build_settings;
 mod build_workflows;
 mod deadline;
