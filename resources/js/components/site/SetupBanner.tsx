@@ -118,7 +118,7 @@ export function SetupBanner({
         <Card
             as="section"
             aria-labelledby="site-setup-title"
-            tone={failed ? 'danger' : 'subtle'}
+            tone={failed ? 'danger' : 'default'}
             className="flex items-start gap-3 px-4 py-3.5"
         >
             <div className="flex min-w-0 flex-1 flex-col gap-2" aria-live="polite">

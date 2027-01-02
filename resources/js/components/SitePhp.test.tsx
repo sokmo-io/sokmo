@@ -63,7 +63,10 @@ it('marks the versions that the app does not accept, and does not choose one of 
     expect(submit().disabled).toBe(true);
     act(() => radio('8.6').click());
     expect(submit().disabled).toBe(false);
-    expect(submit().textContent).toContain('Try PHP 8.6');
+    expect(submit().textContent).toContain('Change to PHP 8.6');
+    // Both ends are told before the press.
+    expect(document.body.textContent).toContain('It worksThe site moves to PHP 8.6');
+    expect(document.body.textContent).toContain(`It does not workThe site stays on PHP ${php.version}`);
 });
 
 it('offers every version when the repository cannot be read', async () => {

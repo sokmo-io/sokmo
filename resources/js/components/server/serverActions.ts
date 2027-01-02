@@ -31,7 +31,7 @@ export function serverActions(page: ServerShowPageProps, hasOthers: boolean) {
             : tab === 'databases'
               ? { label: 'Add a database', icon: 'database' as const, href: newDatabaseHref(server) }
               : sites.length > 0 && (tab === 'overview' || tab === 'sites')
-                ? { label: 'Add a site', icon: 'site' as const, href: `/sites/create?server=${server.id}` }
+                ? { label: 'Create a site', icon: 'site' as const, href: `/sites/create?server=${server.id}` }
                 : null;
     return { ready, available, shared, whole, addsProgram, add };
 }

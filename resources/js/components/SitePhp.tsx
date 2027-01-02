@@ -11,6 +11,7 @@ import { Icon } from '@/components/Icon';
 import { PartMark } from '@/components/icons/Chips';
 import { OutputLines } from '@/components/OutputLines';
 import { StatusPill } from '@/components/Badge';
+import { PhpSteps } from '@/components/php/PhpSteps';
 import { useLookup } from '@/components/SiteSource';
 import { StateLine } from '@/components/StateLine';
 import { VersionList } from '@/components/VersionList';
@@ -90,7 +91,7 @@ export function PhpNews({ php, site, canManage }: { php: SitePhp; site: SiteDeta
                         </p>
                     </div>
                     {!change.settings && !change.extensions && (
-                        <PhpPicture site={site.name} from={change.from} to={change.to} tag="Being tried" />
+                        <PhpPicture site={site.name} from={change.from} to={change.to} tag="Being checked" />
                     )}
                     <OutputLines lines={change.log} live />
                 </Card>
@@ -217,7 +218,7 @@ export function PhpPicture({ site, from, to, tag }: { site: string; from: string
             role="group"
             aria-label={
                 to
-                    ? `${site} runs PHP ${from}. PHP ${to} is tried beside it before the site moves.`
+                    ? `${site} runs PHP ${from}. PHP ${to} is checked beside it before the site moves.`
                     : `${site} runs PHP ${from}.`
             }
             className="grid grid-cols-[minmax(4rem,6rem)_1.5rem_minmax(0,1fr)] sm:grid-cols-[minmax(6rem,10rem)_3rem_minmax(0,1fr)]"
@@ -316,7 +317,7 @@ export function ChangePhp({
             locked={form.processing}
             size="lg"
             title="Change the PHP version"
-            description={`Sokmo tries the new version beside the running site. The site moves only when ${site.health_path} answers, and otherwise stays on PHP ${php.version}.`}
+            description={`The site stays on PHP ${php.version} until the new version works.`}
         >
             <form noValidate onSubmit={submit} className="flex flex-col gap-4 text-[12.5px]">
                 <VersionList
@@ -341,18 +342,19 @@ export function ChangePhp({
                     {accepted.loading
                         ? 'Reading which versions your app accepts…'
                         : accepted.error
-                          ? 'Sokmo could not read which versions your app accepts. The trial tells.'
+                          ? 'Sokmo could not read which versions your app accepts. The check will show it.'
                           : none
                             ? 'Your app accepts no other version yet. Change composer.json or update the package, then deploy.'
                             : 'Read from composer.json and composer.lock of the live release.'}
                 </p>
-                <PhpPicture site={site.name} from={php.version} to={chosen?.version ?? null} tag="Tried first" />
+                <PhpSteps
+                    from={php.version}
+                    to={chosen?.version}
+                    installed={chosen?.installed}
+                    server={site.server_name ?? 'the server'}
+                    path={site.health_path}
+                />
                 <ul className="flex list-disc flex-col gap-1 pl-4 leading-relaxed text-fg-2 marker:text-fg-subtle">
-                    <li>
-                        {chosen?.installed
-                            ? `${site.server_name} has PHP ${chosen.version}, so this takes a few seconds.`
-                            : `If ${site.server_name} does not have the version yet, Sokmo installs it first. That takes about a minute.`}
-                    </li>
                     {extensions.length > 0 && (
                         <li>
                             {extensions.length > 1 ? 'Its extensions come' : 'Its extension comes'} along:{' '}
@@ -367,7 +369,7 @@ export function ChangePhp({
                 <FormAlert messages={[errors.version]} />
                 <ActionBar cancel={close} busy={form.processing}>
                     <Button type="submit" disabled={!chosen} loading={form.processing} loadingText="Starting">
-                        {chosen ? `Try PHP ${chosen.version}` : 'Choose a version'}
+                        {chosen ? `Change to PHP ${chosen.version}` : 'Choose a version'}
                     </Button>
                 </ActionBar>
             </form>

@@ -460,9 +460,9 @@ function ChangeHealthPath({ site, close }: { site: SiteDetail; close: () => void
                         type="submit"
                         disabled={form.data.health_path.trim() === site.health_path}
                         loading={form.processing}
-                        loadingText={live ? 'Trying' : 'Saving'}
+                        loadingText={live ? 'Checking' : 'Saving'}
                     >
-                        {errors.unanswered ? 'Retry' : live ? 'Try and save' : 'Save'}
+                        {errors.unanswered ? 'Retry' : live ? 'Check and save' : 'Save'}
                     </Button>
                 </ActionBar>
             </form>

@@ -69,7 +69,12 @@ export function Places({ page, now, site, canManage, locked, down, quiet }: Prop
                 options={[at, other].map((keeper) => ({
                     value: keeper.name,
                     label: keeper.name,
-                    icon: <KeeperMark keeper={keeper} size={16} />,
+                    icon: (
+                        // The logo of MySQL is wider than the others, and the names stand under each other.
+                        <span className="grid min-w-6 place-items-center">
+                            <KeeperMark keeper={keeper} size={16} />
+                        </span>
+                    ),
                 }))}
                 onChange={(name) => name !== at.name && ask(place)}
             />
@@ -78,7 +83,7 @@ export function Places({ page, now, site, canManage, locked, down, quiet }: Prop
     const ready = !page.places.queue && news?.moves && canManage && page.connected && !page.agent && !down;
     return (
         <Card as="section" aria-labelledby="redis-places" className="flex flex-col">
-            <CardHeader id="redis-places" title={`Where ${site.name} keeps data`} icon="layers" />
+            <CardHeader id="redis-places" title={`Where ${site.name} keeps data`} icon="redis" />
             <ul className="flex flex-1 flex-col divide-y divide-line-muted border-t border-line-muted">
                 <Row icon={Bolt} place="cache" control={choice('cache')}>
                     Saved answers help pages load faster.

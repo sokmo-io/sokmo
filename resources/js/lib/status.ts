@@ -62,6 +62,7 @@ export type IconName =
     | 'pause'
     | 'pending'
     | 'php'
+    | 'redis'
     | 'price'
     | 'refresh'
     | 'build'

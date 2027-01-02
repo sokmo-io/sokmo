@@ -75,7 +75,7 @@ const parts: Record<SiteTab, Part> = {
     },
     redis: {
         label: 'Redis',
-        icon: 'layers',
+        icon: 'redis',
         about: 'Fast memory for the cache and what your code keeps',
         finds: 'valkey cache memory session lock limit',
         asks: ['redis', 'redis_change', 'ssh_access'],

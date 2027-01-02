@@ -157,7 +157,7 @@ it('suggests a number of processes when it is too much, and sends only what was 
     expect(text()).not.toContain('too much for');
     press('Review and save');
     expect(text()).toContain('Visitors get them only when /up answers.');
-    press('Try and save');
+    press('Check and save');
     expect(put).toHaveBeenCalledTimes(1);
     expect(put.mock.calls[0]!.slice(0, 2)).toEqual(['/sites/shop/php-settings', { memory: 192, processes: 14 }]);
     const options = put.mock.calls[0]![2];
@@ -169,13 +169,13 @@ it('brings back the old values and the defaults', () => {
     show({ chosen: { memory: 256 }, before: { settings: { seconds: 60 }, actor: 'Sam', at: null } });
     press('Bring back');
     press('Review and save');
-    press('Try and save');
+    press('Check and save');
     expect(put.mock.calls[0]![1]).toEqual({ seconds: 60 });
     act(() => root.render(null));
     show({ chosen: { memory: 256 } });
     press('All back to default');
     press('Review and save');
-    press('Try and save');
+    press('Check and save');
     expect(put.mock.calls[1]![1]).toEqual({});
 });
 
@@ -227,7 +227,7 @@ it('blocks system commands only after it said what stops', () => {
     expect(text()).toContain('was off');
     press('Review and save');
     expect(text()).toContain('Web pages lose exec, proc_open.');
-    press('Try and save');
+    press('Check and save');
     expect(put.mock.calls[0]![1]).toEqual({ block_commands: true });
 });
 
@@ -248,7 +248,7 @@ it('keeps the other settings closed, and finds them by both names', () => {
     press('More: Files in one upload');
     flip(1);
     press('Review and save');
-    press('Try and save');
+    press('Check and save');
     expect(put.mock.calls[0]![1]).toEqual({ more: { max_file_uploads: 30 } });
 });
 
@@ -265,7 +265,7 @@ it('has the most memory a request may ask for only where PHP has it', () => {
     expect(text()).toContain(
         'No page gets more than 256 MB. One that asks for more keeps 128 MB, and can get an error.',
     );
-    press('Try and save');
+    press('Check and save');
     expect(put.mock.calls[0]![1]).toEqual({ max_memory: 256, processes: 10 });
 });
 
@@ -293,15 +293,15 @@ it('says that a reload cuts off a request after 10 seconds', () => {
     expect(text()).toContain('Requests may finish for up to 10 seconds. Longer ones are cut off.');
 });
 
-it('takes the limit for background work away, and tries what comes with it', () => {
+it('takes the limit for background work away, and checks what comes with it', () => {
     show({ chosen: { job_memory: 128 } });
     press('Less: Memory for one job');
     press('More: Time');
     press('Review and save');
-    expect(text()).toContain('Sokmo tries them beside the running site first');
+    expect(text()).toContain('Sokmo checks them beside the running site first');
     expect(text()).toContain('The workers finish their jobs');
     expect(text()).not.toContain('is stopped');
-    press('Try and save');
+    press('Check and save');
     expect(put.mock.calls[0]![1]).toEqual({ seconds: 40 });
 });
 
@@ -323,7 +323,7 @@ it('says what was really used beside each value', () => {
     show({ used });
     expect(text()).toContain('62 of 128 MB for the largest page');
     expect(text()).toContain('5 of 16 busy at once');
-    expect(text()).toContain('1.2 of 30 s of work. The slowest took 4.2 s with waiting');
+    expect(text()).toContain('1.2 of 30 s of work. The slowest took 4.2 s with waiting.');
     expect(text()).toContain('At most 5 of them were busy at once, 4 running now.');
     // Nothing is known about uploads yet, so the row still says what the value does.
     expect(text()).toContain('most since');
@@ -338,9 +338,9 @@ it('names the worst limit that visitors ran into, and sets values that help', ()
     expect(text()).toContain('1 form lost fields');
     expect(text()).not.toContain('had more fields than PHP reads');
     press('Set to 192');
-    expect(text()).toContain('Save the new value to try it');
+    expect(text()).toContain('Save the new value to use it');
     press('Review and save');
-    press('Try and save');
+    press('Check and save');
     expect(put.mock.calls[0]![1]).toEqual({ memory: 192, processes: 14 });
 
     // A change after the last hit makes it old news.
@@ -395,9 +395,9 @@ it('suggests a limit when the app gives its pages more memory by itself', () => 
     expect(text()).not.toContain('400 of 128 MB');
     expect(text()).toContain('Fits with 128 MB for each, but the app gave a page more');
     press('Set to 512');
-    expect(text()).toContain('Save the new value to try it');
+    expect(text()).toContain('Save the new value to use it');
     press('Review and save');
-    press('Try and save');
+    press('Check and save');
     expect(put.mock.calls[0]![1]).toEqual({ memory: 512, max_memory: 512, processes: 5 });
 
     // Older PHP has no such limit, and one that is there needs no suggestion.

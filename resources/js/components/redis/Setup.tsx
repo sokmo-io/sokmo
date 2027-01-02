@@ -10,8 +10,7 @@ import { Plus, User, Worker } from '@/components/icons';
 import { sshCommand } from '@/components/Ident';
 import { FixDialog } from '@/components/server/FixDialog';
 import { Skeleton } from '@/components/Skeleton';
-import { StepIcon, type StepState } from '@/components/Steps';
-import { tile } from '@/components/Tile';
+import { StepRow } from '@/components/StepRow';
 import { cn } from '@/lib/cn';
 import {
     cannot,
@@ -132,51 +131,20 @@ function Steps({ page, change, now, site, canManage, waits }: Props) {
                 icon="server"
             />
             <ol className="flex-1 border-t border-line-muted p-4">
-                <Step icon="memory" state={states?.[0]} title="Sokmo installs Redis">
+                <StepRow icon="memory" state={states?.[0]} title="Sokmo installs Redis">
                     {limit ? `It sets a ${limit} MB limit for this server.` : 'It sets a limit that fits this server.'}
-                </Step>
-                <Step icon="settings" state={states?.[1]} title="Sokmo fills in the app settings">
+                </StepRow>
+                <StepRow icon="settings" state={states?.[1]} title="Sokmo fills in the app settings">
                     You don’t need to type anything.
-                </Step>
-                <Step icon="refresh" state={states?.[2]} title="Sokmo restarts the app processes" last>
+                </StepRow>
+                <StepRow icon="refresh" state={states?.[2]} title="Sokmo restarts the app processes" last>
                     {page.ran
                         ? `${moves ? `Redis takes over the ${moves} right away.` : 'Your app can use Redis then.'} It starts empty.`
                         : 'Your app does not run yet, so its first deploy does this.'}
-                </Step>
+                </StepRow>
             </ol>
             <Foot {...{ page, change, now, site, canManage, waits }} working={states !== null} />
         </Card>
-    );
-}
-
-function Step({
-    icon,
-    title,
-    state,
-    last = false,
-    children,
-}: {
-    icon: IconSource;
-    title: string;
-    /** Only while the setup runs. */
-    state?: StepState;
-    last?: boolean;
-    children: ReactNode;
-}) {
-    return (
-        <li className={cn('relative flex gap-3', !last && 'pb-5')} aria-current={state === 'running' || undefined}>
-            {!last && <i aria-hidden="true" className="absolute top-9 bottom-0 left-[17.5px] border-l border-line" />}
-            <span
-                aria-hidden="true"
-                className={cn(tile.md, 'border border-line bg-raised text-fg-2', state === 'pending' && 'opacity-60')}
-            >
-                {state && state !== 'pending' ? <StepIcon state={state} size={16} /> : <Icon name={icon} size={18} />}
-            </span>
-            <div className="min-w-0">
-                <h3 className="text-[13px] leading-[18px] font-medium text-fg">{title}</h3>
-                <p className="text-[12.5px] leading-[18px] text-pretty text-fg-muted">{children}</p>
-            </div>
-        </li>
     );
 }
 

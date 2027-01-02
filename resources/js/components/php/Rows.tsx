@@ -159,7 +159,7 @@ export function PhoneRow(row: NumberRow) {
                             <code className="[overflow-wrap:anywhere]">{ini}</code>
                             {room && (
                                 <span className={cn(tooMuch && 'text-attention-fg')}>
-                                    fits up to <span className="nums">{room}</span>
+                                    Fits up to <span className="nums">{room}</span>
                                 </span>
                             )}
                         </p>
@@ -229,7 +229,7 @@ function WideRow(row: NumberRow) {
                 <span>{happened ?? children}</span>
                 {room && (
                     <span className={cn('whitespace-nowrap', tooMuch && 'text-attention-fg')}>
-                        fits up to <span className="nums">{room}</span>
+                        Fits up to <span className="nums">{room}</span>
                     </span>
                 )}
             </span>

@@ -35,6 +35,7 @@ import { useUrlState } from '@/hooks/useUrlState';
 import { useRoomy } from '@/hooks/useWide';
 import { countGroups, covered, groupMark, groupOf, nightsOf, siteGroups, type SiteGroup } from '@/lib/backups';
 import { cn } from '@/lib/cn';
+import { chosen } from '@/components/Segmented';
 import { compareText, formatBytes, formatNumber, plural } from '@/lib/format';
 import { firstDay, firstUnfinished } from '@/lib/safety';
 import { searchSites } from '@/lib/siteSearch';
@@ -337,7 +338,7 @@ export function SitesView({
                                             className={cn(
                                                 'flex h-[26px] shrink-0 items-center gap-1.5 rounded-knob px-2 text-[12px] whitespace-nowrap transition-colors duration-100 max-lg:min-w-11! max-lg:justify-center pointer-coarse:h-[30px]',
                                                 chosenState === value
-                                                    ? 'bg-raised font-medium text-fg shadow-[0_0_0_1px_var(--color-line-strong)]'
+                                                    ? cn('font-medium', chosen)
                                                     : 'text-fg-muted hover:bg-hover hover:text-fg',
                                             )}
                                         >

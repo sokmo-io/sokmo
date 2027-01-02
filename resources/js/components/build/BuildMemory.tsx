@@ -62,7 +62,7 @@ export function BuildMemory({
                 )}
                 {free_mib !== null && (
                     <span className="ml-auto">
-                        fits up to <span className="nums">{formatMib(free_mib)}</span>
+                        Fits up to <span className="nums">{formatMib(free_mib)}</span>
                     </span>
                 )}
             </p>
