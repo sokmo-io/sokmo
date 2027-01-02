@@ -71,6 +71,19 @@ pub fn choices() -> serde_json::Value {
     json!({ "suggested": PhpVersion::SUGGESTED, "choices": choices })
 }
 
+/// How an agent that is too old gets newer, for the end of the sentence that says so. The nightly updates of the
+/// server bring it. Its Updates page says when something stops them, and has the command.
+pub(super) fn how_the_agent_comes(server: &Server) -> &'static str {
+    if server.on_agent() {
+        "Servers install a new agent by themselves within a day of its release. If this one did not, see Updates on \
+         its server page."
+    } else if server.known_status() == ServerStatus::Ready {
+        "It still works over root. Switch it to the Sokmo agent on its server page first."
+    } else {
+        "It gets the newest agent while Sokmo sets it up."
+    }
+}
+
 /// Why this server cannot run what needs `minimum` of its agent. `what` begins the sentence.
 pub(super) fn agent_refusal(server: &Server, what: &str, minimum: AgentVersion) -> Option<String> {
     let name = &server.name;
@@ -87,9 +100,11 @@ pub(super) fn agent_refusal(server: &Server, what: &str, minimum: AgentVersion) 
     let has = parse_version(&format!("sokmo-agent {}", server.agent_version.as_deref()?))?;
     (has < minimum).then(|| {
         format!(
-            "{what} sokmo-agent {major}.{minor}.{patch} or later, and {name} has {}.{}.{}. Servers install a new agent \
-             by themselves within a day of its release.",
-            has.0, has.1, has.2
+            "{what} sokmo-agent {major}.{minor}.{patch} or later, and {name} has {}.{}.{}. {}",
+            has.0,
+            has.1,
+            has.2,
+            how_the_agent_comes(server)
         )
     })
 }

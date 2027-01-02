@@ -9,6 +9,7 @@ use sokmo_engine::build::{BUILD_AGENT, INSTALL, LEAST_MEMORY, is_command, is_sig
 use super::build_memory::Memory;
 use super::frontend_choice::{self, FrontendChanges};
 use super::log_sources;
+use super::php_versions::how_the_agent_comes;
 use super::server_builds;
 use crate::models::{AuditLog, BuildCommands, BuildsOn, FoundFrontend, Runtime, Server, Site, User};
 use crate::services::github::GitHub;
@@ -92,8 +93,9 @@ fn decide(
     {
         let (major, minor, patch) = BUILD_AGENT;
         invalid!(build => format!(
-            "{} needs sokmo-agent {major}.{minor}.{patch} to run your own command. Update it on the server page.",
-            server.name
+            "{} needs sokmo-agent {major}.{minor}.{patch} to run your own command. {}",
+            server.name,
+            how_the_agent_comes(server)
         ));
     }
     for (is_new, name) in [

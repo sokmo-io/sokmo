@@ -61,7 +61,9 @@ function BranchField({ site }: { site: NewSite }) {
                                 ? 'Loading branches…'
                                 : branches.data?.branches.length
                                   ? 'Choose a branch'
-                                  : 'No branches'
+                                  : branches.error
+                                    ? 'Could not load branches'
+                                    : 'No branches'
                         }
                         searchPlaceholder="Find a branch"
                         searchable={(branches.data?.branches.length ?? 0) > 1}

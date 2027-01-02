@@ -84,7 +84,7 @@ pub mod checks {
                 (
                     "error",
                     format!(
-                        "{server} needs sokmo-agent {major}.{minor}.{patch} or later to check this login. Update the agent on the server page."
+                        "{server} needs sokmo-agent {major}.{minor}.{patch} or later to check this login. See Updates on its server page."
                     ),
                 )
             }

@@ -1,4 +1,4 @@
-import type { ComponentProps } from 'react';
+import { useId, type ComponentProps } from 'react';
 
 import { ActionBar } from '@/components/ActionBar';
 import { NewSiteBuild } from '@/components/build/NewSiteBuild';
@@ -17,9 +17,20 @@ import { isReady } from '@/lib/newSite';
 import { PageHeader } from '@/components/PageHeader';
 import type { SiteCreatePageProps } from '@/types/pages';
 
+/** What is missing before the site can be made. Nothing while an answer is on its way. */
+function notYet({ start, reading: { branches, hasBranch } }: NewSite): string | null {
+    if (branches.error) return 'Sokmo could not load the branches from GitHub. Use “Try again” under Branch.';
+    if (branches.data && !branches.data.branches.length)
+        return 'This repository has no branch yet. Push your first commit.';
+    if (branches.data && !hasBranch) return 'Choose a branch first.';
+    return start.ready.length ? null : 'None of your servers is ready yet.';
+}
+
 function NewSiteForm({ site, page }: { site: NewSite; page: SiteCreatePageProps }) {
     const { form, stopped, builds_on, server, start, reading } = site;
     const { source } = reading;
+    const missing = notYet(site);
+    const missingId = useId();
     return (
         // Below its second column the cards of the side stand beside each other under the database, and the buttons
         // come last.
@@ -38,7 +49,7 @@ function NewSiteForm({ site, page }: { site: NewSite; page: SiteCreatePageProps 
                         hidesDatabaseServers={Boolean(page.has_database_servers)}
                     />
                 )}
-                {!stopped && builds_on && (
+                {!stopped && builds_on && server && (
                     <NewSiteBuild
                         className="max-xl:order-2"
                         value={builds_on}
@@ -50,8 +61,8 @@ function NewSiteForm({ site, page }: { site: NewSite; page: SiteCreatePageProps 
                         hasFile={source.data?.workflow === true}
                         buildsBranch={source.data?.builds_branch}
                         branch={form.data.branch}
-                        server={server?.name}
-                        composer={server?.composer}
+                        server={server.name}
+                        composer={server.composer}
                         error={form.errors.builds_on}
                     />
                 )}
@@ -65,6 +76,11 @@ function NewSiteForm({ site, page }: { site: NewSite; page: SiteCreatePageProps 
             <NewSiteAside site={site} />
             {!stopped && (
                 <div className="max-xl:order-6 max-xl:col-span-full max-sm:[&_.action-bar>*]:flex-1!">
+                    {missing && (
+                        <p id={missingId} className="mb-2 text-[12.5px] text-pretty text-fg-muted sm:text-right">
+                            {missing}
+                        </p>
+                    )}
                     <ActionBar cancel={start.cancel} busy={form.processing}>
                         <Button
                             type="submit"
@@ -73,6 +89,7 @@ function NewSiteForm({ site, page }: { site: NewSite; page: SiteCreatePageProps 
                             disabled={!reading.hasBranch || reading.waiting || !start.ready.length}
                             loading={form.processing}
                             loadingText="Creating"
+                            aria-describedby={missing ? missingId : undefined}
                         >
                             Create site
                         </Button>

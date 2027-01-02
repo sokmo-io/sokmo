@@ -364,7 +364,7 @@ async fn checking_again_explains_an_old_agent_then_confirms_the_login_and_record
         told["error"]
             .as_str()
             .unwrap()
-            .contains("Update the agent on the server page.")
+            .contains("See Updates on its server page.")
     );
     assert_eq!(rows(&shop, &app).await[0]["problem"], "unconfirmed");
     runner
