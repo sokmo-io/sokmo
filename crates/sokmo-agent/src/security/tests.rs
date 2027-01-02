@@ -475,6 +475,7 @@ fn record(id: u64) -> Record {
         site,
         installed: BTreeMap::new(),
         coming: BTreeMap::new(),
+        asleep: false,
     }
 }
 

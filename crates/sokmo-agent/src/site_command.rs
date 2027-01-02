@@ -12,6 +12,8 @@ pub(super) enum SiteCommand<'a> {
     Keys(&'a str),
     Ca(&'a str, DatabaseKind),
     Remove(&'a str, bool),
+    Sleep(&'a str),
+    Wake(&'a str),
     Release(&'a str, &'a str, &'a str),
     Command(&'a str, &'a str),
     Try(&'a str, &'a str, &'a str),
@@ -78,7 +80,9 @@ impl SiteCommand<'_> {
             Follow(..) | BadFollow => None,
             Remove(..) | BadRemove(..) => Some(REMOVAL_LIMIT),
             Diagnose(..) | BadDiagnosis | Look(..) | Answer(..) | Apply | Removal(..) | Owner(..) | Keys(..)
-            | Ca(..) | Release(..) | Command(..) | Try(..) | Unit(..) | Journal(..) => Some(LIMIT),
+            | Ca(..) | Sleep(..) | Wake(..) | Release(..) | Command(..) | Try(..) | Unit(..) | Journal(..) => {
+                Some(LIMIT)
+            }
         }
     }
 
@@ -97,7 +101,9 @@ impl SiteCommand<'_> {
                 }
             },
             Diagnose(..) | BadDiagnosis | Look(..) | Answer(..) | Apply | Removal(..) | Owner(..) | Keys(..)
-            | Ca(..) | Remove(..) | Journal(..) | Follow(..) | BadRemove(..) | BadFollow => Preparation::None,
+            | Ca(..) | Sleep(..) | Wake(..) | Remove(..) | Journal(..) | Follow(..) | BadRemove(..) | BadFollow => {
+                Preparation::None
+            }
         }
     }
 
@@ -116,6 +122,8 @@ impl SiteCommand<'_> {
             | BadFollow => None,
             Unit(id, Verb::Start | Verb::Stop | Verb::Restart | Verb::Reload | Verb::Refresh | Verb::Unknown(_), _)
             | Remove(id, _)
+            | Sleep(id)
+            | Wake(id)
             | BadRemove(Some(id))
             | Release(id, ..)
             | Try(id, ..)
@@ -145,16 +153,22 @@ impl SiteCommand<'_> {
             "Database server operation required"
         );
         prepare_registry()?;
+        self.on_site(&System, owner, &data, (own, locks))
+    }
+
+    pub(super) fn on_site(self, host: &impl Host, owner: Option<&str>, data: &[u8], (own, locks): Locks) -> Result<()> {
         let id = match self {
             Apply => {
-                let spec: SiteSpec = serde_json::from_slice(&data)?;
-                let records = registry::for_apply(&System, &spec)?;
-                return apply_site(&System, spec, &records, (own, locks));
+                let spec: SiteSpec = serde_json::from_slice(data)?;
+                let records = registry::for_apply(host, &spec)?;
+                return apply_site(host, spec, &records, (own, locks));
             }
             Owner(id)
             | Keys(id)
             | Ca(id, _)
             | Remove(id, _)
+            | Sleep(id)
+            | Wake(id)
             | Release(id, ..)
             | Try(id, ..)
             | Command(id, _)
@@ -164,18 +178,18 @@ impl SiteCommand<'_> {
             _ => bail!("Unknown operation"),
         };
         let records = match self {
-            Remove(..) => registry::for_command(&System, &["site", "remove"], id)?,
-            Keys(..) => registry::for_command(&System, &["site", "keys"], id)?,
-            _ => registry::one(&System, id)?.into_iter().collect(),
+            Remove(..) => registry::for_command(host, &["site", "remove"], id)?,
+            Keys(..) => registry::for_command(host, &["site", "keys"], id)?,
+            _ => registry::one(host, id)?.into_iter().collect(),
         };
-        same_owner(&System, &records, id, owner)?;
+        same_owner(host, &records, id, owner)?;
         if let Owner(_) = self {
             ensure!(owner.is_some() && data.is_empty(), "Name the owner");
             return Ok(());
         }
         if let Remove(_, with_database) = self {
-            let drop = goes_too(with_database, &data)?;
-            let databases = remove_site(&System, &records, id, drop.as_deref(), Some((own, locks)))?;
+            let drop = goes_too(with_database, data)?;
+            let databases = remove_site(host, &records, id, drop.as_deref(), Some((own, locks)))?;
             if !databases.is_empty() {
                 say(&RemovedDatabases { databases })?;
             }
@@ -185,37 +199,46 @@ impl SiteCommand<'_> {
         if preparation != Preparation::None
             && let Some(record) = records.iter().find(|r| r.site.id == id)
         {
-            change::settle(&System, record)?;
+            if matches!(self, Release(..) | Command(..) | Try(..)) {
+                record.require_awake()?;
+            }
+            change::settle(host, record)?;
             if preparation == Preparation::Php {
-                protection::files::check(&System, record);
+                protection::files::check(host, record);
             }
         }
-        let (record, site, files, _) = registered(&System, &records, id)?;
+        let (record, site, files, legacy) = registered(host, &records, id)?;
+        if matches!(self, Sleep(_) | Wake(_)) {
+            ensure!(data.is_empty(), "Unexpected input");
+            ensure!(legacy.is_none(), "This site still uses cron. Set it up again first.");
+        }
         match self {
-            Release(_, folder, task) => release_task(&site, &files, folder, Some(task), &data, (own, locks)),
-            Command(_, folder) => release_task(&site, &files, folder, None, &data, (own, locks)),
+            Sleep(_) => system::restart::sleep(host, record, &site, &files, locks),
+            Wake(_) => system::restart::wake(host, record, &site, &files, locks),
+            Release(_, folder, task) => release_task(host, &site, &files, folder, Some(task), data, (own, locks)),
+            Command(_, folder) => release_task(host, &site, &files, folder, None, data, (own, locks)),
             Try(_, folder, path) => {
                 ensure!(data.is_empty(), "Unexpected input");
-                trial(record, &site, &files, folder, path, locks)
+                trial(host, record, &site, &files, folder, path, locks)
             }
-            Ca(_, kind) => install_ca(&site, kind, &data),
-            Keys(_) => site_keys(&System, &records, &site, record.uid, serde_json::from_slice(&data)?),
+            Ca(_, kind) => install_ca(host, &site, kind, data),
+            Keys(_) => site_keys(host, &records, &site, record.uid, serde_json::from_slice(data)?),
             Unit(_, verb, kind) => {
                 ensure!(data.is_empty(), "Unexpected input");
-                unit_command(&System, record, &site, verb.name(), kind, locks)
+                unit_command(host, record, &site, verb.name(), kind, locks)
             }
             Follow(_, kind, lines, cursor) => {
                 let lines = lines.parse()?;
                 // Under the locks: a removal takes the time of the site away.
-                let source = journal_source(&site, record.uid, kind, registry::began(&System, id)?)?;
+                let source = journal_source(&site, record.uid, kind, registry::began(host, id)?)?;
                 // It goes on for as long as someone watches, and nothing may wait for that.
                 drop(locks);
-                follow::follow(&System, &mut io::stdout(), &source, lines, cursor)
+                follow::follow(host, &mut io::stdout(), &source, lines, cursor)
             }
             Journal(_, kind, lines, options) => {
                 ensure!(data.is_empty(), "Unexpected input");
-                let source = journal_source(&site, record.uid, kind, registry::began(&System, id)?)?;
-                journal(&System, &source, lines.parse()?, options)
+                let source = journal_source(&site, record.uid, kind, registry::began(host, id)?)?;
+                journal(host, &source, lines.parse()?, options)
             }
             _ => bail!("Unknown operation"),
         }
@@ -257,6 +280,7 @@ impl SiteCommand<'_> {
 }
 
 fn release_task(
+    host: &impl Host,
     site: &SiteTarget,
     files: &SiteFiles,
     folder: &str,
@@ -268,8 +292,8 @@ fn release_task(
     let id = site.id;
     ensure!(data.is_empty() || task.is_none(), "Unexpected input");
     let command = match task {
-        Some(task) => release::prepare(&System, site, files, folder, task)?,
-        None => Some(release::own_command(&System, site, files, folder, data)?),
+        Some(task) => release::prepare(host, site, files, folder, task)?,
+        None => Some(release::own_command(host, site, files, folder, data)?),
     };
     let Some(command) = command else {
         println!("The site has no release yet.");
@@ -278,11 +302,11 @@ fn release_task(
     let deploy = folder != sokmo_engine::agent::CURRENT;
     if deploy {
         let limit = task.map_or(release::OWN_LIMIT, release::limit);
-        change::deploy_goes_on(&System, id, limit + change::BETWEEN_COMMANDS)?;
+        change::deploy_goes_on(host, id, limit + change::BETWEEN_COMMANDS)?;
     }
     // Migrations can take minutes, and nothing must wait for them.
     drop((own, locks));
-    let code = System.stream("/usr/bin/systemd-run", &command, data)?;
+    let code = host.stream("/usr/bin/systemd-run", &command, data)?;
     if deploy {
         let silent = if code == 0 {
             change::BETWEEN_COMMANDS
@@ -290,13 +314,14 @@ fn release_task(
             change::LAST_COMMAND
         };
         // What the task said matters more.
-        let _ = change::deploy_goes_on(&System, id, silent);
+        let _ = change::deploy_goes_on(host, id, silent);
     }
     // No message of its own: the last line is the app's, which says what went wrong.
     std::process::exit(code);
 }
 
 fn trial(
+    host: &impl Host,
     record: &Record,
     site: &SiteTarget,
     files: &SiteFiles,
@@ -305,26 +330,26 @@ fn trial(
     locks: (Lock, Lock),
 ) -> Result<()> {
     let id = site.id;
-    change::deploy_goes_on(&System, id, change::trial::LONGEST + change::BETWEEN_COMMANDS)?;
+    change::deploy_goes_on(host, id, change::trial::LONGEST + change::BETWEEN_COMMANDS)?;
     // The lock of this site stays, and the others go on.
     drop(locks);
     let pace = change::trial::Pace::default();
-    let trial = change::trial::try_release(&System, record, site, files, folder, &[path], &pace)
-        .and_then(|trial| change::handover::before_switch(&System, record, site, (folder, path), trial));
+    let trial = change::trial::try_release(host, record, site, files, folder, &[path], &pace)
+        .and_then(|trial| change::handover::before_switch(host, record, site, (folder, path), trial));
     let silent = match &trial {
         Ok(trial) if trial.failed().is_none() => change::BETWEEN_COMMANDS,
         _ => change::LAST_COMMAND,
     };
-    let _ = change::deploy_goes_on(&System, id, silent);
+    let _ = change::deploy_goes_on(host, id, silent);
     say(&trial?)
 }
 
-fn install_ca(site: &SiteTarget, kind: DatabaseKind, data: &[u8]) -> Result<()> {
+fn install_ca(host: &impl Host, site: &SiteTarget, kind: DatabaseKind, data: &[u8]) -> Result<()> {
     ensure!(
         sokmo_engine::agent::valid_postgres_ca(std::str::from_utf8(data)?),
         "Invalid database CA"
     );
-    System.run(
+    host.run(
         "/usr/sbin/runuser",
         &[
             "-u",

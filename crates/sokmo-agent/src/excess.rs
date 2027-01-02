@@ -4,6 +4,7 @@ use anyhow::Result;
 use sokmo_engine::{MAX_WORKERS, SiteTarget};
 
 use crate::host::Host;
+use crate::registry::Record;
 use crate::{SYSTEMCTL, systemctl};
 
 /// Those above the number of the site. They ran, or systemd would start them with the server.
@@ -51,8 +52,13 @@ pub fn stop_after(host: &impl Host, site: &SiteTarget) -> Result<()> {
 /// Runs `change`, which gives the workers a new command. With Horizon the others end before it: they share one file
 /// with the first, and when the agent is killed in the middle, that one could start as Horizon beside them. If
 /// `change` fails, they work again.
-pub fn end_before<T>(host: &impl Host, site: &SiteTarget, change: impl FnOnce() -> Result<T>) -> Result<T> {
-    if !site.workers.horizon {
+pub fn end_before<T>(
+    host: &impl Host,
+    site: &SiteTarget,
+    record: &Record,
+    change: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    if !record.may_run() || !site.workers.horizon {
         return change();
     }
     let excess = of(host, site)?;

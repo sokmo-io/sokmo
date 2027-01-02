@@ -13,7 +13,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use crate::host::{Host, System, metadata, read, remove, replace, try_own_lock};
-use crate::{SYSTEMCTL, account, enable_site, php, postgres, registry, usage};
+use crate::{SYSTEMCTL, account, php, postgres, registry, usage};
 use sokmo_engine::database::ownership_sql;
 use sokmo_engine::job::JobProblem;
 use sokmo_engine::provision::ProvisionRole;
@@ -865,12 +865,12 @@ pub(crate) fn reconcile(
                 crate::reload_web_server(host, files.web_server)?;
                 front_reloaded.set(true);
             }
-            if pool_changed {
+            if pool_changed && record.may_run() {
                 crate::change::reload(host, &site)?;
                 pool_reloaded.set(true);
             }
         }
-        enable_site(host, &site, &files)
+        restart::set_units(host, record, &site, &files)
     };
     let undo = || {
         if reloaded.get() {
@@ -884,7 +884,7 @@ pub(crate) fn reconcile(
         }
         Ok(())
     };
-    crate::excess::end_before(host, &site, || {
+    crate::excess::end_before(host, &site, record, || {
         install_site(host, record, &mut updated, &files, legacy.as_deref(), apply, undo)
     })
 }

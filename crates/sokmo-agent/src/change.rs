@@ -293,6 +293,7 @@ fn find(host: &impl Host, wanted: &Wanted) -> Result<(Record, SiteTarget, Option
     let record = registry::one(host, id)?
         .filter(|r| r.site.owner == wanted.owner)
         .context("This server has no such site")?;
+    record.require_awake()?;
     let now = record.site.php.context("Only a Laravel PHP site has a PHP version")?;
     let marker = wanted.marker(&record);
     if !wanted.again.is_empty() {

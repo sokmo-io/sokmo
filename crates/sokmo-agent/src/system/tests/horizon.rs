@@ -9,7 +9,7 @@ use super::*;
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 #[allow(dead_code)]
-struct OldRecord {
+pub(super) struct OldRecord {
     site: OldSite,
     user: Option<Value>,
     uid: Value,
@@ -164,6 +164,7 @@ fn the_other_workers_end_before_the_file_changes() -> Result<()> {
     let old = registry::Record::decode(&host.config(&registry::path(1))?.unwrap(), None)?;
     let beside = host.config(&registry::horizon_path(1))?;
     configure_server(&host, ProvisionRole::App, Ok((vec![old], None)));
+    host.exec(SYSTEMCTL, &["start", "app-1-worker@2.service"])?;
     host.install(&registry::horizon_path(1), beside.as_deref())?;
     host.calls.take();
     configure_server(&host, ProvisionRole::App, Ok((host.records()?, None)));
