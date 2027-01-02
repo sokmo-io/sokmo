@@ -289,7 +289,10 @@ async fn a_site_that_is_down_is_told_once(app: Application) -> laravel::Result<(
         }
         drop(http);
     }
-    queue.assert_pushed_times::<DeliverNotification>(1);
+    // The recovery also finds messages that other tests left in this database.
+    let pushed = queue.pushed::<DeliverNotification>();
+    let own = pushed.iter().filter(|job| job.delivery.channel_id == channel.id);
+    assert_eq!(own.count(), 1);
     Ok(())
 }
 
