@@ -39,6 +39,8 @@ pub(super) struct Reading {
     pub memory: Option<i64>,
     pub disk: Option<i64>,
     pub room_for_php: Option<bool>,
+    /// Why a site that its server builds could not be built there.
+    pub no_memory_to_build: Option<String>,
 }
 
 pub(super) fn destinations<'a>(
@@ -108,6 +110,7 @@ impl Host<'_> {
             memory: Some(memory),
             disk: Some(disk),
             room_for_php: Some(room),
+            no_memory_to_build,
             ..
         }) = fresh
         else {
@@ -126,6 +129,9 @@ impl Host<'_> {
                 State::DoesNotFit,
                 format!("{server} needs more free memory for {site}. Choose another server."),
             ));
+        }
+        if let Some(reason) = no_memory_to_build {
+            return Err((State::DoesNotFit, reason.clone()));
         }
         Ok(php)
     }

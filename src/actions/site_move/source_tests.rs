@@ -1,4 +1,4 @@
-use laravel::db::Json;
+use laravel::db::{self, Json};
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 use sokmo_engine::php::extensions::PhpExtensions;
@@ -177,4 +177,15 @@ async fn a_site_that_disappeared_needs_a_reload(_app: Application) -> laravel::R
     site.clone().delete().await?;
     assert!(load(&site).await.unwrap_err().to_string().contains("Reload the site"));
     Ok(())
+}
+
+#[laravel::test(app = crate::testing::create)]
+async fn a_build_place_that_only_a_newer_panel_knows_blocks_a_move(_app: Application) -> laravel::Result<()> {
+    let team = Team::factory().create().await?;
+    let site = live(&team).await?;
+    let id = i64::try_from(site.id)?;
+    db::query!("UPDATE sites SET builds_on = 'cloud' WHERE id = {id}")
+        .update()
+        .await?;
+    refused(&site, "Update the panel").await
 }
