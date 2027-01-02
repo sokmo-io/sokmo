@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 
 import { enterDialog, leaveDialog } from '@/lib/dialogStack';
 
@@ -272,4 +272,47 @@ it('leaves the flash messages to a page that shows them itself', () => {
     expect(toasts()).toHaveLength(0);
     raise('warning', 'Check this change', { lasting: true });
     expect(toasts()).toHaveLength(1);
+});
+
+describe('a dialog that opens while a message lasts', () => {
+    const edge = () => document.querySelector('ol')?.dataset.edge;
+    /** A sheet with its button at the bottom, which starts under the screen like the real one. */
+    function sheet() {
+        const dialog = document.body.appendChild(document.createElement('dialog'));
+        dialog.innerHTML = '<button>Create</button>';
+        let arrive = () => {};
+        const finished = new Promise<void>((resolve) => (arrive = resolve));
+        const moving = { playState: 'running', finished };
+        const at = { down: 800 };
+        dialog.getAnimations = () => (moving.playState === 'running' ? [moving as unknown as Animation] : []);
+        vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+            if (this.tagName === 'OL') return new DOMRect(0, edge() === 'top' ? 60 : 800, 390, 90);
+            return this.textContent === 'Create' ? new DOMRect(200, 820 + at.down, 160, 32) : new DOMRect();
+        });
+        return {
+            dialog,
+            arrive: () =>
+                act(async () => {
+                    at.down = 0;
+                    moving.playState = 'finished';
+                    arrive();
+                    await finished;
+                }),
+        };
+    }
+
+    it('goes in when the sheet stands still, off its buttons, and back to its place after it', async () => {
+        const { dialog, arrive } = sheet();
+        raise('warning', 'Check this change', { lasting: true });
+        expect(edge()).toBe('bottom');
+        act(() => enterDialog(dialog));
+        // What moves takes what is in it along.
+        expect(dialog.querySelector('[data-toast]')).toBeNull();
+        await arrive();
+        expect(dialog.querySelector('[data-toast]')).not.toBeNull();
+        expect(edge()).toBe('top');
+        act(() => leaveDialog(dialog));
+        expect(dialog.querySelector('[data-toast]')).toBeNull();
+        expect(edge()).toBe('bottom');
+    });
 });

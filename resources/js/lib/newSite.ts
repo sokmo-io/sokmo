@@ -89,8 +89,34 @@ export const databaseFields = [
 ] as const;
 
 /** Servers without a status come from an older backend and are taken as ready. */
-export function isReady(server: ServerOption): boolean {
-    return server.status === undefined || server.status === null || server.status === 'ready';
+export function isReady(server: Pick<ServerOption, 'status' | 'unreachable'>): boolean {
+    return !server.unreachable && (server.status ?? 'ready') === 'ready';
+}
+
+type Silent = Pick<ServerOption, 'name' | 'unreachable'>;
+
+/** Only when one of them is silent. Whether another one could be used is for the caller to know. */
+export function noAnswer(servers: Silent[]) {
+    const silent = servers.filter((server) => server.unreachable);
+    if (!silent.length) return undefined;
+    return silent.length === 1
+        ? `${silent[0].name} does not answer now. Try again when it does.`
+        : 'None of the servers for this site answers now. Try again when one does.';
+}
+
+/** Why no database program can be chosen, on its card and when the form is sent. */
+export function noDatabase(silentHosts: Silent[]) {
+    if (!silentHosts.length) return undefined;
+    const [{ name }, another] = silentHosts;
+    return another
+        ? {
+              card: 'No database server answers now.',
+              form: 'Wait until a database server answers, or choose another place for the database.',
+          }
+        : {
+              card: `${name} does not answer now.`,
+              form: `Wait until ${name} answers, or choose another place for the database.`,
+          };
 }
 
 /** "acme/shop-api" → "shop-api". */

@@ -3,9 +3,9 @@ import { formatBytes, formatMemory, timeAgo } from '@/lib/format';
 import type { ServerOption } from '@/types/models';
 
 /** The free memory and disk of a server in one line, or why Sokmo does not know. */
-export function ServerRoom({ server }: { server: ServerOption }) {
+export function ServerRoom({ server }: { server: Pick<ServerOption, 'room' | 'read_at' | 'unreachable'> }) {
     const { room, read_at, unreachable } = server;
-    if (!room) {
+    if (unreachable || !room) {
         return (
             <span className="text-[11.5px] leading-4 text-fg-muted">
                 {unreachable

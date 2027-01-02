@@ -73,12 +73,30 @@ it('leaves at once when asked, and offers it again when the panel did not answer
     tick(5000);
     expect(post).toHaveBeenCalledOnce();
 
-    act(() => void post.mock.calls[0][2]!.onNetworkError!(new Error('offline')));
+    // The page says it itself, so nothing else does.
+    let heard: unknown;
+    act(() => void (heard = post.mock.calls[0][2]!.onNetworkError!(new Error('offline'))));
+    expect(heard).toBe(false);
     expect(document.querySelector('[role=alert]')?.textContent).toContain('Try again');
     tick(5000);
     expect(post).toHaveBeenCalledOnce();
     act(() => button().click());
     expect(post).toHaveBeenCalledTimes(2);
+});
+
+it('speaks for itself after an error of the panel, but not when the page expired', () => {
+    vi.spyOn(router, 'replaceProp').mockImplementation(() => {});
+    const post = vi.spyOn(router, 'post').mockImplementation(() => {});
+    act(() => root.render(<Allowed app={app} />));
+    act(() => button().click());
+    const answer = (status: number, headers = {}) => {
+        let heard: unknown;
+        act(() => void (heard = post.mock.calls[0][2]!.onHttpException!({ status, headers, data: '' } as never)));
+        return heard;
+    };
+    expect(answer(503)).toBe(false);
+    expect(document.querySelector('[role=alert]')?.textContent).toContain('Try again');
+    expect(answer(419, { 'x-csrf-error': 'token-mismatch' })).not.toBe(false);
 });
 
 it('waits for another click if Continue fails before the automatic return', () => {

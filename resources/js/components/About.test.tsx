@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 import About from '@/pages/Settings/About';
 import type { AboutPageProps } from '@/types/pages';
 
-type Options = Record<'onError' | 'onNetworkError' | 'onHttpException', () => void>;
+type Options = Partial<Record<'onError' | 'onNetworkError' | 'onHttpException', () => void>>;
 const { put, optimistic, notify } = vi.hoisted(() => {
     const put = vi.fn();
     return { put, optimistic: vi.fn(() => ({ put })), notify: vi.fn() };
@@ -52,7 +52,11 @@ it('moves the daily check at once, and says so when it could not be saved', () =
     const [url, data, options] = put.mock.calls[0] as [string, object, Options];
     expect([url, data]).toEqual(['/settings/about/checks', { check_daily: false }]);
     expect(notify).not.toHaveBeenCalled();
-    options.onNetworkError();
+    // Without an answer nobody knows whether it was saved. panelConnection.ts says so, for every change.
+    options.onNetworkError?.();
+    options.onHttpException?.();
+    expect(notify).not.toHaveBeenCalled();
+    options.onError?.();
     expect(notify).toHaveBeenCalledWith('error', expect.stringContaining('back where it was'));
 });
 

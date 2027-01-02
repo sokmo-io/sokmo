@@ -11,6 +11,7 @@ import {
     binaryFromRepository,
     checkSite,
     checkSiteName,
+    isReady,
     slugify,
     suggestSiteName,
     takenSiteNames,
@@ -21,12 +22,13 @@ import {
 import { databaseFor } from '@/lib/newSiteDatabase';
 import { redisFor } from '@/lib/newSiteRedis';
 import { domainFrom } from '@/lib/validate';
-import type { ServerOption } from '@/types/models';
+import type { PublicId, ServerOption } from '@/types/models';
 import type { SiteCreatePageProps } from '@/types/pages';
 import { useBranchChanges } from './useBranchChanges';
 import { useOpened } from './useOpened';
 import { useRepositoryReading } from './useRepositoryReading';
-import { useStart } from './useStart';
+import { useSilence } from './useSilence';
+import { useStart, type Start } from './useStart';
 
 const nothingChosen = {
     runtime: null,
@@ -37,13 +39,9 @@ const nothingChosen = {
     redis: null,
 };
 
-/** The form of a new site: what a person said, what Sokmo suggests for the rest, and what is sent. */
-export function useNewSite(props: SiteCreatePageProps) {
-    const { php: phpDefaults, new_programs, reserved_names } = props;
-    const { projects = [] } = usePage().props;
-    const showProject = projects.length > 1;
-    const start = useStart(props);
-    const form = useForm<SiteForm>({
+function firstValues(start: Start, projects: Array<{ id: PublicId }>): SiteForm {
+    return {
+        ...nothingChosen,
         ...start.databaseOn(start.server_id),
         database_kind: null,
         database_version: null,
@@ -56,18 +54,21 @@ export function useNewSite(props: SiteCreatePageProps) {
         domain: start.domain,
         repository: '',
         branch: '',
-        runtime: null,
-        binary_name: '',
-        php_version: null,
         port: '',
-        health_path: null,
-        builds_on: null,
-        redis: null,
         aliases: [],
         www_redirect: false,
         workers: 1,
         queues: [],
-    });
+    };
+}
+
+/** The form of a new site: what a person said, what Sokmo suggests for the rest, and what is sent. */
+export function useNewSite(props: SiteCreatePageProps) {
+    const { php: phpDefaults, new_programs, reserved_names } = props;
+    const { projects = [] } = usePage().props;
+    const showProject = projects.length > 1;
+    const start = useStart(props);
+    const form = useForm<SiteForm>(firstValues(start, projects));
     const { repository, branch, server_id } = form.data;
     const errors = form.errors as Record<string, string | undefined>;
     const formRef = useRef<HTMLFormElement>(null);
@@ -86,7 +87,8 @@ export function useNewSite(props: SiteCreatePageProps) {
 
     const server = start.ready.find((server) => server.id === server_id);
     const database_servers = start.hostsFor(server_id);
-    const host = database_servers.find((db) => db.id === form.data.database_server_id);
+    const host = database_servers.find((db) => db.id === form.data.database_server_id && isReady(db));
+    const silence = useSilence(props, start, form, server);
     // Until a person picks one, a site goes where its server is.
     const project_id = form.data.project_id ?? server?.project_id ?? '';
 
@@ -127,6 +129,7 @@ export function useNewSite(props: SiteCreatePageProps) {
         server,
         host,
         database_servers,
+        silentHosts: silence.silentHosts,
         newPrograms: new_programs,
         reserved: reserved_names,
     });
@@ -244,6 +247,7 @@ export function useNewSite(props: SiteCreatePageProps) {
         if (!reading.hasBranch || waiting || stopped || form.processing) return;
         const problems = checkSite(values, server, reserved_names);
         if (phpRefused) problems.php_version = `Your app does not accept PHP ${php_version} on this branch.`;
+        if (problems.database_kind && database.silence) problems.database_kind = database.silence;
         if (nameError) problems.name = nameError;
         if (database.user !== null) {
             const problem = checkUserName(database.user, database.takenNames, reserved_names);
@@ -280,6 +284,7 @@ export function useNewSite(props: SiteCreatePageProps) {
 
     return {
         start,
+        silence,
         redis,
         redisOn,
         projects,
