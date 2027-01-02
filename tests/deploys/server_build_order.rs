@@ -221,7 +221,7 @@ async fn a_push_back_to_the_live_commit_is_not_lost_behind_the_one_it_took_back(
 }
 
 /// The server built this commit, and it went live.
-async fn serves(site: &Site, sha: &str) -> laravel::Result<Release> {
+pub(super) async fn serves(site: &Site, sha: &str) -> laravel::Result<Release> {
     let mut build = queued(site, sha).await?;
     went_live(&build).await?;
     update!(build {
@@ -239,7 +239,7 @@ async fn went_live(build: &SiteBuild) -> laravel::Result<()> {
 }
 
 /// The end of a deploy, as its job saves it.
-async fn ends(deployment: &Deployment, status: DeploymentStatus) -> laravel::Result<()> {
+pub(super) async fn ends(deployment: &Deployment, status: DeploymentStatus) -> laravel::Result<()> {
     let mut deployment = Deployment::find_or_fail(deployment.id).await?;
     update!(deployment {
         status,
@@ -256,7 +256,7 @@ async fn ends(deployment: &Deployment, status: DeploymentStatus) -> laravel::Res
 }
 
 /// Somebody puts a release live that is there already, in one of the two ways.
-async fn by_hand(site: &Site, release: &Release, user: &User, back: bool) -> laravel::Result<Deployment> {
+pub(super) async fn by_hand(site: &Site, release: &Release, user: &User, back: bool) -> laravel::Result<Deployment> {
     let site = Site::find_or_fail(site.id).await?;
     let actor = Actor::User(user);
     if back {

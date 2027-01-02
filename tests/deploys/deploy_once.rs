@@ -23,10 +23,10 @@ use laravel::{db, queue};
 use sokmo_github::FakeHttpClient;
 use sokmo_github::webhook::sign;
 
-const SHA: &str = "4f2a9c1e0b7d3a5f6e8c9b0a1d2e3f4a5b6c7d8e";
-const RUN_STARTED: &str = "2026-12-19T09:00:00Z";
+pub(super) const SHA: &str = "4f2a9c1e0b7d3a5f6e8c9b0a1d2e3f4a5b6c7d8e";
+pub(super) const RUN_STARTED: &str = "2026-12-19T09:00:00Z";
 /// True while the newer build is live, after somebody went back from it, and while it is on its way.
-const OLDER_BUILD: &str =
+pub(super) const OLDER_BUILD: &str =
     "A newer build was deployed already, or is on its way. To deploy this one, start its run again on GitHub.";
 
 fn app_with_queue_table() -> Application {
@@ -441,9 +441,10 @@ async fn a_run_from_before_the_last_build_of_the_server_stays_out(app: Applicati
             }
         };
         assert_eq!(skipped.meta.as_ref().unwrap()["reason"], reason);
-        // Deploy now offers it only when nobody can say that it is older. A person can still choose it.
-        let site = Site::find_or_fail(site.id).await?;
+        // Deploy now offers it only when nobody can say that it is older. A person can still choose it, and then it
+        // is on offer as long as it is live.
         let offered = async || -> laravel::Result<bool> {
+            let site = Site::find_or_fail(site.id).await?;
             Ok(deploy_target(&site).await?.and_then(|target| target.github_run_id) == Some(555))
         };
         assert_eq!(offered().await?, said.is_none());
@@ -456,7 +457,10 @@ async fn a_run_from_before_the_last_build_of_the_server_stays_out(app: Applicati
             let chosen = deploy(&site, &older, Trigger::Manual, Actor::GitHub).await?;
             assert_eq!(chosen.release_id, older.id);
             finish_deployments().await?;
+            support::is_live(&site, &older).await?;
             assert!(offered().await?);
+            support::is_live(&site, &releases[0]).await?;
+            assert!(!offered().await?);
         }
     }
     app.assert_database_has("audit_logs", json!({ "action": "deploy", "result": "skipped" }))
@@ -1627,14 +1631,15 @@ async fn only_a_newer_build_of_the_same_branch_that_went_live_holds_one_back(app
         support::built_by_run(&mut releases[0], 556).await?;
         let release = &mut releases[0];
         update!(release { branch: Some(branch) }).await?;
-        let mut newer = deploy(&site, &releases[0], Trigger::Push, Actor::GitHub).await?;
-        update!(newer { status }).await?;
+        // It was not live before its first deploy.
         if status != DeploymentStatus::Succeeded {
             update!(site {
                 current_release_id: None::<u64>
             })
             .await?;
         }
+        let mut newer = deploy(&site, &releases[0], Trigger::Push, Actor::GitHub).await?;
+        update!(newer { status }).await?;
 
         app.job(deploy_run(&site, Some(1))).await.assert_succeeded();
         assert!(

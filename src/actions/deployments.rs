@@ -6,8 +6,11 @@ use serde_json::json;
 use sokmo_engine::trial::TRY_RELEASE_AGENT;
 
 mod refusals;
+mod unknown_live;
 
 pub use refusals::{AgeUnknown, LiveUnknown, NewerBuildLive, NoLongerWanted, NotForThisSite, NotSetUp, SiteBusy};
+pub use unknown_live::perhaps_live;
+use unknown_live::{leave_older_code, may_be_older};
 
 use crate::jobs::RunDeployment;
 use crate::models::{
@@ -202,16 +205,16 @@ pub async fn deploy_target_without(site: &Site, gone: &[u64]) -> laravel::Result
         .first()
         .await?
         .and_then(|release| release.github_run_id);
-    let tried = site.deployments().select_column(Deployment::release_id);
+    // Somebody chose old code, and that counts only until something else is live.
+    let chosen = match site.current_release_id {
+        Some(live) => Release::id.eq(live),
+        None => Release::id.is_in(site.deployments().select_column(Deployment::release_id)),
+    };
     let mut eligible = of_branch()
         .filter(Release::id.is_not_in(unavailable) & Release::id.is_not_in(gone.to_vec()))
-        .filter(Release::outdated.eq(false) | Release::id.is_in(tried));
+        .filter(Release::outdated.eq(false) | chosen);
     if let Some(live) = live_of_branch(site).await? {
-        let mut newer = Release::id.ge(live.id);
-        if let Some(run) = live.github_run_id {
-            newer |= Release::github_run_id.gt(run);
-        }
-        eligible = eligible.filter(newer);
+        eligible = eligible.filter(not_before(&live));
     }
     if let Some(newest_live) = newest_live {
         let tried = site.deployments().select_column(Deployment::release_id);
@@ -241,10 +244,12 @@ fn on_offer() -> db::Condition {
 }
 
 /// The deploys whose release went live. One that failed after its switch because of the server, or because visitors do
-/// not reach it, stays live and says so itself. The live release counts whatever became of its deploy, and so does one that a later deploy found live. That is
-/// saved when the later one is queued, so it is there also when a worker died.
+/// not reach it, stays live and says so itself. The live release counts whatever became of its deploy, and so does one
+/// that a later deploy found live, also when that later one repeated it. That is saved when the later one is queued, so
+/// it is there also when a worker died.
 pub(super) fn went_live(site: &Site) -> db::Condition {
     let went_live = Deployment::worked()
+        | Deployment::was_live.eq(true)
         | db::raw!(
             "(deployments.status = 'failed' AND deployments.cause = 'server' AND EXISTS (
                 SELECT 1 FROM deployment_steps AS step
@@ -275,14 +280,43 @@ async fn live_of_branch(site: &Site) -> laravel::Result<Option<Release>> {
         .await
 }
 
-/// Whether this release was built before the live one of the branch. Sokmo can hear of an old run only after the newer
-/// code went live, and marks its release then.
+/// The releases that are not older than the live one of the branch. Sokmo can hear of an old run only after the newer
+/// code went live, and marks its release then. One that came while nobody knew what was live, or before the newer code
+/// went live, has no mark, but what began before the build of the live release is older too. A run that somebody started
+/// again began then, so it is newer.
+fn not_before(live: &Release) -> db::Condition {
+    let mut came_later = Release::id.gt(live.id) & Release::outdated.eq(false);
+    if let Some(began) = began_at(live) {
+        came_later &= Release::built_at.is_null() | Release::built_at.gt(began);
+    }
+    let newer = Release::id.eq(live.id) | came_later;
+    match live.github_run_id {
+        Some(run) => newer | Release::github_run_id.gt(run),
+        None => newer,
+    }
+}
+
+/// When the build of a release began, if Sokmo knows it.
+fn began_at(release: &Release) -> Option<Timestamp> {
+    if release.built_here {
+        return Some(release.created_at);
+    }
+    release.built_at
+}
+
+/// Whether this release was built before the live one of the branch: [`not_before`] for one that was read already.
 pub async fn is_before_live(site: &Site, release: &Release) -> laravel::Result<bool> {
-    let Some(live) = live_of_branch(site).await?.filter(|live| live.id != release.id) else {
+    let Some(live) = live_of_branch(site).await? else {
         return Ok(false);
     };
-    let older_run = live.github_run_id.is_none() || release.github_run_id <= live.github_run_id;
-    Ok(older_run && (release.id < live.id || release.outdated))
+    let newer_run = live.github_run_id.is_some() && release.github_run_id > live.github_run_id;
+    let live_began = began_at(&live);
+    let began_before = release
+        .built_at
+        .zip(live_began)
+        .is_some_and(|(began, live)| began <= live);
+    let came_later = release.id > live.id && !release.outdated && !began_before;
+    Ok(release.id != live.id && !newer_run && !came_later)
 }
 
 /// The newest build of the site's branch that was deployed, whatever became of it.
@@ -563,41 +597,6 @@ async fn server_built_since(site: &Site, build: Build) -> laravel::Result<bool> 
         .await
 }
 
-/// Whether the last deploy may have put newer code live. The server did not say yet which release is live, so the build
-/// waits for that. Its job has an end, and says then that the build was not deployed.
-async fn may_be_older(site: &Site, build: Build) -> laravel::Result<bool> {
-    if !site.release_unknown() {
-        return Ok(false);
-    }
-    let last = may_have_switched(site).order_by(Deployment::id.desc()).first().await?;
-    let perhaps = Site {
-        current_release_id: last.map(|last| last.release_id),
-        ..site.clone()
-    };
-    Ok(newer_build_deployed(&perhaps, build).await?
-        || server_built_since(&perhaps, build).await?
-        || match build.found {
-            Some(found) => started_again_since(&perhaps, found).await?,
-            None => false,
-        })
-}
-
-/// The live release. While nobody knows which one it is: the last that surely went live, and the one of the last deploy
-/// that can have changed that.
-pub async fn perhaps_live(site: &Site) -> laravel::Result<Vec<Release>> {
-    let ids = if let Some(live) = site.current_release_id {
-        vec![live]
-    } else if site.release_unknown() {
-        let before = site.deployments().filter(went_live(site));
-        let before = before.order_by(Deployment::id.desc()).first().await?;
-        let last = may_have_switched(site).order_by(Deployment::id.desc()).first().await?;
-        before.into_iter().chain(last).map(|deploy| deploy.release_id).collect()
-    } else {
-        return Ok(Vec::new());
-    };
-    site.releases().filter(Release::id.is_in(ids)).get().await
-}
-
 /// Whether Deploy now may not offer this build: newer code is live, or on its way. One whose age nobody knows may be
 /// offered, and its reason says so.
 pub async fn is_old_code(site: &Site, build: Build) -> laravel::Result<bool> {
@@ -645,6 +644,23 @@ pub async fn release_of(
         Ok(release)
     })
     .await
+}
+
+/// Whether the build that Deploy now offered is still one to offer. It was compared with the branch from before, and
+/// since then its job can have found out that it is old, or the server can have said that newer code is live.
+async fn check_suggested(site: &Site, branch: &str, release: &Release) -> laravel::Result<()> {
+    if site.branch != branch {
+        return Err(NoLongerWanted.into());
+    }
+    let release = Release::find_or_fail(release.id).await?;
+    let old = release.outdated || is_before_live(site, &release).await?;
+    if old && !was_tried(site, &release).await? {
+        return Err(NewerBuildLive.into());
+    }
+    if waits_for_live(site, &release).await? {
+        return Err(LiveUnknown.into());
+    }
+    Ok(())
 }
 
 async fn was_tried(site: &Site, release: &Release) -> laravel::Result<bool> {
@@ -868,17 +884,8 @@ async fn enqueue(
         {
             return Err(SiteBusy::Work.into());
         }
-        // The build was compared with the branch from before, and its job can have found out since that it is old.
         if matches!(operation, Operation::Suggested) {
-            if locked.branch != site.branch {
-                return Err(NoLongerWanted.into());
-            }
-            if Release::find_or_fail(release.id).await?.outdated && !was_tried(&locked, release).await? {
-                return Err(NewerBuildLive.into());
-            }
-            if waits_for_live(&locked, release).await? {
-                return Err(LiveUnknown.into());
-            }
+            check_suggested(&locked, &site.branch, release).await?;
         }
         // Its migrations would run in the database that the site is about to leave. A rollback has none.
         if !matches!(operation, Operation::Rollback)
@@ -924,11 +931,7 @@ async fn enqueue(
             Operation::Deploy(build) => build,
             Operation::Suggested => None,
             Operation::Rollback => {
-                // What was built before this would put back what the person leaves.
-                update!(locked {
-                    builds_since: laravel::now()
-                })
-                .await?;
+                leave_older_code(&mut locked).await?;
                 None
             }
         };

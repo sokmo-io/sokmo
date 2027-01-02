@@ -9,9 +9,7 @@ use crate::models::{
     Trigger, newest_of,
 };
 use crate::services::github::GitHub;
-
-/// How far the clocks of GitHub and of the panel may be apart.
-const CLOCKS_APART_SECONDS: i64 = 5 * 60;
+use crate::services::github::clock::MOST_APART;
 
 // A push arrives.
 
@@ -137,23 +135,19 @@ async fn take(site: &mut Site, push: &Push) -> laravel::Result<PushDecision> {
         return Ok(PushDecision::Older);
     }
     let known = newest_commit(site).await?;
+    let chosen = chosen(site).await?;
     // GitHub counts in seconds, and its messages can change places. What the branch had when Sokmo read it
     // can also be newer than a push from before, and so can what went live before the server built the site, and
     // the release that a person chose.
     let same_second = site.pushed_at == Some(push.pushed_at) && known.is_some();
-    let known_since = [
-        Some(site.builds_since),
-        site.head_read_at,
-        chosen(site).await?.map(|chosen| chosen.created_at),
-    ];
+    let known_since = [Some(site.builds_since), site.head_read_at, chosen];
     let known_since = known_since.into_iter().flatten().max().unwrap_or(site.builds_since);
-    let unsure = same_second || push.pushed_at <= known_since.as_second() + CLOCKS_APART_SECONDS;
+    let unsure = same_second || push.pushed_at <= known_since.as_second() + MOST_APART;
     // The one that waits is told twice. One that ended says nothing about a push after a choice.
     let told_twice = same_second && site.next_push.is_some();
-    if unsure
-        && known.as_deref() == Some(push.commit.sha.as_str())
-        && (told_twice || chosen_before(site, push.pushed_at).await?.is_none())
-    {
+    // Nobody knows yet how far the clocks are apart, so GitHub is asked about each push that can be one.
+    let perhaps_after = chosen.is_some_and(|chosen| came_after(push.pushed_at, chosen, -MOST_APART));
+    if unsure && known.as_deref() == Some(push.commit.sha.as_str()) && (told_twice || !perhaps_after) {
         return Ok(PushDecision::Known);
     }
     // Pushes that come one after another do not make the first one wait longer.
@@ -179,7 +173,8 @@ async fn newest_commit(site: &Site) -> laravel::Result<Option<String>> {
 }
 
 /// Of the newest release of the site's branch that its server built, or that GitHub Actions built and that went live or
-/// is on its way. A build that Sokmo stopped, such as after a change of the branch, built nothing.
+/// is on its way. A build that Sokmo stopped, such as after a change of the branch, built nothing. One that is
+/// [`from_before`] says nothing about a push that came since then.
 async fn last_commit(site: &Site) -> laravel::Result<Option<String>> {
     let dropped = SiteBuild::query().filter(SiteBuild::site_id.eq(site.id) & SiteBuild::stopped_by.eq("Sokmo"));
     let deployments = site
@@ -188,44 +183,63 @@ async fn last_commit(site: &Site) -> laravel::Result<Option<String>> {
     let live = site
         .deployments()
         .filter(deployments::went_live(site) | deployments::is_active());
-    newest_of(Release::query(), Release::site_id, site.id)
+    let newest = newest_of(Release::query(), Release::site_id, site.id)
         .filter(Release::branch.eq(site.branch.as_str()))
         .filter(Release::id.is_in(deployments.select_column(Deployment::release_id)))
         .filter(Release::built_here.eq(true) | Release::id.is_in(live.select_column(Deployment::release_id)))
-        .value(Release::sha)
+        .first()
+        .await?;
+    match newest {
+        Some(newest) if !from_before(site, newest.id).await? => Ok(Some(newest.sha)),
+        _ => Ok(None),
+    }
+}
+
+/// Whether this release was on its way when the site got the branch or the place for its builds that it has now, and did
+/// not go live since. A busy server ends such a build, and it can fail. One that still waited in line then is as new as
+/// any other.
+async fn from_before(site: &Site, release_id: u64) -> laravel::Result<bool> {
+    let in_line = SiteBuild::query()
+        .filter(SiteBuild::site_id.eq(site.id))
+        .filter(SiteBuild::sent_at.is_null() | SiteBuild::sent_at.ge(site.builds_since));
+    site.deployments()
+        .filter(Deployment::release_id.eq(release_id) & Deployment::created_at.lt(site.builds_since))
+        .filter(Deployment::id.is_not_in(in_line.select_column(SiteBuild::deployment_id)))
+        .filter(Deployment::finished_at.is_null() | Deployment::finished_at.ge(site.builds_since))
+        .filter(Deployment::status.ne(DeploymentStatus::Succeeded))
+        .exists()
         .await
 }
 
 /// Only what a push needs. The commands of a deploy are encrypted, and one that cannot be read must not stop the push of
 /// another site.
 #[derive(FromRow)]
-struct Chosen {
+struct Newest {
     id: u64,
-    release_id: u64,
     trigger: Trigger,
     created_at: Timestamp,
 }
 
-/// The newest deploy, when somebody chose a release for it that was there already. Found the way of [`newest_of`].
-async fn chosen(site: &Site) -> laravel::Result<Option<Chosen>> {
+/// When somebody chose a release that was there already, if the newest deploy is that one. Found the way of
+/// [`newest_of`].
+async fn chosen(site: &Site) -> laravel::Result<Option<Timestamp>> {
     let newest = db::table("deployments")
         .filter(Deployment::site_id.between(site.id, site.id))
         .order_by(Deployment::site_id.desc())
         .order_by(Deployment::id.desc())
-        .select(["id", "release_id", "trigger", "created_at"]);
-    let Some(newest) = newest.first::<Chosen>().await? else {
+        .select(["id", "trigger", "created_at"]);
+    let Some(newest) = newest.first::<Newest>().await? else {
         return Ok(None);
     };
     let built = SiteBuild::query().filter(SiteBuild::deployment_id.eq(newest.id));
     let chosen = newest.trigger != Trigger::Push && !built.exists().await?;
-    Ok(chosen.then_some(newest))
+    Ok(chosen.then_some(newest.created_at))
 }
 
-/// [`chosen`], when that was before this push. A message that comes late or twice has the time of a push from before
-/// the choice.
-async fn chosen_before(site: &Site, pushed_at: i64) -> laravel::Result<Option<Chosen>> {
-    let chosen = chosen(site).await?;
-    Ok(chosen.filter(|chosen| pushed_at > chosen.created_at.as_second()))
+/// Whether a push surely came after a choice. A message that comes late or twice has the time of a push from before it.
+/// The push has GitHub's time, whose clock is at most this many seconds ahead of ours.
+fn came_after(pushed_at: i64, chosen: Timestamp, most_ahead: i64) -> bool {
+    pushed_at > chosen.as_second() + most_ahead
 }
 
 /// Whether this commit was live on the site at some time.
@@ -240,7 +254,7 @@ async fn was_live(site: &Site, sha: &str) -> laravel::Result<bool> {
 
 /// The branch itself says which commit is the newest. Until GitHub answers, none of them is built.
 pub(super) async fn ask_branch(site: &Site) -> laravel::Result<()> {
-    let head = match laravel::resolve::<GitHub>().await?.branch_head(site).await {
+    let head = match laravel::resolve::<GitHub>().await?.branch_head_and_clock(site).await {
         Ok(head) => head,
         Err(error) => {
             tracing::warn!(site_id = site.id, %error, "could not ask which push is newer");
@@ -254,7 +268,7 @@ pub(super) async fn ask_branch(site: &Site) -> laravel::Result<()> {
             return Ok(None);
         }
         let read = Some(laravel::now().timestamp());
-        let Some(head) = head else {
+        let Some((head, most_ahead)) = head else {
             // The branch is gone. The push that waits for its turn can be older than the one that is forgotten here,
             // and so can one that a busy server sends back.
             update!(now {
@@ -265,39 +279,13 @@ pub(super) async fn ask_branch(site: &Site) -> laravel::Result<()> {
             .await?;
             return Box::pin(drop_waiting(now.id)).await;
         };
-        // GitHub Actions can have built the live one.
-        let live = match now.current_release_id {
-            Some(live) => Some(Release::find_or_fail(live).await?.sha),
-            None => None,
-        };
-        let is_live = live.as_ref() == Some(&head.sha);
-        let active = now.deployments().filter(deployments::is_active()).first().await?;
-        let chosen_first = match now.pushed_at {
-            Some(at) => chosen_before(&now, at).await?,
-            None => None,
-        };
-        let wanted = match (chosen_first, active) {
-            (Some(chosen), Some(_)) => {
-                if Release::find_or_fail(chosen.release_id).await?.sha == head.sha {
-                    // It goes live already. That can fail, so GitHub is asked again afterwards.
-                    return Ok(None);
-                }
-                true
-            }
-            (Some(_), None) => !is_live,
-            // Somebody left this commit after its push.
-            (None, _) if chosen(&now).await?.is_some() && was_live(&now, &head.sha).await? => false,
-            // What is on its way would replace the live one, and then the branch has to come after it.
-            (None, active) => {
-                let leaves = match active {
-                    Some(deployment) => of_a_push(&deployment) || SiteBuild::of(deployment.id).await?.is_some(),
-                    None => false,
-                };
-                last_commit(&now).await?.as_ref() != Some(&head.sha) && (leaves || !is_live)
-            }
+        let next_push = match wanted(&now, &head.sha, most_ahead).await? {
+            Wanted::AskAgain => return Ok(None),
+            Wanted::Yes => Some(Json(head)),
+            Wanted::No => None,
         };
         update!(now {
-            next_push: wanted.then_some(Json(head)),
+            next_push,
             head_read_at: read,
         })
         .await?;
@@ -308,6 +296,47 @@ pub(super) async fn ask_branch(site: &Site) -> laravel::Result<()> {
         Box::pin(tell(ended)).await;
     }
     Ok(())
+}
+
+/// Whether the newest commit of the branch has to be built.
+enum Wanted {
+    Yes,
+    No,
+    /// It goes live already. That can fail, so GitHub is asked again afterwards.
+    AskAgain,
+}
+
+async fn wanted(site: &Site, head: &str, most_ahead: i64) -> laravel::Result<Wanted> {
+    // GitHub Actions can have built the live one.
+    let is_live = match site.current_release_id {
+        Some(live) => Release::find_or_fail(live).await?.sha == head,
+        None => false,
+    };
+    let chosen = chosen(site).await?;
+    let after_choice = chosen
+        .zip(site.pushed_at)
+        .is_some_and(|(chosen, pushed_at)| came_after(pushed_at, chosen, most_ahead));
+    let active = site.deployments().filter(deployments::is_active()).first().await?;
+    if let Some(active) = &active
+        && (after_choice || from_before(site, active.release_id).await?)
+        && Release::find_or_fail(active.release_id).await?.sha == head
+    {
+        return Ok(Wanted::AskAgain);
+    }
+    let wanted = if after_choice {
+        active.is_some() || !is_live
+    } else if chosen.is_some() && was_live(site, head).await? {
+        // Somebody left this commit after its push.
+        false
+    } else {
+        // What is on its way would replace the live one, and then the branch has to come after it.
+        let leaves = match active {
+            Some(deployment) => of_a_push(&deployment) || SiteBuild::of(deployment.id).await?.is_some(),
+            None => false,
+        };
+        last_commit(site).await?.as_deref() != Some(head) && (leaves || !is_live)
+    };
+    Ok(if wanted { Wanted::Yes } else { Wanted::No })
 }
 
 pub(super) async fn waiting_push(site_id: u64) -> laravel::Result<Option<(Deployment, SiteBuild)>> {
@@ -329,5 +358,48 @@ pub async fn drop_waiting(site_id: u64) -> laravel::Result<Option<Ended>> {
     match waiting_push(site_id).await? {
         Some((_, build)) => close(build.id, Of::Waiting, End::Stopped("Sokmo".to_owned())).await,
         None => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::services::github::clock::most_ahead;
+
+    fn at(time: &str) -> Timestamp {
+        format!("2027-01-03T{time}Z").parse().unwrap()
+    }
+
+    /// Somebody chose a release at twelve. GitHub's answer has the time that its clock had when it wrote that.
+    #[test]
+    fn a_push_comes_after_a_choice_only_when_that_is_sure() {
+        let chosen = at("12:00:00.4");
+        for (pushed, asked, date, after) in [
+            // Nobody knows the difference, so the times count as they are.
+            ("11:59:59", "12:00:10", None, false),
+            ("12:00:00", "12:00:10", None, false),
+            ("12:00:01", "12:00:10", None, true),
+            ("11:54:59", "12:00:10", Some("09:00:00"), false),
+            // The clock of GitHub is two minutes ahead. A second before the choice, and two after it.
+            ("12:01:59", "12:00:10", Some("12:02:10"), false),
+            ("12:02:02", "12:00:10", Some("12:02:10"), true),
+            // The same push from before, and the answer took twenty seconds.
+            ("12:01:59", "12:00:10", Some("12:02:30"), false),
+            ("12:02:02", "12:00:10", Some("12:02:30"), false),
+            // Almost five minutes ahead, and the answer took five seconds.
+            ("12:03:55", "12:00:10", Some("12:05:10"), false),
+            // Ours is half a minute ahead.
+            ("11:59:40", "12:00:11", Some("11:59:41"), true),
+            ("11:59:29", "12:00:11", Some("11:59:41"), false),
+        ] {
+            let date = date.map(|time| format!("Sun, 03 Jan 2027 {time} GMT"));
+            let most = most_ahead(at(asked), date.as_deref());
+            assert_eq!(
+                came_after(at(pushed).as_second(), chosen, most),
+                after,
+                "{pushed} {asked} {date:?}"
+            );
+        }
     }
 }

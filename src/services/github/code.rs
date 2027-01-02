@@ -1,6 +1,6 @@
 use sokmo_github::{RepoName, Secret, TokenRequest};
 
-use super::{GitHub, GitHubApp, github_error, too_slow};
+use super::{GitHub, GitHubApp, clock, github_error, too_slow};
 use crate::models::{FoundFrontend, NextPush, Site};
 use crate::services::recognise::TIME;
 
@@ -61,12 +61,23 @@ impl GitHub {
     ///
     /// The error is written for a person.
     pub async fn branch_head(&self, site: &Site) -> laravel::Result<Option<NextPush>> {
+        let head = self.branch_head_and_clock(site).await?;
+        Ok(head.map(|(head, _)| head))
+    }
+
+    /// The same, and how many seconds GitHub's clock is at most ahead of ours. See [`clock::most_ahead`].
+    pub async fn branch_head_and_clock(&self, site: &Site) -> laravel::Result<Option<(NextPush, i64)>> {
         let (repo, token) = self.code_of(site).await?;
+        let asked = laravel::now().timestamp();
         let head = self.client.branch_head(&token, &repo, &site.branch).await;
-        Ok(head.map_err(github_error)?.map(|head| NextPush {
-            sha: head.sha,
-            message: head.message,
-            unsure_since: None,
+        Ok(head.map_err(github_error)?.map(|head| {
+            let most_ahead = clock::most_ahead(asked, head.said_at.as_deref());
+            let commit = NextPush {
+                sha: head.sha,
+                message: head.message,
+                unsure_since: None,
+            };
+            (commit, most_ahead)
         }))
     }
 

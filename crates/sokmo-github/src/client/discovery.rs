@@ -134,6 +134,8 @@ pub struct Head {
     pub sha: String,
     /// Its whole message.
     pub message: String,
+    /// GitHub's own time when it said so, as its `Date` header has it.
+    pub said_at: Option<String>,
 }
 
 impl<C: HttpClient> GitHubClient<C> {
@@ -305,10 +307,12 @@ impl<C: HttpClient> GitHubClient<C> {
         if response.status == 404 {
             return Ok(None);
         }
-        let branch: Branch = decode(&expect_status(response, 200)?)?;
+        let response = expect_status(response, 200)?;
+        let branch: Branch = decode(&response)?;
         Ok(Some(Head {
             sha: branch.commit.sha,
             message: branch.commit.commit.message,
+            said_at: response.date,
         }))
     }
 

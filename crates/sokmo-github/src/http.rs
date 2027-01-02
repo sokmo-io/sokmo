@@ -73,6 +73,8 @@ pub struct HttpResponse {
     pub status: u16,
     /// The `Location` header, used by the artifact download redirect.
     pub location: Option<String>,
+    /// The `Date` header: GitHub's own time when it answered.
+    pub date: Option<String>,
     /// The raw body.
     pub body: Vec<u8>,
 }
@@ -83,6 +85,7 @@ impl fmt::Debug for HttpResponse {
         f.debug_struct("HttpResponse")
             .field("status", &self.status)
             .field("location", &self.location.as_ref().map(|_| "[redacted]"))
+            .field("date", &self.date)
             .field("body_len", &self.body.len())
             .finish()
     }
@@ -153,11 +156,9 @@ impl HttpClient for ReqwestClient {
 
         let mut response = builder.send().await.map_err(transport_error)?;
         let status = response.status().as_u16();
-        let location = response
-            .headers()
-            .get(reqwest::header::LOCATION)
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_owned);
+        let header = |name| Some(response.headers().get(name)?.to_str().ok()?.to_owned());
+        let location = header(reqwest::header::LOCATION);
+        let date = header(reqwest::header::DATE);
         let mut body = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(transport_error)? {
             let room = request.most.saturating_add(1) - body.len();
@@ -167,7 +168,12 @@ impl HttpClient for ReqwestClient {
             }
         }
 
-        Ok(HttpResponse { status, location, body })
+        Ok(HttpResponse {
+            status,
+            location,
+            date,
+            body,
+        })
     }
 }
 
@@ -195,6 +201,17 @@ impl FakeHttpClient {
         self.push(Ok(HttpResponse {
             status,
             location: None,
+            date: None,
+            body: body.into(),
+        }))
+    }
+
+    /// Queues a response with a `Date` header.
+    pub fn respond_at(&self, date: impl Into<String>, status: u16, body: impl Into<Vec<u8>>) -> &Self {
+        self.push(Ok(HttpResponse {
+            status,
+            location: None,
+            date: Some(date.into()),
             body: body.into(),
         }))
     }
@@ -204,6 +221,7 @@ impl FakeHttpClient {
         self.push(Ok(HttpResponse {
             status,
             location: Some(location.into()),
+            date: None,
             body: Vec::new(),
         }))
     }
@@ -213,6 +231,7 @@ impl FakeHttpClient {
         let response = HttpResponse {
             status,
             location: None,
+            date: None,
             body: body.into(),
         };
         if let Ok(mut always) = self.always.lock() {
@@ -301,6 +320,8 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
 
+    const DATE: &str = "Sun, 03 Jan 2027 10:00:00 GMT";
+
     #[tokio::test]
     async fn an_answer_is_read_up_to_its_limit() -> Result<(), Box<dyn std::error::Error>> {
         let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
@@ -308,7 +329,9 @@ mod tests {
         std::thread::spawn(move || {
             for mut stream in listener.incoming().flatten() {
                 let _ = stream.read(&mut [0; 4096]);
-                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 5000\r\nconnection: close\r\n\r\n");
+                let head =
+                    format!("HTTP/1.1 200 OK\r\ndate: {DATE}\r\ncontent-length: 5000\r\nconnection: close\r\n\r\n");
+                let _ = stream.write_all(head.as_bytes());
                 let _ = stream.write_all(&[b'a'; 5000]);
             }
         });
@@ -323,7 +346,8 @@ mod tests {
                 body: None,
                 most,
             };
-            assert_eq!(client.send(request).await?.body.len(), read);
+            let answer = client.send(request).await?;
+            assert_eq!((answer.body.len(), answer.date.as_deref()), (read, Some(DATE)));
         }
         Ok(())
     }
