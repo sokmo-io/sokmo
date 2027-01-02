@@ -97,3 +97,23 @@ async fn the_second_try_stays_on_the_same_server(app: Application) -> laravel::R
     let first = first_try(&world).await?;
     check_retry(&world, &first, world.site.server_id).await
 }
+
+#[laravel::test(app = local_storage)]
+async fn a_site_that_gave_up_its_database_gets_no_second_try(app: Application) -> laravel::Result<()> {
+    let mut world = World::ready(app).await?;
+    separate_database(&mut world).await?;
+    let first = first_try(&world).await?;
+    let site = &mut world.site;
+    update!(site {
+        database: "none",
+        database_server_id: None::<u64>
+    })
+    .await?;
+    world.site.databases().delete().await?;
+    let (failed, _) = world
+        .follow(&first, job(&first, "failed", 1, "\"interrupted\""))
+        .await?;
+    assert_eq!(failed.status, BackupStatus::Failed);
+    assert_eq!(world.latest().await?.id, first.id);
+    Ok(())
+}

@@ -1096,6 +1096,10 @@ async fn run_again(site: &Site, ended: &Backup) -> laravel::Result<Option<String
     {
         return Ok(None);
     }
+    // The app can have a database elsewhere by now, which Sokmo does not back up.
+    if !site.databases().exists().await? {
+        return Ok(Some("This site has no database to back up.".into()));
+    }
     // The schedule can go elsewhere by now. This one does not count there any more, so what a new backup
     // needs holds for the next one too.
     if let Some(id) = ended.storage_connection_id {
