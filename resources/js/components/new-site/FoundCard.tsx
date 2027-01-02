@@ -16,13 +16,13 @@ import type { NewSite } from './useNewSite';
 function RepositoryName({ site }: { site: NewSite }) {
     const { form, errors } = site;
     return (
-        <div className="grid min-w-0 content-start gap-1.5">
+        <div className="grid min-w-0 content-start gap-1.5 max-sm:gap-2.5">
             <div className="flex min-h-4 items-center justify-between gap-3">
                 <span className="text-[12.5px] font-medium text-fg">Repository</span>
                 <Button
-                    variant="invisible"
+                    variant="default"
                     size="sm"
-                    className="-my-2 -mr-2 shrink-0"
+                    className="-my-2"
                     aria-label="Change the repository"
                     aria-describedby={errors.repository ? 'repository-error' : undefined}
                     onClick={() => site.set('repository', '')}

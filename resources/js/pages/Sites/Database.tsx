@@ -256,7 +256,10 @@ function AppConnection({
                         name={name ?? unknown}
                         place={
                             host && (
-                                <Link className="tap-compact text-fg-2 underline" href={'/servers/' + host.id}>
+                                <Link
+                                    className="tap-compact font-mono text-fg-2 underline"
+                                    href={'/servers/' + host.id}
+                                >
                                     {host.name}
                                 </Link>
                             )

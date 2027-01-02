@@ -65,14 +65,16 @@ export function FindingCell({
             {/* On a phone the name, the value and its button stand on one line. */}
             <div
                 className={cn(
-                    'grid min-w-0 content-start gap-1',
+                    'grid min-w-0 content-start',
+                    // The button reaches 8 px below its line: a field there keeps clear of it.
+                    field ? 'gap-2.5' : 'gap-1',
                     !field && 'max-sm:grid-cols-[4.75rem_minmax(0,1fr)_auto] max-sm:gap-x-2 max-sm:gap-y-0.5',
                 )}
             >
                 <div className={cn('flex min-h-4 items-center justify-between gap-3', !field && 'max-sm:contents')}>
                     <span className="text-xs leading-4 text-fg-muted max-sm:leading-5">{finding.label}</span>
                     {action && (
-                        <div className={cn('-my-2 -mr-2 shrink-0', !field && 'max-sm:col-start-3 max-sm:row-start-1')}>
+                        <div className={cn('-my-2 shrink-0', !field && 'max-sm:col-start-3 max-sm:row-start-1')}>
                             {action}
                         </div>
                     )}
@@ -346,7 +348,7 @@ function AppTile({
                 <AppMark app={app} size={24} />
             </span>
             <span className={cn('grid min-w-0 gap-0.5', !alone && 'sm:order-3 sm:col-span-3')}>
-                <span className="text-[13.5px] leading-5 font-semibold [overflow-wrap:anywhere] text-fg">{name}</span>
+                <span className="text-[13px] leading-5 font-semibold [overflow-wrap:anywhere] text-fg">{name}</span>
                 <span className="text-[12px] leading-4 [overflow-wrap:anywhere] text-fg-muted">
                     {app.kind && appName(app.kind)}
                     {above && (

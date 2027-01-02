@@ -15,7 +15,7 @@ import { useNow } from '@/hooks/useNow';
 import { useSiteSwitcher } from '@/hooks/useSiteSwitcher';
 import { useWide } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
-import { shortAgo } from '@/lib/format';
+import { timeAgo } from '@/lib/format';
 import { ariaKeys, withShortcut } from '@/lib/hotkeys';
 import { protectionLook } from '@/lib/protection';
 import { siteParts, siteTabHref, siteTabLabel, siteTabVisit } from '@/lib/siteParts';
@@ -173,7 +173,7 @@ function DeployButtons({
 function stateLabel(site: SiteDetail, last?: HealthCheck): string {
     const { label } = lookFor(siteStatus, site.status);
     if (last && site.status === 'up') return `${label} · ${last.status_code}`;
-    if (last && site.status === 'unchecked') return `${label} · last check ${shortAgo(last.checked_at)} ago`;
+    if (last && site.status === 'unchecked') return `${label} · last check ${timeAgo(last.checked_at)}`;
     return label;
 }
 

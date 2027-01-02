@@ -350,6 +350,7 @@ export function SecurityPictureCard({
                                     name={person.name}
                                     fact={person.used_at && <Day at={person.used_at} />}
                                     mark={
+                                        // Below the type scale: two letters have to fit in the circle.
                                         <span className="grid size-[18px] place-items-center rounded-full bg-line-strong text-[8.5px] font-medium text-fg @max-[599px]/pic:bg-transparent @max-[599px]/pic:text-[9.5px]">
                                             {initials(person.name)}
                                         </span>

@@ -47,6 +47,7 @@ export function ConnectPicture({ server, line, note }: { server: ServerDetail; l
             <div className="relative mx-auto max-w-[580px]">
                 <div className="flex items-start">
                     <End
+                        server
                         name={server.name}
                         about={roleTitle(server.role)}
                         bad={line === 'failed'}
@@ -96,7 +97,20 @@ export function ConnectPicture({ server, line, note }: { server: ServerDetail; l
     );
 }
 
-function End({ name, about, mark, bad = false }: { name: string; about: string; mark: ReactNode; bad?: boolean }) {
+function End({
+    name,
+    about,
+    mark,
+    bad = false,
+    server = false,
+}: {
+    name: string;
+    about: string;
+    mark: ReactNode;
+    bad?: boolean;
+    /** The name of a server stands in the font for code. */
+    server?: boolean;
+}) {
     return (
         <div className="relative z-10 grid w-26 shrink-0 justify-items-center text-center sm:w-40">
             <span
@@ -115,7 +129,10 @@ function End({ name, about, mark, bad = false }: { name: string; about: string; 
             </span>
             <span
                 title={name}
-                className="mt-2 line-clamp-2 max-w-full text-[13px] leading-[18px] font-semibold text-fg [overflow-wrap:anywhere]"
+                className={cn(
+                    'mt-2 line-clamp-2 max-w-full text-[13px] leading-[18px] font-semibold text-fg [overflow-wrap:anywhere]',
+                    server && 'font-mono',
+                )}
             >
                 {name}
             </span>

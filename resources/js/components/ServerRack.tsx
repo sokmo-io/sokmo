@@ -17,8 +17,8 @@ import {
     formatServerSize,
     plural,
     formatDateTime,
-    shortAgo,
     shortSha,
+    timeAgo,
 } from '@/lib/format';
 import { placeOf } from '@/lib/places';
 import { handoff, type InstallCommand } from '@/lib/installCommand';
@@ -75,11 +75,11 @@ export function siteCell(site: SiteUnit): Cell {
     const state = siteCellState(site);
     const detail =
         site.status === 'down' || site.status === 'deploying'
-            ? [unitNote(site), site.note && site.deployed_at && shortAgo(site.deployed_at)].filter(Boolean).join(' · ')
+            ? [unitNote(site), site.note && site.deployed_at && timeAgo(site.deployed_at)].filter(Boolean).join(' · ')
             : site.status === 'waiting'
               ? 'waiting for a first deploy'
               : site.status === 'unchecked' && site.checked_at
-                ? `last check ${shortAgo(site.checked_at)} ago`
+                ? `last check ${timeAgo(site.checked_at)}`
                 : typeof site.response_ms === 'number'
                   ? formatLatency(site.response_ms)
                   : '';
@@ -118,7 +118,7 @@ export function LastCheck({ at }: { at: string }) {
     return (
         <span title={`Last check: ${formatDateTime(at)}`} className="whitespace-nowrap text-fg-muted">
             <span className="sr-only">last check </span>
-            {shortAgo(at)} ago
+            {timeAgo(at)}
         </span>
     );
 }
@@ -780,7 +780,7 @@ export function PhoneServer({
     ref?: (node: HTMLElement | null) => void;
 }) {
     const state = listedLook(server);
-    const name = 'stretch-link min-w-0 truncate text-[13px] font-medium text-fg';
+    const name = 'stretch-link min-w-0 truncate font-mono text-[13px] font-medium text-fg';
     const count =
         server.role === 'database' ? plural(server.database_count ?? 0, 'database') : plural(sites.total, 'site');
     const measures = server.status === 'ready' && !server.unreachable_since;

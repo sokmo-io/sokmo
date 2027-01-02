@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
 import { useNow } from '@/hooks/useNow';
 
+import { LastCheck } from './ServerRack';
 import { Time } from './Time';
 
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -89,4 +90,13 @@ it('hydrates a page the server rendered a minute earlier without a mismatch', ()
         root = hydrateRoot(box, page);
     });
     expect(error).not.toHaveBeenCalled();
+});
+
+it('says the age of a last check as every other age', () => {
+    const said = (at: string) => {
+        act(() => root.render(<LastCheck at={at} />));
+        return box.textContent;
+    };
+    expect(said('2026-12-22T09:00:00Z')).toBe('last check 3\u00a0hr ago');
+    expect(said('2026-12-22T11:59:50Z')).toBe('last check just now');
 });

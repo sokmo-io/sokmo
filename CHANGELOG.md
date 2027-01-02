@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**The same thing looks the same everywhere.** "Change" is a button with a border on every card, ages are written one
+way, and the names of servers stand in the font for code. "Add a server" and "Add sites" on a project are buttons too
+([#1443](https://github.com/sokmo-io/sokmo/issues/1443)).
+
 **Keep a server for Sokmo.** On the server that runs Sokmo, an owner or admin can turn off **New sites** in Settings.
 Sites already there keep running. MCP still lists the server and shows whether it accepts new sites.
 Turn it back on at any time ([#455](https://github.com/sokmo-io/sokmo/issues/455)).

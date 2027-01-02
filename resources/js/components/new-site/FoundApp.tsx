@@ -132,7 +132,7 @@ function AppCell({
             action={
                 <Button
                     size="sm"
-                    variant="invisible"
+                    variant="default"
                     aria-label={changing.app ? undefined : 'Change the app'}
                     onClick={() => toggle('app')}
                 >
@@ -163,7 +163,7 @@ function ProgramCell({ site, finding, whole }: { site: NewSite; finding: Finding
             action={
                 <Button
                     size="sm"
-                    variant="invisible"
+                    variant="default"
                     aria-label={open ? undefined : 'Change the program'}
                     onClick={() => toggle('program')}
                 >
