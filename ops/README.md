@@ -356,7 +356,7 @@ public_ipv4=203.0.113.10
 public_ipv6=2001:db8::10
 ```
 
-Suggested panel thresholds (gap 2 of `docs/research/competitors-oss.md`): warn at `root_used_percent` ≥ 80 or `root_inodes_used_percent` ≥ 80, alert at ≥ 90 or `root_free_bytes` under 1 GB (a deploy unpacks a release and keeps five).
+Suggested panel thresholds: warn at `root_used_percent` ≥ 80 or `root_inodes_used_percent` ≥ 80, alert at ≥ 90 or `root_free_bytes` under 1 GB (a deploy unpacks a release and keeps five).
 
 ## Templates
 
@@ -375,7 +375,7 @@ See [`templates/README.md`](templates/README.md) for the placeholders, where eac
 
 ### Install
 
-`install.sh` installs the panel on its own droplet (decision 0008):
+`install.sh` installs the panel on an empty server. Sites can run on other servers, or on [this one](#on-this-server) (decisions 0008 and 0043):
 
 ```shell
 curl -fsSL https://sokmo.io/install.sh | sudo bash

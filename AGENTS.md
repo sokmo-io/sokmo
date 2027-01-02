@@ -26,6 +26,7 @@ This is a full-stack Laravel for Rust application with an Inertia + React + Type
 - Test frontend: `npx vp test run`
 - Check that nothing large grows: `node scripts/check-size.mjs`
 - Check that no function gets more complicated: `node scripts/check-ways.mjs pages` and `node scripts/check-ways.mjs rust`
+- Check that the documentation fits the repository: `node scripts/check-docs.mjs`
 - Lint/format frontend: `npm run check` / `npm run check:fix`
 - Build frontend assets: `npm run build` (or `npm run build:ssr` for SSR)
 

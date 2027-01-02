@@ -1,5 +1,5 @@
 /*
- * The records the backend sends, as listed in docs/build/CONTRACT.md.
+ * The records the backend sends.
  * Optional fields (`?`) are ones the contract marks optional, or extra
  * detail the page can show when it is there.
  */

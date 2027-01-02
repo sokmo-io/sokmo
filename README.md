@@ -22,7 +22,7 @@ Applications run as systemd services behind Nginx or Caddy, without containers. 
 
 ## Features
 
-- **Servers:** setup of existing servers and new DigitalOcean droplets, with key-only SSH, a firewall and fail2ban
+- **Servers:** setup of existing servers and new DigitalOcean droplets, with key-only SSH, a firewall and fail2ban. Sites can also run on the [same server as Sokmo](docs/connect-servers.md#the-same-server-as-sokmo)
 - **Deployments:** [builds on your own server](docs/builds.md) for Laravel (PHP), also with a React, Vue or Svelte frontend, or with GitHub Actions, health checks and automatic rollback
 - **Sites:** live logs, environment variables, queue workers, scheduled tasks, PHP 8.3 to 8.6 with settings and extensions, and SSH access
 - **Databases:** PostgreSQL, MySQL or MariaDB, on the application server or a separate database server
@@ -63,9 +63,19 @@ Open <http://localhost:8000>. Press Ctrl+C to end the demo and remove its data. 
 
 Without `SOKMO_DEMO` the same image opens an empty panel of your own, which keeps its data in a volume and connects to your servers: see [Run the panel in Docker](docs/docker.md).
 
+## Install it on a server
+
+There is no stable release yet. To test a candidate, take an empty server with Ubuntu 24.04 or 26.04 and name a tag from the [releases](https://github.com/sokmo-io/sokmo/releases), such as `v0.2.0-rc.16`:
+
+```shell
+curl -fsSL https://sokmo.io/install.sh | sudo bash -s -- --version <tag>
+```
+
+The [installation guide](https://sokmo.io/docs/install) explains each question.
+
 ## Running Sokmo locally
 
-The installer will be available with the first public release. To run Sokmo from source, you need Rust 1.99 or later, Node.js 24.11 (or 26 and later) and PostgreSQL.
+To run Sokmo from source, you need Rust 1.99 or later, Node.js 24.11 (or 26 and later) and PostgreSQL.
 
 ```shell
 git clone https://github.com/sokmo-io/sokmo.git
@@ -91,9 +101,12 @@ Set `DATABASE_URL` in `.env.testing` to a separate test database, then run the c
 ```shell
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
+npm run types:check
 npm run check
 npx vp test run
 ```
+
+[AGENTS.md](AGENTS.md#commands) lists every check.
 
 ## Security
 
