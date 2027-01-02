@@ -175,7 +175,10 @@ export function Dialog({
                             {title}
                         </h2>
                         {description && (
-                            <div id={descriptionId} className="text-[12.5px] leading-relaxed text-pretty text-fg-muted">
+                            <div
+                                id={descriptionId}
+                                className="text-[12.5px] leading-relaxed text-pretty [overflow-wrap:anywhere] text-fg-muted"
+                            >
                                 {description}
                             </div>
                         )}

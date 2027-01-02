@@ -440,7 +440,10 @@ export function Switch({ label, description, checked, onChange, error, disabled 
                     <label id={`${id}-label`} htmlFor={id} className="text-[12.5px] font-medium text-fg">
                         {label}
                     </label>
-                    <span id={`${id}-desc`} className="prose-width text-[11.5px] leading-normal text-fg-muted">
+                    <span
+                        id={`${id}-desc`}
+                        className="prose-width text-[11.5px] leading-normal [overflow-wrap:anywhere] text-fg-muted"
+                    >
                         {description}
                     </span>
                 </div>

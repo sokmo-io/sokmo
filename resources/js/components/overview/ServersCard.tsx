@@ -43,7 +43,12 @@ function EndWord({ server, className }: { server: MapServer; className?: string 
 function ServerHead({ server, level: Name = 'span' }: { server: MapServer; level?: 'h2' | 'span' }) {
     return (
         <div className="flex min-h-5 min-w-0 items-center justify-between gap-3">
-            <Name className={cn('min-w-0 truncate font-mono', Name === 'h2' ? 'text-title' : 'text-[12.5px]')}>
+            <Name
+                className={cn(
+                    'min-w-0 font-mono [overflow-wrap:anywhere]',
+                    Name === 'h2' ? 'text-title' : 'text-[12.5px]',
+                )}
+            >
                 <Link href={`/servers/${server.id}`} prefetch title={server.name} className="stretch-link text-fg">
                     {server.name}
                 </Link>

@@ -110,3 +110,11 @@ it('opens in its place again after it closed under the finger', () => {
     expect(sheet.style.transform).toBe('');
     expect(sheet.classList.contains('is-dragging')).toBe(false);
 });
+
+it('breaks a long domain in its description, so it stays in the dialog', () => {
+    const domain = `${'bookings'.repeat(7)}.example.com`;
+    act(() => root.render(<Dialog open onClose={() => {}} title="Restart?" description={domain} />));
+    const said = document.getElementById(document.querySelector('dialog')!.getAttribute('aria-describedby')!)!;
+    expect(said.textContent).toBe(domain);
+    expect(said.classList).toContain('[overflow-wrap:anywhere]');
+});

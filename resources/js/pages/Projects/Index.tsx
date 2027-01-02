@@ -157,9 +157,11 @@ export default function Projects({ rows, can_manage }: { rows: Row[]; can_manage
                                     <li key={server.id}>
                                         <Link
                                             href={`/servers/${server.id}`}
-                                            className="flex min-h-11 items-center justify-between gap-3 px-4 text-ui text-fg hover:text-accent-fg"
+                                            className="flex min-h-11 items-center justify-between gap-3 px-4 py-2 text-ui text-fg hover:text-accent-fg"
                                         >
-                                            <span className="min-w-0 truncate font-mono">{server.name}</span>
+                                            <span className="min-w-0 font-mono [overflow-wrap:anywhere]">
+                                                {server.name}
+                                            </span>
                                             <RoleChip role={server.role} />
                                         </Link>
                                     </li>

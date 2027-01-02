@@ -8,6 +8,7 @@ import Overview from '@/pages/Overview';
 import Servers from '@/pages/Servers/Index';
 import Create from '@/pages/Servers/Create';
 import ProjectsIndex from '@/pages/Projects/Index';
+import { cuts } from '@/lib/cutTesting';
 import ProjectShow from '@/pages/Projects/Show';
 import Sites from '@/pages/Sites/Index';
 import type { ServerSummary, SiteRow } from '@/types/models';
@@ -440,4 +441,12 @@ it('lists the projects in two lines each on a phone', () => {
     expect(line.textContent).toBe('Shop1 down4 sites · 0 servers · 2 databases');
     act(() => root.unmount());
     vi.unstubAllGlobals();
+});
+
+it('shows the whole name of two servers that begin alike', () => {
+    const names = ['clients-legacy-frankfurt-production-1', 'clients-legacy-frankfurt-production-2'];
+    const row = { id: '1', name: 'Shop', sites: 4, sites_down: 0, databases: 2, status_page: null };
+    const servers = names.map((name) => ({ id: name, name, role: 'app_database' as const }));
+    act(() => root.render(<ProjectsIndex can_manage rows={[{ ...row, servers }]} />));
+    for (const name of names) expect(cuts(name)).toEqual([]);
 });
