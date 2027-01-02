@@ -334,13 +334,12 @@ async fn a_late_page_reads_what_it_missed_and_joins_the_shared_command(app: Appl
     let (_, response, ()) = tokio::join!(
         app.get(&url).acting_as(&user),
         async {
-            sleep(Duration::from_millis(300)).await;
-            app.get(&late).acting_as(&user).await
-        },
-        async {
             remote.wait_for(1).await;
             remote.writes(0, 8..=9);
             remote.says(0, "following");
+            app.get(&late).acting_as(&user).await
+        },
+        async {
             remote.wait_for(2).await;
             remote.writes(1, 6..=9);
             remote.says(1, "following");
@@ -367,13 +366,12 @@ async fn a_new_page_gets_older_lines_also_when_the_command_began_at_someone_else
     let (_, response, ()) = tokio::join!(
         app.get(&back).acting_as(&user),
         async {
-            sleep(Duration::from_millis(300)).await;
-            app.get(&url).acting_as(&user).await
-        },
-        async {
             remote.wait_for(1).await;
             remote.writes(0, 6..=7);
             remote.says(0, "following");
+            app.get(&url).acting_as(&user).await
+        },
+        async {
             until("the read", || remote.reads.load(Ordering::Relaxed) == 1).await;
             // The read had it already.
             remote.writes(0, 8..=9);
@@ -399,15 +397,12 @@ async fn a_server_that_sends_more_older_lines_than_asked_adds_none(app: Applicat
     let (_, response, ()) = tokio::join!(
         app.get(&back).acting_as(&user),
         async {
-            sleep(Duration::from_millis(300)).await;
-            app.get(&url).acting_as(&user).await
-        },
-        async {
             remote.wait_for(1).await;
             remote.writes(0, 299..=300);
             remote.says(0, "following");
-            until("the read", || remote.reads.load(Ordering::Relaxed) == 1).await;
-        }
+            app.get(&url).acting_as(&user).await
+        },
+        until("the read", || remote.reads.load(Ordering::Relaxed) == 1)
     );
     assert_eq!(lines(&events(&response)), ["line 299", "line 300"]);
     Ok(())
@@ -557,33 +552,29 @@ async fn too_many_logs_or_streams_get_a_reason_instead_of_an_error(app: Applicat
     let settings = Settings {
         logs: 1,
         per_person: 2,
+        longest_stream: Duration::from_secs(20),
         ..quick()
     };
     let (remote, user, team, first) = site(&app, settings, "0.15.0").await?;
     let (second, _) = support::site_with_releases(&team, 1).await?;
     let url = stream(&first);
     let watch = || app.get(&url).acting_as(&user);
-    let (_, other_log, _, third, ()) = tokio::join!(
-        watch(),
-        async {
-            remote.wait_for(1).await;
-            app.get(stream(&second)).acting_as(&user).await
-        },
-        async {
-            sleep(Duration::from_millis(100)).await;
-            watch().await
-        },
-        async {
-            sleep(Duration::from_millis(200)).await;
-            watch().await
-        },
-        async {
+    // Starting at a cursor makes the second reader ask for older lines once it has a seat.
+    laravel::task::select! {
+        _ = watch().header("last-event-id", "s=a;i=1") => panic!("the first stream ended early"),
+        _ = async {
             remote.wait_for(1).await;
             remote.says(0, "following");
-        }
-    );
-    assert_eq!(end(&events(&other_log)), "limit-logs");
-    assert_eq!(end(&events(&third)), "limit-person");
+            let other_log = app.get(stream(&second)).acting_as(&user).await;
+            assert_eq!(end(&events(&other_log)), "limit-logs");
+            watch().await
+        } => panic!("the second stream ended early"),
+        () = async {
+            until("the second reader asks for older lines", || remote.reads.load(Ordering::Relaxed) > 0).await;
+            let third = watch().await;
+            assert_eq!(end(&events(&third)), "limit-person");
+        } => {}
+    }
     assert_eq!(remote.started(), 1);
     Ok(())
 }
