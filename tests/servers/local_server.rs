@@ -1,6 +1,6 @@
 use crate::support;
 use app::actions::{after_restore, local_server, recovery};
-use app::jobs::{ProvisionServer, SetUpSite};
+use app::jobs::{CollectServerMetrics, ProvisionServer, SetUpSite};
 use app::models::{
     AgentPhase, ConnectToken, Project, Server, ServerRole, ServerStatus, SetupStatus, Site, TeamRole, User, WebServer,
 };
@@ -467,6 +467,7 @@ async fn silence_and_failure_retry_the_saved_key_then_sign_in_and_start_waiting_
     for (answer, state, reason) in [("", "done", "answer"), ("accepted\n", "failed", "interrupted")] {
         server = machine.run(&app, &server, answer, state).await?;
         assert_eq!(server.status, ServerStatus::Failed);
+        queue.assert_not_pushed::<CollectServerMetrics>();
         assert!(server.provision_error.as_ref().unwrap().contains(reason));
         app.get("/sites/create")
             .acting_as(&owner)
@@ -503,6 +504,7 @@ async fn silence_and_failure_retry_the_saved_key_then_sign_in_and_start_waiting_
     );
     assert_eq!(runner.keys(), ["agent.version"]);
     assert_eq!(done.status, ServerStatus::Ready);
+    queue.assert_pushed_where::<CollectServerMetrics>(|job| job.server.id == done.id);
     assert_eq!(done.ssh_user, "sokmo");
     assert_eq!(done.ssh_port, 2222);
     app.get("/sites/create")
