@@ -16,6 +16,8 @@ export interface ToastItem {
     kind: ToastKind;
     message: string;
     action?: ToastAction;
+    /** Stays until the person closes it. */
+    lasting?: boolean;
     /** How many times the same message was raised. */
     count: number;
     /** Changes whenever there is something new to read. */
@@ -88,7 +90,7 @@ function commit(next: ToastItem[]) {
         if (index >= MAX_VISIBLE) return item;
         const shown = item.order === 0 ? { ...item, order: ++sequence } : item;
         if (shown.kind === 'loading' && !loadingSince.has(shown.id)) loadingSince.set(shown.id, performance.now());
-        const left = toastDuration(shown.kind, shown.message, Boolean(shown.action));
+        const left = shown.lasting ? null : toastDuration(shown.kind, shown.message, Boolean(shown.action));
         if (left !== null && !shown.leaving && !clocks.has(shown.id)) {
             const clock = { left, startedAt: 0 };
             clocks.set(shown.id, clock);
@@ -111,8 +113,12 @@ const find = (id: number) => items.find((item) => item.id === id && !item.leavin
  * and starts the reading time over, unless the toast carries an action: two
  * Undo buttons can undo two different things.
  */
-export function notify(kind: ToastKind, message: string, options: { action?: ToastAction } = {}): number {
-    const { action } = options;
+export function notify(
+    kind: ToastKind,
+    message: string,
+    options: { action?: ToastAction; lasting?: boolean } = {},
+): number {
+    const { action, lasting } = options;
     const same =
         kind !== 'loading' && !action
             ? items.find((item) => !item.leaving && !item.action && item.kind === kind && item.message === message)
@@ -127,7 +133,7 @@ export function notify(kind: ToastKind, message: string, options: { action?: Toa
         return same.id;
     }
     const id = ++sequence;
-    commit([...items, { id, kind, message, action, count: 1, revision: id, order: 0, leaving: false }]);
+    commit([...items, { id, kind, message, action, lasting, count: 1, revision: id, order: 0, leaving: false }]);
     return id;
 }
 
@@ -283,7 +289,7 @@ export function visitToast({
         onFinish: () => {
             const waiting = flashTarget?.id === toast;
             if (waiting) flashTarget = null;
-            // No message came back: the visit was cancelled, or the connection notice already says why.
+            // No message came back: the visit was cancelled, or panelConnection.ts already says why.
             if (waiting && !settled) dismissToast(toast);
         },
     };

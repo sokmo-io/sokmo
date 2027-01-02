@@ -3,6 +3,8 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
+import { enterDialog, leaveDialog } from '@/lib/dialogStack';
+
 import { clearToasts, notify, ToastViewport, updateToast } from './Toast';
 
 const { page, flashListeners } = vi.hoisted(() => ({
@@ -243,4 +245,31 @@ it('shows the server’s messages from the first page and from later responses',
     act(() => flashListeners.forEach((listener) => listener({ detail: { flash: { error: 'Not sent.' } } })));
     expect(region('alert')).toBe('Not sent.');
     expect(toasts()).toHaveLength(2);
+});
+
+it('shows a message that lasts inside the open dialog, where it can be read and pressed', () => {
+    const dialog = document.body.appendChild(document.createElement('dialog'));
+    const held = () => dialog.querySelectorAll('[data-toast]').length;
+    act(() => enterDialog(dialog));
+    raise('success', 'Key saved');
+    expect(held()).toBe(0);
+    raise('warning', 'Check this change', { lasting: true });
+    expect(held()).toBe(2);
+    expect(dialog.querySelector('[role=status]')?.textContent).toBe('Check this change');
+    act(() => leaveDialog(dialog));
+    expect(held()).toBe(0);
+    expect(toasts()).toHaveLength(2);
+    const shown = toasts().find((toast) => toast.textContent?.includes('Check this change'))!;
+    act(() => button(shown, 'Dismiss').click());
+    expect(staying().some((toast) => toast.textContent?.includes('Check this change'))).toBe(false);
+});
+
+it('leaves the flash messages to a page that shows them itself', () => {
+    act(() => root.unmount());
+    page.flash = { success: 'Signed out' };
+    root = createRoot(document.body.appendChild(document.createElement('div')));
+    act(() => root.render(<ToastViewport flash={false} />));
+    expect(toasts()).toHaveLength(0);
+    raise('warning', 'Check this change', { lasting: true });
+    expect(toasts()).toHaveLength(1);
 });

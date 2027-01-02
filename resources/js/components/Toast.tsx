@@ -9,9 +9,11 @@ import {
     type CSSProperties,
     type PointerEvent as ReactPointerEvent,
 } from 'react';
+import { createPortal } from 'react-dom';
 
 import { useHotkey } from '@/hooks/useHotkeys';
 import { cn } from '@/lib/cn';
+import { subscribeDialogs, topDialog } from '@/lib/dialogStack';
 import { shownRight } from '@/lib/motion';
 import {
     dismissToast,
@@ -287,10 +289,16 @@ const reasons: PauseReason[] = ['hover', 'focus', 'touch', 'hidden'];
  * right: the newest in front, older ones peeking out behind it. Hovering,
  * tapping or tabbing into the stack opens it and stops the clock.
  */
-export function ToastViewport() {
+export function ToastViewport({
+    flash: showsFlash = true,
+}: {
+    /** False on a page that shows the server's messages itself. */
+    flash?: boolean;
+}) {
     const { flash } = usePage();
     const items = useSyncExternalStore(subscribeToasts, getToasts, () => noToasts);
     const spoken = useSpoken(items);
+    const dialog = useSyncExternalStore(subscribeDialogs, topDialog, () => null);
     const list = useRef<HTMLOListElement>(null);
     const returnTo = useRef<Element | null>(null);
     const [heights, setHeights] = useState<Record<number, number>>({});
@@ -313,15 +321,15 @@ export function ToastViewport() {
     });
 
     useEffect(() => {
-        notifyFlash(flash);
-        const stopFlash = router.on('flash', ({ detail }) => notifyFlash(detail.flash));
+        if (showsFlash) notifyFlash(flash);
+        const stopFlash = showsFlash && router.on('flash', ({ detail }) => notifyFlash(detail.flash));
         const onVisibility = () => (document.hidden ? pauseToasts : resumeToasts)('hidden');
         onVisibility();
         document.addEventListener('visibilitychange', onVisibility);
         document.addEventListener('pointerdown', remember, true);
         document.addEventListener('focusin', remember, true);
         return () => {
-            stopFlash();
+            if (stopFlash) stopFlash();
             document.removeEventListener('visibilitychange', onVisibility);
             document.removeEventListener('pointerdown', remember, true);
             document.removeEventListener('focusin', remember, true);
@@ -401,7 +409,7 @@ export function ToastViewport() {
     }
 
     const away = top ? 1 : -1;
-    return (
+    const messages = (
         <section aria-label="Messages">
             <p role="status" className="sr-only">
                 {spoken.status}
@@ -464,4 +472,6 @@ export function ToastViewport() {
             </ol>
         </section>
     );
+    // A message that waits for the person has to be in reach, also while a dialog is open.
+    return dialog && items.some((item) => item.lasting) ? createPortal(messages, dialog) : messages;
 }

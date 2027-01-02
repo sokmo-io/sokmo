@@ -12,7 +12,6 @@ import { ConfirmIdentity } from '@/components/ConfirmIdentity';
 import { FormAlert } from '@/components/FormAlert';
 import { GuideLink } from '@/components/GuideLink';
 import { EmptyArt } from '@/components/illustrations';
-import { ToastViewport } from '@/components/Toast';
 import { useFlash } from '@/hooks/useFlash';
 import { useNow } from '@/hooks/useNow';
 import { useStartSetup } from '@/hooks/useStartSetup';
@@ -40,7 +39,7 @@ export default function SecondFactor({ two_factor: state, this_device: device }:
     const [next] = useState(state.next ?? '/');
 
     return (
-        <AuthFrame features={false}>
+        <AuthFrame features={false} flash>
             {codes ? (
                 <Codes text={codes} next={next} />
             ) : state.enabled ? (
@@ -57,7 +56,6 @@ export default function SecondFactor({ two_factor: state, this_device: device }:
                     waits={state.pending && !ended}
                 />
             )}
-            <ToastViewport />
             <ConfirmIdentity />
         </AuthFrame>
     );

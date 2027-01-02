@@ -1,5 +1,7 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
-import { panelConnected, watchPanelConnection } from './panelConnection';
+import { HttpNetworkError, HttpResponseError, type HttpClient } from '@inertiajs/core';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { panelConnected, watchPanelConnection, writesClient } from './panelConnection';
+import { clearToasts, dismissToast, getToasts } from './toasts';
 import { watchWorkspace } from './workspace';
 
 const { events, visit, reload, clearHistory } = vi.hoisted(() => ({
@@ -54,6 +56,7 @@ beforeEach(() => {
 });
 afterEach(() => {
     panelConnected();
+    clearToasts();
     vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.clearAllMocks();
@@ -135,4 +138,95 @@ it.each([419, 403])('offers a reload on a %i token mismatch without retrying the
     vi.advanceTimersByTime(5000);
     expect(reload).toHaveBeenCalledOnce();
     expect(append).not.toHaveBeenCalled();
+});
+
+describe('a write without an answer from Sokmo', () => {
+    const url = new URL('https://panel.test/sites');
+    const notes = () => getToasts().filter((toast) => !toast.leaving);
+    const gateway = (status: number) => ({ status, headers: {}, data: '<h1>Gateway</h1>' });
+    const noAnswer = () => new HttpNetworkError('Network error', url.href);
+
+    /** What Inertia does with a request: the client first, then the event for what went wrong. */
+    async function send(method: 'get' | 'post', answer: () => unknown, async = false) {
+        fire('start', { visit: { method, url, async } });
+        const client: HttpClient = { request: async () => answer() as never };
+        try {
+            fire('httpException', {
+                response: { ...(await writesClient(client).request({ method, url: url.href })) },
+            });
+        } catch (error) {
+            if (error instanceof HttpResponseError) fire('httpException', { response: { ...error.response } });
+            else fire('networkError', { error });
+        }
+        fire('finish', { visit: { url } });
+    }
+    const fails = (error: () => Error) => () => {
+        throw error();
+    };
+
+    it.each([
+        ['no answer', fails(noAnswer)],
+        ['a 500 of the web server', fails(() => new HttpResponseError('500', gateway(500)))],
+        ['a 503 of the web server', fails(() => new HttpResponseError('503', gateway(503)))],
+        ['a page that is not from Sokmo', () => gateway(200)],
+    ])('stays in view with %s, and is never sent again', async (_, answer) => {
+        await send('post', answer);
+        expect(notes()).toHaveLength(1);
+        expect(notes()[0].message).toBe(
+            'Sokmo could not confirm this change. Check whether it is there before you try again.',
+        );
+        expect(notes()[0].message).not.toMatch(/fail|retrying/i);
+        expect(append).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(60_000);
+        // A later read that works.
+        fire('success', {});
+        expect(notes()).toHaveLength(1);
+        expect(visit).not.toHaveBeenCalled();
+        expect(reload).not.toHaveBeenCalled();
+    });
+
+    it('offers to read the page again, which keeps the message', async () => {
+        await send('post', fails(noAnswer));
+        const [note] = notes();
+        expect(note.action?.label).toBe('Refresh');
+        note.action?.onSelect(note.id);
+        expect(reload).toHaveBeenCalledOnce();
+        expect(notes()).toHaveLength(1);
+    });
+
+    it('goes when the person sends the same again or closes it, not with another change', async () => {
+        await send('post', fails(noAnswer));
+        fire('start', { visit: { method: 'put', url: new URL('https://panel.test/settings') } });
+        expect(notes()).toHaveLength(1);
+        fire('start', { visit: { method: 'post', url } });
+        expect(notes()).toHaveLength(0);
+        await send('post', fails(noAnswer));
+        dismissToast(notes()[0].id);
+        expect(notes()).toHaveLength(0);
+    });
+
+    it('shows once for two changes, and again after the person left the team', async () => {
+        await send('post', fails(noAnswer));
+        await send('post', fails(noAnswer));
+        expect(notes()).toHaveLength(1);
+        clearToasts();
+        await send('post', fails(noAnswer));
+        expect(notes()).toHaveLength(1);
+    });
+
+    it('is not blamed for a poll that fails while it runs', async () => {
+        fire('start', { visit: { method: 'post', url } });
+        await send('get', fails(noAnswer), true);
+        expect(notes()).toHaveLength(0);
+        expect(append.mock.calls[1][0].textContent).toContain("Can't reach the Sokmo panel");
+    });
+
+    it('leaves an error page of Sokmo itself to Inertia', async () => {
+        const headers = { 'x-inertia': 'true' };
+        await send(
+            'post',
+            fails(() => new HttpResponseError('500', { status: 500, headers, data: '{}' })),
+        );
+        expect(notes()).toHaveLength(0);
+    });
 });

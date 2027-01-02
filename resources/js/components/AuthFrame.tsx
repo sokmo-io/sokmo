@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { Icon, type IconSource } from '@/components/Icon';
 import { Logo } from '@/components/Logo';
 import { tile } from '@/components/Tile';
+import { ToastViewport } from '@/components/Toast';
 import { cn } from '@/lib/cn';
 
 /** What Sokmo does, in four lines: the account pages' right-hand column on wide screens. */
@@ -39,6 +40,7 @@ export function AuthFrame({
     features = aside,
     panel = true,
     beside,
+    flash = false,
 }: {
     children: ReactNode;
     /** Account page: narrow form column with full-width actions. False for error pages. */
@@ -49,6 +51,8 @@ export function AuthFrame({
     panel?: boolean;
     /** Stands beside the form on wide screens, in place of what Sokmo does. */
     beside?: ReactNode;
+    /** Show the server's messages in the corner, for a page that does not show them itself. */
+    flash?: boolean;
 }) {
     return (
         <div className={cn('app-height grid grid-cols-1 bg-canvas text-fg', features && 'lg:grid-cols-2')}>
@@ -107,6 +111,7 @@ export function AuthFrame({
                     </div>
                 </aside>
             )}
+            <ToastViewport flash={flash} />
         </div>
     );
 }
