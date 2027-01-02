@@ -92,6 +92,14 @@ it('offers the panel first on a phone and the same choices side by side on a lar
     expect(post).toHaveBeenCalledWith('/servers/local', { back: true }, expect.anything());
 });
 
+it('offers a server with 1 GB too, without suggesting it', () => {
+    act(() => root.render(<Create {...page} local_server={{ ...choice, memory_mib: 961 }} />));
+    const here = button('On this server')!;
+    expect(here.disabled).toBe(false);
+    expect(here.textContent).toContain('1 GB of memory, enough for a small app. We suggest 2 GB.');
+    expect(words()).not.toContain('Suggested');
+});
+
 it('shows a refusal in place of the offer and leaves the other way open', () => {
     act(() => root.render(<Create {...page} local_server={{ ...choice, refusal: reason }} />));
     expect(words()).toContain(reason);

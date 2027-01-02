@@ -8,6 +8,10 @@ An owner of the first team can choose **On this server** under **Sites → Creat
 If the panel cannot use this server, the choice says why. Choose **On other servers** to connect a machine you own or
 create a new one.
 
+A server with 1 GB of memory is enough for a small app. We suggest 2 GB. On a 1 GB server, we built the React starter kit
+of Laravel three times while the panel ran beside it. These need 2 GB: building a Vue or Svelte app there, and MySQL or
+MariaDB beside PostgreSQL. GitHub Actions can build the app instead.
+
 With just this server, stay on **Preparing this server**. Sokmo checks the server, installs its agent and signs in.
 If a step fails, follow the advice and press **Retry**. When the server is ready the page moves on to GitHub by itself.
 With one server for sites, the form uses it as soon as it is ready. You cannot remove the server that runs the panel.
