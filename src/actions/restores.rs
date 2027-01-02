@@ -1078,6 +1078,7 @@ async fn send(remote: &dyn Remote, resolver: &Resolver, restore: &mut BackupRest
     if !ssh.agent() {
         return Err(backup_plans::needs_agent(&[server.name]).into());
     }
+    let mut opens_to_people = restore.opens_to_people;
     if restore.status.phase() == RestoreStatus::Removing && restore.compares_job() {
         if !Box::pin(may_clean_up(&ssh, &mut server, &site, restore)).await? {
             return Ok(false);
@@ -1103,6 +1104,10 @@ async fn send(remote: &dyn Remote, resolver: &Resolver, restore: &mut BackupRest
         {
             return Err(follow::update_agent(&server));
         }
+        if restore.status.started() == RestoreStatus::Restoring {
+            // The answer of now: the saved version can be older while another job updates the agent.
+            opens_to_people = version.is_some_and(|version| version >= database_copies::PREVIEW_AGENT);
+        }
     }
 
     let request = Box::pin(job_request(resolver, &ssh, &server, &site, restore)).await?;
@@ -1112,7 +1117,7 @@ async fn send(remote: &dyn Remote, resolver: &Resolver, restore: &mut BackupRest
     }
     // Saved before it is sent: after a lost connection, the ID is how the panel finds the job.
     let job: Uuid = request.id.parse().map_err(|_| "Could not name the job.".to_owned())?;
-    if !keep_job(restore, job).await.map_err(unexpected)? {
+    if !keep_job(restore, job, opens_to_people).await.map_err(unexpected)? {
         return Ok(false);
     }
     match jobs::start_and_check(&ssh, &request).await {
@@ -1199,7 +1204,7 @@ fn refused(server: &Server) -> Why {
 }
 
 /// A second worker or a later request for the switch may have taken its place.
-async fn keep_job(restore: &mut BackupRestore, job: Uuid) -> laravel::Result<bool> {
+async fn keep_job(restore: &mut BackupRestore, job: Uuid, opens_to_people: bool) -> laravel::Result<bool> {
     let id = restore.id;
     let mut expected = BackupRestore::known()
         .filter(BackupRestore::id.eq(id) & BackupRestore::status.eq(restore.status) & BackupRestore::job_id.is_null());
@@ -1215,6 +1220,7 @@ async fn keep_job(restore: &mut BackupRestore, job: Uuid) -> laravel::Result<boo
         status: running,
         job_id: Some(job),
         sent_at: Some(laravel::now().timestamp()),
+        opens_to_people,
         error: None::<String>,
     })
     .await?;

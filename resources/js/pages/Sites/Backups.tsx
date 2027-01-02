@@ -248,6 +248,7 @@ function LoadedPanel({
                     <RestoreCard
                         key={restore.id}
                         restore={restore}
+                        siteId={siteId}
                         siteName={siteName}
                         disk={disk}
                         canManage={can_manage}

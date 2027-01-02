@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::support::{backups::site, owner};
 use app::actions::restores::site_misses_deploy;
 use app::models::{
-    BackupRestore, Deployment, DeploymentStatus, DeploymentStep, Release, RestoreStatus, Site, SiteRedis, StepStatus,
-    Trigger, User,
+    BackupRestore, Deployment, DeploymentStatus, DeploymentStep, Release, RestorePurpose, RestoreStatus, Server,
+    ServerRole, Site, SiteRedis, StepStatus, Trigger, User,
 };
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
@@ -26,6 +26,7 @@ async fn switched(site: &Site) -> laravel::Result<BackupRestore> {
         backup_at: laravel::now().minus(4.hours()).timestamp(),
         backup_bytes: 4096_i64,
         ready_at: Some(laravel::now().minus(2.hours()).timestamp()),
+        opens_to_people: true,
         switched_at: Some(laravel::now().minus(1.hour()).timestamp()),
     })
     .await
@@ -305,6 +306,116 @@ async fn a_migration_of_an_earlier_release_counts_and_nothing_else(app: Applicat
     assert_eq!(asks().await, json!(false));
     update!(migration() { output: "", status: StepStatus::Skipped }).await?;
     assert_eq!(asks().await, json!(false));
+    Ok(())
+}
+
+#[laravel::test]
+async fn restore_preview_needs_a_ready_copy_kept_for_a_person(app: Application) -> laravel::Result<()> {
+    let (user, team) = owner().await?;
+    let shop = site(&team).await?;
+    let mut restore = switched(&shop).await?;
+    let shown = async || backups(&app, &user, &shop).await["restore"].clone();
+    assert_eq!(shown().await["can_preview"], false);
+    update!(restore {
+        status: RestoreStatus::Ready,
+        switched_at: None::<Timestamp>,
+        kept_name: None::<String>,
+    })
+    .await?;
+    assert_eq!(shown().await["can_preview"], true);
+    update!(restore {
+        status: RestoreStatus::Recovered
+    })
+    .await?;
+    assert_eq!(shown().await["can_preview"], false);
+    update!(restore {
+        status: RestoreStatus::Ready,
+        ready_at: None::<Timestamp>,
+    })
+    .await?;
+    assert_eq!(shown().await["can_preview"], false);
+    for purpose in [RestorePurpose::WeeklyTest, RestorePurpose::TestNow] {
+        update!(restore {
+            purpose,
+            ready_at: Some(laravel::now().timestamp())
+        })
+        .await?;
+        assert!(shown().await.is_null());
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn restore_preview_needs_postgresql_and_a_recent_agent(app: Application) -> laravel::Result<()> {
+    let (user, team) = owner().await?;
+    let mut shop = site(&team).await?;
+    let mut restore = switched(&shop).await?;
+    update!(restore {
+        status: RestoreStatus::Ready,
+        switched_at: None::<Timestamp>,
+        kept_name: None::<String>,
+    })
+    .await?;
+    let shown = async |site: &Site| backups(&app, &user, site).await["restore"]["can_preview"].clone();
+    // Made before its agent was updated, so it stayed closed.
+    for opens_to_people in [false, true] {
+        update!(restore { opens_to_people }).await?;
+        assert_eq!(shown(&shop).await, opens_to_people);
+    }
+    for kind in ["mysql", "mariadb"] {
+        update!(shop { database_kind: kind }).await?;
+        assert_eq!(shown(&shop).await, false);
+    }
+    let mut host = Server::factory()
+        .recycle(&team)
+        .create()
+        .role(ServerRole::Database)
+        .await?;
+    update!(host { ssh_user: "sokmo" }).await?;
+    update!(shop {
+        database: "server",
+        database_kind: "postgresql",
+        database_server_id: Some(host.id),
+        database_network: Some("private"),
+    })
+    .await?;
+    update!(restore {
+        server_id: Some(host.id)
+    })
+    .await?;
+    for (version, open) in [(15, false), (16, true), (18, true)] {
+        update!(host {
+            postgres_version: version
+        })
+        .await?;
+        assert_eq!(shown(&shop).await, open);
+    }
+    update!(shop {
+        database_login_open: true
+    })
+    .await?;
+    assert_eq!(shown(&shop).await, false);
+    update!(shop {
+        database_login_open: false
+    })
+    .await?;
+    assert_eq!(shown(&shop).await, true);
+    // The database server was told to close its way, and its answer was lost.
+    update!(shop {
+        database_login_unsure: true
+    })
+    .await?;
+    assert_eq!(shown(&shop).await, false);
+    update!(shop {
+        database_login_unsure: false
+    })
+    .await?;
+    // The site was being deleted, and the database server had closed its way already.
+    update!(shop {
+        database_network: None::<String>
+    })
+    .await?;
+    assert_eq!(shown(&shop).await, false);
     Ok(())
 }
 
