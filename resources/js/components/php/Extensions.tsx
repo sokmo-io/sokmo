@@ -210,7 +210,7 @@ const smallName = 'text-[11.5px] leading-4 font-normal text-fg-muted';
 
 function Name({ one }: { one: PhpExtension }) {
     return (
-        <h3 className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-[13.5px] leading-5 font-semibold text-fg">
+        <h3 className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-[13px] leading-5 font-semibold text-fg">
             {one.name}
             {one.called !== one.name && <code className={smallName}>{one.called}</code>}
         </h3>
@@ -321,7 +321,7 @@ function NotOffered({ one: { name, by } }: { one: MissingExtension }) {
                 <Package size={20} className="text-fg-subtle" />
             </MarkTile>
             <div className="grid min-w-0 gap-0.5 sm:col-span-2">
-                <h3 className="text-[13.5px] leading-5 font-semibold [overflow-wrap:anywhere] text-fg">{name}</h3>
+                <h3 className="text-[13px] leading-5 font-semibold [overflow-wrap:anywhere] text-fg">{name}</h3>
                 <p className="text-[12px] leading-4 text-pretty [overflow-wrap:anywhere] text-fg-2">
                     Sokmo does not offer it.
                     {by && (

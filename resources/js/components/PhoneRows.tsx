@@ -195,7 +195,7 @@ export function SheetActions({ items, visit }: { items: MenuItem[]; visit?: { la
                         href={visit.href}
                         target="_blank"
                         rel="noreferrer"
-                        className="focus-inset flex min-h-12 w-full items-center justify-between gap-3 px-3 py-2 text-[13.5px] leading-5 font-medium text-fg active:bg-hover"
+                        className="focus-inset flex min-h-12 w-full items-center justify-between gap-3 px-3 py-2 text-[14px] leading-5 font-medium text-fg active:bg-hover"
                     >
                         {visit.label}
                         <ExternalLink size={14} aria-hidden="true" className="shrink-0 text-fg-subtle" />

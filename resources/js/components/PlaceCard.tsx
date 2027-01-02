@@ -32,7 +32,7 @@ export function PlaceCard({ name, look, mark, switcher, foot }: PlaceCardProps) 
         <b
             title={name}
             className={cn(
-                'line-clamp-3 text-[13.5px] leading-[1.35] font-semibold text-fg [overflow-wrap:anywhere]',
+                'line-clamp-3 text-[13px] leading-[1.35] font-semibold text-fg [overflow-wrap:anywhere]',
                 long && 'col-span-full',
             )}
         >

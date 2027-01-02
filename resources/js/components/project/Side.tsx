@@ -104,7 +104,7 @@ export function LatestDeploys({
                                         <span className="truncate">{deployment.site}</span>
                                         <span className="shrink-0 whitespace-pre">
                                             {' · '}
-                                            <Time at={deployment.created_at} mode="short" /> ·{' '}
+                                            <Time at={deployment.created_at} /> ·{' '}
                                             <Commit row sha={deployment.sha} repo={deployment.repository} />
                                         </span>
                                     </p>

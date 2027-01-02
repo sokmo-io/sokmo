@@ -440,7 +440,7 @@ export function CommandPalette() {
                             autoComplete="off"
                             autoCapitalize="none"
                             spellCheck={false}
-                            className="h-12 min-w-0 flex-auto bg-transparent text-base outline-none placeholder:text-fg-subtle sm:text-[13.5px]"
+                            className="h-12 min-w-0 flex-auto bg-transparent text-base outline-none placeholder:text-fg-subtle sm:text-[13px]"
                         />
                         <kbd className={cn(cap, 'shrink-0 max-lg:hidden pointer-coarse:hidden')}>esc</kbd>
                         <Tip text="Close search">

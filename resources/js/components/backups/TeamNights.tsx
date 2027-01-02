@@ -375,8 +375,10 @@ export function ServerNights({ sites, nights }: { sites: BackupSite[]; nights: T
                 <div className="mb-1.5 min-h-5 text-[12px] leading-5 text-fg-muted max-sm:min-h-10" aria-hidden="true">
                     {read ? (
                         <p className="line-clamp-2">
-                            <span className="font-medium [overflow-wrap:anywhere] text-fg">{read.server.name}</span>,{' '}
-                            {calendarNight(nights.dates[read.night])}: {countWords(read.server.nights[read.night])}
+                            <span className="font-mono font-medium [overflow-wrap:anywhere] text-fg">
+                                {read.server.name}
+                            </span>
+                            , {calendarNight(nights.dates[read.night])}: {countWords(read.server.nights[read.night])}
                         </p>
                     ) : (
                         <NightLegend states={list.flatMap(({ nights }) => nights.map(worst))} className="leading-5" />

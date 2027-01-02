@@ -333,7 +333,7 @@ function MobileBar({
                     className={cn(
                         'min-w-0 px-1.5 font-semibold tracking-tight text-fg',
                         title.length > 22
-                            ? 'line-clamp-2 text-[13.5px] leading-[18px] [overflow-wrap:anywhere]'
+                            ? 'line-clamp-2 text-[13px] leading-[18px] [overflow-wrap:anywhere]'
                             : 'truncate text-base',
                     )}
                 >

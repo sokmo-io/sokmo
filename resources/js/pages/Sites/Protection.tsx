@@ -358,7 +358,7 @@ function SiteLine({
                     </span>
                     <span className="flex min-w-0 items-center gap-1.5 text-[12px] leading-4 text-fg-muted sm:order-3 sm:gap-2.5 sm:text-[13px]">
                         <ProviderMark provider={server.provider} size={14} />
-                        <span title={server.name} className="truncate py-px">
+                        <span title={server.name} className="truncate py-px font-mono text-[12px]">
                             {server.name}
                         </span>
                     </span>

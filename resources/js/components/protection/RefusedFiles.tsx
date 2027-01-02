@@ -168,7 +168,7 @@ function Tile({ label, name, bad, children }: { label: string; name: string; bad
         >
             {children}
             <span className="mt-4 text-[12.5px] leading-[18px] text-fg-muted">{label}</span>
-            <span className="text-[13.5px] leading-5 font-semibold text-balance [overflow-wrap:anywhere]">{name}</span>
+            <span className="text-[13px] leading-5 font-semibold text-balance [overflow-wrap:anywhere]">{name}</span>
         </div>
     );
 }

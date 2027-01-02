@@ -61,7 +61,7 @@ function Known({
                 id={id}
                 type="button"
                 size="sm"
-                variant="invisible"
+                variant="default"
                 aria-label={`${name}. ${change}`}
                 onClick={onChange}
             >

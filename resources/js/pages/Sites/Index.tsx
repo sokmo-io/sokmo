@@ -2,7 +2,6 @@ import { ChevronRight, Plus } from '@/components/icons';
 import { Link, usePage } from '@inertiajs/react';
 import { useMemo } from 'react';
 
-import { StatusPill } from '@/components/Badge';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
 import { SitesEmpty } from '@/components/FirstRun';
@@ -12,6 +11,7 @@ import { PageHeader } from '@/components/PageHeader';
 import { phpSentence } from '@/components/php/PhpFilters';
 import { ProjectFilter } from '@/components/ProjectFilter';
 import { ProjectsHint } from '@/components/ProjectsHint';
+import { StateWord } from '@/components/ServerRack';
 import { SitesList } from '@/components/SitesList';
 import { usePermissions } from '@/hooks/usePermissions';
 import { usePhpSites } from '@/hooks/usePhpSites';
@@ -31,10 +31,10 @@ function PanelServer({ server }: { server: SitesIndexPageProps['panel_server'] }
                 className="flex min-h-11 items-center gap-2 rounded-lg px-4 text-title hover:bg-hover"
             >
                 <Icon name="server" size={16} className="shrink-0 text-fg-2" />
-                <span className="min-w-0 flex-1 truncate" title={server.name}>
+                <span className="min-w-0 flex-1 truncate font-mono" title={server.name}>
                     {server.name}
                 </span>
-                <StatusPill tone={tone}>{label}</StatusPill>
+                <StateWord tone={tone} label={label} />
                 <ChevronRight size={16} aria-hidden="true" className="shrink-0 text-fg-muted" />
             </Link>
         </Card>

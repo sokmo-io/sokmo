@@ -460,15 +460,15 @@ export function SitesView({
                             ? `New sites join by themselves: ${planWords(newSites.every, newSites.keep_days).toLowerCase()}.`
                             : 'New sites do not get backups by themselves.'}
                         {canSet && (
-                            <button
-                                type="button"
+                            <Button
+                                size="sm"
+                                variant="default"
                                 aria-haspopup="dialog"
                                 aria-label="Change the backups of new sites"
                                 onClick={() => setPlanning([])}
-                                className="tap-compact rounded-sm text-accent-fg hover:underline"
                             >
                                 Change
-                            </button>
+                            </Button>
                         )}
                     </p>
                 )}
@@ -795,7 +795,7 @@ function SiteSheet({
                         <Fact name="Server">
                             <Link
                                 href={`/servers/${site.server_id}`}
-                                className="-my-3 inline-block py-3 text-accent-fg hover:underline"
+                                className="-my-3 inline-block py-3 font-mono text-accent-fg hover:underline"
                             >
                                 {site.server}
                             </Link>

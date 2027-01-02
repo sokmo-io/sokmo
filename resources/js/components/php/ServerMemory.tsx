@@ -129,7 +129,7 @@ export function ServerMemory({
                 beside
                 description={
                     <span className="[overflow-wrap:anywhere]">
-                        {site.server_name} ·{' '}
+                        <span className="font-mono">{site.server_name}</span> ·{' '}
                         <span className="nums whitespace-nowrap">{megabytes(values.memory!.total)}</span>
                     </span>
                 }
