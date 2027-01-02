@@ -111,7 +111,7 @@ export function Banner({
             <span aria-hidden="true" className={cn(tile.sm, chip)}>
                 <Icon name={icon ?? look.icon} size={16} />
             </span>
-            <div className={cn('min-w-0', thin ? 'flex-auto' : 'flex-1')}>
+            <div className={cn('min-h-7 min-w-0 content-center', thin ? 'flex-auto' : 'flex-1')}>
                 <p className="text-[13px] leading-snug text-fg">
                     <b className="font-semibold">{title}</b> {children}
                 </p>

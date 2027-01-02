@@ -51,7 +51,7 @@ export function ExtensionPicker({
             open={open}
             onClose={close}
             title="Find an extension"
-            description={`Only ${site.name} gets it. Sokmo tries it beside the running site first.`}
+            description={`Only ${site.name} gets it. Sokmo checks it beside the running site first.`}
             closeButton
             className="pick-sheet lg:overflow-hidden lg:pb-0 lg:open:flex lg:open:flex-col lg:*:min-h-0 lg:*:flex-1 lg:*:pb-0 h-[min(620px,calc(100dvh-4rem))] w-[min(960px,calc(100vw-2rem))] max-lg:h-[88dvh]"
         >

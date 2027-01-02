@@ -166,7 +166,7 @@ export function ThemePicker() {
                                 checked={theme === value}
                                 onChange={() => setTheme(value)}
                             />
-                            <span className="grid h-6 w-7 place-items-center rounded-sm text-fg-muted transition-colors duration-150 peer-checked:bg-raised peer-checked:text-fg peer-checked:shadow-xs peer-focus-visible:outline-2 peer-focus-visible:outline-accent-fg hover:text-fg">
+                            <span className="grid h-6 w-7 place-items-center rounded-sm text-fg-muted transition-colors duration-150 peer-checked:bg-raised peer-checked:text-fg peer-checked:shadow-[inset_0_0_0_1px_var(--color-line-strong)] light:peer-checked:bg-panel peer-focus-visible:outline-2 peer-focus-visible:outline-accent-fg hover:text-fg">
                                 <Icon size={14} />
                             </span>
                         </label>

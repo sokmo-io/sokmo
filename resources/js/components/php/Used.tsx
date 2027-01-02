@@ -78,7 +78,7 @@ export function UsedWords({ of, value, values }: { of: PhpNumber; value: number;
                     busy at once, <Time at={most.at} />
                 </>
             ) : of === 'seconds' && used.slowest ? (
-                <>of work. The slowest took {seconds(used.slowest.most)} with waiting</>
+                <>of work. The slowest took {seconds(used.slowest.most)} with waiting.</>
             ) : (
                 <>
                     {of === 'memory' ? 'for the largest page' : 'for the largest one'}, <Time at={most.at} />
@@ -162,7 +162,7 @@ export function LimitNews({
             }{' '}
             Last <Time at={hit.last} />.
             {waits
-                ? ' Save the new value to try it.'
+                ? ' Save the new value to use it.'
                 : help?.memory && help.processes
                   ? ` ${words(help)} fit this server, and no more than ${values.used?.processes?.most} were ever busy at once.`
                   : help === null
@@ -209,7 +209,7 @@ function Raised({
             Each page has {sayPhp('memory', values.chosen.memory ?? values.usual.memory)}, but the app raised that for
             itself <Time at={raised.at} />.
             {waits
-                ? ' Save the new value to try it.'
+                ? ' Save the new value to use it.'
                 : !cap
                   ? ` A limit with room for that page does not fit this server${busy ? ` while ${plural(busy, 'process is', 'processes are')} busy at once` : ''}.`
                   : ' A limit protects the server. A page that asks for more than the limit can get an error.'}

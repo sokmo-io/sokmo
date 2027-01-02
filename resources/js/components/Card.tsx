@@ -14,15 +14,13 @@ import { ChevronRight } from './icons';
  * of the status colour with a thin tinted outline.
  */
 
-export type CardTone = 'default' | 'subtle' | 'success' | 'attention' | 'danger' | 'done' | 'accent';
+export type CardTone = 'default' | 'success' | 'attention' | 'danger' | 'accent';
 
 const tones: Record<CardTone, string> = {
     default: 'plane',
-    subtle: 'rounded-lg border border-line bg-subtle',
     success: 'rounded-lg border border-success-line bg-success-muted',
     attention: 'rounded-lg border border-attention-line bg-attention-muted',
     danger: 'rounded-lg border border-danger-line bg-danger-muted',
-    done: 'rounded-lg border border-line bg-subtle',
     accent: 'rounded-lg border border-accent-line bg-accent-muted',
 };
 

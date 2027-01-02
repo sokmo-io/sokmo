@@ -133,7 +133,7 @@ export function NoSites({
             title="Ready for your first site"
             guide={manage && guide && 'create-site'}
             action={
-                manage && <EmptyStateAction href={`/sites/create?server=${server.id}`}>Add a site</EmptyStateAction>
+                manage && <EmptyStateAction href={`/sites/create?server=${server.id}`}>Create a site</EmptyStateAction>
             }
         >
             {manage

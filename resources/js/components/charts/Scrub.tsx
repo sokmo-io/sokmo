@@ -1,6 +1,8 @@
 import { useState, type KeyboardEvent } from 'react';
 
+import { chosen } from '@/components/Segmented';
 import { useRovingFocus } from '@/hooks/useRovingFocus';
+import { cn } from '@/lib/cn';
 
 export function scrubIndex(key: string, current: number, length: number) {
     switch (key) {
@@ -65,7 +67,7 @@ export function RangeControl<T extends string>({
             {...row}
             role="toolbar"
             aria-label={label}
-            className="nums inline-flex rounded-md border border-line p-0.5 text-xs"
+            className="nums inline-flex rounded-md border border-line bg-sunken p-0.5 text-xs"
         >
             {options.map((option) => (
                 <button
@@ -74,7 +76,10 @@ export function RangeControl<T extends string>({
                     {...item(option)}
                     aria-pressed={option === value}
                     onClick={() => onChange(option)}
-                    className="trim-text h-6 rounded px-2 text-fg-muted hover:text-fg aria-pressed:bg-hover aria-pressed:font-medium aria-pressed:text-fg max-lg:min-w-11! pointer-coarse:h-8 pointer-coarse:min-w-11!"
+                    className={cn(
+                        'trim-text h-6 rounded px-2 font-medium max-lg:min-w-11! pointer-coarse:h-8 pointer-coarse:min-w-11!',
+                        option === value ? chosen : 'text-fg-muted hover:text-fg',
+                    )}
                 >
                     {option}
                 </button>

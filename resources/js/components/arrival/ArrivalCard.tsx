@@ -166,13 +166,7 @@ export function ArrivalRow({ site, arrival }: Props) {
                     <p className="min-w-0 flex-1">
                         How visitors arrive: <span className="text-fg-2">straight to the server</span>
                     </p>
-                    <Button
-                        size="sm"
-                        variant="invisible"
-                        className="-mr-2.5"
-                        aria-haspopup="dialog"
-                        onClick={() => setOpen(true)}
-                    >
+                    <Button size="sm" variant="default" aria-haspopup="dialog" onClick={() => setOpen(true)}>
                         Change<span className="sr-only"> how visitors arrive</span>
                     </Button>
                 </div>

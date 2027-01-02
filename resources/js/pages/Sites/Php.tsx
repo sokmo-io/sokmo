@@ -578,7 +578,7 @@ function Review({
             description={
                 onlyJobs
                     ? 'Only its workers and scheduler get it. Web pages do not notice.'
-                    : `Sokmo tries them beside the running site first. Visitors get them only when ${site.health_path} answers. Otherwise nothing changes.`
+                    : `Sokmo checks them beside the running site first. Visitors get them only when ${site.health_path} answers. Otherwise nothing changes.`
             }
         >
             <div className="flex flex-col gap-4 text-[12.5px]">
@@ -588,7 +588,7 @@ function Review({
                         <Column title="Now" tone="ok" chip="In use" />
                     </span>
                     <span className={cn(cell, 'ml-2 rounded-t-md border border-b-0 border-dashed border-line-strong')}>
-                        <Column title="New" tone="info" chip={onlyJobs ? 'For new jobs' : 'Tried first'} />
+                        <Column title="New" tone="info" chip={onlyJobs ? 'For new jobs' : 'Checked first'} />
                     </span>
                     {changed.map(({ key, name, was, now: wanted }, index) => {
                         const last = index === changed.length - 1 && !(now && next && now.most !== next.most);
@@ -691,7 +691,7 @@ function Review({
                 <FormAlert messages={Object.values(errors)} />
                 <ActionBar cancel={close} busy={saving}>
                     <Button onClick={save} data-autofocus loading={saving} loadingText="Starting">
-                        {onlyJobs ? 'Save' : 'Try and save'}
+                        {onlyJobs ? 'Save' : 'Check and save'}
                     </Button>
                 </ActionBar>
             </div>

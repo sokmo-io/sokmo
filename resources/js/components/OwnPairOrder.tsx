@@ -425,7 +425,7 @@ function Which({ role, here, onChange }: { role: Role; here: boolean; onChange: 
             {[false, true].map((value) => (
                 <label
                     key={String(value)}
-                    className="tap-compact flex h-6 min-w-0 cursor-pointer items-center justify-center rounded-knob px-1.5 text-[12px] font-medium whitespace-nowrap text-fg-muted hover:text-fg has-checked:bg-raised has-checked:text-fg has-checked:shadow-[inset_0_0_0_1px_var(--color-line-strong)] has-focus-visible:outline-2 has-focus-visible:outline-(--color-ring) max-sm:h-8 pointer-coarse:h-8"
+                    className="tap-compact flex h-6 min-w-0 cursor-pointer items-center justify-center rounded-knob px-1.5 text-[12px] font-medium whitespace-nowrap text-fg-muted hover:text-fg has-checked:bg-raised light:has-checked:bg-panel has-checked:text-fg has-checked:shadow-[inset_0_0_0_1px_var(--color-line-strong)] has-focus-visible:outline-2 has-focus-visible:outline-(--color-ring) max-sm:h-8 pointer-coarse:h-8"
                 >
                     <input
                         type="radio"

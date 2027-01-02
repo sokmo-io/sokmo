@@ -21,11 +21,11 @@ const WIDTH = { min: 220, max: 420 };
 const PLACES = 272;
 
 /** Under the button, or over it when there is more room. */
-function place(menu: HTMLElement, trigger: HTMLElement, places: boolean): void {
+function place(menu: HTMLElement, trigger: HTMLElement, places: boolean, search: boolean): void {
     const box = trigger.getBoundingClientRect();
-    // As wide as a field in a form; a small button gets a menu with room for names.
+    // As wide as its button, and wider only when a name needs it. A search needs room to type.
     const widest = Math.min(Math.max(box.width, WIDTH.max), window.innerWidth - 2 * EDGE);
-    const least = places ? PLACES : Math.max(box.width, WIDTH.min);
+    const least = places ? PLACES : Math.max(box.width, search ? WIDTH.min : 0);
     menu.style.maxWidth = `${places ? Math.min(PLACES, widest) : widest}px`;
     menu.style.minWidth = `${Math.min(least, widest)}px`;
     const below = window.innerHeight - box.bottom - GAP - EDGE;
@@ -34,15 +34,20 @@ function place(menu: HTMLElement, trigger: HTMLElement, places: boolean): void {
     menu.style.maxHeight = `${up ? above : below}px`;
     menu.style.top = up ? 'auto' : `${box.bottom + GAP}px`;
     menu.style.bottom = up ? `${window.innerHeight - box.top + GAP}px` : 'auto';
-    const left = keep(menu, box.left, up);
+    const left = keep(menu, trigger, up);
     growFrom(menu, box, left, up ? box.top - GAP - menu.offsetHeight : box.bottom + GAP);
 }
 
 /** A search makes the list shorter. The menu keeps its size, so nothing moves while someone types. */
-function keep(menu: HTMLElement, start: number, up: boolean): number {
+function keep(menu: HTMLElement, trigger: HTMLElement, up: boolean): number {
     menu.style.minWidth = `${menu.offsetWidth}px`;
     if (up) menu.style.minHeight = `${menu.offsetHeight}px`;
-    const left = Math.max(EDGE, Math.min(start, window.innerWidth - menu.offsetWidth - EDGE));
+    const box = trigger.getBoundingClientRect();
+    const width = menu.offsetWidth;
+    // It starts where its button starts. When it would stick out of the card, it ends where its button ends.
+    const card = trigger.closest('section, dialog')?.getBoundingClientRect().right ?? window.innerWidth;
+    const start = box.left + width > Math.min(card, window.innerWidth - EDGE) ? box.right - width : box.left;
+    const left = Math.max(EDGE, Math.min(start, window.innerWidth - width - EDGE));
     menu.style.left = `${left}px`;
     return left;
 }
@@ -76,11 +81,11 @@ export function PickSurface({ open, title, tall, places = false, trigger, onClos
     useLayoutEffect(() => {
         if (!menu || !menuRef.current || !trigger.current) return;
         const element = menuRef.current;
-        const start = trigger.current.getBoundingClientRect().left;
+        const button = trigger.current;
         element.showPopover?.();
-        place(element, trigger.current, places);
+        place(element, button, places, tall);
         // The choices can come after it opened.
-        const observer = new ResizeObserver(() => keep(element, start, element.style.top === 'auto'));
+        const observer = new ResizeObserver(() => keep(element, button, element.style.top === 'auto'));
         observer.observe(element);
         // From the first letter on, a longer name among the matches does not widen it either.
         const type = () => (element.style.maxWidth = `${element.offsetWidth}px`);
@@ -89,7 +94,7 @@ export function PickSurface({ open, title, tall, places = false, trigger, onClos
             observer.disconnect();
             element.removeEventListener('input', type);
         };
-    }, [menu, places, trigger]);
+    }, [menu, places, tall, trigger]);
 
     const close = useRef(onClose);
     close.current = onClose;

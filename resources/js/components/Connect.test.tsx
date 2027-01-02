@@ -1019,7 +1019,7 @@ it.each([390, 1440])('shows hosted sites before loading their sizes at %i px', (
         expect(container.querySelector('a[href="/servers/app"]')?.textContent).toBe('app-1');
         expect(container.textContent).toContain('Private network');
         expect(container.textContent).toContain('Loading sizes…');
-        expect(container.textContent).not.toContain('Add a site');
+        expect(container.textContent).not.toContain('Create a site');
         expect(reload).toHaveBeenCalledWith({ only: ['database_sizes'] });
 
         act(() => root.render(<Show {...props} database_sizes={{ shop_2: 1048576 }} />));

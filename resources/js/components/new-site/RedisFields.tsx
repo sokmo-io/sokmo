@@ -30,7 +30,7 @@ export function RedisFields({ site, className }: { site: NewSite; className?: st
     const group = { name: 'redis', barred: false };
     return (
         <Card as="section" aria-labelledby="redis-title" className={className}>
-            <CardHeader id="redis-title" title="Redis" icon="layers" />
+            <CardHeader id="redis-title" title="Redis" icon="redis" />
             <CardBody className="grid gap-3">
                 <div
                     role="radiogroup"

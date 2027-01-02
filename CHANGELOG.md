@@ -7,6 +7,14 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**Changing the PHP version says what happens.** The button is now "Change to PHP 8.6" and no longer "Try PHP 8.6". The
+dialog shows what Sokmo does: it starts the new version beside the old one, opens the health page, and moves the site
+only when that works ([#1414](https://github.com/sokmo-io/sokmo/issues/1414)).
+
+**The light theme looks right on every page.** You can see which option is chosen in logs, filters and charts. Menus stay
+inside their card, and cards and messages have one colour and the same space. Redis has its own logo
+([#1413](https://github.com/sokmo-io/sokmo/issues/1413)).
+
 **Each icon means one thing.** A cube stands for deployments and releases, a rocket for the button Deploy, a puzzle piece
 for packages and extensions, and a hammer for the build. Tooltips of the menu show the name only, without the keyboard
 shortcut ([#1412](https://github.com/sokmo-io/sokmo/issues/1412)).

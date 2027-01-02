@@ -33,11 +33,13 @@ export function Questions({
 }) {
     const has = page.redis !== null;
     const own = page.unfit === 'own_redis';
+    const version = page.redis?.version?.split('.').slice(0, 2).join('.');
+    const program = version ? `Valkey ${version}` : 'Valkey';
     const lines = has ? page.wrote : own ? [] : linesFor(page, places);
     return (
         <Card as="section" aria-label="Questions about Redis" className="divide-y divide-line-muted overflow-hidden">
             {!has && (
-                <Question icon="help" title="When would I use Redis?">
+                <Question icon="bolt" title="When would I use Redis?">
                     <p>
                         When your code uses it. Redis keeps data in memory, so reading it is very fast. An online shop
                         can keep its list of products there and show it without asking the database each time. Jobs such
@@ -50,6 +52,16 @@ export function Questions({
                 <Question icon="memory" title="What happens when Redis fills up?">
                     <WhenFull title={false} />
                     <p>You can change the limit at any time.</p>
+                </Question>
+            )}
+            {!own && (
+                <Question icon="help" title="Redis or Valkey?">
+                    <p>
+                        Both names are right. {site.server_name ?? 'The server'} {has ? 'runs' : 'will run'} {program},
+                        a free program that was made from the code of Redis. Your app talks to it as Redis, so its
+                        settings say Redis and your code stays the same.
+                    </p>
+                    <p>This one belongs to {site.name}. Another site gets its own.</p>
                 </Question>
             )}
             {!own && (

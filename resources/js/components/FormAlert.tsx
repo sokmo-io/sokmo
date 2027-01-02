@@ -31,17 +31,17 @@ export function FormAlert({ messages, title, className }: FormAlertProps) {
         <div
             role="alert"
             className={cn(
-                'flex items-start gap-3 rounded-lg border border-danger-line bg-danger-muted px-4 py-2.5 text-fg outline-offset-2',
+                'flex items-start gap-3 rounded-lg border border-danger-line bg-danger-muted px-4 py-[11px] text-[13px] text-fg sm:items-center outline-offset-2',
                 className,
             )}
         >
             <span aria-hidden="true" className={cn(tile.sm, 'bg-danger-muted text-danger-fg light:bg-panel')}>
                 <Alert size={16} />
             </span>
-            <div className="flex min-w-0 flex-col gap-0.5 pt-[5px]">
-                {title && <p className="text-[12.5px] leading-snug font-semibold">{title}</p>}
+            <div className="flex min-h-7 min-w-0 flex-col justify-center gap-0.5">
+                {title && <p className="leading-snug font-semibold">{title}</p>}
                 {shown.map((message) => (
-                    <p key={message} className="text-[12.5px] leading-snug [overflow-wrap:anywhere]">
+                    <p key={message} className="leading-snug [overflow-wrap:anywhere]">
                         {message}
                     </p>
                 ))}
@@ -54,7 +54,7 @@ type BannerTone = 'info' | 'success' | 'warning' | 'danger';
 
 const bannerLook: Record<BannerTone, { box: string; chip: string; icon: GlyphComponent }> = {
     info: {
-        box: 'border-line bg-subtle',
+        box: 'plane',
         chip: 'bg-raised text-fg-2',
         icon: Info,
     },
@@ -115,7 +115,7 @@ export function Banner({
         <div
             role={role}
             className={cn(
-                'flex flex-wrap items-start gap-x-3 gap-y-2 rounded-lg border px-4 py-2.5 text-[12.5px] text-fg',
+                'flex flex-wrap items-start gap-x-3 gap-y-2.5 rounded-lg border px-4 py-[11px] text-[13px] text-fg sm:items-center',
                 look.box,
                 className,
             )}
@@ -123,7 +123,7 @@ export function Banner({
             <span aria-hidden="true" className={cn(tile.sm, look.chip)}>
                 <Glyph size={16} />
             </span>
-            <div className="flex min-w-0 flex-[1_1_240px] flex-col gap-0.5 pt-[5px] leading-snug [overflow-wrap:anywhere]">
+            <div className="flex min-h-7 min-w-0 flex-[1_1_240px] flex-col justify-center gap-0.5 leading-snug [overflow-wrap:anywhere]">
                 {title && <p className="font-semibold">{title}</p>}
                 {children && <div className="text-fg">{children}</div>}
                 {guide && <GuideLink to={guide} className="mt-0.5" />}

@@ -1,3 +1,4 @@
+import { Segmented } from '@/components/Segmented';
 import { panelJson } from '@/lib/panelHttp';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 
@@ -11,7 +12,6 @@ import { LogTrouble } from '@/components/logs/LogTrouble';
 import { Tip } from '@/components/Tip';
 import { useLogStream } from '@/hooks/useLogStream';
 import { useRoomy } from '@/hooks/useWide';
-import { useRovingFocus } from '@/hooks/useRovingFocus';
 import { cn } from '@/lib/cn';
 import { plural } from '@/lib/format';
 import type { LogMark } from '@/lib/logDigest';
@@ -80,30 +80,17 @@ export function LogsPanel({
 }
 
 function SourcePicker({ source, onSourceChange }: { source: Source; onSourceChange: (next: Source) => void }) {
-    const { row, item } = useRovingFocus(source);
     return (
-        <div
-            {...row}
-            role="toolbar"
-            aria-label="Log source"
-            className="flex min-w-0 gap-0.5 rounded-lg border border-line bg-sunken p-0.5 max-sm:flex-1"
-        >
-            {(Object.keys(sources) as Source[]).map((key) => (
-                <button
-                    key={key}
-                    {...item(key)}
-                    type="button"
-                    aria-pressed={source === key}
-                    className="tap-compact focus-inset trim-text h-[26px] rounded-md px-3 text-xs font-medium whitespace-nowrap text-fg-muted hover:text-fg aria-pressed:bg-raised aria-pressed:text-fg aria-pressed:shadow-sm max-sm:flex-auto max-sm:px-1.5 pointer-coarse:h-[30px]"
-                    onClick={() => {
-                        if (source !== key) forgetLine();
-                        onSourceChange(key);
-                    }}
-                >
-                    {sources[key]}
-                </button>
-            ))}
-        </div>
+        <Segmented
+            label="Log source"
+            filter={false}
+            options={(Object.keys(sources) as Source[]).map((key) => ({ value: key, label: sources[key] }))}
+            value={source}
+            onChange={(next) => {
+                if (source !== next) forgetLine();
+                onSourceChange(next);
+            }}
+        />
     );
 }
 

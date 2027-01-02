@@ -18,7 +18,7 @@ const variants: Record<ButtonVariant, string> = {
         'border-line-strong/70 bg-subtle text-fg hover:border-line-strong hover:bg-raised [&_svg]:text-fg-2 light:bg-panel light:hover:bg-subtle',
     destructive: 'border-transparent bg-destructive text-white hover:bg-destructive-hover [&_svg]:text-white',
     danger: 'border-danger-line bg-transparent text-danger-fg hover:bg-danger-muted [&_svg]:text-danger-fg',
-    invisible: 'border-transparent bg-transparent text-fg-2 hover:bg-hover hover:text-fg [&_svg]:text-current',
+    invisible: 'border-transparent bg-transparent text-fg-2 hover:text-accent-fg [&_svg]:text-current',
 };
 
 /* Buttons say what they do in words, with a small line icon in front (direction E). */

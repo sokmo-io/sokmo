@@ -1,5 +1,3 @@
-import { useState } from 'react';
-
 import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
 import { Dialog } from '@/components/Dialog';
@@ -13,7 +11,7 @@ import type { RedisNow, SiteRedis } from '@/types/redis';
 import { useRedisDialog, type RedisDialog } from './useRedisDialog';
 import { useRedisSave } from './useRedisSave';
 
-/** The last row of the page: what runs behind Redis, and the way out. */
+/** The last row of the page: the way out. */
 export function Bottom({
     page,
     now,
@@ -30,23 +28,13 @@ export function Bottom({
     /** Only while the page has the row that it opens. */
     onInside?: () => void;
 }) {
-    const [about, setAbout] = useState(false);
     const removing = useRedisDialog(page);
     const jobs = jobsInRedis(page, now);
-    const program = `Valkey${page.redis?.version ? ` ${page.redis.version.split('.').slice(0, 2).join('.')}` : ''}`;
+    if (!page.redis) return null;
     return (
-        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-            <Button
-                variant="invisible"
-                icon="help"
-                className="-ml-2.5"
-                aria-haspopup="dialog"
-                onClick={() => setAbout(true)}
-            >
-                About {program}
-            </Button>
+        <div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-2">
             {page.redis && canManage && (
-                <div className="flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1 max-sm:ml-auto">
+                <div className="flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1">
                     {(site.horizon || jobs > 0) && (
                         <span className="text-[12.5px] leading-[18px] text-fg-muted">
                             {site.horizon
@@ -67,15 +55,6 @@ export function Bottom({
                     </Button>
                 </div>
             )}
-            <Dialog open={about} onClose={() => setAbout(false)} title={`About ${program}`} closeButton>
-                <div className="grid gap-3 text-[13px] leading-relaxed text-fg-2">
-                    <p>
-                        {program} is the free program that does the work of Redis on {site.server_name ?? 'the server'}.
-                        It speaks the same language, so your app and its packages need nothing special.
-                    </p>
-                    <p>Each site gets one of its own, so a full one never slows down another site.</p>
-                </div>
-            </Dialog>
             {page.redis && (
                 <Remove
                     {...{ page, now, site }}
