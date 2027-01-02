@@ -129,6 +129,7 @@ fn binds_identity_and_reserves_all_hostnames() {
         uid: 1234,
         installed: Default::default(),
         coming: Default::default(),
+        asleep: false,
     }];
     assert!(validate(&spec(2), &records, None).is_ok());
     assert!(validate(&SiteSpec { workers: 3, ..spec(1) }, &records, None).is_ok());
@@ -314,6 +315,7 @@ fn postgres_receives_only_checked_sql_over_stdin() {
         uid: 1234,
         installed: Default::default(),
         coming: Default::default(),
+        asleep: false,
     };
     create_database(&Postgres, &record, br#"{"password":"secret"}"#).unwrap();
     assert!(create_database(&Postgres, &record, br#"{"password":"secret","user":"postgres"}"#).is_err());
@@ -378,6 +380,7 @@ fn only_a_site_without_a_database_takes_another_name_for_it() {
             uid: 1234 + id as u32,
             installed: Default::default(),
             coming: Default::default(),
+            asleep: false,
         })
         .into();
     let asked = SiteSpec {
@@ -477,6 +480,7 @@ fn a_role_with_the_name_of_a_registered_user_asks_for_a_person() {
         uid: 1235,
         installed: Default::default(),
         coming: Default::default(),
+        asleep: false,
     };
     let told = |records: &[Record]| {
         let error = register(&Taken(None, false), asked.clone(), records, false)
@@ -494,6 +498,7 @@ fn a_role_with_the_name_of_a_registered_user_asks_for_a_person() {
         uid: 1235,
         installed: Default::default(),
         coming: Default::default(),
+        asleep: false,
     };
     let error = register(&Taken(None, false), spec(1), &[same], false).err().unwrap();
     assert!(error.to_string().contains("Rename that role"));
@@ -544,6 +549,7 @@ fn a_new_site_cannot_take_the_name_of_builds_and_one_that_has_it_stays() {
             uid: 1234,
             installed: Default::default(),
             coming: Default::default(),
+            asleep: false,
         };
         assert_eq!(told(Server(None), &site, &[record], false), goes_on);
         assert_eq!(told(Server(None), &site, &[], true), goes_on);
@@ -770,6 +776,7 @@ fn site_keys_close_open_sessions_only_when_a_key_is_taken_away() {
             uid: 1001,
             installed: Default::default(),
             coming: Default::default(),
+            asleep: false,
         },
         &[],
     )
@@ -1210,6 +1217,7 @@ fn a_long_restart_holds_up_only_its_own_site() {
                     uid: 1234,
                     installed: Default::default(),
                     coming: Default::default(),
+                    asleep: false,
                 };
                 let site = record.site.target().unwrap();
                 unit_command(&host, &record, &site, verb, kind, locks).unwrap();
@@ -1274,6 +1282,7 @@ pub(crate) fn three_records(host: &impl Host) -> Result<()> {
             uid: 1000,
             installed: Default::default(),
             coming: Default::default(),
+            asleep: false,
         };
         host.install(&registry::path(id), Some(&serde_json::to_string(&record)?))?;
     }

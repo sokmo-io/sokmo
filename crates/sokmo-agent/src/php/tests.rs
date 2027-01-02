@@ -534,6 +534,7 @@ fn a_status_names_the_sites_whose_units_run_a_version() {
         uid: 1000,
         installed: Default::default(),
         coming: Default::default(),
+        asleep: false,
     });
     fixture
         .server

@@ -52,6 +52,7 @@ fn record(id: u64, php: bool) -> Record {
         uid: 1000,
         installed: Default::default(),
         coming: Default::default(),
+        asleep: false,
     }
 }
 

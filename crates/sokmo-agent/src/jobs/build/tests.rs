@@ -111,6 +111,7 @@ impl Machine {
             uid: 1007,
             installed: BTreeMap::new(),
             coming: BTreeMap::new(),
+            asleep: false,
         }
     }
 

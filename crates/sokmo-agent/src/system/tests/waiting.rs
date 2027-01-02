@@ -21,6 +21,7 @@ fn two(first: SiteSpec) -> Result<Machine> {
         uid: 1235,
         installed: Default::default(),
         coming: Default::default(),
+        asleep: false,
     };
     second.save(&host)?;
     apply(&host, crate::tests::spec(2))?;

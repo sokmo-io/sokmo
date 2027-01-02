@@ -92,10 +92,10 @@ pub(super) fn undo(host: &impl Host, record: &Record, site: &SiteTarget) -> Resu
         }
         host.exec(SYSTEMCTL, &["daemon-reload"])?;
         let verb = restart(release::live(host, site).is_ok_and(|folder| folder.is_none()));
-        if !marker.only_jobs(record) {
+        if record.may_run() && !marker.only_jobs(record) {
             restarted = systemctl(host, &[verb], &[site.web_unit()]);
         }
-        if marker.moves_workers(record) {
+        if record.may_run() && marker.moves_workers(record) {
             // They finish their jobs first, and nobody has to wait for that.
             restarted = restarted.and(systemctl(host, &["--no-block", verb], &site.worker_units()));
         }

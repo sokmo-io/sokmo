@@ -27,6 +27,8 @@ fn site_and_unit_commands() -> Result<()> {
         ("site pg-ca 7", Both, Some(LIMIT), NoPrep),
         ("site database-ca 7", Both, Some(LIMIT), NoPrep),
         ("site apply", SiteThenBoth, Some(LIMIT), NoPrep),
+        ("site sleep 7", SiteThenBoth, Some(LIMIT), NoPrep),
+        ("site wake 7", SiteThenBoth, Some(LIMIT), NoPrep),
         ("site remove 7", SiteThenBoth, Some(REMOVAL_LIMIT), NoPrep),
         (
             "site remove 7 --drop-database",
@@ -143,5 +145,18 @@ fn invalid_commands_keep_their_input_and_lock_order() -> Result<()> {
     assert_eq!(command.preparation(), Preparation::Settle);
     let _held = command.locks(&host, &[])?;
     assert!(host::try_own_lock(&host, 7)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn sleep_and_wake_accept_only_the_site_number_after_the_verb() -> Result<()> {
+    for verb in ["wake", "sleep"] {
+        let args = ["--owner", "owner-7", "site", verb, "7"];
+        let (owner, command) = owner_in(&args)?;
+        assert_eq!(owner, Some("owner-7"));
+        assert!(site_command(command).is_some());
+        assert!(site_command(&["site", verb, "7", "extra"]).is_none());
+        assert!(site_command(&["site", verb]).is_none());
+    }
     Ok(())
 }

@@ -354,6 +354,8 @@ fn site_command<'a>(args: &'a [&'a str]) -> Option<SiteCommand<'a>> {
             ["--drop-database"] => Remove(id, true),
             _ => BadRemove(Some(id)),
         },
+        ["site", "sleep", id] => Sleep(id),
+        ["site", "wake", id] => Wake(id),
         ["site", "release", id, folder, task] => Release(id, folder, task),
         ["site", "command", id, folder] => Command(id, folder),
         ["site", "try", id, folder, path] => Try(id, folder, path),
@@ -452,7 +454,10 @@ fn unit_command(
 ) -> Result<()> {
     // systemd waits up to 150 seconds for a worker to finish its job, and other sites must not.
     drop(locks);
-    let owed = verb != "is-active" && record.owes_restart(host)?;
+    if !matches!(verb, "stop" | "is-active") {
+        record.require_awake()?;
+    }
+    let owed = record.may_run() && verb != "is-active" && record.owes_restart(host)?;
     let run = || {
         if owed && replaces_app(site, verb, kind) {
             return system::restart::end(host, site, || unit(host, site, verb, kind));
@@ -657,6 +662,7 @@ fn apply(host: &impl Host, spec: SiteSpec, records: &[Record]) -> Result<()> {
 fn apply_site(host: &impl Host, mut spec: SiteSpec, records: &[Record], locks: site_command::Locks) -> Result<()> {
     same_owner(host, records, spec.id, Some(&spec.owner))?;
     keep_settings(&mut spec, records)?;
+    system::restart::require_stopped(host, records, spec.id)?;
     let php = match spec.php {
         Some(version) => Some(Php::new(host, Duration::ZERO).reserve(version)?),
         None => None,
@@ -700,7 +706,7 @@ fn apply_site(host: &impl Host, mut spec: SiteSpec, records: &[Record], locks: s
         }
         host.exec(SYSTEMCTL, &["daemon-reload"])?;
         units.set(true);
-        enable_site(host, &site, &files)?;
+        system::restart::set_units(host, &before, &site, &files)?;
         // Last, right before the restart: an app answers only the domain in the `.env` it started
         // with, so until then it refuses visitors of a new main domain.
         if visible {
@@ -708,6 +714,9 @@ fn apply_site(host: &impl Host, mut spec: SiteSpec, records: &[Record], locks: s
             reloaded.set(true);
         }
         // The restart would do it too, but before that the record already says that all is loaded.
+        if !before.may_run() {
+            return Ok(());
+        }
         if pool_changed {
             change::reload(host, &site)?;
             pool_reloaded.set(true);
@@ -736,7 +745,7 @@ fn apply_site(host: &impl Host, mut spec: SiteSpec, records: &[Record], locks: s
         }
         units.and(pool).and(front)
     };
-    excess::end_before(host, &site, || {
+    excess::end_before(host, &site, &before, || {
         system::install_site(host, &before, &mut record, &files, legacy.as_deref(), install, undo)
     })?;
     if old.is_some() {
@@ -747,8 +756,7 @@ fn apply_site(host: &impl Host, mut spec: SiteSpec, records: &[Record], locks: s
     }
     // The record names the version now, so nobody removes it.
     drop(php);
-    let moved = owed || !before.coming.is_empty() || before.site.port != site.port;
-    system::restart::after_change(host, &site, moved, locks)
+    system::restart::after_change(host, &before, &site, owed, locks)
 }
 
 /// The records with the new name, when a site that has no database here yet asks for another one: a
@@ -881,6 +889,7 @@ fn register(host: &impl Host, spec: SiteSpec, records: &[Record], import: bool) 
         uid,
         installed: Default::default(),
         coming: Default::default(),
+        asleep: old.is_some_and(|record| record.asleep),
     };
     system::guard(host, records.iter().filter(|r| r.site.id != site.id).chain([&record]))?;
     if old.is_none() {
@@ -909,26 +918,6 @@ fn has_account(host: &impl Host, user: &str, owner: &str) -> Result<bool> {
         host.config(&format!("{}/{user}.pending", registry::DIR))?.as_deref() == Some(owner)
             && !host.run("/usr/bin/getent", &["passwd", user], &[], &[0, 2])?.is_empty(),
     )
-}
-
-fn enable_site(host: &impl Host, site: &SiteTarget, files: &SiteFiles) -> Result<()> {
-    if site.workers.horizon {
-        excess::stop(host, site)?;
-    }
-    let units = site.socket_unit().into_iter().chain(site.app_units());
-    let mut disabled = Vec::new();
-    for name in units {
-        if !system::enabled(host, &name)? {
-            disabled.push(name);
-        }
-    }
-    if !disabled.is_empty() {
-        systemctl(host, &["enable"], &disabled)?;
-    }
-    if files.hold.is_some() {
-        system::turn_on(host, &site.hold_socket())?;
-    }
-    system::turn_on(host, &site.scheduler_timer())
 }
 
 fn grants_path(id: u64) -> String {
@@ -1455,6 +1444,7 @@ fn interrupted_registration(host: &impl Host, records: &[Record], id: u64) -> Re
                 uid,
                 installed: Default::default(),
                 coming: Default::default(),
+                asleep: false,
             };
             record.save(host)?;
             return Ok(Some(record));

@@ -175,6 +175,7 @@ struct Machine {
     steps: Cell<Option<usize>>,
     cut_before_restart: Cell<bool>,
     four_workers: Cell<bool>,
+    deployed: Cell<bool>,
     /// What happens while systemd is at work on the first call with this.
     meanwhile: Cell<Option<Meanwhile>>,
     /// Whether other sites waited for the locks during a restart.
@@ -196,8 +197,7 @@ struct Machine {
     /// Units of the agent that are not enabled, and ones that do not run.
     disabled: RefCell<BTreeSet<String>>,
     stopped: RefCell<BTreeSet<String>>,
-    timer: Cell<bool>,
-    hold: Cell<bool>,
+    units: RefCell<HashMap<String, units::Unit>>,
     shop: Cell<bool>,
     deleted: Cell<bool>,
     private_group: Cell<bool>,
@@ -348,6 +348,12 @@ impl Machine {
 }
 
 impl Host for Machine {
+    fn outcome(&self, program: &str, _: &[&str]) -> Result<(bool, String)> {
+        bail!("Unexpected {program}")
+    }
+    fn stream(&self, program: &str, _: &[String], _: &[u8]) -> Result<i32> {
+        bail!("Unexpected {program}")
+    }
     fn now(&self) -> Result<u64> {
         Ok(1_798_531_200) // 29 Dec 2026, 08:00 UTC
     }
@@ -594,6 +600,9 @@ impl Host for Machine {
         }
         if program == SYSTEMCTL {
             self.load_units(args);
+            if let Some(state) = self.site_units(args) {
+                return Ok(state.into());
+            }
         }
         let starts = ["try-reload-or-restart", "try-restart", "restart"];
         if program == SYSTEMCTL && starts.contains(&args[0]) && args.contains(&"app-1-web.service") {
@@ -733,6 +742,9 @@ impl Host for Machine {
                 } else {
                     "shop"
                 }
+            }
+            ("/usr/sbin/runuser", _) if self.deployed.get() && args.contains(&"/usr/bin/readlink") => {
+                "releases/1111111aaaaaaa"
             }
             ("/usr/sbin/runuser", _) if args[1] == "shop" || args.contains(&"/usr/bin/readlink") => "",
             ("/usr/bin/crontab" | "/usr/bin/loginctl", _) => "",
@@ -1053,15 +1065,11 @@ impl Host for Machine {
                     "Unattended-Upgrade::Automatic-Reboot \"false\";"
                 }
             }
+            (SYSTEMCTL, "is-enabled") if self.disabled.borrow().contains(args[1]) => "disabled",
             (SYSTEMCTL, "is-enabled" | "is-active") => {
                 let on = match args[1] {
                     "sokmo-guard.service" => self.guard_enabled.get(),
-                    "app-1-scheduler.timer" => self.timer.get(),
-                    "app-1-hold.socket" => self.hold.get(),
-                    // A deploy goes on, unless a test ends it.
-                    "app-1-artisan.service" => !self.stopped.borrow().contains(args[1]),
-                    "app-1-worker@3.service" | "app-1-worker@4.service" => self.four_workers.get(),
-                    name => !name.contains("worker@") || name.ends_with("@1.service") || name.ends_with("@2.service"),
+                    _ => true,
                 };
                 match (args[0], on) {
                     ("is-enabled", true) => "enabled",
@@ -1069,18 +1077,6 @@ impl Host for Machine {
                     (_, true) => "active",
                     _ => "inactive",
                 }
-            }
-            (SYSTEMCTL, "disable") if args.last().unwrap().ends_with(".timer") => {
-                self.timer.set(false);
-                ""
-            }
-            (SYSTEMCTL, action @ ("enable" | "disable")) if args.last().unwrap().ends_with("-hold.socket") => {
-                self.hold.set(action == "enable");
-                ""
-            }
-            (SYSTEMCTL, "enable") => {
-                self.timer.set(true);
-                ""
             }
             ("/usr/sbin/usermod" | "/usr/bin/pkill", _) => "",
             (SYSTEMCTL, "show") if args.contains(&"--property=Transient,Description,User") => {
@@ -1221,7 +1217,7 @@ fn upgrades_registered_sites_without_restarting_apps_and_changes_nothing_twice()
     assert!(tuning_errors(&host).is_empty());
     registry::check_files(&host, &site, &files, registry::Access::Registered(&record))?;
     assert!(!host.exists("/etc/cron.d/sokmo-app-1")?);
-    assert!(host.timer.get() && host.pending.get());
+    assert!(host.unit("app-1-scheduler.timer").active && host.pending.get());
     assert_eq!(host.config(SLICE)?.unwrap(), Tuning::new(4096, 0).slice(false));
     let global = host.config(CADDY)?.unwrap();
     for line in [
@@ -1621,7 +1617,7 @@ fn edited_files_and_failed_caddy_reloads_leave_the_previous_site_in_place() -> R
         let before = host.files.borrow().clone();
         assert!(reconcile(&host, &record, &[], None).is_err());
         assert_eq!(*host.files.borrow(), before);
-        assert!(!host.timer.get());
+        assert!(!host.unit("app-1-scheduler.timer").active);
     }
     Ok(())
 }
@@ -1821,7 +1817,7 @@ fn a_failed_registry_write_restores_cron_and_reports_one_line() -> Result<()> {
         tuning_errors(&host),
         ["site 1: Could not save /var/lib/sokmo/sites/1.json"]
     );
-    assert!(!host.timer.get());
+    assert!(!host.unit("app-1-scheduler.timer").active);
     let site = record.site.target()?;
     let files = registry::render(&host, &site)?;
     assert!(registry::check_files(&host, &site, &files, registry::Access::Registered(&record))?.is_some());
@@ -1867,6 +1863,7 @@ fn failures_are_isolated_and_cleared_on_retry() -> Result<()> {
         uid: 1235,
         installed: Default::default(),
         coming: Default::default(),
+        asleep: false,
     };
     let site = second.site.target()?;
     let old = registry::previous(&site)?;
@@ -2694,6 +2691,7 @@ fn metadata_guard_rebuilds_the_uid_set_and_repairs_lost_rules() -> Result<()> {
         uid: 1235,
         installed: Default::default(),
         coming: Default::default(),
+        asleep: false,
     };
     host.save(CONFIGURED_STAMP, b"0.7.0\n")?;
     guard(&host, [&second, &first, &first])?;
@@ -6458,5 +6456,7 @@ mod loading;
 mod reboots;
 mod records;
 mod restart;
+mod sleep;
 mod ssh_policy;
+mod units;
 mod waiting;

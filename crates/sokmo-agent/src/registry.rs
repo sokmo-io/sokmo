@@ -33,9 +33,21 @@ pub struct Record {
     // The files of a change that has begun and is not done. See `system::install_site`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub coming: BTreeMap<String, String>,
+    // An older agent must refuse a sleeping site rather than enable it on its next configure.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asleep: bool,
 }
 
 impl Record {
+    pub fn may_run(&self) -> bool {
+        !self.asleep
+    }
+
+    pub fn require_awake(&self) -> Result<()> {
+        ensure!(self.may_run(), "Wake this sleeping site first.");
+        Ok(())
+    }
+
     /// `beside` is what [`Self::save`] put beside the record. To save one that was read without it would say that
     /// visitors come straight, so whoever reads a record has to say what was there: see [`one`]. The same goes for
     /// Horizon, which the reader adds.
@@ -378,6 +390,8 @@ struct Registration<S> {
     _installed: IgnoredAny,
     #[serde(default, rename = "coming")]
     _coming: IgnoredAny,
+    #[serde(default)]
+    asleep: bool,
 }
 
 /// Only the fields used by validate to compare two sites. Decode them directly so that a
@@ -477,16 +491,16 @@ fn registration<S: serde::de::DeserializeOwned + Into<SiteSpec>>(
     let Some(text) = setting(file, |name| host.config(name))? else {
         return Ok(None);
     };
-    let Registration::<S> { site, user, uid, .. } =
-        serde_json::from_str(&text).map_err(|_| unreadable(file, Fault::Contents))?;
-    let site = site.into();
+    let known: Registration<S> = serde_json::from_str(&text).map_err(|_| unreadable(file, Fault::Contents))?;
+    let site = known.site.into();
     ensure!(site.id == id, unreadable(file, Fault::Contents));
     Record {
         site,
-        user,
-        uid,
+        user: known.user,
+        uid: known.uid,
         installed: BTreeMap::new(),
         coming: BTreeMap::new(),
+        asleep: known.asleep,
     }
     .checked()
     .map(Some)
@@ -501,7 +515,7 @@ pub fn for_command(host: &impl Host, args: &[&str], id: u64) -> Result<Vec<Recor
         ["unit" | "journal", ..]
             | [
                 "site",
-                "owner" | "release" | "try" | "command" | "pg-ca" | "database-ca",
+                "owner" | "sleep" | "wake" | "release" | "try" | "command" | "pg-ca" | "database-ca",
                 ..
             ]
     ) {
@@ -777,10 +791,13 @@ fn templates(web_server: WebServer) -> SiteTemplates {
     }
 }
 
+/// Sites that the panel still hands over. It goes when the panel stops signing in as root.
+pub const IMPORTS: &str = "/var/lib/sokmo/imports";
+
 // The root bootstrap authorizes imports. The agent cannot claim a pre-existing
 // account by guessing its name, even if it already has a matching home.
 pub fn import_allowed(spec: &SiteSpec) -> Result<bool> {
-    let list = read("/var/lib/sokmo/imports")?.unwrap_or_default();
+    let list = read(IMPORTS)?.unwrap_or_default();
     Ok(list.lines().any(|line| line == format!("{}:{}", spec.id, spec.owner)))
 }
 

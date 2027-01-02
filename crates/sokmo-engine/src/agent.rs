@@ -940,52 +940,8 @@ pub const OWNER_AGENT: (u64, u64, u64) = (0, 17, 0);
 /// older database, a new site can get the number of one that is still on the server.
 pub const NUMBER_TAKEN: &str = "The server has another site under this number";
 
-/// The commands that change a site and know it only by its number, which comes next, and those that only ask:
-/// [`owner`], `site removal` and [`site_database_failures`].
-pub const BY_NUMBER: [&str; 15] = [
-    "unit",
-    "site owner",
-    "site removal",
-    "site remove",
-    "site keys",
-    "site release",
-    "site try",
-    "site command",
-    "site pg-ca",
-    "site database-ca",
-    "db create",
-    "db login",
-    "db failures",
-    "protection apply",
-    "redis status",
-];
-
-/// The same command, for the site of this owner only. The agent changes nothing when the number belongs to
-/// another one, and says [`NUMBER_TAKEN`]. Needs [`OWNER_AGENT`].
-pub fn owned(mut command: RemoteCommand, owner: &str) -> Result<RemoteCommand, ValidationError> {
-    if !crate::database::valid_owner(owner) {
-        return Err(ValidationError::Registration);
-    }
-    for name in BY_NUMBER {
-        let plain = format!("{HELPER} {name} ");
-        let checked = format!("{HELPER} --owner {owner} {name} ");
-        command.script = command.script.replace(&plain, &checked);
-    }
-    Ok(command)
-}
-
-/// Asks whether the number belongs to another site, and changes nothing. It says [`NUMBER_TAKEN`] then. Only with
-/// the owner, see [`owned`]. Needs [`OWNER_AGENT`].
-pub fn owner(site_id: u64) -> RemoteCommand {
-    RemoteCommand {
-        key: "site.owner".into(),
-        script: format!("{HELPER} site owner {site_id}"),
-        display: format!("See whose number {site_id} is"),
-        stdin: None,
-        // It waits for its turn, as a removal does.
-        timeout: std::time::Duration::from_secs(180),
-    }
-}
+mod by_number;
+pub use by_number::{BY_NUMBER, SITE_SLEEP_AGENT, owned, owner, site_sleep, site_wake};
 
 /// Give a site that has no database yet another name for it. Older agents hold a site to its first one.
 pub const DATABASE_NAME_AGENT: (u64, u64, u64) = (0, 15, 0);

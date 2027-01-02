@@ -595,6 +595,7 @@ mod tests {
                 uid: 1000,
                 installed: BTreeMap::new(),
                 coming: BTreeMap::new(),
+                asleep: false,
             };
             let mut shop = record(1, "shop", Some(PhpVersion::V8_5));
             shop.site.php_settings = self.settings.get();
@@ -1096,6 +1097,7 @@ mod tests {
                 uid: 1234,
                 installed: BTreeMap::new(),
                 coming: BTreeMap::new(),
+                asleep: false,
             };
             let file = sites.join(format!("{id}.json"));
             fs::write(&file, serde_json::to_vec(&record).unwrap()).unwrap();
@@ -1251,6 +1253,7 @@ mod tests {
             uid: 1000,
             installed: [(path.to_owned(), pool.clone())].into(),
             coming: BTreeMap::new(),
+            asleep: false,
         };
         assert!(record.wrote(path, &left) && record.wrote(path, &pool));
         assert!(!record.wrote(path, &format!("{left}; mine\n")));
