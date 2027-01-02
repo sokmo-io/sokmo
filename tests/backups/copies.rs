@@ -14,7 +14,7 @@ use app::services::public_http::Resolver;
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 use sokmo_engine::copies::{
-    AskCopies, COPIES_NOT_CONFIRMED, ClearJob, DropDatabase, MOST_COPIES, NO_SUCH_DATABASE, OTHERS_OF_ROLE,
+    AskCopies, COPIES_NOT_CONFIRMED, ClearJob, DropDatabase, MOST_COPIES, NO_SUCH_DATABASE, OTHERS_OF_ROLE, RECORD_GONE,
 };
 use sokmo_engine::job::JobWork;
 use sokmo_engine::{FakeResponse, FakeRunner};
@@ -760,6 +760,32 @@ async fn a_copy_that_came_after_the_question_stops_the_removal_too(app: Applicat
             "{error}"
         );
     }
+    Ok(())
+}
+
+/// The record of the site went in an earlier try, so the agent does not know the name of its database any more.
+#[laravel::test(app = local_storage)]
+async fn a_removal_says_how_to_finish_when_only_the_database_is_in_doubt(app: Application) -> laravel::Result<()> {
+    let (it, site, _) = Box::pin(beside_an_orphan(app)).await?;
+    Box::pin(it.delete_site(Some(&[]))).await.assert_redirect();
+    let runner = server(NEW);
+    runner.on_key(
+        "site.remove",
+        FakeResponse::exit(1).stderr(format!("Error: {RECORD_GONE}")),
+    );
+    let error = Box::pin(it.stops_removal(&runner)).await?;
+    for says in ["is gone from", "cannot tell whether its database", "keep the database"] {
+        assert!(error.contains(says), "{error}");
+    }
+    assert!(!error.contains("Check the agent"), "{error}");
+
+    // That way out works.
+    let body = json!({ "confirmation": site.name, "drop_database": false, "forget": false,
+        "instead": { "answer": "page" } });
+    Box::pin(it.delete_with(&format!("/sites/{}", site.public_id), body))
+        .await
+        .assert_redirect();
+    assert!(Box::pin(it.removal_job(&server(NEW))).await?.is_none());
     Ok(())
 }
 

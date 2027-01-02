@@ -38,7 +38,15 @@ fn apply(host: &Machine, spec: SiteSpec) -> Result<()> {
 /// As `site remove 1` does it.
 fn remove(host: &Machine) -> Result<()> {
     let locks = crate::command_locks(host, &["site", "remove", "1"], &[])?;
-    crate::remove_site(host, &host.records()?, 1, None, Some(locks)).map(drop)
+    crate::remove_site(
+        host,
+        &host.records()?,
+        1,
+        crate::removal::When::Always,
+        None,
+        Some(locks),
+    )
+    .map(drop)
 }
 
 fn others_wait(host: &Machine) -> Result<()> {

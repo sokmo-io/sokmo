@@ -942,7 +942,8 @@ pub const NUMBER_TAKEN: &str = "The server has another site under this number";
 
 mod by_number;
 pub use by_number::{
-    BY_NUMBER, SITE_PREPARE_AGENT, SITE_SLEEP_AGENT, owned, owner, site_prepare, site_sleep, site_wake,
+    BY_NUMBER, SITE_PREPARE_AGENT, SITE_REMOVE_ASLEEP_AGENT, SITE_SLEEP_AGENT, owned, owner, site_prepare,
+    site_remove_asleep, site_sleep, site_wake,
 };
 
 /// Give a site that has no database yet another name for it. Older agents hold a site to its first one.

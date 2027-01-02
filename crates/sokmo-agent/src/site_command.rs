@@ -12,7 +12,7 @@ pub(super) enum SiteCommand<'a> {
     Owner(&'a str),
     Keys(&'a str),
     Ca(&'a str, DatabaseKind),
-    Remove(&'a str, bool),
+    Remove(&'a str, removal::When, bool),
     Sleep(&'a str),
     Wake(&'a str),
     Release(&'a str, &'a str, &'a str),
@@ -106,6 +106,16 @@ impl SiteCommand<'_> {
         }
     }
 
+    fn needs_awake_site(self) -> bool {
+        use laravel_php::ReleaseTask::{self, Check, Link, Optimize};
+
+        match self {
+            Release(_, _, task) => !matches!(ReleaseTask::parse(task), Some(Check | Optimize | Link)),
+            Command(..) | Try(..) => true,
+            _ => false,
+        }
+    }
+
     pub(super) fn locks(self, host: &impl Host, data: &[u8]) -> Result<Option<Locks>> {
         let id = match self {
             Diagnose(..) | BadDiagnosis | Look(..) | Answer(..) => return Ok(None),
@@ -120,7 +130,7 @@ impl SiteCommand<'_> {
             | BadRemove(None)
             | BadFollow => None,
             Unit(id, Verb::Start | Verb::Stop | Verb::Restart | Verb::Reload | Verb::Refresh | Verb::Unknown(_), _)
-            | Remove(id, _)
+            | Remove(id, ..)
             | Prepare(id)
             | Sleep(id)
             | Wake(id)
@@ -167,7 +177,7 @@ impl SiteCommand<'_> {
             Owner(id)
             | Keys(id)
             | Ca(id, _)
-            | Remove(id, _)
+            | Remove(id, ..)
             | Sleep(id)
             | Wake(id)
             | Release(id, ..)
@@ -188,9 +198,12 @@ impl SiteCommand<'_> {
             ensure!(owner.is_some() && data.is_empty(), "Name the owner");
             return Ok(());
         }
-        if let Remove(_, with_database) = self {
+        if let Remove(_, when, with_database) = self {
             let drop = goes_too(with_database, data)?;
-            let databases = remove_site(host, &records, id, drop.as_deref(), Some((own, locks)))?;
+            if matches!(when, removal::When::Asleep) && !records.iter().any(|record| record.site.id == id) {
+                return removal::after_record(host, &records, id, owner, with_database);
+            }
+            let databases = remove_site(host, &records, id, when, drop.as_deref(), Some((own, locks)))?;
             if !databases.is_empty() {
                 say(&RemovedDatabases { databases })?;
             }
@@ -200,7 +213,7 @@ impl SiteCommand<'_> {
         if preparation != Preparation::None
             && let Some(record) = records.iter().find(|r| r.site.id == id)
         {
-            if matches!(self, Release(..) | Command(..) | Try(..)) {
+            if self.needs_awake_site() {
                 record.require_awake()?;
             }
             change::settle(host, record)?;
@@ -216,7 +229,12 @@ impl SiteCommand<'_> {
         match self {
             Sleep(_) => system::restart::sleep(host, record, &site, &files, locks),
             Wake(_) => system::restart::wake(host, record, &site, &files, locks),
-            Release(_, folder, task) => release_task(host, &site, &files, folder, Some(task), data, (own, locks)),
+            Release(_, folder, task) => {
+                if !record.may_run() {
+                    release::require_ready(host, &site, folder, task)?;
+                }
+                release_task(host, &site, &files, folder, Some(task), data, (own, locks))
+            }
             Command(_, folder) => release_task(host, &site, &files, folder, None, data, (own, locks)),
             Try(_, folder, path) => {
                 ensure!(data.is_empty(), "Unexpected input");

@@ -182,11 +182,75 @@ pub(super) fn send(host: &Machine, line: &str) -> Result<()> {
 }
 
 #[test]
+fn only_three_release_tasks_reach_systemd_while_asleep() -> Result<()> {
+    let host = sleeping()?;
+    host.install(ENVIRONMENT, Some("APP_KEY=key"))?;
+    for folder in ["current", "1111111aaaaaaa"] {
+        for task in ["check", "optimize", "link"] {
+            let line = format!("site release 1 {folder} {task}");
+            assert_eq!(
+                run(&host, &line, "other", &[]).unwrap_err().to_string(),
+                crate::NUMBER_TAKEN
+            );
+            // The fake host stops at the call that would run the unit.
+            assert_eq!(
+                send(&host, &line).unwrap_err().to_string(),
+                "Unexpected /usr/bin/systemd-run",
+                "{line}"
+            );
+            assert!(!saved(&host)?.may_run());
+        }
+    }
+    stays_off(&host);
+    Ok(())
+}
+
+const ENVIRONMENT: &str = "/home/shop/app-1/shared/.env";
+
+#[test]
+fn a_sleeping_site_says_when_a_release_task_has_nothing_to_work_with() -> Result<()> {
+    let said = |host: &Machine, folder: &str, task: &str| {
+        let line = format!("site release 1 {folder} {task}");
+        send(host, &line).map_err(|error| error.to_string())
+    };
+    const RUNS: &str = "Unexpected /usr/bin/systemd-run";
+    const NO_RELEASE: &str = "The site has no release yet.";
+    const NO_ENVIRONMENT: &str = "The site has no shared/.env file yet.";
+    let host = sleeping()?;
+    for task in ["optimize", "link"] {
+        host.install(ENVIRONMENT, None)?;
+        for folder in ["current", "1111111aaaaaaa"] {
+            assert_eq!(said(&host, folder, task), Err(NO_ENVIRONMENT.into()));
+        }
+        host.install(ENVIRONMENT, Some("APP_KEY=key"))?;
+        assert_eq!(said(&host, "current", task), Err(RUNS.into()));
+        host.deployed.set(false);
+        assert_eq!(said(&host, "current", task), Err(NO_RELEASE.into()));
+        assert_eq!(said(&host, "1111111aaaaaaa", task), Err(RUNS.into()));
+        host.deployed.set(true);
+    }
+    // Neither of the two changes for `check`, nor for a site that is awake.
+    host.install(ENVIRONMENT, None)?;
+    assert_eq!(said(&host, "current", "check"), Err(RUNS.into()));
+    host.deployed.set(false);
+    assert_eq!(said(&host, "current", "check"), Ok(()));
+    stays_off(&host);
+    send(&host, "site wake 1")?;
+    for task in ["optimize", "link"] {
+        assert_eq!(said(&host, "current", task), Ok(()));
+        assert_eq!(said(&host, "1111111aaaaaaa", task), Err(RUNS.into()));
+    }
+    Ok(())
+}
+
+#[test]
 fn deploy_steps_refuse_a_sleeping_site_before_the_trial_or_task() -> Result<()> {
     let host = sleeping()?;
     for line in [
         "site try 1 1111111aaaaaaa /up",
-        "site release 1 current optimize",
+        "site release 1 current migrate",
+        "site release 1 1111111aaaaaaa interrupt",
+        "site release 1 current unknown",
         "site command 1 current",
     ] {
         assert_eq!(
@@ -194,6 +258,14 @@ fn deploy_steps_refuse_a_sleeping_site_before_the_trial_or_task() -> Result<()> 
             "Wake this sleeping site first."
         );
     }
+    let error = run(
+        &host,
+        "site command 1 1111111aaaaaaa",
+        "owner-1",
+        b"php artisan optimize",
+    )
+    .unwrap_err();
+    assert_eq!(error.to_string(), "Wake this sleeping site first.");
     assert!(!host.exists(&registry::deploying(1))?);
     stays_off(&host);
     Ok(())
@@ -453,6 +525,22 @@ fn sleep_waits_for_a_running_release_task() -> Result<()> {
     let web = host.unit("app-1-web.service");
     assert!(web.enabled && web.active);
     host.exec(SYSTEMCTL, &["stop", "app-1-artisan.service"])?;
+    host.calls.take();
+    send(&host, "site sleep 1")?;
+    stays_off(&host);
+    Ok(())
+}
+
+#[test]
+fn sleeping_again_waits_for_a_release_task_that_runs_while_asleep() -> Result<()> {
+    let host = sleeping()?;
+    host.exec(SYSTEMCTL, &["start", "app-1-artisan.service"])?;
+    let error = send(&host, "site sleep 1").unwrap_err();
+    assert!(error.to_string().contains("is running"), "{error}");
+    assert!(host.unit("app-1-artisan.service").active);
+    host.exec(SYSTEMCTL, &["stop", "app-1-artisan.service"])?;
+    // A task has just ended. Nothing of the site can begin now, so finishing a sleep need not wait.
+    crate::change::deploy_goes_on(&host, 1, crate::change::BETWEEN_COMMANDS)?;
     host.calls.take();
     send(&host, "site sleep 1")?;
     stays_off(&host);
