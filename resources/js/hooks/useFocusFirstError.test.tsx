@@ -9,7 +9,7 @@ import { useFocusFirstError } from './useFocusFirstError';
 
 let root: Root;
 
-function Form() {
+function Form({ off = [] }: { off?: string[] }) {
     const form = useRef<HTMLFormElement>(null);
     const [errors, setErrors] = useState<{ size?: string }>({});
     const focusError = useFocusFirstError(form, errors);
@@ -20,8 +20,8 @@ function Form() {
                 name="size"
                 value="large"
                 options={[
-                    { value: 'small', label: 'Small' },
-                    { value: 'large', label: 'Large' },
+                    { value: 'small', label: 'Small', disabled: off.includes('small') },
+                    { value: 'large', label: 'Large', disabled: off.includes('large') },
                 ]}
                 onChange={() => {}}
                 error={errors.size}
@@ -57,4 +57,16 @@ it('focuses the chosen option of a group with an error, and the group names the 
     const group = document.querySelector('[role="radiogroup"]')!;
     expect(group.getAttribute('aria-invalid')).toBe('true');
     expect(document.getElementById(group.getAttribute('aria-describedby')!)?.textContent).toContain('smaller size');
+});
+
+it('goes to an option that can be chosen, or to the message when all of them are off', () => {
+    act(() => root.render(<Form off={['large']} />));
+    act(() => document.querySelector('button')!.click());
+    expect((document.activeElement as HTMLInputElement).value).toBe('small');
+
+    act(() => root.render(<Form key="off" off={['small', 'large']} />));
+    act(() => document.querySelector('button')!.click());
+    const group = document.querySelector('[role="radiogroup"]')!;
+    expect(document.activeElement?.id).toBe(group.getAttribute('aria-describedby'));
+    expect(document.activeElement?.textContent).toContain('smaller size');
 });

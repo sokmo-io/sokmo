@@ -90,8 +90,9 @@ pub fn cannot_build(server: &Server, frontend: bool) -> Option<String> {
 fn too_old_to(what: &str, server: &Server, needed @ (major, minor, patch): (u64, u64, u64)) -> Option<String> {
     (!log_sources::has_agent(server, needed)).then(|| {
         format!(
-            "{} needs sokmo-agent {major}.{minor}.{patch} to {what}. Update it on the server page.",
-            server.name
+            "{} needs sokmo-agent {major}.{minor}.{patch} to {what}. {}",
+            server.name,
+            php_versions::how_the_agent_comes(server)
         )
     })
 }

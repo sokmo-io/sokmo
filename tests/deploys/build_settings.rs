@@ -584,6 +584,12 @@ async fn a_new_site_builds_where_the_form_says(app: Application) -> laravel::Res
     let options = page["servers"].as_array().unwrap();
     let option = options.iter().find(|one| one["id"] == json!(server.public_id)).unwrap();
     assert!(option["build_problem"].as_str().unwrap().contains("0.17.0"), "{option}");
+    // The card of the build and those of the databases say the same about how a newer agent comes.
+    let way = "Servers install a new agent by themselves within a day of its release. If this one did not, see \
+               Updates on its server page.";
+    for said in [&option["build_problem"], &option["guest_refusals"]["mariadb"]] {
+        assert!(said.as_str().unwrap().ends_with(way), "{option}");
+    }
     Ok(())
 }
 

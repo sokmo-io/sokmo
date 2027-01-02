@@ -19,6 +19,7 @@ const state = vi.hoisted(() => ({
     name: null as string | null,
     server: null as string | null,
     detection: {} as Detection | undefined,
+    branches: {} as { data?: { branches: string[] }; error?: number },
 }));
 
 const said = (value: string, file: string) => ({ value, certainty: 'found' as const, file });
@@ -93,9 +94,8 @@ vi.mock('@inertiajs/react', () => ({
 }));
 vi.mock('./SiteSource', async (importOriginal) => ({
     ...(await importOriginal<typeof import('./SiteSource')>()),
-    useLookup: (path: string | null) => ({
-        data: !path ? undefined : path.startsWith('branches') ? { branches: ['main', 'trunk'] } : state.detection,
-    }),
+    useLookup: (path: string | null) =>
+        path?.startsWith('branches') ? state.branches : { data: path ? state.detection : undefined },
 }));
 const naming = {
     site_names: [],
@@ -120,6 +120,7 @@ beforeEach(() => {
     state.server = null;
     state.repository = 'acme/shop';
     state.detection = goApp;
+    state.branches = { data: { branches: ['main', 'trunk'] } };
 });
 it('explains why database servers are missing from the picker', () => {
     state.url += '?server=db';
@@ -581,4 +582,59 @@ it('never asks for a single ready server, even when opened from its page', () =>
     expect(render(<Create {...naming} github_connected servers={[{ ...server, status: 'failed' }]} />)).toContain(
         'None of your servers is ready yet',
     );
+});
+
+/** The text beside the button that makes the site, and whether it can be pressed. */
+function createButton(html: string) {
+    const [, attributes] = /<button([^>]*type="submit"[^>]*)>/.exec(html)!;
+    const id = /aria-describedby="([^"]*)"/.exec(attributes)?.[1];
+    return {
+        off: attributes.includes('disabled=""'),
+        reason: id ? words(new RegExp(`id="${id}"[^>]*>(.*?)</p>`).exec(html)![1]) : null,
+    };
+}
+
+it('says that the branches could not be loaded, and why no site can be made yet', () => {
+    state.selected = true;
+    const view = () => render(<Create {...naming} github_connected servers={[server]} />);
+    expect(createButton(view())).toEqual({ off: false, reason: null });
+    state.branches = { error: 503 };
+    const html = view();
+    expect(html).toContain('Could not load branches');
+    expect(html).not.toContain('No branches');
+    expect(html).toContain('Try again');
+    expect(createButton(html)).toEqual({
+        off: true,
+        reason: 'Sokmo could not load the branches from GitHub. Use “Try again” under Branch.',
+    });
+    state.branches = { data: { branches: [] } };
+    expect(view()).toContain('No branches');
+    expect(createButton(view()).reason).toBe('This repository has no branch yet. Push your first commit.');
+    state.branches = { data: { branches: ['main'] } };
+    expect(createButton(view()).reason).toBe('Choose a branch first.');
+    // It is only on its way.
+    state.branches = {};
+    expect(createButton(view())).toEqual({ off: true, reason: null });
+});
+
+it('says where the app is built only once there is a server to judge', () => {
+    state.selected = true;
+    state.detection = { ...phpApp, server_build: { possible: true, reason: null } };
+    const old = 'web-2 needs sokmo-agent 0.17.0 to build.';
+    const view = () =>
+        render(<Create {...naming} github_connected servers={[server, { ...second, build_problem: old }]} />);
+    expect(view()).not.toContain('Where it is built');
+    // Without a server nothing else stops either.
+    expect(view()).toContain('Create site');
+    state.server = 'one';
+    expect(view()).toMatch(/Where it is built.*Nothing to set up/s);
+    state.server = 'two';
+    expect(view()).toContain(old);
+});
+
+it('tells an account without repositories from a search that finds none', () => {
+    const rows = (searched: boolean) =>
+        words(render(<RepositoryRows choose={vi.fn()} repositories={[]} searched={searched} />));
+    expect(rows(true)).toBe('No matching repositories.');
+    expect(rows(false)).toBe('GitHub shows Sokmo no repositories yet.');
 });

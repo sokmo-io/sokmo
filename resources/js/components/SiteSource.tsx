@@ -129,7 +129,7 @@ export function RepositoryPicker({ choose }: { choose: (repo: Repository) => voi
                 )}
                 {matches && (
                     <div aria-busy={loading || undefined}>
-                        <RepositoryRows repositories={matches} choose={choose} />
+                        <RepositoryRows repositories={matches} choose={choose} searched={search.trim() !== ''} />
                     </div>
                 )}
                 {shown && (
@@ -180,12 +180,18 @@ function RepositoriesLoading() {
 export function RepositoryRows({
     repositories,
     choose,
+    searched = false,
 }: {
     repositories: Repository[];
     choose: (repo: Repository) => void;
+    /** Somebody typed what to look for. */
+    searched?: boolean;
 }) {
     const [limit, setLimit] = useState(30);
-    if (!repositories.length) return <p role="status">No matching repositories.</p>;
+    if (!repositories.length)
+        return (
+            <p role="status">{searched ? 'No matching repositories.' : 'GitHub shows Sokmo no repositories yet.'}</p>
+        );
     return (
         <div className={cn(repositoryList, 'overflow-y-auto')}>
             {repositories.slice(0, limit).map((repo) => (

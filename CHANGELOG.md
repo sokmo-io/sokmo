@@ -48,6 +48,10 @@ form for a new site then knows whether another database program fits and where y
 choices on "Add a server" are white like other cards, and "Revoke" for an access token looks like a button. The demo
 shows the preview of a status page ([#1416](https://github.com/sokmo-io/sokmo/issues/1416)).
 
+**The form for a new site says what is missing.** When the branches could not be loaded, it says so beside the button. It
+shows where your app is built once you chose a server, and for an older agent it says how the new one comes
+([#1451](https://github.com/sokmo-io/sokmo/issues/1451)).
+
 **Changing the PHP version says what happens.** The button is now "Change to PHP 8.6" and no longer "Try PHP 8.6". The
 dialog shows what Sokmo does: it starts the new version beside the old one, opens the health page, and moves the site
 only when that works ([#1414](https://github.com/sokmo-io/sokmo/issues/1414)).

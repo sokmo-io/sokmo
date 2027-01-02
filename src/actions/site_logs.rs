@@ -159,7 +159,7 @@ async fn read_site(
     if log.is_err() && agent_version(&server).is_some_and(|version| version < JOURNAL_AGENT) {
         let (major, minor, patch) = JOURNAL_AGENT;
         return Err(Unread(format!(
-            "it needs sokmo-agent {major}.{minor}.{patch} or later. Update the agent on the server page."
+            "it needs sokmo-agent {major}.{minor}.{patch} or later. See Updates on its server page."
         ))
         .into());
     }

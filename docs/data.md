@@ -108,7 +108,7 @@ the site’s login, Sokmo asks the database server which personal logins can sti
   and keeps the name on the **Database** tab. An owner or admin can choose **Remove** and add the login again
   with the same name to get a new password. Sokmo never keeps the old one.
 - **Not confirmed** means Sokmo could not check a login that was ready before. It may still work. An owner
-  or admin can choose **Check again**. If the server has an older agent, update the agent on the server page
+  or admin can choose **Check again**. If the server has an older agent, see **Updates** on its server page
   first. Each successful site setup also checks these logins again.
 
 An owner or admin can remove a login at any time, also before the site setup has run again.

@@ -294,7 +294,7 @@ pub async fn ready_to_migrate_live(connection: &Connection, server: &mut Server)
     Err(server.newer_agent().unwrap_or_else(|| {
         format!(
             "This build is live already, and the settings changed since. Its migrations would still use the old ones: \
-             that needs sokmo-agent {} or later. Update the agent on the server page, or deploy a new build.",
+             that needs sokmo-agent {} or later. See Updates on its server page, or deploy a new build.",
             label(minimum)
         )
     }))
@@ -308,8 +308,8 @@ pub async fn ready_for_commands(connection: &Connection, server: &mut Server) ->
     }
     Err(server.newer_agent().unwrap_or_else(|| {
         format!(
-            "The commands of this site before and after going live need sokmo-agent {} or later. Update the agent on \
-             the server page, or remove the commands in the build settings of the site.",
+            "The commands of this site before and after going live need sokmo-agent {} or later. See Updates on its \
+             server page, or remove the commands in the build settings of the site.",
             label(BUILD_AGENT)
         )
     }))

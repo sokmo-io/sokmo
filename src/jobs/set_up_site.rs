@@ -483,7 +483,7 @@ async fn use_new_address(
             return Err(laravel::Error::msg(server.newer_agent().unwrap_or_else(|| {
                 format!(
                     "The database has a new address, and the app needs a restart to use it. For that, {} needs \
-                     sokmo-agent 0.10.0 or later. Update it on the server page, then retry setup.",
+                     sokmo-agent 0.10.0 or later. See Updates on its server page, then retry setup.",
                     server.name
                 )
             })));
