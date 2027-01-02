@@ -300,6 +300,21 @@ fn the_live_statement_timeout_cannot_interrupt_a_writers_grants() {
     logins::remove(&fixture.host, &fixture.database, None).unwrap();
 }
 
+#[test]
+#[ignore = "needs the programs of PostgreSQL"]
+fn the_limit_of_a_site_does_not_end_what_the_agent_asks() {
+    let cluster = OldCluster::new();
+    let fixture = Fixture::on(cluster.port, "limit", "");
+    let name = &fixture.database.name;
+    let limit = format!(r#"ALTER DATABASE "{name}" SET statement_timeout = '50ms';"#);
+    fixture.sql("postgres", &limit);
+    query(&fixture.host, name, "SELECT pg_sleep(0.5);").unwrap();
+    fixture.sql(
+        "postgres",
+        &format!(r#"ALTER DATABASE "{name}" RESET statement_timeout;"#),
+    );
+}
+
 struct Locked<'a> {
     fixture: &'a Fixture,
     before: &'a str,

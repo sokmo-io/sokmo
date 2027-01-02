@@ -2983,6 +2983,8 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 - On a database server of its own with PostgreSQL 16 or later, personal logins read such a copy through the same tunnel
   as the live database, also for sites that were connected before. Update the panel before this agent: an older panel
   refuses the new rule when it sets such a server up again ([#1305](https://github.com/sokmo-io/sokmo/issues/1305)).
+- A short `statement_timeout` that a site set for its database no longer cancels what the agent does there, such as
+  opening a kept copy for reading ([#1427](https://github.com/sokmo-io/sokmo/issues/1427)).
 
 ### 0.23.0 — 2027-01-01
 

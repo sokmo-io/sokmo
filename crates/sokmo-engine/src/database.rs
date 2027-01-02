@@ -374,6 +374,7 @@ pub fn add_login_sql(
     Ok(format!(
         r#"BEGIN;
 SET LOCAL lock_timeout = '10s';
+SET LOCAL statement_timeout = '40s';
 SET LOCAL password_encryption = 'scram-sha-256';
 {guard}DO $sokmo$
 BEGIN
