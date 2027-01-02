@@ -5,7 +5,7 @@ import type { SiteCreatePageProps } from '@/types/pages';
 
 import { chosenDatabase, databaseCard, offeredDatabases, programsFor, suggestedDatabase } from './databaseChoice';
 import type { Project } from './findings';
-import type { SiteForm } from './newSite';
+import { isReady, noDatabase, type SiteForm } from './newSite';
 
 interface Facts {
     data: SiteForm;
@@ -17,14 +17,22 @@ interface Facts {
     /** The database server that was chosen, and those that could be. */
     host: NonNullable<SiteCreatePageProps['database_servers']>[number] | undefined;
     database_servers: NonNullable<SiteCreatePageProps['database_servers']>;
+    /** Those that the site waits for. No other takes their place. */
+    silentHosts: NonNullable<SiteCreatePageProps['database_servers']>;
     newPrograms: SiteCreatePageProps['new_programs'];
     reserved: string[];
 }
 
-function databaseOptions({ data, project, runtime, server }: Facts, keeper: Facts['host']) {
+function databaseOptions({ data, project, runtime, server, silentHosts }: Facts, keeper: Facts['host']) {
     const guest = keeper === server ? undefined : server?.guest_refusals;
     const cards = offeredDatabases(project, runtime).map((one) =>
-        databaseCard(one, keeper && (keeper.databases ?? { programs: [], memory: null, refusals: {} }), project, guest),
+        databaseCard(
+            one,
+            keeper && (keeper.databases ?? { programs: [], memory: null, refusals: {} }),
+            project,
+            guest,
+            noDatabase(silentHosts)?.card,
+        ),
     );
     // Without a database, another server is only the first of several, so what it has says nothing yet.
     const guessed = data.database === 'none' && keeper !== server;
@@ -37,14 +45,15 @@ function databaseOptions({ data, project, runtime, server }: Facts, keeper: Fact
 
 /** The database that a new site gets: what somebody chose, and what Sokmo suggests for the rest. */
 export function databaseFor(facts: Facts) {
-    const { data, name, server, host, database_servers, newPrograms, reserved } = facts;
+    const { data, name, server, host, database_servers, silentHosts, newPrograms, reserved } = facts;
     const own = server?.role !== 'app';
     const places: DatabasePlace[] = own
         ? ['local', ...(database_servers.length ? ['server' as const] : []), 'none']
         : ['server', 'none'];
     const place = data.database;
     // Without a database the cards still show its usual place, and choosing one goes back to it.
-    const keeper = place === 'local' || (place === 'none' && own) ? server : (host ?? database_servers[0]);
+    const usual = silentHosts.length ? undefined : database_servers.find(isReady);
+    const keeper = place === 'local' || (place === 'none' && own) ? server : (host ?? usual);
     const { cards, wish } = databaseOptions(facts, keeper);
     const kind = place === 'none' ? null : chosenDatabase(cards, data.database_kind, wish);
     const database = cards.find((card) => card.kind === kind);
@@ -70,6 +79,8 @@ export function databaseFor(facts: Facts) {
         kind,
         program: database?.program,
         chosen: Boolean(database),
+        /** Why none can be chosen, when its server does not answer. */
+        silence: keeper ? undefined : noDatabase(silentHosts)?.form,
         programs,
         installs,
         version,

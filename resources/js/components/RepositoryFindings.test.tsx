@@ -12,6 +12,7 @@ vi.mock('@inertiajs/react', async () => {
     const { useState } = await import('react');
     return {
         Link: 'a',
+        usePoll: () => ({ start: vi.fn(), stop: vi.fn() }),
         usePage: () => ({ url: '/sites/create', props: {} }),
         useForm: (first: object) => {
             const [data, setData] = useState<object>({ ...first, repository: 'acme/shop', branch: 'main' });

@@ -1,17 +1,22 @@
 import { DatabaseChoice } from '@/components/database/DatabaseChoice';
 import { Field } from '@/components/Field';
 import { Picker } from '@/components/Picker';
+import { ServerRoom } from '@/components/ServerRoom';
 import { DatabaseUser } from '@/components/SiteUser';
 import { databaseWarning, newDatabaseNames } from '@/lib/databaseChoice';
 import { programNames } from '@/lib/databasePrograms';
-import { databaseFields } from '@/lib/newSite';
+import { databaseFields, isReady } from '@/lib/newSite';
 import type { ServerOption } from '@/types/models';
 import type { NewSite } from './useNewSite';
 
 function DatabaseServerField({ site, server }: { site: NewSite; server: ServerOption }) {
-    const { form, errors, database_servers, runtime, database } = site;
+    const { form, errors, database_servers, runtime, database, silence } = site;
     return (
-        <Field label="Database server" error={errors.database_server_id}>
+        <Field
+            label="Database server"
+            error={errors.database_server_id}
+            hint={silence.host === errors.database_server_id ? undefined : silence.host}
+        >
             {({ id, describedBy, invalid }) => (
                 <>
                     <Picker
@@ -19,17 +24,19 @@ function DatabaseServerField({ site, server }: { site: NewSite; server: ServerOp
                         id={id}
                         describedBy={describedBy}
                         invalid={invalid}
-                        value={form.data.database_server_id ?? ''}
+                        value={site.host?.id}
                         searchPlaceholder="Find a server"
-                        options={database_servers.map(({ id, name, databases }) => ({
-                            value: id,
-                            label: name,
+                        options={database_servers.map((host) => ({
+                            value: host.id,
+                            label: host.name,
+                            disabled: !isReady(host),
+                            detail: host.unreachable && <ServerRoom server={host} />,
                             hint:
                                 [
-                                    id === server.database_server_id &&
+                                    host.id === server.database_server_id &&
                                         database_servers.length > 1 &&
                                         `goes with ${server.name}`,
-                                    programNames(databases?.programs).join(', '),
+                                    programNames(host.databases?.programs).join(', '),
                                 ]
                                     .filter(Boolean)
                                     .join(' · ') || undefined,
@@ -81,7 +88,9 @@ export function DatabaseFields({ site, server }: { site: NewSite; server: Server
                 form.setData((data) => ({
                     ...data,
                     database: next,
-                    database_server_id: next === 'server' ? (database_servers[0]?.id ?? null) : null,
+                    database_server_id:
+                        (next === 'server' && !start.fromHost?.unreachable && database_servers.find(isReady)?.id) ||
+                        null,
                 }));
             }}
             user={

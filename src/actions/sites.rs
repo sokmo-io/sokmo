@@ -410,6 +410,14 @@ async fn give_program(
     Ok((there.state == ProgramState::Installing, None))
 }
 
+/// The setting comes first: waiting for the server to answer would not help.
+pub(crate) fn server_refusal(server: &Server, closed_message: Option<&str>) -> Option<String> {
+    server
+        .new_site_refusal()
+        .map(|reason| closed_message.unwrap_or(reason).to_owned())
+        .or_else(|| server.unreachable_refusal())
+}
+
 fn check_site_server(server: &Server) -> laravel::Result<()> {
     if !server.known() {
         invalid!(server_id => Server::UNKNOWN);
@@ -417,7 +425,7 @@ fn check_site_server(server: &Server) -> laravel::Result<()> {
     if !server.role.can_create_site() {
         invalid!(server_id => "Choose an App or App + database server.");
     }
-    if let Some(reason) = server.new_site_refusal() {
+    if let Some(reason) = server_refusal(server, None) {
         invalid!(server_id => reason);
     }
     if server.known_status() == ServerStatus::Waiting {
@@ -427,6 +435,23 @@ fn check_site_server(server: &Server) -> laravel::Result<()> {
         invalid!(server_id => "Wait for the server to finish switching to the agent.");
     }
     Ok(())
+}
+
+fn database_server(servers: &[Server], id: Option<Uuid>, project_id: u64) -> laravel::Result<&Server> {
+    let Some(host) = servers.iter().find(|host| {
+        Some(host.public_id) == id
+            && host.role == crate::models::ServerRole::Database
+            && host.known_status() == ServerStatus::Ready
+    }) else {
+        invalid!(database_server_id => "Choose a ready database server.");
+    };
+    if host.project_id != project_id {
+        invalid!(database_server_id => "Choose a database server in the same project.");
+    }
+    if let Some(reason) = host.unreachable_refusal() {
+        invalid!(database_server_id => reason);
+    }
+    Ok(host)
 }
 
 async fn save(user: &User, team_id: u64, input: NewSite) -> laravel::Result<(Site, Server, Option<u64>)> {
@@ -480,20 +505,7 @@ async fn save(user: &User, team_id: u64, input: NewSite) -> laravel::Result<(Sit
         let combined = server.role == crate::models::ServerRole::AppDatabase;
         let (database, kind) = chosen_database(&input, combined)?;
         let host = match database {
-            "server" => {
-                let Some(id) = input.database_server_id else {
-                    invalid!(database_server_id => "Choose a ready database server.");
-                };
-                let Some(host) = servers.iter().find(|host| host.public_id == id
-                    && host.role == crate::models::ServerRole::Database && host.known_status() == ServerStatus::Ready)
-                else {
-                    invalid!(database_server_id => "Choose a ready database server.");
-                };
-                if host.project_id != server.project_id {
-                    invalid!(database_server_id => "Choose a database server in the same project.");
-                }
-                Some(host)
-            }
+            "server" => Some(database_server(&servers, input.database_server_id, server.project_id)?),
             "local" if !combined => invalid!(database => format!("This server has no local {}.", kind.name())),
             "local" | "file" | "none" if input.database_server_id.is_none() => None,
             "local" | "file" | "none" => invalid!(database_server_id => "Only specify a host for a remote database."),

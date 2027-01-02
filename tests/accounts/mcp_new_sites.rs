@@ -894,6 +894,41 @@ async fn a_silent_server_stays_in_the_question_but_cannot_take_a_site(app: Appli
 }
 
 #[laravel::test]
+async fn a_silent_database_server_cannot_take_a_new_site(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (user, team) = support::owner().await?;
+    let mut web = server(&team, "web").await?;
+    update!(web { role: ServerRole::App }).await?;
+    let mut db = server(&team, "data").await?;
+    update!(db {
+        role: ServerRole::Database,
+        project_id: web.project_id,
+        metrics_failed_at: laravel::now().timestamp(),
+        metrics_failures: 2
+    })
+    .await?;
+    let agent = Agent::new(app, &user, &team, TokenScope::Admin).await?;
+    let mut site = json!({
+        "repository":"acme/shop","domain":"shop.example.com","branch":"main",
+        "runtime":"rust","binary_name":"shop","name":"shop","server_id":web.id
+    });
+    for id in [None, Some(db.id)] {
+        site["database_server_id"] = json!(id);
+        let refused = agent.refusal("create_site", site.clone()).await;
+        assert!(
+            refused.contains("data does not answer now. Try again when it does."),
+            "{refused}"
+        );
+    }
+    queue.assert_nothing_pushed();
+    assert_eq!(Site::query().count().await?, 0);
+    update!(db { metrics_failures: 0 }).await?;
+    agent.answer("create_site", site).await;
+    queue.assert_pushed_times::<SetUpSite>(1);
+    Ok(())
+}
+
+#[laravel::test]
 async fn new_sites_skip_the_panel_even_when_the_agent_names_it(app: Application) -> laravel::Result<()> {
     let queue = queue::fake();
     let (user, team) = support::owner().await?;

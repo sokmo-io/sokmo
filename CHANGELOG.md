@@ -7,6 +7,11 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**A new site needs a server that answers.** The form shows which servers do not answer and skips them.
+If the site or its database would go on one of them, Sokmo says which one and chooses no other for you. It looks again
+every 15 seconds, goes on when the server answers, and keeps what you typed
+([#1446](https://github.com/sokmo-io/sokmo/issues/1446)).
+
 **Choosing a server for a new site.** When you ask over MCP, Sokmo still lists every choice and says which servers
 do not answer now. You can choose another or try again later. `list_servers` gives such a server the status
 `unreachable`, and `new_site_refusal` says why a server takes no new site ([#1442](https://github.com/sokmo-io/sokmo/issues/1442)).

@@ -4,7 +4,9 @@ import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup as render } from 'react-dom/server';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
-import type { SiteRow } from '@/types/models';
+import { picker } from '@/components/pickerTesting';
+import type { ServerOption, SiteRow } from '@/types/models';
+import type { SiteCreatePageProps } from '@/types/pages';
 import Create from './Create';
 import Sites from './Index';
 
@@ -22,7 +24,11 @@ vi.mock('@inertiajs/react', async (original) => ({
     ...(await original<typeof import('@inertiajs/react')>()),
     usePage: () => page,
     usePoll: () => ({ start: vi.fn(), stop: vi.fn() }),
-    useForm: (data: object) => ({ data: { ...data, repository: 'acme/shop', branch: 'main' }, errors: {} }),
+    useForm: (data: object) => ({
+        data: { ...data, repository: 'acme/shop', branch: 'main' },
+        errors: {},
+        clearErrors: vi.fn(),
+    }),
 }));
 vi.mock('@/components/SiteSource', async (original) => ({
     ...(await original<typeof import('@/components/SiteSource')>()),
@@ -84,6 +90,66 @@ it.each([390, 1440].flatMap((width) => [1, 10, 400].map((count) => [width, count
 it('reports a server that does not answer even when the list is empty', () => {
     const silent = { ...server, unreachable_since: '2026-12-30T00:00:00Z' };
     expect(render(<Sites sites={[]} panel_server={silent} />)).toContain('Does not answer');
+});
+
+function createSite(servers: ServerOption[], hosts?: SiteCreatePageProps['database_servers']) {
+    act(() =>
+        root.render(
+            <Create
+                servers={servers}
+                database_servers={hosts}
+                github_connected
+                site_names={[]}
+                reserved_slugs={[]}
+                reserved_names={[]}
+                php={{ suggested: '8.5', choices: [] }}
+            />,
+        ),
+    );
+}
+
+function expectSilent(label: string, name: string) {
+    act(() => picker(label).click());
+    const row = document.querySelector('[role="option"][aria-disabled="true"]');
+    expect(row?.textContent).toContain(name);
+    expect(row?.textContent).toContain('Sokmo cannot reach it now');
+}
+
+it.each([390, 1440].flatMap((width) => [1, 10, 400].map((count) => [width, count])))(
+    'asks to try again when the only server is silent at %i px with %i sites',
+    (width, sites) => {
+        vi.stubGlobal('innerWidth', width);
+        page.url = sites === 1 ? '/sites/create?server=one' : '/sites/create';
+        createSite([{ ...server, sites, unreachable: true }]);
+        expect(document.body.textContent).toContain('web-1 does not answer now. Try again when it does.');
+        expect(picker('Server').textContent).toContain('Pick a ready server');
+        expectSilent('Server', server.name);
+    },
+);
+
+it('chooses an unmeasured server beside a silent one and offers both once it answers', () => {
+    const other = { ...server, id: 'two', name: 'web-2', sites: 0 };
+    createSite([{ ...server, sites: 10, unreachable: true }, other]);
+    expect(picker('Server').title).toBe(other.name);
+    expectSilent('Server', server.name);
+    createSite([{ ...server, sites: 10, unreachable: false }, other]);
+    expect(document.querySelectorAll('[role="option"]')).toHaveLength(2);
+    expect(document.querySelector('[role="option"][aria-disabled="true"]')).toBeNull();
+});
+
+it('does not choose a silent database server from a link or a pairing', () => {
+    page.url = '/sites/create?database_server=db';
+    const app = { ...server, role: 'app' as const, database_server_id: 'db' };
+    const host = { id: 'db', name: 'data', project_id: 'shop', unreachable: true };
+    createSite([app], [host]);
+    expect(document.body.textContent).toContain('data does not answer now. Try again when it does.');
+    expect(picker('Database server').title).toBe('');
+    expect(document.body.textContent).not.toContain('Memory of data');
+    // Only the one of a link is waited for.
+    page.url = '/sites/create';
+    createSite([app], [host, { id: 'other', name: 'other', project_id: 'shop' }]);
+    expect(picker('Database server').title).toBe('other');
+    expectSilent('Database server', host.name);
 });
 
 it('asks only with several projects and prefers the address over the server project', () => {

@@ -122,12 +122,12 @@ export function ServerField({
         form.clearErrors('name', 'share_with', 'user_name', 'server_id', ...(onTemporary ? (['domain'] as const) : []));
     }
 
+    const hint = ready.length
+        ? undefined
+        : (start.noAnswer ?? 'None of your servers is ready yet. Open Servers to finish setup.');
+
     return (
-        <Field
-            label="Server"
-            error={form.errors.server_id}
-            hint={ready.length === 0 ? 'None of your servers is ready yet. Open Servers to finish setup.' : undefined}
-        >
+        <Field label="Server" error={form.errors.server_id} hint={hint === form.errors.server_id ? undefined : hint}>
             {({ id, describedBy, invalid }) => (
                 <>
                     {known ? (
@@ -144,7 +144,7 @@ export function ServerField({
                             id={id}
                             describedBy={describedBy}
                             invalid={invalid}
-                            value={form.data.server_id}
+                            value={server?.id}
                             placeholder="Pick a ready server"
                             searchPlaceholder="Find a server"
                             note={hidesDatabaseServers && databaseNote}
@@ -155,19 +155,20 @@ export function ServerField({
                                 hint:
                                     [
                                         // First, because a long project name is cut off.
-                                        isReady(server)
-                                            ? php && server.php_problem
-                                                ? 'Not ready for PHP'
-                                                : php && site.redisOn(server).phpFull
-                                                  ? 'No room for more PHP sites'
-                                                  : server.sites !== undefined && plural(server.sites, 'site')
-                                            : (serverState[server.status ?? ''] ?? server.status),
+                                        !server.unreachable &&
+                                            (isReady(server)
+                                                ? php && server.php_problem
+                                                    ? 'Not ready for PHP'
+                                                    : php && site.redisOn(server).phpFull
+                                                      ? 'No room for more PHP sites'
+                                                      : server.sites !== undefined && plural(server.sites, 'site')
+                                                : (serverState[server.status ?? ''] ?? server.status)),
                                         mixed && server.web_server && partName(server.web_server),
                                         showProject && projects.find((p) => p.id === server.project_id)?.name,
                                     ]
                                         .filter(Boolean)
                                         .join(' · ') || undefined,
-                                detail: isReady(server) && server.sites !== undefined && (
+                                detail: (server.unreachable || (isReady(server) && server.sites !== undefined)) && (
                                     <span className="grid gap-1">
                                         {server === suggested && (
                                             <span className="text-[11.5px] leading-4 text-fg-muted">

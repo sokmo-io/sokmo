@@ -23,7 +23,8 @@ function notYet({ start, reading: { branches, hasBranch } }: NewSite): string | 
     if (branches.data && !branches.data.branches.length)
         return 'This repository has no branch yet. Push your first commit.';
     if (branches.data && !hasBranch) return 'Choose a branch first.';
-    return start.ready.length ? null : 'None of your servers is ready yet.';
+    if (start.ready.length) return null;
+    return start.noAnswer ? 'No server can take this site now.' : 'None of your servers is ready yet.';
 }
 
 function NewSiteForm({ site, page }: { site: NewSite; page: SiteCreatePageProps }) {
@@ -102,11 +103,17 @@ function NewSiteForm({ site, page }: { site: NewSite; page: SiteCreatePageProps 
 
 function SiteDetails(page: SiteCreatePageProps) {
     const site = useNewSite(page);
+    const { silence } = site;
     return (
         <>
             {site.start.closed && !site.server && (
                 <Banner>New sites are turned off on the server you chose, so pick another server.</Banner>
             )}
+            {silence.server && silence.server !== site.form.errors.server_id && (
+                <Banner>{silence.server} You can also pick another server.</Banner>
+            )}
+            {/* With a server it stands in the field of the database server. */}
+            {silence.host && !site.server && <Banner>{silence.host}</Banner>}
             {!page.github_connected ? (
                 <NoGitHub site={site} />
             ) : !site.form.data.repository ? (

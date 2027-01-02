@@ -857,6 +857,7 @@ export interface SiteCreatePageProps {
         project_id?: string;
         id: string;
         name: string;
+        unreachable?: boolean;
         private_ip_address?: string | null;
         databases?: DatabaseHost;
         taken_names?: string[];

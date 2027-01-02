@@ -9,6 +9,7 @@ import { Button } from '@/components/Button';
 import { FormAlert } from '@/components/FormAlert';
 import { Check } from '@/components/icons';
 import { SCOPES } from '@/components/ScopePicker';
+import { expiredPage } from '@/lib/panelHttp';
 import type { SavedScope } from '@/types/models';
 
 interface AllowedApp {
@@ -54,13 +55,19 @@ function Leaving({ app }: { app: AllowedApp }) {
             sent.current = false;
             setBusy(false);
             setFailed(true);
+            // This page says it, so the message for a change without an answer does not.
+            return false;
         };
         // The browser keeps props in its history. Without this, Back would show this page as if it still waits.
         router.replaceProp('app', null);
         router.post(
             '/oauth/allowed',
             { nonce: app.nonce },
-            { onError: stay, onHttpException: stay, onNetworkError: stay },
+            {
+                onError: () => void stay(),
+                onHttpException: ({ status, headers }) => stay() || expiredPage(status, headers),
+                onNetworkError: stay,
+            },
         );
     }, [app.nonce]);
 
