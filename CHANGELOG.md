@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**On a phone, a row answers as soon as you press it.** The whole row of a site, a server or a deploy changes colour, not
+only the name in it. Two quick taps on a button no longer zoom the page; two fingers still do
+([#1405](https://github.com/sokmo-io/sokmo/issues/1405)).
+
 **A deploy says which step it left out.** A server with too little free memory cannot try a new release beside the
 live site, so Sokmo checks it right after the switch. The steps of the deploy now show **skipped** there, and a press
 on it shows the reason ([#1391](https://github.com/sokmo-io/sokmo/issues/1391)).
